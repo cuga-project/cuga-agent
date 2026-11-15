@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from dotenv import dotenv_values
+
 HERE = Path(__file__).resolve().parent
 SCRIPTS_DIR = HERE / "scripts"
 REPO_ROOT = HERE.parents[2]
@@ -251,8 +253,16 @@ class OtelCollector:
 
 
 def child_env(extra: dict[str, str] | None = None, *, state_dir: Path | None = None) -> dict[str, str]:
-    """Environment for a CUGA child process: inherited env minus observability settings, plus ``extra``."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(_SCRUBBED_PREFIXES)}
+    """Environment for a CUGA child process: inherited env minus observability settings, no .env, plus ``extra``."""
+    # cuga.config loads .env (or ENV_FILE, overriding) at import, which would bring scrubbed vars
+    # back. Merge the file here with the same precedence (model credentials still reach the
+    # child), scrub, and point the child at an empty ENV_FILE.
+    env_file = os.environ.get("ENV_FILE")
+    path = env_file or (str(REPO_ROOT / ".env") if (REPO_ROOT / ".env").is_file() else "")
+    file_vars = {k: v for k, v in dotenv_values(path).items() if v is not None} if path else {}
+    merged = {**os.environ, **file_vars} if env_file else {**file_vars, **os.environ}
+    env = {k: v for k, v in merged.items() if not k.startswith(_SCRUBBED_PREFIXES)}
+    env["ENV_FILE"] = os.devnull
     if state_dir is not None:
         # Keep databases and logs of the child out of the source tree.
         (state_dir / "dbs").mkdir(parents=True, exist_ok=True)

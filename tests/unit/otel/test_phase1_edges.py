@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
-import textwrap
 
 import pytest
 
@@ -33,15 +29,10 @@ def test_facade_calls_while_disabled_import_no_opentelemetry(run_python):
 
 
 @pytest.mark.unit
-def test_real_settings_have_otel_defaults():
-    # Run with observability overrides removed from the environment, so a developer's shell or
-    # CI env cannot change what the shipped defaults are.
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("DYNACONF_OBSERVABILITY", "DYNACONF_ADVANCED_FEATURES__LANGFUSE"))
-    }
-    code = textwrap.dedent(
+def test_real_settings_have_otel_defaults(run_python):
+    # run_python removes observability overrides and loads no .env file, so a developer's shell,
+    # .env or CI env cannot change what the shipped defaults are.
+    run_python(
         """
         from cuga.config import settings
         from cuga.backend.observability.otel.mode import resolve_instrumentation_mode
@@ -55,10 +46,6 @@ def test_real_settings_have_otel_defaults():
         assert resolve_instrumentation_mode(settings) == "none"
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=180
-    )
-    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.unit

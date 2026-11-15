@@ -42,6 +42,22 @@ def make_settings(
     )
 
 
+# Inherited env vars that would change which instrumentation is active or where it exports.
+_SCRUBBED_PREFIXES = ("OTEL_", "LANGFUSE_", "DYNACONF_OBSERVABILITY", "DYNACONF_ADVANCED_FEATURES__LANGFUSE")
+
+
+def isolated_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Child env: inherited env minus observability vars, no .env file, plus ``extra``.
+
+    cuga.config loads ``.env`` (or ``ENV_FILE`` with override=True) at import, which would bring
+    back scrubbed vars; ENV_FILE pointing at an empty file stops that.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith(_SCRUBBED_PREFIXES)}
+    env["ENV_FILE"] = os.devnull
+    env.update(extra or {})
+    return env
+
+
 @pytest.fixture(name="make_settings")
 def make_settings_fixture():
     """Build a settings stand-in with the sections the observability code reads."""
@@ -52,15 +68,14 @@ def make_settings_fixture():
 def run_python():
     """Run a code snippet in a fresh interpreter; fail with its output when it exits non-zero.
 
-    ``make_settings`` (above) is defined in the snippet's namespace.
+    The child gets ``isolated_env(env)``. ``make_settings`` (above) is defined in its namespace.
     """
     prelude = "from types import SimpleNamespace\n\n" + inspect.getsource(make_settings)
 
     def _run(code: str, *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-        full_env = {**os.environ, **(env or {})}
         result = subprocess.run(
             [sys.executable, "-c", prelude + "\n" + textwrap.dedent(code)],
-            env=full_env,
+            env=isolated_env(env),
             capture_output=True,
             text=True,
             timeout=180,
