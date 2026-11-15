@@ -7,15 +7,54 @@ Accepts pre-wrapped code from sandbox.py to maintain consistency across executio
 
 import ast
 import asyncio
+import contextlib
 import time
-from typing import Any, Dict
-from langfuse import observe, get_client
+from typing import Any, Callable, Dict
 
 from loguru import logger
 
 from cuga.config import settings
 
-langfuse = get_client()
+
+class _NoopLangfuse:
+    """Stands in for the Langfuse client when [advanced_features] langfuse_tracing is off."""
+
+    def update_current_span(self, *, metadata: Any = None, output: Any = None) -> None:
+        return None
+
+    def start_as_current_observation(self, *, as_type: str, name: str, input: Any = None):
+        return contextlib.nullcontext()
+
+
+def _langfuse_enabled() -> bool:
+    return bool(getattr(settings.advanced_features, "langfuse_tracing", False))
+
+
+def _langfuse():
+    """The Langfuse client when langfuse_tracing is on; otherwise a no-op stand-in.
+
+    Calling langfuse.get_client() installs a global OTel TracerProvider with a
+    LangfuseSpanProcessor, so it must not happen while langfuse_tracing is off.
+    """
+    if not _langfuse_enabled():
+        return _NoopLangfuse()
+    from langfuse import get_client
+
+    return get_client()
+
+
+def _maybe_observe(*, as_type: str, capture_input: bool = True) -> Callable[[Callable], Callable]:
+    """Apply langfuse.observe only when langfuse_tracing is on (decided at import time)."""
+
+    def decorator(func: Callable) -> Callable:
+        if not _langfuse_enabled():
+            return func
+        from langfuse import observe
+
+        return observe(as_type=as_type, capture_input=capture_input)(func)
+
+    return decorator
+
 
 # E2B sandbox imports (optional)
 try:
@@ -134,7 +173,7 @@ class E2BSandboxCache:
             f"cleanup_freq={cleanup_frequency}"
         )
 
-    @observe(as_type="span")
+    @_maybe_observe(as_type="span")
     def get_or_create(self, thread_id: str) -> "Sandbox":
         """
         Get existing sandbox for thread_id or create new one.
@@ -155,7 +194,7 @@ class E2BSandboxCache:
         # OPTIMIZATION: Lazy cleanup - only check THIS sandbox (local checks, no E2B calls)
         start = time.time()
         self._lazy_cleanup(thread_id)
-        langfuse.update_current_span(metadata={"lazy_cleanup": time.time() - start})
+        _langfuse().update_current_span(metadata={"lazy_cleanup": time.time() - start})
 
         # Check if we have a valid cached sandbox
         start = time.time()
@@ -168,10 +207,10 @@ class E2BSandboxCache:
                 f"(age: {entry.get_age():.1f}s, uses: {entry.use_count}, "
                 f"idle: {entry.get_idle_time():.1f}s)"
             )
-            langfuse.update_current_span(metadata={"found": time.time() - start})
+            _langfuse().update_current_span(metadata={"found": time.time() - start})
             return entry.sandbox
 
-        langfuse.update_current_span(metadata={"not_found": time.time() - start})
+        _langfuse().update_current_span(metadata={"not_found": time.time() - start})
 
         # Create new sandbox
         return self._create_sandbox(thread_id)
@@ -200,7 +239,7 @@ class E2BSandboxCache:
             f"(idle_ttl: {self._idle_ttl}s, buffer: {self._ttl_buffer}s, actual_timeout: {actual_timeout}s)"
         )
 
-        with langfuse.start_as_current_observation(
+        with _langfuse().start_as_current_observation(
             as_type="span",
             name="create-e2b-sandbox",
             input={
@@ -219,7 +258,7 @@ class E2BSandboxCache:
                     try:
                         start = time.time()
                         sandbox = Sandbox.create(timeout=actual_timeout)
-                        langfuse.update_current_span(metadata={"create": time.time() - start})
+                        _langfuse().update_current_span(metadata={"create": time.time() - start})
 
                         entry = SandboxCacheEntry(sandbox, thread_id)
                         entry.mark_used()
@@ -230,7 +269,7 @@ class E2BSandboxCache:
                         if self._cleanup_on_create:
                             cleanup_start = time.time()
                             self._periodic_cleanup_all()
-                            langfuse.update_current_span(
+                            _langfuse().update_current_span(
                                 metadata={"periodic_cleanup": time.time() - cleanup_start}
                             )
                         elif (
@@ -238,13 +277,13 @@ class E2BSandboxCache:
                         ):
                             cleanup_start = time.time()
                             self._periodic_cleanup_all()
-                            langfuse.update_current_span(
+                            _langfuse().update_current_span(
                                 metadata={"periodic_cleanup_freq": time.time() - cleanup_start}
                             )
 
                         log_str = f"Successfully created sandbox for thread {thread_id} (total cached: {len(self._sandboxes)})"
                         logger.info(log_str)
-                        langfuse.update_current_span(output=log_str)
+                        _langfuse().update_current_span(output=log_str)
                         return sandbox
 
                     except Exception as e:
@@ -260,13 +299,13 @@ class E2BSandboxCache:
                 # If we get here, all retries failed
                 log_str = f"Failed to create E2B sandbox for thread {thread_id} after {max_retries} attempts: {last_error}"
                 logger.error(log_str)
-                langfuse.update_current_span(output=log_str)
+                _langfuse().update_current_span(output=log_str)
                 raise RuntimeError(f"Failed to create E2B sandbox: {last_error}") from last_error
 
             except Exception as e:
                 log_str = f"Failed to create E2B sandbox for thread {thread_id}: {e}"
                 logger.error(log_str)
-                langfuse.update_current_span(output=log_str)
+                _langfuse().update_current_span(output=log_str)
                 raise RuntimeError(f"Failed to create E2B sandbox: {e}") from e
 
     def _lazy_cleanup(self, thread_id: str):
@@ -438,7 +477,7 @@ def get_sandbox_cache() -> E2BSandboxCache:
 # ============================================================================
 
 
-@observe(as_type="span")
+@_maybe_observe(as_type="span")
 async def execute_in_e2b_sandbox_lite(
     user_code: str,
     context_locals: dict[str, Any] = None,
@@ -736,7 +775,7 @@ if __name__ == "__main__":
         raise RuntimeError(error_msg) from e
 
 
-@observe(as_type="span", capture_input=False)
+@_maybe_observe(as_type="span", capture_input=False)
 async def execute_code_in_e2b(
     code_content: str,
     thread_id: str = None,
@@ -778,7 +817,7 @@ async def execute_code_in_e2b(
             logger.debug(f"Executing in E2B sandbox {sandbox.sandbox_id} for thread {thread_id}")
             start = time.time()
             execution = await loop.run_in_executor(None, sandbox.run_code, code_content)
-            langfuse.update_current_span(metadata={"run_code": time.time() - start})
+            _langfuse().update_current_span(metadata={"run_code": time.time() - start})
         elif sandbox_mode == "single":
             # Use single global sandbox (via cache with constant thread_id)
             cache = get_sandbox_cache()
@@ -786,7 +825,7 @@ async def execute_code_in_e2b(
             logger.debug(f"Executing in global E2B sandbox {sandbox.sandbox_id}")
             start = time.time()
             execution = await loop.run_in_executor(None, sandbox.run_code, code_content)
-            langfuse.update_current_span(metadata={"run_code": time.time() - start})
+            _langfuse().update_current_span(metadata={"run_code": time.time() - start})
         else:
             # Create ephemeral sandbox (no caching) - default mode (per-call)
             ttl = (
@@ -794,7 +833,7 @@ async def execute_code_in_e2b(
                 + settings.advanced_features.e2b_sandbox_ttl_buffer
             )
             logger.debug(f"Creating ephemeral E2B sandbox (per-call mode, timeout: {ttl}s)")
-            with langfuse.start_as_current_observation(
+            with _langfuse().start_as_current_observation(
                 as_type="span",
                 name="create-e2b-sandbox",
                 input={"e2b_sandbox_mode": settings.advanced_features.e2b_sandbox_mode},
@@ -805,7 +844,7 @@ async def execute_code_in_e2b(
                 start = time.time()
                 execution = await loop.run_in_executor(None, sandbox.run_code, code_content)
                 metadata["run_code"] = time.time() - start
-                langfuse.update_current_span(
+                _langfuse().update_current_span(
                     metadata=metadata,
                     output=f"Created ephemeral E2B sandbox (per-call mode, timeout: {ttl}s)",
                 )
@@ -823,7 +862,7 @@ async def execute_code_in_e2b(
             # Include stderr if available
             if execution.logs.stderr:
                 error_msg += f"\nStderr: {chr(10).join(execution.logs.stderr)}"
-            langfuse.update_current_span(output=error_msg)
+            _langfuse().update_current_span(output=error_msg)
             return error_msg
 
         # Return stdout
@@ -838,7 +877,7 @@ async def execute_code_in_e2b(
         if not stdout_output:
             logger.warning("E2B execution completed but produced no stdout output")
 
-        langfuse.update_current_span(output=stdout_output)
+        _langfuse().update_current_span(output=stdout_output)
 
         return stdout_output
 

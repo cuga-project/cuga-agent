@@ -374,6 +374,22 @@ litellm_local_model_cost_map = true
 # Configure the OTLP endpoint via: OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 # See deployment/docker-compose/openlit/ for a local testing stack (OTel Collector + Tempo + Prometheus + Grafana)
 
+# Native OpenTelemetry instrumentation (GenAI semantic conventions). Requires: pip install cuga[otel]
+# Cannot be combined with [observability] openlit = true or [advanced_features] langfuse_tracing = true
+# (startup fails with a configuration error). Exporter, headers and sampler come from the standard
+# OTEL_EXPORTER_OTLP_* / OTEL_TRACES_SAMPLER* env vars. A provider the host app already set is reused.
+[observability.otel]
+enabled = false  # Env: DYNACONF_OBSERVABILITY__OTEL__ENABLED
+service_name = "cuga"  # Resource service.name; this setting wins over OTEL_SERVICE_NAME
+metrics = true  # Record gen_ai.* and mcp.* metrics
+# capture_message_content applies ONLY to native OTel mode and is configured ONLY by this setting
+# (no OTEL_* env var changes it; Env: DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT).
+# When false (default): prompts, model outputs, system instructions, tool definitions, tool
+# arguments and results, and exception messages and stack traces are NOT recorded. Errors record
+# the exception type only. When true, each value is truncated to max_content_length characters.
+capture_message_content = false
+max_content_length = 8192
+
 [evolve]
 enabled = true             # Master toggle for Evolve integration
 url = "http://127.0.0.1:8201/sse"  # Evolve MCP server SSE endpoint

@@ -139,6 +139,12 @@ validators = [
     Validator("observability.openlit", default=False),
     Validator("observability.pricing_json", default=""),
     Validator("observability.litellm_local_model_cost_map", default=True),
+    # Defaults only (no is_type_of): otel/mode.py and otel/content.py coerce the values.
+    Validator("observability.otel.enabled", default=False),
+    Validator("observability.otel.service_name", default="cuga"),
+    Validator("observability.otel.metrics", default=True),
+    Validator("observability.otel.capture_message_content", default=False),
+    Validator("observability.otel.max_content_length", default=8192),
     Validator("advanced_features.benchmark", default="default"),
     Validator("execution.enforce_code_security", default=True),
     Validator("advanced_features.appworld_final_answer_plain", default=False),

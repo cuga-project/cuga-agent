@@ -75,6 +75,7 @@ Heavy imports (graph, policy, provider, observability) were moved from module-to
 
 - New heavy dependencies added to these files should follow the same pattern: import inside the function, not at the top of the file.
 - `openlit` must stay behind the disabled-by-default observability gate — do not import it at module top.
+- Native OTel (`[observability.otel]`, off by default) follows the same rule: `cuga/backend/observability/otel/facade.py` stays stdlib-only, and OpenTelemetry SDK/exporter imports happen only inside `init_otel()` (`otel/bootstrap.py`). Never import `opentelemetry.sdk` or `opentelemetry.exporter` at module top.
 
 ### Patching lazy-loaded classes in tests
 Because provider classes are not attributes of `cuga.backend.llm.models`, patching them there raises `AttributeError` (or never hits the real import). Patch the **source module** (or the factory) instead:

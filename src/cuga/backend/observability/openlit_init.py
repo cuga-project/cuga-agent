@@ -60,8 +60,15 @@ import os
 import threading
 from contextvars import ContextVar
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
+
+from cuga.backend.observability.otel.mode import ObservabilityConfigError, resolve_instrumentation_mode
+
+if TYPE_CHECKING:
+    from opentelemetry.context import Context
+    from opentelemetry.sdk.trace import ReadableSpan
 
 # Logger for SessionSpanProcessor exception handling
 _logger = logging.getLogger(__name__)
@@ -159,16 +166,18 @@ os.environ["OTEL_RESOURCE_ATTRIBUTES"] = _merge_otel_resource_attributes(_existi
 # on every cold start, even when openlit is disabled (the default).
 _openlit_module = None  # populated by _get_openlit() on first call with observability enabled
 
-try:
-    from opentelemetry import trace as otel_trace  # type: ignore[import-untyped]
-    from opentelemetry.sdk.trace import SpanProcessor, ReadableSpan  # type: ignore[import-untyped]
-    from opentelemetry.context import Context  # type: ignore[import-untyped]
-except ImportError:
-    otel_trace = None  # type: ignore[assignment]
-    # Provide a safe no-op base class when OpenTelemetry is not available
-    SpanProcessor = type("BaseSpanProcessor", (object,), {})  # type: ignore[assignment,misc]
-    ReadableSpan = None  # type: ignore[assignment]
-    Context = None  # type: ignore[assignment]
+
+def _otel_trace():
+    """Return ``opentelemetry.trace``, or None when OpenTelemetry is not installed.
+
+    OpenTelemetry is imported inside the functions that use it, so importing this module
+    does not load the OTel SDK when OpenLit is disabled (the default).
+    """
+    try:
+        from opentelemetry import trace  # type: ignore[import-untyped]
+    except ImportError:
+        return None
+    return trace
 
 
 def _get_openlit():
@@ -191,9 +200,12 @@ _current_session_id: ContextVar[str | None] = ContextVar(
 )  # Task-local session ID for SpanProcessor
 
 
-class SessionSpanProcessor(SpanProcessor):  # type: ignore[misc]
+class SessionSpanProcessor:
     """
-    OTel SpanProcessor that automatically tags all spans with session.id.
+    OTel SpanProcessor methods that automatically tag all spans with session.id.
+
+    The OTel SDK ``SpanProcessor`` base class is mixed in at registration time (in
+    ``init_openlit``), so this module does not import the SDK at import time.
 
     This processor is added to the TracerProvider and runs on every span start,
     allowing us to tag spans even if they're created in different async contexts.
@@ -251,12 +263,11 @@ def init_openlit() -> None:
         # Check if OpenLit is enabled in settings
         try:
             from cuga.config import settings
-
-            openlit_enabled = getattr(getattr(settings, "observability", None), "openlit", False)
-            if not openlit_enabled:
-                return
         except Exception as e:
             logger.warning(f"OpenLit: could not read observability settings: {e}")
+            return
+        # Raises ObservabilityConfigError when OpenLit is combined with native OTel.
+        if resolve_instrumentation_mode(settings) != "openlit":
             return
 
         # Lazily import openlit — only when observability is actually enabled.
@@ -338,13 +349,17 @@ def init_openlit() -> None:
 
             # Register SessionSpanProcessor to auto-tag spans with session.id
             # This works in server mode where set_session_attribute() is called from AgentLoop
-            if otel_trace is not None:
+            if _otel_trace() is not None:
                 try:
                     from opentelemetry import trace as otel_trace_module
+                    from opentelemetry.sdk.trace import SpanProcessor
 
                     trace_provider = otel_trace_module.get_tracer_provider()
                     if hasattr(trace_provider, 'add_span_processor'):
-                        trace_provider.add_span_processor(SessionSpanProcessor())
+                        processor_cls = type(
+                            "SessionSpanProcessor", (SessionSpanProcessor, SpanProcessor), {}
+                        )
+                        trace_provider.add_span_processor(processor_cls())
                         logger.debug("SessionSpanProcessor registered for session tracking")
                 except Exception as e:
                     logger.warning(f"Could not register SessionSpanProcessor: {e}")
@@ -383,6 +398,7 @@ def set_session_attribute(session_id: str) -> None:
     _current_session_id.set(session_id)
 
     # Also try to tag any currently active span (best effort)
+    otel_trace = _otel_trace()
     if otel_trace is not None:
         try:
             span = otel_trace.get_current_span()
@@ -400,5 +416,10 @@ def set_session_attribute(session_id: str) -> None:
 # Initialize OpenLit at module import time (process level).
 # This ensures instrumentation is set up before any LLM libraries are used,
 # regardless of entry point (server, SDK, CLI, tests).
+# An invalid combination (OpenLit + native OTel) is only logged here so that importing
+# cuga does not fail; the explicit init calls (SDK, server startup) raise it.
 # ---------------------------------------------------------------------------
-init_openlit()
+try:
+    init_openlit()
+except ObservabilityConfigError as _config_error:
+    logger.error(f"{_config_error} Skipping OpenLit initialization.")

@@ -761,6 +761,10 @@ async def lifespan(app: FastAPI):
 async def _app_lifespan(app: FastAPI):
     """Asynchronous context manager for application startup and shutdown."""
     logger.info("Application is starting up...")
+    # Native OTel (no-op unless [observability.otel] enabled); raises on an invalid combination.
+    from cuga.backend.observability.otel.bootstrap import init_otel
+
+    init_otel()
     app_state.set_subsystem_status("policy", "starting", "Initializing policy subsystem")
     app_state.set_subsystem_status("knowledge", "starting", "Initializing knowledge subsystem")
 

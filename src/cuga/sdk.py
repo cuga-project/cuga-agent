@@ -80,6 +80,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.runnables import RunnableConfig
 from cuga.backend.observability.openlit_init import init_openlit, set_session_attribute
+from cuga.backend.observability.otel.bootstrap import init_otel
 from cuga.config import settings
 
 if TYPE_CHECKING:
@@ -2211,6 +2212,7 @@ class CugaAgent:
         """
         # Initialize OpenLit observability (no-op if disabled or not installed)
         init_openlit()
+        init_otel()
 
         # Initialize tool provider
         await self._ensure_initialized()
@@ -2857,6 +2859,7 @@ class CugaAgent:
         """
         # Initialize OpenLit observability (idempotent, no-op if disabled or not installed)
         init_openlit()
+        init_otel()
 
         slash_result = None
         if isinstance(message, str):
@@ -3352,6 +3355,7 @@ class CugaAgent:
         """
         # Initialize OpenLit observability (idempotent, no-op if disabled or not installed)
         init_openlit()
+        init_otel()
 
         await self._ensure_initialized()
 
@@ -3904,6 +3908,7 @@ class CugaSupervisor:
         """
         # Initialize OpenLit observability (idempotent, no-op if disabled or not installed)
         init_openlit()
+        init_otel()
 
         needs_init = self._auto_load_policies and (
             not hasattr(self, "_policy_system") or self._policy_system is None

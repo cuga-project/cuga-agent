@@ -1431,6 +1431,11 @@ opensandbox = [
     { name = "opensandbox" },
     { name = "opensandbox-code-interpreter" },
 ]
+otel = [
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-sdk" },
+]
 profiling = [
     { name = "memray", marker = "python_full_version < '3.14' and sys_platform != 'win32'" },
 ]
@@ -1517,6 +1522,9 @@ requires-dist = [
     { name = "openlit", marker = "extra == 'observability'", specifier = ">=1.40.3" },
     { name = "opensandbox", marker = "extra == 'opensandbox'" },
     { name = "opensandbox-code-interpreter", marker = "extra == 'opensandbox'" },
+    { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = ">=1.38,<2" },
+    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.38,<2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.38,<2" },
     { name = "pgvector", specifier = ">=0.4.2" },
     { name = "playwright", specifier = ">=1.59.0" },
     { name = "psutil", specifier = ">=7.0.0" },
@@ -1535,7 +1543,7 @@ requires-dist = [
     { name = "typer-slim", specifier = ">=0.15.3" },
     { name = "uvicorn" },
 ]
-provides-extras = ["acp", "evaluation", "e2b", "knowledge", "health", "opensandbox", "evolve", "wxo", "observability", "profiling"]
+provides-extras = ["acp", "evaluation", "e2b", "knowledge", "health", "opensandbox", "evolve", "wxo", "observability", "otel", "profiling"]
 
 [package.metadata.requires-dev]
 dev = [
