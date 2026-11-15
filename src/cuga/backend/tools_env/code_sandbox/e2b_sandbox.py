@@ -43,8 +43,11 @@ def _langfuse():
     return get_client()
 
 
-def _maybe_observe(*, as_type: str, capture_input: bool = True) -> Callable[[Callable], Callable]:
-    """Apply langfuse.observe only when langfuse_tracing is on (decided at import time)."""
+def _maybe_observe(*, as_type: str, capture_input: bool | None = None) -> Callable[[Callable], Callable]:
+    """Apply langfuse.observe only when langfuse_tracing is on (decided at import time).
+
+    capture_input=None keeps Langfuse's default (LANGFUSE_OBSERVE_DECORATOR_IO_CAPTURE_ENABLED).
+    """
 
     def decorator(func: Callable) -> Callable:
         if not _langfuse_enabled():
