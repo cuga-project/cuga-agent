@@ -1,0 +1,37 @@
+# Test-only OpenTelemetry Collector for the native OTel e2e tests (tests/e2e/otel).
+# OTLP/HTTP in (bearer token required), JSON lines out: one file per signal in /out.
+extensions:
+  bearertokenauth:
+    token: ${env:E2E_OTLP_TOKEN}
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        auth:
+          authenticator: bearertokenauth
+
+exporters:
+  file/traces:
+    path: /out/traces.jsonl
+    flush_interval: 200ms
+  file/metrics:
+    path: /out/metrics.jsonl
+    flush_interval: 200ms
+  file/logs:
+    path: /out/logs.jsonl
+    flush_interval: 200ms
+
+service:
+  extensions: [bearertokenauth]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [file/traces]
+    metrics:
+      receivers: [otlp]
+      exporters: [file/metrics]
+    logs:
+      receivers: [otlp]
+      exporters: [file/logs]
