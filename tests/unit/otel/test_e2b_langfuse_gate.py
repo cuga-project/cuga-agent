@@ -80,3 +80,45 @@ assert calls == {
 }, calls
 """
     run_python(code, env={**FAKE_LANGFUSE_ENV, "DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING": "true"})
+
+
+REAL_OBSERVE_CAPTURE = """
+import os
+
+from opentelemetry import trace
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+import cuga.backend.tools_env.code_sandbox.e2b_sandbox as e2b
+
+e2b._langfuse()  # installs Langfuse's global SDK provider
+exporter = InMemorySpanExporter()
+trace.get_tracer_provider().add_span_processor(SimpleSpanProcessor(exporter))
+
+cache = e2b.E2BSandboxCache.__new__(e2b.E2BSandboxCache)
+cache._sandboxes = {}
+cache._lazy_cleanup = lambda thread_id: None
+cache._create_sandbox = lambda thread_id: "sandbox"
+assert cache.get_or_create("secret-thread-id") == "sandbox"
+
+(span,) = [s for s in exporter.get_finished_spans() if s.name == "get_or_create"]
+captured = "langfuse.observation.input" in span.attributes
+print("CAPTURED", captured)
+assert captured is EXPECT_CAPTURED, dict(span.attributes)
+os._exit(0)  # skip the exit-time export retries to the fake Langfuse host
+"""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("io_capture, expect_captured", [("false", False), ("true", True)])
+def test_setting_on_real_observe_honors_io_capture_env(run_python, io_capture, expect_captured):
+    # SF1: with langfuse_tracing on, the real langfuse.observe must defer to
+    # LANGFUSE_OBSERVE_DECORATOR_IO_CAPTURE_ENABLED for get_or_create (no forced capture_input=True).
+    run_python(
+        f"EXPECT_CAPTURED = {expect_captured}\n" + REAL_OBSERVE_CAPTURE,
+        env={
+            **FAKE_LANGFUSE_ENV,
+            "DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING": "true",
+            "LANGFUSE_OBSERVE_DECORATOR_IO_CAPTURE_ENABLED": io_capture,
+        },
+    )
