@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
@@ -104,12 +105,10 @@ def test_slim_image_excludes_docling_and_evolve_stack() -> None:
         "torchvision",
         "easyocr",
         "docling",
-        "docling-core",
         "docling-ibm-models",
         "docling-parse",
         "docling-slim",
         "langchain-docling",
-        "transformers",
         "opencv-python",
         "opencv-python-headless",
         "scikit-image",
@@ -121,7 +120,10 @@ def test_slim_image_excludes_docling_and_evolve_stack() -> None:
         "networkx",
         "pypdfium2",
         "shapely",
-        "tree-sitter",
+        "tree-sitter-c",
+        "tree-sitter-javascript",
+        "tree-sitter-python",
+        "tree-sitter-typescript",
         "python-docx",
         "python-pptx",
         "accelerate",
@@ -138,6 +140,11 @@ def test_slim_image_excludes_docling_and_evolve_stack() -> None:
     ]
     for pkg in excluded_packages:
         assert f"--no-install-package {pkg}" in slim_dockerfile, f"missing exclusion for {pkg!r}"
+
+    # What parsing through a document service needs stays in: reading a DoclingDocument and
+    # chunking it (docling-core, tree-sitter) with a hosted embedder's tokenizer (transformers).
+    excluded = set(re.findall(r"--no-install-package (\S+)", slim_dockerfile))
+    assert not excluded & {"docling-core", "tree-sitter", "transformers"}
 
     # fastembed-backed features (shortlisting, policy similarity, knowledge
     # embeddings) and playwright are NOT excluded — only docling/Evolve are.
