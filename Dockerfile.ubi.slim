@@ -1,10 +1,10 @@
 # Multi-stage: builder installs deps, runtime keeps only what's needed
 #
 # Slim variant of Dockerfile.ubi: torch-free. Excludes the whole document-processing stack
-# (docling + its sub-packages, easyocr, torch, torchvision) and the whole Evolve memory/PII
+# (docling + its sub-packages except docling-core, easyocr, torch, torchvision) and the whole Evolve memory/PII
 # subsystem (the `evolve` extra, `evolve-image` group) plus everything only reachable through
-# either of those (transformers, opencv, scikit-image, scipy, saxon, rapidocr, sympy, networkx,
-# pypdfium2, shapely, tree-sitter, python-docx/pptx, accelerate, rtree, openpyxl, and more —
+# either of those (opencv, scikit-image, scipy, saxon, rapidocr, sympy, networkx,
+# pypdfium2, shapely, the tree-sitter grammars, python-docx/pptx, accelerate, rtree, openpyxl, and more —
 # found via `uv tree --invert`, since `uv sync --no-install-package` only drops the named
 # package, not its now-orphaned dependents).
 #
@@ -15,8 +15,12 @@
 # What still works: the core web/API agent, action shortlisting, policy similarity, and
 # knowledge/RAG embedding (all fastembed/ONNX-based, not torch). Plain text and Markdown
 # knowledge ingestion both work (Markdown degrades to plain-text chunking when docling is
-# absent). PDF/DOCX/PPTX/XLSX/HTML/image document ingestion fails with a clear
-# "Use the full CUGA image instead of the slim one" error instead of crashing the server. Evolve
+# absent). PDF/DOCX/PPTX/XLSX/HTML/image documents are parsed by a docling-serve service when
+# knowledge.docling.url is set: the image keeps docling-core (DoclingDocument + HybridChunker),
+# tree-sitter (imported by the chunker package) and transformers (torch-free; the tokenizer that
+# sizes chunks for hosted models such as watsonx multilingual-e5-large). Without a service URL,
+# those documents fail with a clear "Use the full CUGA image instead of the slim one" error
+# instead of crashing the server. Evolve
 # (memory, PII redaction, READI) is unavailable — `container_services.py` already no-ops it
 # cleanly when the `evolve` extra isn't installed, unless CUGA_EMBEDDED_EVOLVE is forced true.
 ARG BASE_IMAGE=registry.access.redhat.com/ubi9/python-312-minimal:latest
@@ -45,12 +49,10 @@ RUN find src -name "*.egg-info" -o -name "build" -exec rm -rf {} + \
        --no-install-package torchvision \
        --no-install-package easyocr \
        --no-install-package docling \
-       --no-install-package docling-core \
        --no-install-package docling-ibm-models \
        --no-install-package docling-parse \
        --no-install-package docling-slim \
        --no-install-package langchain-docling \
-       --no-install-package transformers \
        --no-install-package opencv-python \
        --no-install-package opencv-python-headless \
        --no-install-package scikit-image \
@@ -62,7 +64,6 @@ RUN find src -name "*.egg-info" -o -name "build" -exec rm -rf {} + \
        --no-install-package networkx \
        --no-install-package pypdfium2 \
        --no-install-package shapely \
-       --no-install-package tree-sitter \
        --no-install-package tree-sitter-c \
        --no-install-package tree-sitter-javascript \
        --no-install-package tree-sitter-python \
@@ -190,7 +191,8 @@ ENV FASTEMBED_CACHE_PATH=/app/.cache/fastembed \
     UV_OFFLINE=1
 
 # Exercise the copied assets as the runtime user without network access. Slim variant: no
-# Evolve/Docling checks (verify_airgap.py), just fastembed + tiktoken.
+# Evolve/Docling checks (verify_airgap.py): fastembed, tiktoken, and chunking a DoclingDocument
+# from a document service with the baked hosted-embedder tokenizer.
 RUN --network=none /app/.venv/bin/python /app/src/scripts/verify_airgap_slim.py
 
 ENTRYPOINT ["/bin/sh", "/app/scripts/docker-entrypoint.sh"]
