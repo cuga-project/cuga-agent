@@ -20,7 +20,12 @@ def main() -> None:
 
     verify_image_licenses(Path(__file__).resolve().parents[2])
 
-    from scripts.preload_models import preload_evolve, preload_fastembed, preload_tiktoken
+    from scripts.preload_models import (
+        preload_chunking_tokenizers,
+        preload_evolve,
+        preload_fastembed,
+        preload_tiktoken,
+    )
 
     from scripts.verify_evolve_hooks import verify_evolve_hooks
 
@@ -32,6 +37,7 @@ def main() -> None:
     print("Evolve consistency models loaded offline")
     preload_fastembed()
     preload_tiktoken()
+    preload_chunking_tokenizers()
 
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import EasyOcrOptions, PdfPipelineOptions
