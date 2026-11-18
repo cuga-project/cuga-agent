@@ -103,7 +103,7 @@ assert cache.get_or_create("secret-thread-id") == "sandbox"
 
 (span,) = [s for s in exporter.get_finished_spans() if s.name == "get_or_create"]
 captured = "langfuse.observation.input" in span.attributes
-print("CAPTURED", captured)
+print("CAPTURED", captured, flush=True)  # os._exit below skips the stdout flush
 assert captured is EXPECT_CAPTURED, dict(span.attributes)
 os._exit(0)  # skip the exit-time export retries to the fake Langfuse host
 """
