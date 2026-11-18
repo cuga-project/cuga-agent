@@ -116,6 +116,21 @@ def preload_fastembed_tokenizer() -> None:
     print("  ✓ tokenizer ready")
 
 
+# Hosted embedders whose chunks CUGA sizes with the model's own Hugging Face tokenizer
+# (engine.get_chunking_tokenizer). Offline, a missing tokenizer falls back to approximate
+# sizes, and the service rejects chunks over its limit (watsonx e5: 512 tokens).
+CHUNKING_TOKENIZER_REPOS = ("intfloat/multilingual-e5-large",)
+
+
+def preload_chunking_tokenizers() -> None:
+    """Cache the tokenizer files (not the model) that size chunks for hosted embedders."""
+    from transformers import AutoTokenizer
+
+    for repo_id in CHUNKING_TOKENIZER_REPOS:
+        print(f"→ Preloading chunking tokenizer {repo_id}...")
+        AutoTokenizer.from_pretrained(repo_id).encode("airgap warmup")
+
+
 def preload_evolve() -> None:
     """Cache Evolve's default embedding model and configured alternatives."""
     from altk_evolve.config.guidelines import guidelines_settings
@@ -175,6 +190,7 @@ def run_preloads() -> None:
         ("fastembed", preload_fastembed),
         ("fastembed tokenizer", preload_fastembed_tokenizer),
         ("docling", preload_docling),
+        ("chunking tokenizers", preload_chunking_tokenizers),
         ("evolve", preload_evolve),
         ("readi", preload_readi),
         ("tiktoken", preload_tiktoken),
