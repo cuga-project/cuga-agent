@@ -24,7 +24,7 @@ def make_settings(
     metrics: bool = True,
     service_name: str = "cuga",
     capture: bool = False,
-    max_length: int = 8192,
+    max_length: int = 0,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         observability=SimpleNamespace(

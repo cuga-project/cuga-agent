@@ -42,7 +42,7 @@ def test_real_settings_have_otel_defaults(run_python):
         assert otel.service_name == "cuga", otel.service_name
         assert otel.metrics is True, otel.metrics
         assert otel.capture_message_content is False, otel.capture_message_content
-        assert otel.max_content_length == 8192, otel.max_content_length
+        assert otel.max_content_length == 0, otel.max_content_length
         assert resolve_instrumentation_mode(settings) == "none"
         """
     )

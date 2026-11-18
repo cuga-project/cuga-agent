@@ -386,9 +386,11 @@ metrics = true  # Record gen_ai.* and mcp.* metrics
 # (no OTEL_* env var changes it; Env: DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT).
 # When false (default): prompts, model outputs, system instructions, tool definitions, tool
 # arguments and results, and exception messages and stack traces are NOT recorded. Errors record
-# the exception type only. When true, each value is truncated to max_content_length characters.
+# the exception type only. When true, values are recorded in full unless max_content_length is set.
 capture_message_content = false
-max_content_length = 8192
+# Maximum characters per recorded value; 0 = no limit (default). A positive value below 256 is
+# raised to 256; a negative or non-integer value means no limit (both log a warning).
+max_content_length = 0
 
 [evolve]
 enabled = true             # Master toggle for Evolve integration

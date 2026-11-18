@@ -13,8 +13,8 @@ What is recorded
 What is recorded only when ``capture_message_content = true``
 --------------------------------------------------------------
 Prompts and model outputs, system instructions, tool definitions, tool call arguments and
-results, exception messages and stack traces. Each value is truncated to
-``max_content_length`` characters. The setting applies to native OTel mode only and is
+results, exception messages and stack traces. Values are not truncated unless
+``max_content_length`` is set (0 = no limit, the default). The setting applies to native OTel mode only and is
 configured by the setting only (no OTEL_* environment variable changes it).
 
 When ``capture_message_content = false`` (default), none of that content is recorded:
