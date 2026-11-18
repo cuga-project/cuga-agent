@@ -10,6 +10,8 @@ test-only OpenTelemetry Collector in Docker and checks what the collector receiv
 - `scripts/`: the child processes. `_probe.emit_probe()` emits one span (`e2e.probe`) and one
   counter (`e2e.probe.count`) through the global providers and force-flushes them.
 
-Run: `uv run --frozen --no-sync pytest tests/e2e/otel -m e2e`. Needs Docker (skipped without it);
-no model credentials. The tests are marked `e2e`; `tests/e2e/` is in no CI job, so they run
-locally only. Override the image with `CUGA_E2E_OTEL_COLLECTOR_IMAGE`.
+Run: `uv run --frozen --no-sync pytest tests/e2e/otel -m otel_collector`. Needs Docker; no model
+credentials. The tests are marked `e2e` and `otel_collector`; the CI job `otel-collector`
+(`.github/workflows/tests.yml`) runs them. Locally they are skipped when Docker or the collector
+image is not available; with `CI=true` they fail instead. The image is pinned in `collector.py`;
+override it with `CUGA_E2E_OTEL_COLLECTOR_IMAGE`.

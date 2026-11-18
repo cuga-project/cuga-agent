@@ -23,6 +23,7 @@ Every new or changed test must be marked with a pytest marker that declares its 
 - `@pytest.mark.slow` — long-running integration tests
 - `@pytest.mark.manual` — needs manually started services
 - `@pytest.mark.windows_smoke` — Windows CI smoke subset
+- `@pytest.mark.otel_collector` — native OTel e2e against a real OpenTelemetry Collector in Docker
 
 Do not leave tests unmarked when a type marker applies.
 
@@ -39,9 +40,10 @@ CI shards in `.github/workflows/tests.yml` (and the matching commands in `extern
 | `tests/system/` or `src/system_tests/load/tests/` | `extras` | |
 | `@pytest.mark.load` mocked load | `load` | |
 | `@pytest.mark.pgvector` | `pgvector-integration` | Needs the pgvector service job |
+| `tests/e2e/otel/` with `@pytest.mark.otel_collector` | `otel-collector` | Starts its own collector in Docker; with `CI=true`, no Docker or no image fails instead of skipping |
 | `@pytest.mark.stability` | stability workflow | Not the unit-tests aggregator |
 
-Known gap: `unit-a`'s directory list does not cover every colocated suite. `backend/evolve/tests`, `demo_tools/crm/tests`, `tools_env/code_sandbox/tests`, `cuga_lite/executors/filesystem/tests` and `tests/e2e/` currently run in **no** job. Adding a test there means it runs locally but never in CI — extend the `unit-a` list (a directory, not a file) if you need coverage.
+Known gap: `unit-a`'s directory list does not cover every colocated suite. `backend/evolve/tests`, `demo_tools/crm/tests`, `cuga_lite/executors/filesystem/tests` and `tests/e2e/` (except `tests/e2e/otel/`) currently run in **no** job. Adding a test there means it runs locally but never in CI — extend the `unit-a` list (a directory, not a file) if you need coverage.
 
 Rules:
 

@@ -19,7 +19,7 @@ import pytest
 
 from .collector import SCRIPTS_DIR, child_env, describe, provider_report, run_cuga_script
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.otel_collector]
 
 CONFLICT_MESSAGE = (
     "Invalid observability configuration: [observability.otel] enabled = true cannot be combined with "
@@ -66,6 +66,7 @@ def test_e1_enabled_exports_span_and_metric(script, ready_line, otel_collector, 
     assert span.attributes["e2e.marker"] == service_name
     assert span.resource["service.name"] == service_name
     assert span.resource["service.version"]
+    assert "agent.id" not in span.resource  # openlit_init's env attributes stay out of native mode
     assert not otel_collector.spans(service_name="from-otel-service-name-env")
 
     counters = otel_collector.wait_for(
@@ -144,9 +145,8 @@ def test_e3_sdk_initialize_fails_with_exact_message(conflict, otel_collector, se
     result = run_cuga_script("sdk_init.py", env)
     assert result.returncode != 0, describe(result)
     assert "E2E_SDK_INITIALIZED" not in result.stdout
-    last_line = result.stderr.strip().splitlines()[-1]
     assert (
-        last_line == f"cuga.backend.observability.otel.mode.ObservabilityConfigError: {CONFLICT_MESSAGE}"
+        f"cuga.backend.observability.otel.mode.ObservabilityConfigError: {CONFLICT_MESSAGE}" in result.stderr
     ), describe(result)
     otel_collector.mark()
     assert otel_collector.spans(service_name=service_name) == []

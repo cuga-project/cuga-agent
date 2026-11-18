@@ -1,24 +1,40 @@
 """Fixtures for native OTel e2e tests against a real, test-only OpenTelemetry Collector.
 
-Requires Docker; every test here is skipped when Docker is not available. Marked e2e, so
-no CI job runs these tests (see tests/e2e/otel/README.md).
+Requires Docker. Locally, the collector tests are skipped when Docker or the collector image
+is not available. In CI (``CI`` env var is ``true`` or ``1``) they fail instead, so a broken
+setup cannot pass as green. The CI job ``otel-collector`` runs them (see README.md).
 """
 
 from __future__ import annotations
 
+import os
 import uuid
 from pathlib import Path
 
 import pytest
 
-from .collector import OtelCollector, docker_available
+from .collector import CollectorImageUnavailable, OtelCollector, docker_available, ensure_image
+
+
+def _collector_required() -> bool:
+    return os.environ.get("CI", "").strip().lower() in ("1", "true")
+
+
+def _unavailable(reason: str) -> None:
+    if _collector_required():
+        pytest.fail(f"{reason} (CI is set, so this fails instead of skipping)", pytrace=False)
+    pytest.skip(reason)
 
 
 @pytest.fixture(scope="session")
 def otel_collector(tmp_path_factory) -> OtelCollector:
     """One collector container for the session. Select your data by a unique service name."""
     if not docker_available():
-        pytest.skip("Docker is not available; the OTel collector e2e tests need it")
+        _unavailable("Docker is not available; the OTel collector e2e tests need it")
+    try:
+        ensure_image()
+    except CollectorImageUnavailable as e:
+        _unavailable(f"OTel collector image is not available: {e}")
     collector = OtelCollector(Path(tmp_path_factory.mktemp("otel-collector-out")))
     try:
         collector.start()

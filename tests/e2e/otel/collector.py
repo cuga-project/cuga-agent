@@ -28,7 +28,10 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS_DIR = HERE / "scripts"
 REPO_ROOT = HERE.parents[2]
 CONFIG_FILE = HERE / "collector-config.yaml"
-IMAGE = os.environ.get("CUGA_E2E_OTEL_COLLECTOR_IMAGE", "otel/opentelemetry-collector-contrib:0.159.0")
+IMAGE = os.environ.get(
+    "CUGA_E2E_OTEL_COLLECTOR_IMAGE",
+    "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.159.0",
+)
 
 # Env vars a child process must not inherit from the developer shell or .env: they would
 # change which instrumentation is active or where it exports.
@@ -41,6 +44,10 @@ _SCRUBBED_PREFIXES = (
 )
 
 
+class CollectorImageUnavailable(RuntimeError):
+    """The collector image is not present locally and ``docker pull`` failed."""
+
+
 def docker_available() -> bool:
     if shutil.which("docker") is None:
         return False
@@ -48,6 +55,18 @@ def docker_available() -> bool:
         return subprocess.run(["docker", "info"], capture_output=True, timeout=20).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def ensure_image(image: str = IMAGE, *, timeout: float = 300) -> None:
+    """Pull ``image`` unless it is present locally; raise CollectorImageUnavailable on failure."""
+    if subprocess.run(["docker", "image", "inspect", image], capture_output=True, timeout=30).returncode == 0:
+        return
+    try:
+        result = subprocess.run(["docker", "pull", image], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise CollectorImageUnavailable(f"docker pull {image} timed out after {timeout}s") from e
+    if result.returncode != 0:
+        raise CollectorImageUnavailable(f"docker pull {image} failed:\n{result.stdout}{result.stderr}")
 
 
 def _value(any_value: dict[str, Any]) -> Any:
@@ -125,9 +144,11 @@ class OtelCollector:
     def start(self, *, timeout: float = 60) -> None:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.out_dir, 0o777)  # the collector image runs as a non-root user
+        # On Linux, run as the test user so the output files it writes are readable here.
+        user = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
         subprocess.run(
             [
-                "docker", "run", "-d", "--rm", "--name", self.container,
+                "docker", "run", "-d", "--rm", "--name", self.container, *user,
                 "-e", f"E2E_OTLP_TOKEN={self.token}",
                 "-p", "127.0.0.1::4318",
                 "-v", f"{self.out_dir}:/out",
@@ -252,13 +273,21 @@ class OtelCollector:
         return result
 
 
+def _find_dotenv() -> str:
+    """The .env that cuga.config finds for a child started in REPO_ROOT (searches upwards)."""
+    for directory in (REPO_ROOT, *REPO_ROOT.parents):
+        if (directory / ".env").is_file():
+            return str(directory / ".env")
+    return ""
+
+
 def child_env(extra: dict[str, str] | None = None, *, state_dir: Path | None = None) -> dict[str, str]:
     """Environment for a CUGA child process: inherited env minus observability settings, no .env, plus ``extra``."""
     # cuga.config loads .env (or ENV_FILE, overriding) at import, which would bring scrubbed vars
     # back. Merge the file here with the same precedence (model credentials still reach the
     # child), scrub, and point the child at an empty ENV_FILE.
     env_file = os.environ.get("ENV_FILE")
-    path = env_file or (str(REPO_ROOT / ".env") if (REPO_ROOT / ".env").is_file() else "")
+    path = env_file or _find_dotenv()
     file_vars = {k: v for k, v in dotenv_values(path).items() if v is not None} if path else {}
     merged = {**os.environ, **file_vars} if env_file else {**file_vars, **os.environ}
     env = {k: v for k, v in merged.items() if not k.startswith(_SCRUBBED_PREFIXES)}
