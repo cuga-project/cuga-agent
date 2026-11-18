@@ -127,23 +127,14 @@ def _merge_otel_resource_attributes(existing: str, new_attrs: dict[str, str]) ->
 # Set OTel env vars at MODULE LEVEL — before any other import that might
 # trigger Langfuse (or another library) to call trace.set_tracer_provider().
 #
-# Langfuse's LangfuseResourceManager calls set_tracer_provider() at import
-# time (via e2b_sandbox.py → langfuse.get_client()), creating a plain SDK
-# TracerProvider that does NOT include OTEL_RESOURCE_ATTRIBUTES.  By setting
-# these env vars here — and importing this module before any Langfuse import —
-# we ensure that whichever library creates the TracerProvider first will pick
-# up the correct resource attributes via Resource.create().
+# OpenLit, and Langfuse when [advanced_features] langfuse_tracing = true (via
+# e2b_sandbox.py → langfuse.get_client()), create their TracerProvider with
+# Resource.create(), which reads OTEL_SERVICE_NAME / OTEL_RESOURCE_ATTRIBUTES.
+# Setting them here, before those imports, gives those resources service.name,
+# agent.id and service.version. Native OTel ([observability.otel]) builds its
+# own resource, so the env vars are left unchanged in that mode.
 # ---------------------------------------------------------------------------
 
-# service.name: shown in Tempo's Service column.
-if not os.getenv("OTEL_SERVICE_NAME"):
-    os.environ["OTEL_SERVICE_NAME"] = "cuga"
-
-# Static resource attributes: agent.id and service.version.
-# These are safe to set at module level (no settings/config needed).
-# Dynamic attributes (tenant.id, service.instance.id) are added inside
-# init_openlit() where settings are available.
-#
 # Use importlib.metadata to read the version — avoids importing the cuga package
 # (which may not be fully initialized yet at this point in the import chain).
 try:
@@ -153,13 +144,31 @@ try:
 except Exception:
     _cuga_version = "unknown"
 
-# Merge static attributes using key-based deduplication
-_static_attrs_dict = {
-    "agent.id": "CugaAgent",
-    "service.version": _cuga_version,
-}
-_existing = os.getenv("OTEL_RESOURCE_ATTRIBUTES", "")
-os.environ["OTEL_RESOURCE_ATTRIBUTES"] = _merge_otel_resource_attributes(_existing, _static_attrs_dict)
+
+def _native_otel_selected() -> bool:
+    """True when [observability.otel] is enabled (also in an invalid combination)."""
+    try:
+        from cuga.config import settings
+
+        return resolve_instrumentation_mode(settings) == "otel"
+    except ObservabilityConfigError:
+        return True
+    except Exception:
+        return False
+
+
+if not _native_otel_selected():
+    # service.name: shown in Tempo's Service column.
+    if not os.getenv("OTEL_SERVICE_NAME"):
+        os.environ["OTEL_SERVICE_NAME"] = "cuga"
+    # Static resource attributes (agent.id, service.version), merged by key. Dynamic
+    # attributes (tenant.id, service.instance.id) are added inside init_openlit().
+    _static_attrs_dict = {
+        "agent.id": "CugaAgent",
+        "service.version": _cuga_version,
+    }
+    _existing = os.getenv("OTEL_RESOURCE_ATTRIBUTES", "")
+    os.environ["OTEL_RESOURCE_ATTRIBUTES"] = _merge_otel_resource_attributes(_existing, _static_attrs_dict)
 
 # openlit is imported lazily inside init_openlit() — only when observability is enabled.
 # Importing it unconditionally at module level pulls in langchain_litellm → litellm (~270ms)
@@ -416,10 +425,11 @@ def set_session_attribute(session_id: str) -> None:
 # Initialize OpenLit at module import time (process level).
 # This ensures instrumentation is set up before any LLM libraries are used,
 # regardless of entry point (server, SDK, CLI, tests).
-# An invalid combination (OpenLit + native OTel) is only logged here so that importing
-# cuga does not fail; the explicit init calls (SDK, server startup) raise it.
+# An invalid combination (native OTel + OpenLit and/or Langfuse tracing) is only
+# logged here so that importing cuga does not fail; the explicit init calls (SDK,
+# server startup) raise it.
 # ---------------------------------------------------------------------------
 try:
     init_openlit()
 except ObservabilityConfigError as _config_error:
-    logger.error(f"{_config_error} Skipping OpenLit initialization.")
+    logger.error(f"{_config_error} Import continues; SDK initialize() and server startup raise this error.")
