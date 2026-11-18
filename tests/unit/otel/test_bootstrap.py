@@ -43,6 +43,7 @@ def test_missing_packages_raise_install_hint(monkeypatch, make_settings):
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(bootstrap, "_initialized", False)
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)  # would return before the imports
     monkeypatch.setattr(builtins, "__import__", fake_import)
     with pytest.raises(ImportError, match=r"cuga\[otel\]"):
         bootstrap.init_otel(settings=make_settings(otel=True))
@@ -124,3 +125,72 @@ def test_metrics_off_leaves_meter_provider_unset(run_python):
         """,
         env=OTLP_ENV,
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("protocol_env", "warned"),
+    [
+        ({"OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"}, "OTEL_EXPORTER_OTLP_PROTOCOL=grpc"),
+        ({"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc"}, "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc"),
+        (
+            {"OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "http/json"},
+            "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL=http/json",
+        ),
+        ({"OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf"}, None),
+        ({}, None),
+    ],
+)
+def test_unsupported_protocol_logs_warning(run_python, protocol_env, warned):
+    result = run_python(
+        """
+        from cuga.backend.observability.otel import bootstrap
+
+        assert bootstrap.init_otel(settings=make_settings(otel=True)) is True
+        """,
+        env={**OTLP_ENV, **protocol_env},
+    )
+    if warned:
+        assert f"{warned} is ignored; CUGA exports with OTLP/HTTP only" in result.stderr, result.stderr
+    else:
+        assert "is ignored; CUGA exports" not in result.stderr, result.stderr
+
+
+@pytest.mark.unit
+def test_failed_import_sets_no_provider_and_retry_creates_own(run_python):
+    # N3: a package missing for metrics must not leave our tracer provider set; otherwise a
+    # retry would log "reusing the tracer provider set by the host application" for our own.
+    result = run_python(
+        """
+        import builtins
+
+        from opentelemetry import metrics, trace
+        from opentelemetry.sdk.trace import TracerProvider
+
+        from cuga.backend.observability.otel import bootstrap
+
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "opentelemetry.exporter.otlp.proto.http.metric_exporter":
+                raise ImportError(name)
+            return real_import(name, *args, **kwargs)
+
+        builtins.__import__ = fake_import
+        try:
+            bootstrap.init_otel(settings=make_settings(otel=True))
+            raise AssertionError("expected ImportError")
+        except ImportError as e:
+            assert "cuga[otel]" in str(e)
+        finally:
+            builtins.__import__ = real_import
+        assert type(trace.get_tracer_provider()).__name__ == "ProxyTracerProvider"
+        assert type(metrics.get_meter_provider()).__name__ == "_ProxyMeterProvider"
+        assert bootstrap.is_initialized() is False
+
+        assert bootstrap.init_otel(settings=make_settings(otel=True)) is True
+        assert isinstance(trace.get_tracer_provider(), TracerProvider)
+        """,
+        env=OTLP_ENV,
+    )
+    assert "reusing the tracer provider" not in result.stderr, result.stderr

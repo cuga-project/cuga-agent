@@ -32,6 +32,20 @@ def _is_proxy(provider: Any) -> bool:
     return type(provider).__name__ in ("ProxyTracerProvider", "_ProxyMeterProvider")
 
 
+def _warn_unsupported_protocol() -> None:
+    # Only the OTLP/HTTP exporter is installed with cuga[otel]; gRPC is not supported.
+    for name in (
+        "OTEL_EXPORTER_OTLP_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+    ):
+        value = os.getenv(name, "").strip()
+        if value and value != "http/protobuf":
+            logger.warning(
+                f"Native OTel: {name}={value} is ignored; CUGA exports with OTLP/HTTP only (no gRPC)."
+            )
+
+
 def _resource(settings: Any, section: Any) -> Any:
     from importlib.metadata import PackageNotFoundError, version
 
@@ -76,14 +90,19 @@ def init_otel(*, settings: Any = None) -> bool:
             logger.info("Native OTel: OTEL_SDK_DISABLED is set; not initializing.")
             return False
         section = otel_settings(settings)
+        _warn_unsupported_protocol()
         try:
+            # Import everything before setting any provider, so a missing package cannot leave
+            # a provider set without _initialized (a retry would then "reuse" our own provider).
             from opentelemetry import metrics, trace
+            from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+            from opentelemetry.sdk.metrics import MeterProvider
+            from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+            from opentelemetry.sdk.trace import TracerProvider
+            from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
             if _is_proxy(trace.get_tracer_provider()):
-                from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-                from opentelemetry.sdk.trace import TracerProvider
-                from opentelemetry.sdk.trace.export import BatchSpanProcessor
-
                 tracer_provider = TracerProvider(resource=_resource(settings, section))
                 tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
                 trace.set_tracer_provider(tracer_provider)
@@ -91,10 +110,6 @@ def init_otel(*, settings: Any = None) -> bool:
                 logger.info("Native OTel: reusing the tracer provider set by the host application.")
 
             if as_bool(getattr(section, "metrics", True)) and _is_proxy(metrics.get_meter_provider()):
-                from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-                from opentelemetry.sdk.metrics import MeterProvider
-                from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-
                 reader = PeriodicExportingMetricReader(OTLPMetricExporter())
                 metrics.set_meter_provider(
                     MeterProvider(resource=_resource(settings, section), metric_readers=[reader])
