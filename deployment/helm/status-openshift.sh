@@ -136,15 +136,15 @@ case "$CMD" in
   pods|list)
     header "CUGA Pods (${RELEASE_NAME})"
     echo ""
-    k get pods -l "app.kubernetes.io/instance=${RELEASE_NAME}" -o wide
+    k get pods -l "app.kubernetes.io/name=cuga,app.kubernetes.io/instance=${RELEASE_NAME}" -o wide
     echo ""
-    k get pods -l "app.kubernetes.io/instance=${RELEASE_NAME}" -o custom-columns='NAME:.metadata.name,STATUS:.status.phase,RESTARTS:.status.containerStatuses[0].restartCount,AGE:.metadata.creationTimestamp'
+    k get pods -l "app.kubernetes.io/name=cuga,app.kubernetes.io/instance=${RELEASE_NAME}" -o custom-columns='NAME:.metadata.name,STATUS:.status.phase,RESTARTS:.status.containerStatuses[0].restartCount,AGE:.metadata.creationTimestamp'
     ;;
   all)
     header "All Deployment Pods"
     echo ""
     eecho "${BOLD}CUGA:${NC}"
-    k get pods -l "app.kubernetes.io/instance=${RELEASE_NAME}" -o wide 2>/dev/null || echo "  (none)"
+    k get pods -l "app.kubernetes.io/name=cuga,app.kubernetes.io/instance=${RELEASE_NAME}" -o wide 2>/dev/null || echo "  (none)"
     echo ""
     eecho "${BOLD}PostgreSQL:${NC}"
     k get pods -l "app.kubernetes.io/name=postgres-pgvector" -o wide 2>/dev/null || echo "  (none)"
@@ -154,7 +154,7 @@ case "$CMD" in
     ;;
   describe)
     header "Describe CUGA Pods"
-    PODS=$(k get pods -l "app.kubernetes.io/instance=${RELEASE_NAME}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)
+    PODS=$(k get pods -l "app.kubernetes.io/name=cuga,app.kubernetes.io/instance=${RELEASE_NAME}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)
     if [[ -z "$PODS" ]]; then
       eecho "${YELLOW}No pods found for ${RELEASE_NAME}${NC}"
       exit 0
@@ -166,11 +166,11 @@ case "$CMD" in
     ;;
   startup)
     header "Pod Startup Status"
-    POD=$(k get pods -l "app.kubernetes.io/instance=${RELEASE_NAME}" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    POD=$(k get pods -l "app.kubernetes.io/name=cuga,app.kubernetes.io/instance=${RELEASE_NAME}" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
     if [[ -z "$POD" ]]; then
       eecho "${YELLOW}No CUGA pod found.${NC} Deployment may not be created yet."
       echo ""
-      k get pods -l "app.kubernetes.io/instance=${RELEASE_NAME}" 2>/dev/null || true
+      k get pods -l "app.kubernetes.io/name=cuga,app.kubernetes.io/instance=${RELEASE_NAME}" 2>/dev/null || true
       exit 0
     fi
     eecho "Pod: ${BOLD}${POD}${NC}"
@@ -188,7 +188,7 @@ case "$CMD" in
     if [[ -n "$POD_NAME" ]]; then
       POD="$POD_NAME"
     else
-      POD=$(k get pods -l "app.kubernetes.io/instance=${RELEASE_NAME}" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+      POD=$(k get pods -l "app.kubernetes.io/name=cuga,app.kubernetes.io/instance=${RELEASE_NAME}" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
     fi
     if [[ -z "$POD" ]]; then
       eecho "${YELLOW}No CUGA pod found.${NC} Specify pod name: $0 $ENV_FILE logs <pod-name>"
@@ -237,7 +237,7 @@ case "$CMD" in
     helm status "${RELEASE_NAME}" --namespace "${NAMESPACE}" 2>/dev/null || echo "Release not found"
     echo ""
     header "Pod Summary"
-    k get pods -l "app.kubernetes.io/instance=${RELEASE_NAME}" -o custom-columns='POD:.metadata.name,STATUS:.status.phase,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount'
+    k get pods -l "app.kubernetes.io/name=cuga,app.kubernetes.io/instance=${RELEASE_NAME}" -o custom-columns='POD:.metadata.name,STATUS:.status.phase,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount'
     echo ""
     HOST=$(k get route "${RELEASE_NAME}" -o jsonpath='{.spec.host}' 2>/dev/null || true)
     if [[ -n "$HOST" ]]; then

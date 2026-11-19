@@ -118,18 +118,23 @@ the slim image and turn on `docling`:
 
 ```bash
 kubectl create secret generic cuga-secrets \
-  --from-literal=OPENAI_API_KEY=sk-xxx \
+  --from-literal=GROQ_API_KEY=gsk_xxx \
   --from-literal=DOCLING_API_KEY="$(openssl rand -hex 24)"  # pragma: allowlist secret
 
 helm install cuga ./deployment/helm/cuga \
   --set existingSecret=cuga-secrets \
   --set image.tag=latest-slim \
   --set env.DYNACONF_KNOWLEDGE__ENABLED=true \
-  --set docling.enabled=true
+  --set docling.enabled=true \
+  --set persistence.dbs.size=10Gi
 ```
 
-The chart then runs `docling-serve` as one pod (`docling.workers` documents at a time) that only
-CUGA pods can reach, and points CUGA at it. To use a docling-serve you already run, set
+The slim image parses through the service from the CUGA release that adds `docling`; older
+`-slim` images cannot read PDFs. The chart runs `docling-serve` as one pod (`docling.workers`
+documents at a time) that needs the API key, limits it to CUGA pods with a NetworkPolicy (where
+the cluster enforces NetworkPolicy), and points CUGA at it. Uploaded files and, in local storage
+mode, the knowledge index live on the dbs volume, so size `persistence.dbs.size` for your
+documents. To use a docling-serve you already run, set
 `docling.url` instead of `docling.enabled`. Keep docling-serve at one replica: its default engine
 keeps tasks in memory, so a second replica answers status polls with "Task not found". For more
 throughput raise `docling.workers` and `docling.resources`, or run docling-serve's RQ engine with

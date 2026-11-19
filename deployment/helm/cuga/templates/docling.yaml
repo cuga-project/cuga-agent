@@ -1,4 +1,5 @@
 {{- if and .Values.docling.enabled (not .Values.docling.url) }}
+{{- $keySource := required "docling.enabled needs existingSecret holding DOCLING_API_KEY, or any pod in the cluster could use docling-serve" .Values.existingSecret }}
 {{- /* docling-serve, the document parser knowledge calls. Its labels differ from the CUGA pod's
        (name ends in -docling), so the CUGA Service never routes to it. */}}
 apiVersion: apps/v1
@@ -39,15 +40,16 @@ spec:
               value: {{ .Values.docling.threadsPerWorker | quote }}
             - name: DOCLING_NUM_THREADS
               value: {{ .Values.docling.threadsPerWorker | quote }}
-            {{- if .Values.existingSecret }}
             - name: DOCLING_SERVE_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.existingSecret }}
+                  name: {{ $keySource }}
                   key: DOCLING_API_KEY
-                  optional: true
-            {{- end }}
-          # Models are in the image and load at start-up; /readyz answers once they have.
+            # Each worker loads its own models on its first file; models loaded at boot would
+            # sit unused (about 250 MB).
+            - name: DOCLING_SERVE_LOAD_MODELS_AT_BOOT
+              value: "false"
+          # Models are in the image, so docling-serve is ready within seconds.
           startupProbe:
             httpGet:
               path: /readyz
