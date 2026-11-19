@@ -51,3 +51,10 @@ def _dummy_openai_key(monkeypatch):
     dummy key so the suite passes on a machine without OPENAI_API_KEY. A real key is left as is."""
     if not os.environ.get("OPENAI_API_KEY"):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-dummy")
+
+
+@pytest.fixture(autouse=True)
+def _no_evolve_telemetry_export(monkeypatch):
+    """Evolve MCP server lifespans (altk_evolve configure_service_telemetry) would set OTLP
+    providers in the test process; their failed exports to localhost:4318 log at exit."""
+    monkeypatch.setenv("EVOLVE_OTEL_ENABLED", "false")
