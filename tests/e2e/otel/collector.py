@@ -42,6 +42,10 @@ _SCRUBBED_PREFIXES = (
     "DYNACONF_ADVANCED_FEATURES__LANGFUSE",
     "TRACELOOP_",
 )
+# Settings-file selectors for cuga.config that could turn observability on in the child.
+# Kept on purpose: AGENT_SETTING_CONFIG / CUGA_CONFIGURATIONS_DIR (the model settings that
+# CugaAgent.initialize() uses; CI sets AGENT_SETTING_CONFIG) and HOME (model and cache dirs).
+_SCRUBBED_NAMES = ("SETTINGS_TOML_PATH", "EVAL_CONFIG_TOML_PATH", "ENV_FILE_PATH")
 
 
 class CollectorImageUnavailable(RuntimeError):
@@ -293,7 +297,9 @@ def child_env(extra: dict[str, str] | None = None, *, state_dir: Path | None = N
     path = env_file or _find_dotenv()
     file_vars = {k: v for k, v in dotenv_values(path).items() if v is not None} if path else {}
     merged = {**os.environ, **file_vars} if env_file else {**file_vars, **os.environ}
-    env = {k: v for k, v in merged.items() if not k.startswith(_SCRUBBED_PREFIXES)}
+    env = {
+        k: v for k, v in merged.items() if not k.startswith(_SCRUBBED_PREFIXES) and k not in _SCRUBBED_NAMES
+    }
     env["ENV_FILE"] = os.devnull
     if state_dir is not None:
         # Keep databases and logs of the child out of the source tree.

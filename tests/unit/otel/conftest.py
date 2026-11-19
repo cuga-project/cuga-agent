@@ -6,10 +6,13 @@ it run their code in a fresh Python subprocess.
 
 from __future__ import annotations
 
+import atexit
 import inspect
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 from types import SimpleNamespace
 
@@ -44,16 +47,46 @@ def make_settings(
 
 # Inherited env vars that would change which instrumentation is active or where it exports.
 _SCRUBBED_PREFIXES = ("OTEL_", "LANGFUSE_", "DYNACONF_OBSERVABILITY", "DYNACONF_ADVANCED_FEATURES__LANGFUSE")
+# Inherited env vars that select other settings files for cuga.config (config.py).
+_SCRUBBED_NAMES = (
+    "SETTINGS_TOML_PATH",
+    "EVAL_CONFIG_TOML_PATH",
+    "ENV_FILE_PATH",
+    "CUGA_CONFIGURATIONS_DIR",
+    "AGENT_SETTING_CONFIG",
+)
+_child_home: str | None = None
+
+
+def _empty_home() -> str:
+    """One empty HOME for all child processes of this test run, removed at exit."""
+    global _child_home
+    if _child_home is None:
+        _child_home = tempfile.mkdtemp(prefix="cuga-otel-child-home-")
+        atexit.register(shutil.rmtree, _child_home, True)
+    return _child_home
 
 
 def isolated_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Child env: inherited env minus observability vars, no .env file, plus ``extra``.
+    """Child env: inherited env minus observability vars and settings selectors, no .env file,
+    an empty HOME, plus ``extra``.
 
     cuga.config loads ``.env`` (or ``ENV_FILE`` with override=True) at import, which would bring
     back scrubbed vars; ENV_FILE pointing at an empty file stops that.
     """
-    env = {k: v for k, v in os.environ.items() if not k.startswith(_SCRUBBED_PREFIXES)}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(_SCRUBBED_PREFIXES) and k not in _SCRUBBED_NAMES
+    }
     env["ENV_FILE"] = os.devnull
+    home = _empty_home()
+    env.update(
+        HOME=home,
+        XDG_CONFIG_HOME=os.path.join(home, ".config"),
+        XDG_DATA_HOME=os.path.join(home, ".local", "share"),
+        XDG_STATE_HOME=os.path.join(home, ".local", "state"),
+    )
     env.update(extra or {})
     return env
 
