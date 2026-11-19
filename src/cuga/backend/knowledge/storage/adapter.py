@@ -43,26 +43,27 @@ _FTS_STRIP_RE: re.Pattern[str] = re.compile(r"[^\w\s.@\-+]+", re.UNICODE)
 # construction time.
 _COLLECTION_CHARS_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_]+$")
 # Names used as table names unchanged. PostgreSQL folds unquoted identifiers to lower case
-# and the store requires lower case; both backends get at most 63 characters.
-_SQLITE_TABLE_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_]{1,63}$")
-_POSTGRES_TABLE_RE: re.Pattern[str] = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+# and SQLite matches table names without case, so only lower case is used as it is.
+_TABLE_RE: re.Pattern[str] = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+# Names that SQLite used as they were before upper case was mapped too.
+_OLD_SQLITE_TABLE_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_]{1,63}$")
 # Every mapped table starts with this prefix, and no name used as it is may start with it, so a
 # mapped table can never be another collection's table. 32 hex digits keep the digest out of reach
 # of a search for a second name with the same table.
 _MAPPED_TABLE_PREFIX = "kbh_"
 _TABLE_DIGEST_LENGTH = 32
+_FTS_COLUMNS = "chunk_id, source, filename, page, section_path, chunk_text"
 
 
-def _table_name(collection: str, *, postgres: bool) -> str:
+def _table_name(collection: str) -> str:
     """Return the table that holds ``collection``'s chunks.
 
-    A name the backend accepts is used as it is, so existing tables keep their names. Any other
-    name (an agent id with upper case on PostgreSQL, a name longer than 63 characters, or one that
-    starts with the mapped prefix) maps to the prefix, its lower-case start and a digest of the full
-    name, so two collections never share a table.
+    A lower-case name of at most 63 characters is used as it is, so existing tables keep their
+    names. Any other name (an agent id with upper case, a name longer than 63 characters, or one
+    that starts with the mapped prefix) maps to the prefix, its lower-case start and a digest of the
+    full name, so two collections never share a table on either backend.
     """
-    valid = (_POSTGRES_TABLE_RE if postgres else _SQLITE_TABLE_RE).fullmatch(collection)
-    if valid and not collection.lower().startswith(_MAPPED_TABLE_PREFIX):
+    if _TABLE_RE.fullmatch(collection) and not collection.startswith(_MAPPED_TABLE_PREFIX):
         return collection
     digest = hashlib.sha256(collection.encode("ascii")).hexdigest()[:_TABLE_DIGEST_LENGTH]
     stem = collection.lower()[: 63 - len(_MAPPED_TABLE_PREFIX) - len(digest) - 1]
@@ -110,7 +111,18 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
                 f"so arbitrary names risk SQL injection / DDL corruption."
             )
         # The table that holds this collection's chunks; ``collection`` stays the name everywhere else.
-        self._collection = _table_name(collection, postgres=bool(postgres_url))
+        self._collection = _table_name(collection)
+        # Earlier versions kept a SQLite table under the collection's own name, upper case included.
+        # Its rows move to the new table on first use (``_move_rows_from_old_sqlite_table``). A name
+        # with the mapped prefix may be another collection's table now, so it never counts as old.
+        self._old_sqlite_table = (
+            collection
+            if not postgres_url
+            and collection != self._collection
+            and _OLD_SQLITE_TABLE_RE.fullmatch(collection)
+            and not collection.lower().startswith(_MAPPED_TABLE_PREFIX)
+            else ""
+        )
         self._embeddings = embeddings
         self._embedding_batch_size = max(1, int(embedding_batch_size))
         self._embedding_concurrency = max(1, int(embedding_concurrency))
@@ -144,7 +156,13 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
         else:
             from cuga.backend.storage.embedding.local import LocalEmbeddingStore
 
-            self._store = LocalEmbeddingStore(self._local_db_path, self._collection, schema)
+            store = LocalEmbeddingStore(self._local_db_path, self._collection, schema)
+            if self._old_sqlite_table:
+                store._get_conn()  # creates this collection's table
+                self._move_rows_from_old_sqlite_table(
+                    ["embedding", *schema.metadata_columns, *schema.auxiliary_columns]
+                )
+            self._store = store
         self._dim = dim
         logger.info(
             "Knowledge storage-backed vector store ready: collection={} dim={} prod={}",
@@ -152,6 +170,54 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
             dim,
             self._use_prod,
         )
+
+    def _move_rows_from_old_sqlite_table(self, columns: list[str]) -> None:
+        """Move the rows an earlier version stored under the collection's own name, then drop that table.
+
+        sqlite-vec cannot rename its tables, so the rows are copied. One transaction covers the
+        copy and the drop: a failure leaves the old table as it was, and a second run finds
+        nothing to move. Rows of another collection that differs only in case were stored in the
+        same table and cannot be told apart, so they move too.
+        """
+        import sqlite_vec
+
+        old = self._old_sqlite_table
+        conn = sqlite3.connect(self._local_db_path, isolation_level=None)
+        try:
+            conn.enable_load_extension(True)
+            try:
+                sqlite_vec.load(conn)
+            finally:
+                conn.enable_load_extension(False)
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                # Unlike a table lookup, this comparison is case-sensitive.
+                found = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)",
+                        (old, f"{old}__fts"),
+                    )
+                }
+                if old in found:
+                    cols = ", ".join(columns)
+                    conn.execute(f"INSERT INTO {self._collection} ({cols}) SELECT {cols} FROM {old}")
+                    conn.execute(f"DROP TABLE {old}")
+                if f"{old}__fts" in found:
+                    self._ensure_fts_table(conn)
+                    conn.execute(
+                        f"INSERT INTO {self._fts_table()} ({_FTS_COLUMNS}) SELECT {_FTS_COLUMNS} FROM {old}__fts"
+                    )
+                    conn.execute(f"DROP TABLE {old}__fts")
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.close()
+        if found:
+            logger.info("Knowledge rows of {} moved from table {} to {}", old, old, self._collection)
 
     def _run_embedding_coro(self, coro):
         """Run async embedding store work on a short-lived loop; close prod asyncpg pool afterward.
@@ -334,9 +400,7 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
             try:
                 self._ensure_fts_table(conn)
                 conn.executemany(
-                    f"INSERT INTO {self._fts_table()} "
-                    "(chunk_id, source, filename, page, section_path, chunk_text) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    f"INSERT INTO {self._fts_table()} ({_FTS_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
                     [
                         (
                             cid,
@@ -428,6 +492,8 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
         if not normalized:
             return []
         try:
+            if self._old_sqlite_table:
+                self._ensure_store()  # so rows stored under the old table name have moved
             conn = self._fts_connect()
             try:
                 # If the FTS table was never created (pre-upgrade
@@ -877,6 +943,14 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
                 conn.enable_load_extension(False)
             try:
                 conn.execute(f"DROP TABLE IF EXISTS {self._collection}")
+                if self._old_sqlite_table:
+                    # Tables an earlier version kept under the collection's own name, if its rows
+                    # never moved. Only the exact name: SQLite would also match it in lower case.
+                    for (name,) in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)",
+                        (self._old_sqlite_table, f"{self._old_sqlite_table}__fts"),
+                    ).fetchall():
+                        conn.execute(f"DROP TABLE {name}")
                 conn.commit()
             finally:
                 conn.close()
