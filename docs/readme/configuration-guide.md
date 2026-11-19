@@ -555,7 +555,7 @@ PDF, DOCX, XLSX, PPTX, HTML, Markdown, images, and more (via Docling).
 
 By default Docling parses each file inside the CUGA server. A setting moves parsing to a
 docling-serve service, for example to keep Docling's models and memory peaks out of the agent
-pod:
+pod, or to use the slim image, which has no Docling of its own:
 
 ```toml
 [knowledge.docling]

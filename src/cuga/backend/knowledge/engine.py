@@ -172,7 +172,8 @@ def _docling_not_installed_error(file_path: Path) -> ImportError:
     return ImportError(
         f"Cannot parse {file_path.name}: optional document-processing dependencies "
         "(docling, easyocr, torch) are not installed. "
-        "Use the full CUGA image instead of the slim one."
+        "Use the full CUGA image, or parse in a docling-serve service: set knowledge.docling.url "
+        "(DYNACONF_KNOWLEDGE__DOCLING__URL)."
     )
 
 

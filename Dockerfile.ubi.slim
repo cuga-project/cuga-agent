@@ -19,8 +19,8 @@
 # knowledge.docling.url is set: the image keeps docling-core (DoclingDocument + HybridChunker),
 # tree-sitter (imported by the chunker package) and transformers (torch-free; the tokenizer that
 # sizes chunks for hosted models such as watsonx multilingual-e5-large). Without a service URL,
-# those documents fail with a clear "Use the full CUGA image instead of the slim one" error
-# instead of crashing the server. Evolve
+# those documents fail with a clear "Use the full CUGA image, or parse in a docling-serve
+# service" error instead of crashing the server. Evolve
 # (memory, PII redaction, READI) is unavailable — `container_services.py` already no-ops it
 # cleanly when the `evolve` extra isn't installed, unless CUGA_EMBEDDED_EVOLVE is forced true.
 ARG BASE_IMAGE=registry.access.redhat.com/ubi9/python-312-minimal:latest
