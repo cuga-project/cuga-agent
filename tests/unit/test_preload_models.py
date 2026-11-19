@@ -308,6 +308,9 @@ def test_run_preloads_degrades_gracefully_in_non_strict_mode(monkeypatch: pytest
     monkeypatch.setattr(preload_models, "preload_fastembed", MagicMock())
     monkeypatch.setattr(preload_models, "preload_fastembed_tokenizer", MagicMock())
     monkeypatch.setattr(preload_models, "preload_tiktoken", MagicMock())
+    monkeypatch.setattr(
+        preload_models, "preload_chunking_tokenizers", MagicMock()
+    )  # no download in a unit test
 
     preload_models.run_preloads()  # must not raise
 
