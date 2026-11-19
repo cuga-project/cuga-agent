@@ -131,17 +131,21 @@ def test_metrics_off_leaves_meter_provider_unset(run_python):
 @pytest.mark.parametrize(
     ("protocol_env", "warned"),
     [
-        ({"OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"}, "OTEL_EXPORTER_OTLP_PROTOCOL=grpc"),
-        ({"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc"}, "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc"),
+        ({"OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"}, ["OTEL_EXPORTER_OTLP_PROTOCOL=grpc"] * 2),
+        ({"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc"}, ["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc"]),
         (
             {"OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "http/json"},
-            "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL=http/json",
+            ["OTEL_EXPORTER_OTLP_METRICS_PROTOCOL=http/json"],
         ),
-        ({"OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf"}, None),
-        ({}, None),
+        (
+            {"OTEL_EXPORTER_OTLP_PROTOCOL": "grpc", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf"},
+            ["OTEL_EXPORTER_OTLP_PROTOCOL=grpc"],  # traces: the signal-specific value wins
+        ),
+        ({"OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf"}, []),
+        ({}, []),
     ],
 )
-def test_unsupported_protocol_logs_warning(run_python, protocol_env, warned):
+def test_unsupported_protocol_logs_warning_for_own_exporters(run_python, protocol_env, warned):
     result = run_python(
         """
         from cuga.backend.observability.otel import bootstrap
@@ -150,10 +154,30 @@ def test_unsupported_protocol_logs_warning(run_python, protocol_env, warned):
         """,
         env={**OTLP_ENV, **protocol_env},
     )
-    if warned:
-        assert f"{warned} is ignored; CUGA exports with OTLP/HTTP only" in result.stderr, result.stderr
-    else:
-        assert "is ignored; CUGA exports" not in result.stderr, result.stderr
+    found = [line for line in result.stderr.splitlines() if "is ignored; CUGA's" in line]
+    assert len(found) == len(warned), result.stderr
+    for line, expected in zip(found, warned):
+        assert f"{expected} is ignored; CUGA's" in line, result.stderr
+
+
+@pytest.mark.unit
+def test_unsupported_protocol_not_warned_when_host_providers_are_reused(run_python):
+    # The host's exporters may support gRPC; CUGA creates no exporter, so there is nothing to warn about.
+    result = run_python(
+        """
+        from opentelemetry import metrics, trace
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.trace import TracerProvider
+
+        from cuga.backend.observability.otel import bootstrap
+
+        trace.set_tracer_provider(TracerProvider())
+        metrics.set_meter_provider(MeterProvider())
+        assert bootstrap.init_otel(settings=make_settings(otel=True)) is True
+        """,
+        env={**OTLP_ENV, "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"},
+    )
+    assert "is ignored" not in result.stderr, result.stderr
 
 
 @pytest.mark.unit
