@@ -76,3 +76,28 @@ persistence:
   dbs:
     enabled: true
     size: 1Gi
+
+# Knowledge parses documents with Docling. enabled: true runs Docling in its own pod
+# (docling-serve) instead of inside this one, so parse CPU and memory peaks leave the agent pod.
+# Pair it with the slim image (image.tag: latest-slim), which has no Docling of its own.
+# Set url instead to use a docling-serve you already run (shared, or a managed service).
+# The API key, if any, is DOCLING_API_KEY in existingSecret.
+docling:
+  enabled: false
+  url: ""
+  image:
+    repository: quay.io/docling-project/docling-serve-cpu
+    tag: v1.38.2
+  # docling-serve's default engine keeps tasks in process memory, so this pod runs as ONE
+  # replica: a status poll that reaches another replica, or comes after a restart, finds no
+  # task. Scale with workers (one document each, each with its own copy of the models), or
+  # move to docling-serve's RQ engine with Redis.
+  workers: 2
+  threadsPerWorker: 2
+  resources:
+    requests:
+      memory: 4Gi
+      cpu: "2"
+    limits:
+      memory: 8Gi
+      cpu: "4"

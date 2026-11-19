@@ -39,6 +39,24 @@ spec:
             {{- $callbackKey := "DYNACONF_ADVANCED_FEATURES__SANDBOX_CALLBACK_URL" }}
             - name: {{ $callbackKey }}
               value: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "cuga.fullname" .) .Release.Namespace .Values.service.port) (get (.Values.env | default dict) $callbackKey) | quote }}
+            {{- /* Uploaded knowledge files (and, in local storage mode, the index) on the same volume,
+                   so they survive restarts. A value in .Values.env wins. */}}
+            {{- if and .Values.persistence.dbs.enabled (not (hasKey (.Values.env | default dict) "DYNACONF_KNOWLEDGE__PERSIST_DIR")) }}
+            - name: DYNACONF_KNOWLEDGE__PERSIST_DIR
+              value: "/data/dbs/knowledge"
+            {{- end }}
+            {{- if or .Values.docling.enabled .Values.docling.url }}
+            - name: DYNACONF_KNOWLEDGE__DOCLING__URL
+              value: {{ .Values.docling.url | default (printf "http://%s-docling:5001" (include "cuga.fullname" .)) | quote }}
+            {{- if .Values.existingSecret }}
+            - name: DYNACONF_KNOWLEDGE__DOCLING__API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecret }}
+                  key: DOCLING_API_KEY
+                  optional: true
+            {{- end }}
+            {{- end }}
             {{- $secret := .Values.existingSecret }}
             {{- $sensitiveKeys := list "GROQ_API_KEY" "OIDC_CLIENT_SECRET" "OIDC_CLIENT_ID" "OIDC_DISCOVERY_URL" "OIDC_REDIRECT_URI" "DYNACONF_STORAGE__POSTGRES_URL" "VAULT_TOKEN" }}
             {{- range $key, $value := .Values.env }}

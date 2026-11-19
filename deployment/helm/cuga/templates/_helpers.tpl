@@ -37,3 +37,12 @@ Selector labels
 app.kubernetes.io/name: {{ include "cuga.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
+
+{{/*
+docling-serve selector labels. The name differs from the CUGA pod's, so neither Service selects
+the other's pods.
+*/}}
+{{- define "cuga.doclingSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "cuga.name" . }}-docling
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}

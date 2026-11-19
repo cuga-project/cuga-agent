@@ -1,0 +1,110 @@
+{{- if and .Values.docling.enabled (not .Values.docling.url) }}
+{{- /* docling-serve, the document parser knowledge calls. Its labels differ from the CUGA pod's
+       (name ends in -docling), so the CUGA Service never routes to it. */}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cuga.fullname" . }}-docling
+  labels:
+    {{- include "cuga.doclingSelectorLabels" . | nindent 4 }}
+spec:
+  # One replica, replaced not rolled: tasks live in the pod's memory, so two pods at once would
+  # answer each other's status polls with "Task not found".
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "cuga.doclingSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cuga.doclingSelectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: docling-serve
+          image: "{{ .Values.docling.image.repository }}:{{ .Values.docling.image.tag }}"
+          ports:
+            - name: http
+              containerPort: 5001
+              protocol: TCP
+          env:
+            - name: DOCLING_SERVE_ENG_LOC_NUM_WORKERS
+              value: {{ .Values.docling.workers | quote }}
+            - name: OMP_NUM_THREADS
+              value: {{ .Values.docling.threadsPerWorker | quote }}
+            - name: DOCLING_NUM_THREADS
+              value: {{ .Values.docling.threadsPerWorker | quote }}
+            {{- if .Values.existingSecret }}
+            - name: DOCLING_SERVE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecret }}
+                  key: DOCLING_API_KEY
+                  optional: true
+            {{- end }}
+          # Models are in the image and load at start-up; /readyz answers once they have.
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 15
+            failureThreshold: 4
+          {{- with .Values.docling.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cuga.fullname" . }}-docling
+  labels:
+    {{- include "cuga.doclingSelectorLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 5001
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "cuga.doclingSelectorLabels" . | nindent 4 }}
+---
+# Only this release's CUGA pods may send documents to the parser.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "cuga.fullname" . }}-docling
+  labels:
+    {{- include "cuga.doclingSelectorLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "cuga.doclingSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "cuga.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 5001
+          protocol: TCP
+{{- end }}
