@@ -64,6 +64,12 @@ def make_settings_fixture():
     return make_settings
 
 
+@pytest.fixture(name="isolated_env")
+def isolated_env_fixture():
+    """``isolated_env`` (above), for tests that start their own subprocess."""
+    return isolated_env
+
+
 @pytest.fixture
 def run_python():
     """Run a code snippet in a fresh interpreter; fail with its output when it exits non-zero.
