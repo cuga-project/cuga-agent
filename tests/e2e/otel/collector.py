@@ -59,12 +59,15 @@ def docker_available() -> bool:
 
 def ensure_image(image: str = IMAGE, *, timeout: float = 300) -> None:
     """Pull ``image`` unless it is present locally; raise CollectorImageUnavailable on failure."""
-    if subprocess.run(["docker", "image", "inspect", image], capture_output=True, timeout=30).returncode == 0:
-        return
     try:
+        if (
+            subprocess.run(["docker", "image", "inspect", image], capture_output=True, timeout=30).returncode
+            == 0
+        ):
+            return
         result = subprocess.run(["docker", "pull", image], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
-        raise CollectorImageUnavailable(f"docker pull {image} timed out after {timeout}s") from e
+        raise CollectorImageUnavailable(f"{' '.join(e.cmd)} timed out after {e.timeout}s") from e
     if result.returncode != 0:
         raise CollectorImageUnavailable(f"docker pull {image} failed:\n{result.stdout}{result.stderr}")
 

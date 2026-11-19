@@ -173,3 +173,16 @@ def test_harness_prefers_repo_root_dotenv(collector_module, tmp_path, monkeypatc
 
     assert collector_module._find_dotenv() == str(root / ".env")
     assert collector_module.child_env()["CUGA_N8_PROBE"] == "root"
+
+
+@pytest.mark.unit
+def test_harness_image_inspect_timeout_is_image_unavailable(collector_module, monkeypatch):
+    # A hung Docker daemon must reach the conftest as CollectorImageUnavailable: skip locally, fail in CI.
+    def hung(cmd, **kwargs):
+        raise collector_module.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+    monkeypatch.setattr(collector_module.subprocess, "run", hung)
+    with pytest.raises(
+        collector_module.CollectorImageUnavailable, match=r"docker image inspect .* timed out"
+    ):
+        collector_module.ensure_image("example/image:1")
