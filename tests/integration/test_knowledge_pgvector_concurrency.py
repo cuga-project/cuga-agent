@@ -178,8 +178,7 @@ def test_lookalike_collections_search_and_drop_separately(clean_tenant, monkeypa
     first = f"kb_sess_SupportChat_{uuid.uuid4().hex[:8]}"
     earlier = f"{first.lower()[:50]}_{hashlib.sha256(first.encode()).hexdigest()[:12]}"
     adapters = [
-        _build_adapter(dsn, clean_tenant, monkeypatch, name)
-        for name in (first, earlier, _table_name(first, postgres=True))
+        _build_adapter(dsn, clean_tenant, monkeypatch, name) for name in (first, earlier, _table_name(first))
     ]
     try:
         assert len({a._collection for a in adapters}) == 3
