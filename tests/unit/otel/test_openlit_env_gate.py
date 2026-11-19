@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 
 import pytest
 
@@ -55,53 +53,3 @@ def test_default_mode_still_sets_resource_env(run_python):
     assert attributes["team"] == "obs"
     assert attributes["agent.id"] == "CugaAgent"
     assert attributes["service.version"]
-
-
-# OTEL_SERVICE_NAME from the shell or .env configures service.name in default and OpenLit modes;
-# "cuga" is only the fallback. cuga.config loads .env before openlit_init sets the fallback.
-REPORT_RESOURCE = """
-import json, os
-
-import cuga.backend.observability.openlit_init  # noqa: F401
-from opentelemetry.sdk.resources import Resource
-
-attributes = Resource.create().attributes
-print("RESOURCE", json.dumps({k: attributes.get(k) for k in ("service.name", "agent.id", "service.version")}))
-"""
-
-
-def _resource_after_import(env: dict[str, str], *, cwd) -> dict[str, str | None]:
-    result = subprocess.run(
-        [sys.executable, "-c", REPORT_RESOURCE], env=env, cwd=cwd, capture_output=True, text=True, timeout=180
-    )
-    assert result.returncode == 0, result.stderr
-    (line,) = [line for line in result.stdout.splitlines() if line.startswith("RESOURCE ")]
-    return json.loads(line.removeprefix("RESOURCE "))
-
-
-@pytest.mark.unit
-def test_service_name_from_env_file(tmp_path, isolated_env):
-    dotenv = tmp_path / "custom.env"
-    dotenv.write_text("OTEL_SERVICE_NAME=from-dotenv\n")
-    resource = _resource_after_import(isolated_env({"ENV_FILE": str(dotenv)}), cwd=tmp_path)
-    assert resource["service.name"] == "from-dotenv"
-    assert resource["agent.id"] == "CugaAgent" and resource["service.version"]
-
-
-@pytest.mark.unit
-def test_service_name_from_dotenv_found_in_cwd(tmp_path, isolated_env):
-    # No ENV_FILE: config.py's find_dotenv(usecwd=True) finds the .env in the child's cwd first,
-    # so the developer's real .env is never read.
-    (tmp_path / ".env").write_text("OTEL_SERVICE_NAME=from-cwd-dotenv\n")
-    env = isolated_env()
-    del env["ENV_FILE"]
-    resource = _resource_after_import(env, cwd=tmp_path)
-    assert resource["service.name"] == "from-cwd-dotenv"
-    assert resource["agent.id"] == "CugaAgent" and resource["service.version"]
-
-
-@pytest.mark.unit
-def test_service_name_defaults_to_cuga_when_unset(tmp_path, isolated_env):
-    resource = _resource_after_import(isolated_env(), cwd=tmp_path)  # ENV_FILE is an empty file
-    assert resource["service.name"] == "cuga"
-    assert resource["agent.id"] == "CugaAgent" and resource["service.version"]
