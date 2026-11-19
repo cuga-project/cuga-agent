@@ -38,8 +38,6 @@ spec:
               value: {{ .Values.docling.workers | quote }}
             - name: OMP_NUM_THREADS
               value: {{ .Values.docling.threadsPerWorker | quote }}
-            - name: DOCLING_NUM_THREADS
-              value: {{ .Values.docling.threadsPerWorker | quote }}
             - name: DOCLING_SERVE_API_KEY
               valueFrom:
                 secretKeyRef:
