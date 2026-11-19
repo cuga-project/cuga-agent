@@ -110,6 +110,31 @@ helm install cuga ./deployment/helm/cuga \
   --set env.GROQ_API_KEY=gsk_xxx
 ```
 
+## Knowledge: parse documents in a Docling service
+
+By default knowledge parses uploads with Docling inside the CUGA pod, which needs the full image
+and about 10 GB of memory for large PDFs. To parse in a separate docling-serve pod instead, use
+the slim image and turn on `docling`:
+
+```bash
+kubectl create secret generic cuga-secrets \
+  --from-literal=OPENAI_API_KEY=sk-xxx \
+  --from-literal=DOCLING_API_KEY="$(openssl rand -hex 24)"  # pragma: allowlist secret
+
+helm install cuga ./deployment/helm/cuga \
+  --set existingSecret=cuga-secrets \
+  --set image.tag=latest-slim \
+  --set env.DYNACONF_KNOWLEDGE__ENABLED=true \
+  --set docling.enabled=true
+```
+
+The chart then runs `docling-serve` as one pod (`docling.workers` documents at a time) that only
+CUGA pods can reach, and points CUGA at it. To use a docling-serve you already run, set
+`docling.url` instead of `docling.enabled`. Keep docling-serve at one replica: its default engine
+keeps tasks in memory, so a second replica answers status polls with "Task not found". For more
+throughput raise `docling.workers` and `docling.resources`, or run docling-serve's RQ engine with
+Redis.
+
 ## Full example (local image + secrets)
 
 ```bash

@@ -603,6 +603,11 @@ internal CA, set `SSL_CERT_FILE` to a PEM bundle that holds the public roots and
 example `cat $(python -m certifi) internal-ca.pem > bundle.pem`); it applies to every HTTPS
 call CUGA makes.
 
+On Kubernetes, the Helm chart's `docling.enabled` runs docling-serve next to CUGA and sets
+these for you (see `deployment/README.md`). Run docling-serve as one replica unless it uses
+its RQ engine with Redis: its default engine keeps tasks in memory, so another replica answers
+CUGA's status polls with "Task not found".
+
 #### Embedding providers + tuning
 
 The knowledge engine ships four built-in provider categories — `fastembed`
