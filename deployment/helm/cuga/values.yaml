@@ -92,9 +92,10 @@ docling:
     tag: v1.38.2
   # docling-serve's default engine keeps tasks in process memory, so this pod runs as ONE
   # replica: a status poll that reaches another replica, or comes after a restart, finds no
-  # task. Measured: one worker with 2 CPUs parses about 22 PDF pages a minute and peaks near
-  # 4.5 GB; a second worker on the same CPUs adds memory, not speed. For each extra worker add
-  # 2 CPUs and about 3.5Gi to requests and limits, or move to docling-serve's RQ engine with Redis.
+  # task. Measured: one worker with 2 threads parses about 23 PDF pages a minute on 2 CPUs and
+  # peaks near 4.2 GB; a second worker on the same CPUs adds memory, not speed. For each extra
+  # worker add 2 CPUs and about 3.5Gi, or move to docling-serve's RQ engine with Redis. The CPU
+  # limit sits above the threads: capped at 2 CPUs, parsing was throttled most of the time.
   workers: 1
   threadsPerWorker: 2
   resources:
@@ -103,4 +104,4 @@ docling:
       cpu: "2"
     limits:
       memory: 8Gi
-      cpu: "2"
+      cpu: "4"
