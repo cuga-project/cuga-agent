@@ -20,7 +20,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, fields as dc_fields
 from pathlib import Path
 from typing import Any, Optional
@@ -1507,9 +1507,34 @@ def _load_hf_tokenizer_cached(repo_id: str):
 
 # lru_cache does not stop concurrent first calls: each ingest thread that builds a chunker before
 # the first load finishes runs its own load. 8 files starting together loaded 8 copies of the
-# multilingual-e5-large tokenizer (~400 MB each). Callers go through the wrapper below, which
-# holds this lock around the cached call so the waiting threads get a cache hit.
-_hf_tokenizer_load_lock = threading.Lock()
+# multilingual-e5-large tokenizer (~400 MB each). The first caller for a repo loads it; callers
+# that arrive meanwhile wait on its Future and get the same tokenizer, or the same error. The
+# lock only guards the dict, so a load never blocks other repos or cache hits, and a failing
+# Hub lookup costs one timeout per wave of callers, not one per waiting thread.
+_hf_tokenizer_loads_in_flight: dict[str, Future] = {}
+_hf_tokenizer_in_flight_lock = threading.Lock()
+
+
+def _load_hf_tokenizer_single_flight(repo_id: str):
+    with _hf_tokenizer_in_flight_lock:
+        in_flight = _hf_tokenizer_loads_in_flight.get(repo_id)
+        if in_flight is None:
+            load = _hf_tokenizer_loads_in_flight[repo_id] = Future()
+    if in_flight is not None:
+        return in_flight.result()
+    try:
+        tok = _load_hf_tokenizer_cached(repo_id)
+    except BaseException as e:
+        # BaseException too: a waiter whose Future is never settled would block forever.
+        load.set_exception(e)
+        raise
+    else:
+        load.set_result(tok)
+        return tok
+    finally:
+        # Later callers hit the lru_cache, or retry after a failure (failures are not cached).
+        with _hf_tokenizer_in_flight_lock:
+            del _hf_tokenizer_loads_in_flight[repo_id]
 
 
 def _load_hf_tokenizer_for_chunking(repo_id: str):
@@ -1518,10 +1543,7 @@ def _load_hf_tokenizer_for_chunking(repo_id: str):
     are logged and dropped (NOT cached) so a flaky Hub doesn't lock the
     model out of HF-tokenizer-mode for the rest of the process."""
     try:
-        # The lock goes around the cached call, not inside it: a thread inside the cached
-        # function has already missed the cache and would load again.
-        with _hf_tokenizer_load_lock:
-            tok = _load_hf_tokenizer_cached(repo_id)
+        tok = _load_hf_tokenizer_single_flight(repo_id)
         # [#400] Fires once per (process, repo_id) — lru_cache on the
         # inner function makes the second call a hit. Grep ``[#400]
         # hub-hit`` to count distinct HF HEADs the deleted allow-list
