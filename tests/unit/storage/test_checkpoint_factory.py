@@ -192,9 +192,13 @@ async def test_prod_mode_opens_pool_for_the_saver_and_closes_it_when_setup_fails
         fail = False
 
         def __init__(self, conn, serde=None):
+            self.conn = conn
             self.serde = serde
 
         async def setup(self):
+            created["setup_on"] = self.conn
+            if isinstance(self.conn, _LockConn):
+                self.conn.calls.append("setup")
             if FakeSaver.fail:
                 raise RuntimeError("no DDL rights")
 
@@ -211,6 +215,14 @@ async def test_prod_mode_opens_pool_for_the_saver_and_closes_it_when_setup_fails
         "kwargs": {"autocommit": True, "row_factory": dict_row, "prepare_threshold": None},
         "open": False,
     }
+    # Migrations run on one pooled connection under the advisory lock, not on the pool saver.
+    setup_conn = created["setup_on"]
+    assert isinstance(setup_conn, _LockConn)
+    assert [c.split("(")[0] for c in setup_conn.calls] == [
+        "SELECT pg_try_advisory_lock",
+        "setup",
+        "SELECT pg_advisory_unlock",
+    ]
     await handle.aclose()
     assert created["closed"]
 

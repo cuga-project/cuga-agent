@@ -1,7 +1,7 @@
 """``ProdRelationalStore.execute`` when another replica creates the same table at the same moment.
 
 Postgres lets two sessions pass ``CREATE TABLE IF NOT EXISTS`` together; the second then fails
-with a unique violation in the catalog. The live race is in
+with a unique violation in the catalog, "relation already exists" or "type already exists". The live race is in
 ``tests/integration/test_storage_concurrent_schema_setup.py``.
 """
 
@@ -56,8 +56,12 @@ def _store(*errors: BaseException) -> tuple[ProdRelationalStore, _Conn]:
         ("\n  CREATE TABLE IF NOT EXISTS agent_configs (id TEXT)", _CATALOG_RACE),
         ("create unique index if not exists idx_a ON t(a)", _CATALOG_RACE),
         ("CREATE INDEX IF NOT EXISTS idx_a ON t(a)", asyncpg.exceptions.DuplicateTableError("exists")),
+        (
+            "CREATE TABLE IF NOT EXISTS agent_configs (id TEXT)",
+            asyncpg.exceptions.DuplicateObjectError('type "agent_configs" already exists'),
+        ),
     ],
-    ids=["table", "unique-index", "index-duplicate-table"],
+    ids=["table", "unique-index", "index-duplicate-table", "table-duplicate-type"],
 )
 async def test_create_if_not_exists_runs_again_after_a_concurrent_create(sql, error):
     store, conn = _store(error)
