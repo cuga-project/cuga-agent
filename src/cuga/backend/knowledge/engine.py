@@ -2491,6 +2491,14 @@ class KnowledgeEngine:
             vector_insert_batch_size=self._config.vector_insert_batch_size,
         )
 
+    def _evict_vector_store(self, collection: str) -> None:
+        """Forget ``collection``'s adapter after its table was dropped. A search during the drop
+        may have cached a new one whose store was opened on the table being dropped; the next
+        use then opens a fresh one."""
+        with self._vector_store_lock:
+            self._vector_stores.pop(collection, None)
+            self._record_managers.pop(collection, None)
+
     def _vector_cache_put(self, collection: str, adapter: VectorStoreAdapter) -> None:
         while len(self._vector_stores) >= _VS_CACHE_MAX:
             evicted_name, _ = self._vector_stores.popitem(last=False)
@@ -3186,8 +3194,8 @@ class KnowledgeEngine:
                     def _drop_vec() -> None:
                         with self._vector_store_lock:
                             ad = self._vector_stores.get(collection)
-                            if ad:
-                                ad.drop()
+                        if ad:
+                            ad.drop()
 
                     await asyncio.to_thread(_drop_vec)
                 except Exception:
@@ -3368,13 +3376,16 @@ class KnowledgeEngine:
 
     def _delete_vector_and_file(self, collection: str, filename: str) -> None:
         source_id = f"{collection}/{filename}"
+        # The global lock guards the adapter cache only: every search takes it, and a delete
+        # (one row at a time on Postgres) held it for its whole run. The caller holds the
+        # collection lock, which serializes writes to this collection.
         with self._vector_store_lock:
-            try:
-                adapter = self._vector_stores.get(collection)
-                if adapter:
-                    adapter.delete_by_source(source_id)
-            except Exception as e:
-                logger.debug(f"{self._knowledge_vector_backend()} delete for {source_id}: {e}")
+            adapter = self._vector_stores.get(collection)
+        try:
+            if adapter:
+                adapter.delete_by_source(source_id)
+        except Exception as e:
+            logger.debug(f"{self._knowledge_vector_backend()} delete for {source_id}: {e}")
 
         rm = self._record_managers.get(collection)
         if rm:
@@ -4689,16 +4700,19 @@ class KnowledgeEngine:
         # The collection lock waits for an insert in progress (an ingest holds it while it
         # writes), so the table is not dropped under it.
         async with self._get_collection_lock(collection):
+            # The global lock guards the adapter cache only (every search takes it); the drop
+            # runs outside it and off the event loop. The collection lock serializes writes.
             with self._vector_store_lock:
                 adapter = self._vector_stores.pop(collection, None)
                 self._record_managers.pop(collection, None)
-                if adapter:
-                    try:
-                        adapter.drop()
-                    except Exception as e:
-                        logger.warning(
-                            f"Could not drop the vectors of {collection}; its table is left behind: {e}"
-                        )
+            if adapter:
+                try:
+                    await asyncio.to_thread(adapter.drop)
+                except Exception as e:
+                    logger.warning(
+                        f"Could not drop the vectors of {collection}; its table is left behind: {e}"
+                    )
+            self._evict_vector_store(collection)
 
         files_dir = self._files_dir / collection
         if files_dir.exists():
@@ -4712,12 +4726,18 @@ class KnowledgeEngine:
         await self._ensure_metadata_ready()
         collection = _sanitize_collection(collection)
         embeddings = await self._resolve_embeddings_for_collection(collection)
+        # Outside the global lock and off the event loop, as in drop_collection.
         with self._vector_store_lock:
             adapter = self._vector_stores.pop(collection, None)
             self._record_managers.pop(collection, None)
+        if adapter is None:
+            adapter = self._create_vector_adapter(collection, embeddings)
+        try:
             # A failed drop stops the caller with the collection intact. Swallowing it let reindex
             # re-ingest on top of the old vectors: mixed rows, or a dimension error on insert.
-            (adapter or self._create_vector_adapter(collection, embeddings)).drop()
+            await asyncio.to_thread(adapter.drop)
+        finally:
+            self._evict_vector_store(collection)
         await self._metadata.delete_collection_metadata(collection)
         logger.info(f"Dropped collection vectors {collection} (files preserved)")
 

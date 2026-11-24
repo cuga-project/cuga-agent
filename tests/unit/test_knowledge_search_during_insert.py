@@ -122,3 +122,95 @@ def test_dropping_a_conversations_collection_waits_for_an_insert_in_progress(mon
     asyncio.run(scenario())
 
     assert uploading.dropped_while_inserting is False
+
+
+# --- deletes and drops: the global lock is held only to look the adapter up ---
+
+
+class _SlowWriteAdapter(_Adapter):
+    """``delete_by_source`` and ``drop`` block until the test releases them, as a long
+    Postgres delete (one row at a time) or a DROP TABLE waiting on a lock does. They give up
+    after 3 s, so on code that blocks the search the test fails instead of hanging."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writing = threading.Event()
+        self.released_by_test: bool | None = None
+
+    def _block(self) -> None:
+        self.writing.set()
+        self.released_by_test = self.release.wait(timeout=3)
+
+    def delete_by_source(self, source_id: str) -> None:
+        self._block()
+
+    def drop(self) -> None:
+        self._block()
+
+
+def _delete(eng: KnowledgeEngine):
+    return asyncio.to_thread(eng._delete_vector_and_file, UPLOADING, "f.txt")
+
+
+def _drop(eng: KnowledgeEngine):
+    return eng.drop_collection(UPLOADING)
+
+
+def _drop_vectors(eng: KnowledgeEngine):
+    return eng.drop_collection_vectors(UPLOADING)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("write", [_delete, _drop, _drop_vectors], ids=["delete", "drop", "drop vectors"])
+def test_a_search_returns_while_another_collection_is_deleted_from_or_dropped(monkeypatch, write):
+    eng, _ = _engine(monkeypatch)
+
+    async def _default_embeddings(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(eng, "_resolve_embeddings_for_collection", _default_embeddings)
+    busy = _SlowWriteAdapter()
+    eng._vector_stores[UPLOADING] = busy
+
+    async def scenario():
+        task = asyncio.create_task(write(eng))
+        await asyncio.to_thread(busy.writing.wait, 5)
+        results, _ = await asyncio.wait_for(
+            eng.search_with_stats(OTHER, "question", limit=5, scope="agent"), 5
+        )
+        busy.release.set()
+        await task
+        return results
+
+    results = asyncio.run(scenario())
+
+    assert busy.released_by_test, "the search waited for the delete or drop to finish"
+    assert [r.text for r in results] == ["dense hit"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("write", [_drop, _drop_vectors], ids=["drop", "drop vectors"])
+def test_an_adapter_cached_during_a_drop_is_evicted(monkeypatch, write):
+    # A search in the collection being dropped can cache a new adapter while the table is
+    # dropped; it must not survive the drop (a reindex would insert through its stale store).
+    eng, _ = _engine(monkeypatch)
+
+    async def _default_embeddings(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(eng, "_resolve_embeddings_for_collection", _default_embeddings)
+    busy = _SlowWriteAdapter()
+    eng._vector_stores[UPLOADING] = busy
+
+    async def scenario():
+        task = asyncio.create_task(write(eng))
+        await asyncio.to_thread(busy.writing.wait, 5)
+        with eng._vector_store_lock:
+            eng._vector_stores[UPLOADING] = _Adapter()
+        busy.release.set()
+        await task
+
+    asyncio.run(scenario())
+
+    assert busy.released_by_test
+    assert UPLOADING not in eng._vector_stores
