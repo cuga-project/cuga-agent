@@ -1505,13 +1505,23 @@ def _load_hf_tokenizer_cached(repo_id: str):
     return AutoTokenizer.from_pretrained(repo_id)
 
 
+# lru_cache does not stop concurrent first calls: each ingest thread that builds a chunker before
+# the first load finishes runs its own load. 8 files starting together loaded 8 copies of the
+# multilingual-e5-large tokenizer (~400 MB each). Callers go through the wrapper below, which
+# holds this lock around the cached call so the waiting threads get a cache hit.
+_hf_tokenizer_load_lock = threading.Lock()
+
+
 def _load_hf_tokenizer_for_chunking(repo_id: str):
     """Load HF tokenizer with retry-on-transient-failure semantics.
     Successes are lru_cached via ``_load_hf_tokenizer_cached``; failures
     are logged and dropped (NOT cached) so a flaky Hub doesn't lock the
     model out of HF-tokenizer-mode for the rest of the process."""
     try:
-        tok = _load_hf_tokenizer_cached(repo_id)
+        # The lock goes around the cached call, not inside it: a thread inside the cached
+        # function has already missed the cache and would load again.
+        with _hf_tokenizer_load_lock:
+            tok = _load_hf_tokenizer_cached(repo_id)
         # [#400] Fires once per (process, repo_id) — lru_cache on the
         # inner function makes the second call a hit. Grep ``[#400]
         # hub-hit`` to count distinct HF HEADs the deleted allow-list
