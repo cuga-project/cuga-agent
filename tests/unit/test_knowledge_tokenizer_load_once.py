@@ -105,3 +105,34 @@ def test_cache_hit_does_not_wait_for_another_repos_load():
         finally:
             release_other.set()
             other.join(timeout=30)
+
+
+def test_local_only_load_in_flight_does_not_answer_a_hub_caller():
+    """A self-hosted model reads its tokenizer from HF_HOME only, while another path may fetch the
+    same repo from the Hub. A local-only miss still in flight must not hand its failure to a caller
+    that may use the Hub."""
+    local_started = threading.Event()
+    release_local = threading.Event()
+
+    def load(repo_id, local_files_only=False):
+        if local_files_only:
+            local_started.set()
+            release_local.wait(timeout=30)
+            raise OSError("not in HF_HOME")
+        return object()
+
+    with patch("transformers.AutoTokenizer.from_pretrained", side_effect=load) as m:
+        local = threading.Thread(target=_load_hf_tokenizer_for_chunking, args=(_REPO, True))
+        local.start()
+        try:
+            assert local_started.wait(timeout=10)
+            hub: list = []
+            caller = threading.Thread(target=lambda: hub.append(_load_hf_tokenizer_for_chunking(_REPO)))
+            caller.start()
+            caller.join(timeout=5)
+            assert not caller.is_alive(), "Hub caller waited for the local-only load"
+        finally:
+            release_local.set()
+            local.join(timeout=30)
+        assert hub[0] is not None
+        assert m.call_count == 2
