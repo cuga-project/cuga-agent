@@ -950,10 +950,6 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
         self._ensure_store()
         if vectors is None:
             vectors = self.embed_for_insert(documents, stage_timings=stage_timings, progress_cb=progress_cb)
-        elif len(vectors) != len(documents):
-            raise RuntimeError(
-                f"Got {len(vectors)} vectors for {len(documents)} documents; bailing before any insert."
-            )
         scope = self._scope()
 
         # C2 (issue #183 step 4): build (id, embedding, metadata) tuples once
