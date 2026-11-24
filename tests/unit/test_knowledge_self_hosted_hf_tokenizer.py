@@ -3,14 +3,19 @@ chunks its model can read. multilingual-e5-large reads 512 tokens, but the chunk
 dispatch picked tiktoken (provider ``openai`` or the ``openai/`` route) or the 8192 approximate
 cap (``hosted_vllm/`` route, Ollama), and llama.cpp rejected the chunks: "input (699 tokens) is
 too large". When the model's tokenizer is not on disk (air-gapped, no transformers), chunks fall
-back to 496 characters, which no 512-token model can overflow."""
+back to 496 characters, which no 512-token model can overflow. The paths that never reached the
+Hub before (the openai and ollama providers, the openai/ route) read only the local cache, so an
+air-gapped cluster whose firewall drops egress does not stall on Hub retries."""
 
 from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -72,14 +77,14 @@ def test_openai_base_url_hf_model_uses_hf_tokenizer(tmp_path):
     tok, m = _tokenizer_for(tmp_path, "openai", E5, "http://llamacpp:8080/v1")
 
     assert (tok.kind, tok.name, tok.safe_max_tokens) == ("hf", E5, SAFE_MAX)
-    m.assert_called_once_with(E5)
+    m.assert_called_once_with(E5, local_files_only=True)
 
 
 def test_litellm_openai_route_hf_model_uses_hf_tokenizer(tmp_path):
     tok, m = _tokenizer_for(tmp_path, "litellm", f"openai/{E5}")
 
     assert (tok.kind, tok.name, tok.safe_max_tokens) == ("hf", E5, SAFE_MAX)
-    m.assert_called_once_with(E5)
+    m.assert_called_once_with(E5, local_files_only=True)
 
 
 def test_litellm_hosted_vllm_route_uses_hf_tokenizer(tmp_path):
@@ -94,7 +99,7 @@ def test_ollama_hf_models(tmp_path, model):
     tok, m = _tokenizer_for(tmp_path, "ollama", model)
 
     assert (tok.kind, tok.name, tok.safe_max_tokens) == ("hf", E5, SAFE_MAX)
-    m.assert_called_once_with(E5)
+    m.assert_called_once_with(E5, local_files_only=True)
 
 
 @pytest.mark.parametrize(
@@ -103,6 +108,8 @@ def test_ollama_hf_models(tmp_path, model):
         ("openai", E5, "http://llamacpp:8080/v1"),
         ("litellm", f"hosted_vllm/{E5}", ""),
         ("litellm", f"openai/{E5}", ""),
+        ("litellm", f"ollama/{E5}", ""),
+        ("litellm", f"lm_studio/{E5}", ""),
         ("ollama", f"{E5}:f16", ""),
     ],
 )
@@ -145,6 +152,81 @@ def test_real_offline_uncached_falls_back_to_496(tmp_path):
     assert json.loads(line[len("RESULT=") :]) == ["approximate", SAFE_MAX]
 
 
+@pytest.mark.parametrize(
+    "provider,model,base_url",
+    [
+        ("openai", E5, "http://llamacpp:8080/v1"),
+        ("litellm", f"openai/{E5}", ""),
+        ("ollama", f"{E5}:f16", ""),
+    ],
+)
+def test_newly_routed_self_hosted_models_read_only_the_local_cache(tmp_path, provider, model, base_url):
+    # These paths returned tiktoken or the 8192 cap before, with no Hub request; the HF lookup
+    # they now make must stay local, or an air-gapped cluster stalls on Hub retries per file.
+    calls = []
+
+    def from_pretrained(repo_id, local_files_only=False):
+        calls.append(local_files_only)
+        raise OSError("not in the local cache")
+
+    with patch("transformers.AutoTokenizer.from_pretrained", side_effect=from_pretrained):
+        tok = _engine(tmp_path, provider, model, base_url).get_chunking_tokenizer()
+
+    assert (tok.kind, tok.safe_max_tokens) == ("approximate", SAFE_MAX)
+    assert calls == [True]
+
+
+def test_real_uncached_lookup_never_reaches_an_unresponsive_hub(tmp_path):
+    # An egress-dropping firewall, with HF_HUB_OFFLINE not set: the Hub accepts the connection and
+    # never answers. The dispatch must not connect to it, so it returns at once and fails safe.
+    hub = socket.socket()
+    hub.bind(("127.0.0.1", 0))
+    hub.listen(16)
+    connections = []
+
+    def accept():
+        while True:
+            try:
+                connections.append(hub.accept()[0])
+            except OSError:
+                return
+
+    threading.Thread(target=accept, daemon=True).start()
+    script = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from cuga.backend.knowledge.config import KnowledgeConfig\n"
+        "from cuga.backend.knowledge.engine import KnowledgeEngine\n"
+        "cfg = KnowledgeConfig(enabled=True, persist_dir=Path(sys.argv[1]), embedding_provider='openai',\n"
+        f"    embedding_model={E5!r}, embedding_base_url='http://llamacpp:8080/v1')\n"
+        "t = KnowledgeEngine(cfg).get_chunking_tokenizer()\n"
+        "print('RESULT=' + json.dumps([t.kind, t.safe_max_tokens]))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+    env.update(
+        HF_ENDPOINT=f"http://127.0.0.1:{hub.getsockname()[1]}",
+        HF_HOME=str(tmp_path / "hf"),
+        PYTHONPATH=os.pathsep.join(p for p in sys.path if p),
+    )
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", script, str(tmp_path / "kb")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    finally:
+        hub.close()
+        for c in connections:
+            c.close()
+    assert out.returncode == 0, out.stderr[-2000:]
+    line = next(x for x in out.stdout.splitlines() if x.startswith("RESULT="))
+
+    assert json.loads(line[len("RESULT=") :]) == ["approximate", SAFE_MAX]
+    assert connections == []
+
+
 def test_fail_safe_text_splitter_bounded_in_chars(tmp_path):
     eng = _engine(tmp_path, "openai", E5, "http://llamacpp:8080/v1")
     text = "\n\n".join(
@@ -161,6 +243,50 @@ def test_fail_safe_text_splitter_bounded_in_chars(tmp_path):
     chunks = splitter.split_text(text)
 
     assert chunks and max(len(c) for c in chunks) <= SAFE_MAX
+
+
+def _nfkc_len(text: str) -> int:
+    return len(unicodedata.normalize("NFKC", text))
+
+
+def test_fail_safe_text_splitter_counts_nfkc_expanded_characters(tmp_path):
+    # XLM-R normalizes with NFKC before it tokenizes, so one character can become many: U+FDFA is
+    # 18 characters (496 of them are 1988 e5 tokens). Each token still covers at least one
+    # normalized character, so the bound holds in NFKC characters.
+    eng = _engine(tmp_path, "openai", E5, "http://llamacpp:8080/v1")
+    text = "\ufdfa" * 496
+
+    with patch("transformers.AutoTokenizer.from_pretrained", side_effect=OSError("offline")):
+        splitter = eng._build_text_splitter(chunk_size=1000, chunk_overlap=100)
+    chunks = splitter.split_text(text)
+
+    assert chunks and max(_nfkc_len(c) for c in chunks) <= SAFE_MAX
+
+
+def test_approximate_guard_resplits_nfkc_expanding_chunk(tmp_path):
+    # 100 characters, but 1800 once normalized: within safe_max raw, far over it for the model.
+    eng = _engine(tmp_path, "litellm", f"hosted_vllm/{E5}")
+    fail_safe = ChunkingTokenizer(
+        kind="approximate",
+        encoder=None,
+        name="char-based",
+        safe_max_tokens=SAFE_MAX,
+        recommended_chunk_tokens=SAFE_MAX,
+    )
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    loader_cls = MagicMock()
+    loader_cls.return_value.load.return_value = [Document(page_content="\ufdfa" * 100)]
+
+    with (
+        patch.object(KnowledgeEngine, "get_chunking_tokenizer", return_value=fail_safe),
+        patch("langchain_docling.DoclingLoader", loader_cls),
+        patch.object(KnowledgeEngine, "_get_docling_converter", MagicMock()),
+    ):
+        docs = eng._load_document(pdf)
+
+    assert len(docs) > 1
+    assert max(_nfkc_len(d.page_content) for d in docs) <= SAFE_MAX
 
 
 def test_approximate_guard_resplits_long_docling_chunk(tmp_path):
@@ -225,6 +351,7 @@ def test_hf_repo_id_candidate_new_forms(model_id, expected):
         ("litellm", "openai/text-embedding-3-large", ""),
         ("litellm", "litellm/openai/text-embedding-3-large", ""),
         ("litellm", "azure/my-deployment", ""),
+        ("litellm", "azure/org/my-deployment", ""),
         ("openrouter", "openai/text-embedding-3-small", ""),
     ],
 )
@@ -243,6 +370,14 @@ def test_hosted_openai_paths_unchanged(tmp_path, provider, model, base_url):
         ("litellm", "voyage-3"),
         ("ollama", "nomic-embed-text"),
         ("ollama", "nomic-embed-text:latest"),
+        # An Ollama model is never an OpenAI one, whatever its name.
+        ("ollama", "openai/foo"),
+        ("ollama", "azure/foo"),
+        # Hosted routes: a Hub miss keeps the cap they had, not the self-hosted 496.
+        ("litellm", f"watsonx/{E5}"),
+        ("litellm", "watsonx/ibm/slate-125m-english-rtrvr"),
+        ("litellm", "huggingface/BAAI/bge-m3"),
+        ("litellm", f"together_ai/{E5}"),
     ],
 )
 def test_other_approximate_paths_unchanged(tmp_path, provider, model):
