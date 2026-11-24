@@ -1027,7 +1027,7 @@ class _FastEmbedEmbeddings(Embeddings):
         from fastembed import TextEmbedding
         import os
 
-        from cuga.backend.knowledge.cpu_quota import onnx_threads
+        from cuga.backend.utils.cpu_quota import onnx_threads
         from cuga.backend.knowledge.fastembed_models import register
 
         register(model_name)

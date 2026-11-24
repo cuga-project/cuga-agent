@@ -11,7 +11,7 @@ import types
 
 import pytest
 
-from cuga.backend.knowledge import cpu_quota
+from cuga.backend.utils import cpu_quota
 from cuga.backend.knowledge import engine as engine_mod
 
 pytestmark = pytest.mark.unit
@@ -127,5 +127,31 @@ def test_the_reranker_keeps_onnx_defaults_without_a_cpu_limit(cgroup, monkeypatc
     created = _fake_cross_encoder(monkeypatch, tmp_path)
 
     reranker._build_encoder("BAAI/bge-reranker-base")
+
+    assert "threads" not in created[0]
+
+
+def _shared_session(monkeypatch, tmp_path):
+    from cuga.backend.storage.embedding import embedding_service
+
+    created = _fake_text_embedding(monkeypatch, tmp_path)
+    monkeypatch.setattr(embedding_service, "_embedding_model_cache", {})
+    embedding_service.get_shared_text_embedding("BAAI/bge-small-en-v1.5")
+    return created
+
+
+@pytest.mark.unit
+def test_the_shared_embedding_session_uses_one_thread_per_allowed_cpu(cgroup, monkeypatch, tmp_path):
+    """The process-wide fastembed session (tool shortlisting, policy) runs in the same container."""
+    cgroup(cpu_max="200000 100000")
+
+    created = _shared_session(monkeypatch, tmp_path)
+
+    assert created[0]["threads"] == 2
+
+
+@pytest.mark.unit
+def test_the_shared_embedding_session_keeps_onnx_defaults_without_a_cpu_limit(cgroup, monkeypatch, tmp_path):
+    created = _shared_session(monkeypatch, tmp_path)
 
     assert "threads" not in created[0]
