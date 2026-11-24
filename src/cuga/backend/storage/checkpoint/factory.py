@@ -16,6 +16,7 @@ Keep this module import-light: ``aiosqlite``, ``psycopg_pool`` and
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -108,6 +109,8 @@ async def _create_sqlite(path: Path) -> CheckpointerHandle:
 
 
 _SCHEMA_LOCK = "hashtextextended('cuga.checkpoint', 0)"
+_SCHEMA_LOCK_WAIT_S = 300.0
+_SCHEMA_LOCK_POLL_S = 0.1
 
 
 async def _setup_postgres_schema(conn: Any, saver_cls: Any) -> None:
@@ -117,17 +120,41 @@ async def _setup_postgres_schema(conn: Any, saver_cls: Any) -> None:
     create the tables and insert the same migration rows, and one fails with a unique violation.
     Polls instead of blocking in ``pg_advisory_lock``: a statement blocked there is an open
     transaction, which the lock holder's ``CREATE INDEX CONCURRENTLY`` waits for (a deadlock).
-    The database user needs DDL rights.
+    Gives up after ``_SCHEMA_LOCK_WAIT_S`` so a stuck or leaked lock fails startup instead of
+    hanging it. The lock is held by the session, so ``conn`` must be a direct or session-pooled
+    connection. The database user needs DDL rights.
     """
+    deadline = time.monotonic() + _SCHEMA_LOCK_WAIT_S
+    waiting = False
     while True:
         cur = await conn.execute(f"SELECT pg_try_advisory_lock({_SCHEMA_LOCK}) AS locked")
         if (await cur.fetchone())["locked"]:
             break
-        await asyncio.sleep(0.1)
+        if not waiting:
+            waiting = True
+            logger.info(
+                "Another replica is setting up the checkpoint schema; waiting up to {:g} s for its lock",
+                _SCHEMA_LOCK_WAIT_S,
+            )
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"Checkpoint schema lock was not released within {_SCHEMA_LOCK_WAIT_S:g} s: another "
+                "replica may be stuck in a migration, or a transaction-mode pooler leaked the lock. "
+                "Reach the checkpoint database directly or through a session-mode pooler."
+            )
+        await asyncio.sleep(_SCHEMA_LOCK_POLL_S)
     try:
         await saver_cls(conn).setup()
-    finally:
-        await conn.execute(f"SELECT pg_advisory_unlock({_SCHEMA_LOCK})")
+    except BaseException:
+        # Keep the setup error. The caller closes the pool, which ends the session and its lock.
+        try:
+            await conn.execute(f"SELECT pg_advisory_unlock({_SCHEMA_LOCK})")
+        except Exception as exc:
+            logger.debug("Could not release the checkpoint schema lock after a failed setup: {}", exc)
+        raise
+    # An unlock error here raises: the caller then closes the pool, so a connection that may still
+    # hold the lock never goes back into the pool to block the other replicas.
+    await conn.execute(f"SELECT pg_advisory_unlock({_SCHEMA_LOCK})")
 
 
 async def _create_postgres(url: str, *, min_size: int, max_size: int) -> CheckpointerHandle:
@@ -146,7 +173,9 @@ async def _create_postgres(url: str, *, min_size: int, max_size: int) -> Checkpo
         url,
         min_size=min_size,
         max_size=max_size,
-        # Required by AsyncPostgresSaver. No prepared statements, so transaction poolers work.
+        # Required by AsyncPostgresSaver. No prepared statements. Schema setup holds a session
+        # advisory lock, so reach the database directly or through a session-mode pooler: a
+        # transaction-mode pooler is not supported.
         kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": None},
         open=False,
     )

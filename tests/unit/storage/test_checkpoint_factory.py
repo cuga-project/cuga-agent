@@ -23,10 +23,10 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from dynaconf import Dynaconf, ValidationError
+from loguru import logger
 
 from cuga.backend.storage.checkpoint import create_checkpointer
 from cuga.backend.storage.checkpoint.paths import resolve_checkpoint_db_path
@@ -235,12 +235,15 @@ async def test_prod_mode_opens_pool_for_the_saver_and_closes_it_when_setup_fails
 class _LockConn:
     """Autocommit connection whose advisory lock is free after ``busy`` failed tries."""
 
-    def __init__(self, busy: int = 0):
+    def __init__(self, busy: int = 0, unlock_error: Exception | None = None):
         self.busy = busy
+        self.unlock_error = unlock_error
         self.calls: list[str] = []
 
     async def execute(self, sql):
         self.calls.append(sql)
+        if "pg_advisory_unlock" in sql and self.unlock_error is not None:
+            raise self.unlock_error
         locked = "pg_try_advisory_lock" in sql and len(self.calls) > self.busy
 
         class _Cursor:
@@ -255,7 +258,7 @@ async def test_postgres_setup_runs_under_the_schema_lock_and_releases_it(monkeyp
     """Replicas on a fresh database run the migrations one at a time: setup() is not concurrent-safe."""
     from cuga.backend.storage.checkpoint import factory
 
-    monkeypatch.setattr(factory.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(factory, "_SCHEMA_LOCK_POLL_S", 0)
     conn = _LockConn(busy=2)
 
     class FakeSaver:
@@ -276,6 +279,85 @@ async def test_postgres_setup_runs_under_the_schema_lock_and_releases_it(monkeyp
     tries = [c for c in conn.calls if "pg_try_advisory_lock" in c]
     assert len(tries) == 3  # polls while another replica holds the lock, never blocks in Postgres
     assert conn.calls[3:] == ["setup", "SELECT pg_advisory_unlock(hashtextextended('cuga.checkpoint', 0))"]
+
+
+def _saver_on(conn, error: Exception | None = None):
+    class FakeSaver:
+        def __init__(self, setup_conn, serde=None):
+            assert setup_conn is conn
+
+        async def setup(self):
+            conn.calls.append("setup")
+            if error is not None:
+                raise error
+
+    return FakeSaver
+
+
+@pytest.fixture
+def log_lines():
+    lines: list[str] = []
+    sink_id = logger.add(
+        lambda m: lines.append(m.record["level"].name + " " + m.record["message"]), level="DEBUG"
+    )
+    yield lines
+    logger.remove(sink_id)
+
+
+async def test_postgres_setup_logs_once_while_another_replica_holds_the_schema_lock(monkeypatch, log_lines):
+    from cuga.backend.storage.checkpoint import factory
+
+    monkeypatch.setattr(factory, "_SCHEMA_LOCK_POLL_S", 0)
+    conn = _LockConn(busy=3)
+
+    await factory._setup_postgres_schema(conn, _saver_on(conn))
+
+    waits = [
+        line for line in log_lines if "another replica is setting up the checkpoint schema" in line.lower()
+    ]
+    assert len(waits) == 1
+
+
+async def test_postgres_setup_gives_up_when_the_schema_lock_is_never_released(monkeypatch):
+    """A stuck or leaked lock fails startup with a cause, instead of hanging the pod silently."""
+    from cuga.backend.storage.checkpoint import factory
+
+    monkeypatch.setattr(factory, "_SCHEMA_LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(factory, "_SCHEMA_LOCK_POLL_S", 0.005)
+    conn = _LockConn(busy=10**9)
+
+    with pytest.raises(RuntimeError, match="not released within 0.05 s") as excinfo:
+        await factory._setup_postgres_schema(conn, _saver_on(conn))
+
+    message = str(excinfo.value)
+    assert "transaction-mode pooler" in message
+    assert "session-mode pooler" in message
+    assert len([c for c in conn.calls if "pg_try_advisory_lock" in c]) > 1
+    assert "setup" not in conn.calls
+    assert not [c for c in conn.calls if "pg_advisory_unlock" in c]  # never held, never released
+
+
+async def test_postgres_setup_error_survives_a_failing_unlock(log_lines):
+    from cuga.backend.storage.checkpoint import factory
+
+    conn = _LockConn(unlock_error=OSError("connection lost"))
+
+    with pytest.raises(RuntimeError, match="no DDL rights"):
+        await factory._setup_postgres_schema(conn, _saver_on(conn, RuntimeError("no DDL rights")))
+
+    assert any(line.startswith("DEBUG") and "connection lost" in line for line in log_lines)
+
+
+async def test_postgres_unlock_error_surfaces_when_setup_succeeds():
+    """The caller then closes the pool, which ends the session and frees the lock for other replicas."""
+    from cuga.backend.storage.checkpoint import factory
+
+    conn = _LockConn(unlock_error=OSError("connection lost"))
+
+    with pytest.raises(OSError, match="connection lost"):
+        await factory._setup_postgres_schema(conn, _saver_on(conn))
+
+    assert "setup" in conn.calls
 
 
 @pytest.mark.pgvector
