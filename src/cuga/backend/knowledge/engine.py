@@ -3143,30 +3143,35 @@ class KnowledgeEngine:
             doc_exists = await self._metadata.document_exists(collection, filename)
 
             def _vector_mutation() -> dict:
+                # The global lock guards the adapter cache only. Inserting embeds every chunk of
+                # the file (minutes with a local embedder), and every search takes this lock to
+                # find its collection, so holding it here stopped all searches until the upload
+                # finished. Writes to one collection are serialized by its collection lock, which
+                # the ingest holds around this call.
                 with self._vector_store_lock:
                     adapter = self._vector_stores[collection]
-                    common_kwargs: dict[str, Any] = {}
-                    if stage_timings is not None:
-                        common_kwargs["stage_timings"] = stage_timings
-                    if progress_cb is not None:
-                        common_kwargs["progress_cb"] = progress_cb
-                    if replace_duplicates and doc_exists:
+                common_kwargs: dict[str, Any] = {}
+                if stage_timings is not None:
+                    common_kwargs["stage_timings"] = stage_timings
+                if progress_cb is not None:
+                    common_kwargs["progress_cb"] = progress_cb
+                if replace_duplicates and doc_exists:
+                    try:
+                        adapter.delete_by_source(source_id)
+                    except Exception as e:
+                        logger.debug(f"Pre-delete for {source_id}: {e}")
+                    rm = self._record_managers.get(collection)
+                    if rm:
                         try:
-                            adapter.delete_by_source(source_id)
-                        except Exception as e:
-                            logger.debug(f"Pre-delete for {source_id}: {e}")
-                        rm = self._record_managers.get(collection)
-                        if rm:
-                            try:
-                                rm.delete_keys([source_id])
-                            except Exception:
-                                pass
-                        # C2 (issue #183 step 5): single adapter call now that
-                        # bulk insert is done inside the adapter via add_many.
-                        return adapter.add_documents(docs, **common_kwargs)
-                    if not doc_exists:
-                        return adapter.add_documents(docs, **common_kwargs)
-                    return {"num_added": 0, "num_skipped": len(docs)}
+                            rm.delete_keys([source_id])
+                        except Exception:
+                            pass
+                    # C2 (issue #183 step 5): single adapter call now that
+                    # bulk insert is done inside the adapter via add_many.
+                    return adapter.add_documents(docs, **common_kwargs)
+                if not doc_exists:
+                    return adapter.add_documents(docs, **common_kwargs)
+                return {"num_added": 0, "num_skipped": len(docs)}
 
             return await asyncio.to_thread(_vector_mutation)
         except Exception as e:
@@ -4681,16 +4686,19 @@ class KnowledgeEngine:
         await self._ensure_metadata_ready()
         collection = _sanitize_collection(collection)
 
-        with self._vector_store_lock:
-            adapter = self._vector_stores.pop(collection, None)
-            self._record_managers.pop(collection, None)
-            if adapter:
-                try:
-                    adapter.drop()
-                except Exception as e:
-                    logger.warning(
-                        f"Could not drop the vectors of {collection}; its table is left behind: {e}"
-                    )
+        # The collection lock waits for an insert in progress (an ingest holds it while it
+        # writes), so the table is not dropped under it.
+        async with self._get_collection_lock(collection):
+            with self._vector_store_lock:
+                adapter = self._vector_stores.pop(collection, None)
+                self._record_managers.pop(collection, None)
+                if adapter:
+                    try:
+                        adapter.drop()
+                    except Exception as e:
+                        logger.warning(
+                            f"Could not drop the vectors of {collection}; its table is left behind: {e}"
+                        )
 
         files_dir = self._files_dir / collection
         if files_dir.exists():
