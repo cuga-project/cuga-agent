@@ -11,7 +11,7 @@ from typing import Annotated, Any
 
 from langchain_core.tools import InjectedToolArg
 
-from cuga.backend.knowledge.engine import KnowledgeEngine
+from cuga.backend.knowledge.engine import EmbeddingRateLimitedError, KnowledgeEngine
 from cuga.backend.knowledge.sources import annotate_envelope_with_citations, citations_enabled_for
 
 
@@ -461,15 +461,20 @@ class KnowledgeClient:
             # the same shape as the HTTP route. Building a partial
             # payload here would re-introduce the SDK-vs-route drift
             # that envelope.py exists to prevent.
-            return await client.search_envelope(
-                query,
-                scope,
-                _default_limit,
-                _default_threshold,
-                # A captured conversation is authoritative. SDK-built tools have
-                # no capture and receive context from the runtime wrapper.
-                thread_id=_thread_id or thread_id,
-            )
+            try:
+                return await client.search_envelope(
+                    query,
+                    scope,
+                    _default_limit,
+                    _default_threshold,
+                    # A captured conversation is authoritative. SDK-built tools have
+                    # no capture and receive context from the runtime wrapper.
+                    thread_id=_thread_id or thread_id,
+                )
+            except EmbeddingRateLimitedError as e:
+                # Same shape the MCP tool returns for the route's 503: ``error`` tells
+                # the LLM to retry later rather than conclude there is nothing to find.
+                return {"scope": scope, "results": [], "error": str(e)}
 
         async def knowledge_ingest_knowledge(
             file_path: str,

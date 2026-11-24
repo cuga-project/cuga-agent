@@ -847,6 +847,19 @@ class EmbeddingModelLoadError(Exception):
         super().__init__(f"Failed to load embedding model {model!r} (provider {provider!r}): {cause}")
 
 
+class EmbeddingRateLimitedError(Exception):
+    """The embedding provider still rate-limits a search's query after the retry budget.
+
+    Retryable: the API answers 503 with ``Retry-After: retry_after_s`` and the agent's
+    knowledge tool returns the message as its ``error``. ``retry_after_s`` is the
+    provider's Retry-After rounded up to whole seconds, else 1 s.
+    """
+
+    def __init__(self, retry_after_s: float | None):
+        self.retry_after_s = max(1, math.ceil(retry_after_s or 0))
+        super().__init__(f"embedding service is rate limited, retry in {self.retry_after_s} s")
+
+
 class ReindexInProgressError(Exception):
     """Raised when upload is attempted during reindex."""
 
@@ -3619,7 +3632,14 @@ class KnowledgeEngine:
             # p50 latency on multi-scope queries.
             with self._vector_store_lock:
                 adapter = self._vector_stores[collection]
-            return adapter.search(q, k=k)
+            # litellm.RateLimitError subclasses openai's, so this covers the litellm,
+            # openai and openrouter embedders once their own retries are spent.
+            from openai import RateLimitError
+
+            try:
+                return adapter.search(q, k=k)
+            except RateLimitError as exc:
+                raise EmbeddingRateLimitedError(_retry_after_s(exc)) from exc
 
         def _do_lexical_search(k: int, q: str = query):
             with self._vector_store_lock:
@@ -4015,6 +4035,12 @@ class KnowledgeEngine:
             *(_scoped_search(s, c) for s, c in scoped_collections),
             return_exceptions=True,
         )
+        # Every scope failed and the embedder is rate limited: an empty, "partial" answer would
+        # tell the caller there is nothing to find, so surface the retryable error instead.
+        if all(isinstance(o, BaseException) for o in outcomes):
+            for outcome in outcomes:
+                if isinstance(outcome, EmbeddingRateLimitedError):
+                    raise outcome
 
         # Track per-scope results & stats. Per-scope is the load-bearing
         # change vs. the old "single aggregate" return shape — quota and

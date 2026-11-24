@@ -25,6 +25,7 @@ from cuga.backend.knowledge.auth import (
 from cuga.backend.knowledge.engine import (
     DocumentExistsError,
     DocumentNotFoundError,
+    EmbeddingRateLimitedError,
     FileTooLargeError,
     IngestStillFinishingError,
     IngestionQueueFullError,
@@ -336,6 +337,20 @@ async def search(
     request: Request,
     identity: KnowledgeIdentity = Depends(require_internal_or_auth),
 ):
+    """Search the knowledge base (see ``_search``).
+
+    Answers 503 with ``Retry-After`` while the embedding provider rate-limits the query.
+    """
+    try:
+        return await _search(request, identity)
+    except EmbeddingRateLimitedError as e:
+        # Retryable, not a server fault: tell the client when to come back.
+        raise HTTPException(
+            status_code=503, detail=str(e), headers={"Retry-After": str(e.retry_after_s)}
+        ) from e
+
+
+async def _search(request: Request, identity: KnowledgeIdentity):
     """Search the knowledge base.
 
     ``scope`` accepts:
