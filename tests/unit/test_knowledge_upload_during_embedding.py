@@ -41,8 +41,12 @@ class _ParkedAdapter:
         self.started = threading.Event()
         self.release = threading.Event()
         self.added: list[dict] = []
+        self.dropped = 0
+        self.progress_cb = None
 
     def embed_for_insert(self, documents, stage_timings=None, progress_cb=None):
+        # Kept so a test can emit progress mid-embedding, as the real batches do.
+        self.progress_cb = progress_cb
         self.started.set()
         assert self.release.wait(10), "test deadlock: embedding never released"
         if progress_cb is not None:
@@ -59,6 +63,9 @@ class _ParkedAdapter:
 
     def delete_by_source(self, source_id: str) -> None:
         pass
+
+    def drop(self) -> None:
+        self.dropped += 1
 
 
 def _engine() -> tuple[KnowledgeEngine, _ParkedAdapter]:
@@ -142,6 +149,71 @@ async def test_cancel_during_embedding_writes_nothing():
     row = await eng._metadata.get_task("t1")
     assert row["status"] == "cancelled"
     assert row["file_tasks"][FNAME].get("status") == "cancelled", row["file_tasks"]
+
+
+async def test_progress_after_cancel_keeps_the_file_cancelled():
+    eng, adapter = _engine()
+    worker = await _start_ingest(eng, adapter)
+    try:
+        await eng.cancel_task("t1")
+        # The embedding keeps running after the cancel and reports another batch.
+        await asyncio.to_thread(adapter.progress_cb, "embed", 1, 2)
+        await asyncio.sleep(0.2)
+        row = await eng._metadata.get_task("t1")
+        assert row["status"] == "cancelled"
+        assert row["file_tasks"][FNAME].get("status") == "cancelled", row["file_tasks"]
+    finally:
+        adapter.release.set()
+        await worker
+
+
+async def test_slow_progress_write_does_not_land_after_the_cancel():
+    eng, adapter = _engine()
+    worker = await _start_ingest(eng, adapter)
+    real_update = eng._metadata.update_task
+
+    async def slow_embed_update(task_id, **fields):
+        # A slow metadata store: this embed progress write finishes after the cancel.
+        if any(ft.get("stage") == "embed" for ft in (fields.get("file_tasks") or {}).values()):
+            await asyncio.sleep(0.5)
+        return await real_update(task_id, **fields)
+
+    eng._metadata.update_task = slow_embed_update
+    try:
+        # One batch reported before the cancel; its write is still in flight.
+        await asyncio.to_thread(adapter.progress_cb, "embed", 1, 2)
+        await asyncio.sleep(0.05)
+        await eng.cancel_task("t1")
+    finally:
+        adapter.release.set()
+        await worker
+    await asyncio.sleep(0.8)
+
+    row = await eng._metadata.get_task("t1")
+    assert row["status"] == "cancelled"
+    assert row["file_tasks"][FNAME].get("status") == "cancelled", row["file_tasks"]
+
+
+async def test_drop_collection_during_embedding_stops_the_ingest():
+    eng, adapter = _engine()
+
+    async def _recache(collection):
+        # Like the real one: a worker that reaches the insert after the drop re-creates the store.
+        eng._vector_stores.setdefault(collection, adapter)
+
+    eng._ensure_vector_store_cached = _recache
+    worker = await _start_ingest(eng, adapter)
+    try:
+        await asyncio.wait_for(eng.drop_collection(COLL), 2)
+    finally:
+        adapter.release.set()
+        await worker
+
+    assert adapter.added == [], "the dropped collection got the file's chunks back"
+    assert not await eng._metadata.document_exists(COLL, FNAME)
+    # The drop deletes the collection's task rows too; none may be left running.
+    row = await eng._metadata.get_task("t1")
+    assert row is None or row["status"] == "cancelled", row
 
 
 async def test_changed_embedder_embeds_again_inside_the_lock():

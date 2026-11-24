@@ -2820,6 +2820,14 @@ class KnowledgeEngine:
                 # task killed here leaves a status-less file-task behind.
                 # Readers must tolerate that; see ``normalize_file_tasks`` in
                 # knowledge/metadata/base.py (#683).
+                #
+                # A cancel during the embedding is honoured, but the embedding
+                # thread keeps reporting batches until it returns. Writing them
+                # would replace the "cancelled" file entry cancel_task just
+                # wrote. Past the point of no return a cancel is refused, so
+                # those emits still describe a live ingest and go through.
+                if cancel_event.is_set() and task_id not in self._uncancellable_tasks:
+                    return
                 await self._metadata.update_task(
                     task_id,
                     file_tasks={
@@ -4749,6 +4757,16 @@ class KnowledgeEngine:
         """Drop a collection and all its data."""
         await self._ensure_metadata_ready()
         collection = _sanitize_collection(collection)
+
+        # Cancel the collection's queued and running ingests first. An ingest
+        # embeds outside the collection lock, so without this the drop below
+        # finished at once and the worker then inserted into the dropped
+        # collection, bringing it back with that file. An ingest already past
+        # the point of no return refuses the cancel and the lock below waits
+        # for its insert. Outside the lock, like _stop_ingest_for.
+        for task in await self._metadata.list_tasks(collection):
+            if task.get("status") in ("pending", "running"):
+                await self.cancel_task(task["task_id"])
 
         # The collection lock waits for an insert in progress (an ingest holds it while it
         # writes, not while it embeds), so the table is not dropped under it.
