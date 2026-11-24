@@ -57,3 +57,27 @@ def test_resolve_ingest_file_path_rejects_missing_workspace_file(
     (tmp_path / "cuga_workspace").mkdir()
     with pytest.raises(FileNotFoundError, match="File not found"):
         _resolve_ingest_file_path("/workspace/missing.txt", thread_id="")
+
+
+@pytest.mark.unit
+def test_client_drops_idle_connections_before_the_backend_closes_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pooled connection idle for as long as uvicorn's keep-alive can be closed by the backend
+    while a search is sent on it; httpx does not retry a POST, so the search failed with
+    ReadError / RemoteProtocolError. The client must drop idle connections sooner."""
+    import asyncio
+    import inspect
+
+    import uvicorn
+
+    from cuga.backend.knowledge import mcp_server
+
+    monkeypatch.setattr(mcp_server, "_client", None)
+    client = mcp_server._get_client()
+    try:
+        server_keep_alive = inspect.signature(uvicorn.Config).parameters["timeout_keep_alive"].default
+        keepalive_expiry = client._transport._pool._keepalive_expiry
+        assert keepalive_expiry is not None and keepalive_expiry < server_keep_alive
+    finally:
+        asyncio.run(client.aclose())

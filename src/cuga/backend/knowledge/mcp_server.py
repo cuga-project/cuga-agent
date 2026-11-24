@@ -68,6 +68,8 @@ def _read_token_file() -> str:
 # --- HTTP client ---
 
 _client: httpx.AsyncClient | None = None
+# Below uvicorn's default keep-alive (5 s) on the backend.
+_KEEPALIVE_EXPIRY_S = 2.0
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -78,6 +80,10 @@ def _get_client() -> httpx.AsyncClient:
             timeout=httpx.Timeout(60.0, connect=10.0),
             verify=False,
             trust_env=False,
+            # Drop idle connections before the backend does. uvicorn closes a connection idle
+            # for 5 s, httpx kept one for 5 s too, and a search sent on a connection the backend
+            # was closing failed (httpx does not retry a POST).
+            limits=httpx.Limits(keepalive_expiry=_KEEPALIVE_EXPIRY_S),
         )
     return _client
 
