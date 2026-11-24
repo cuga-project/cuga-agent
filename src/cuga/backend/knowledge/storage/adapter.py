@@ -842,24 +842,28 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
             out.append((Document(page_content=str(chunk_text or ""), metadata=metadata), score))
         return out
 
-    def add_documents(
+    @staticmethod
+    def _safe_progress(progress_cb: Any, stage: str, done: int, total: int) -> None:
+        # Progress is best-effort and must never fail an ingest.
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(stage, done, total)
+        except Exception:
+            pass
+
+    def embed_for_insert(
         self,
         documents: list[Document],
         stage_timings: dict[str, Any] | None = None,
         progress_cb: Any = None,
-    ) -> dict[str, int]:
-        if not documents:
-            return {"num_added": 0, "num_skipped": 0}
-        if not self._use_prod:
-            # Create or re-index the keyword table BEFORE any vector commits. A lock timeout
-            # during a one-time re-index then fails the ingest with nothing written, so a retry
-            # is safe; after it, no chunk can end up with a vector but no keyword row.
-            conn = self._fts_connect()
-            try:
-                self._ensure_fts_table(conn)
-            finally:
-                conn.close()
-        self._ensure_store()
+    ) -> list[list[float]]:
+        """Embed ``documents`` for ``add_documents(documents, vectors=...)``.
+
+        Touches no store, so the engine runs it before taking the collection lock: embedding a
+        file takes minutes with a local embedder, and uploads, deletes and reindex of the same
+        collection wait for that lock.
+        """
         texts = [d.page_content for d in documents]
         n = len(texts)
         bs = self._embedding_batch_size
@@ -875,18 +879,8 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
         # C5 (issue #183 step 6): emit a progress event after each sub-batch
         # completes. The callback is sync; if the caller wants to hop to an
         # async event loop, that bridge lives in the engine (run_coroutine_
-        # threadsafe). Failures here are swallowed because progress is
-        # best-effort and must never fail an ingest.
+        # threadsafe). Failures are swallowed by ``_safe_progress``.
         embed_done = [0]
-
-        def _safe_progress(stage: str, done: int, total: int) -> None:
-            if progress_cb is None:
-                return
-            try:
-                progress_cb(stage, done, total)
-            except Exception:
-                # Best-effort instrumentation; never let it surface to ingest.
-                pass
 
         def _record_sub(start: int, sub: list[list[float]]) -> None:
             end = min(start + bs, n)
@@ -898,7 +892,7 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
             for i, emb in enumerate(sub):
                 vectors[start + i] = emb
             embed_done[0] += end - start
-            _safe_progress("embed", embed_done[0], n)
+            self._safe_progress(progress_cb, "embed", embed_done[0], n)
 
         if self._embedder_is_network and self._embedding_concurrency > 1 and len(starts) > 1:
             # Network providers: prefer ``aembed_documents``. LangChain's
@@ -932,6 +926,34 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
             )
         if stage_timings is not None:
             stage_timings["embed_s"] = round(time.monotonic() - t_embed, 3)
+        return vectors  # type: ignore[return-value]  # every slot is filled (checked above)
+
+    def add_documents(
+        self,
+        documents: list[Document],
+        stage_timings: dict[str, Any] | None = None,
+        progress_cb: Any = None,
+        vectors: list[list[float]] | None = None,
+    ) -> dict[str, int]:
+        """Embed (unless ``vectors`` from ``embed_for_insert`` are given) and insert ``documents``."""
+        if not documents:
+            return {"num_added": 0, "num_skipped": 0}
+        if not self._use_prod:
+            # Create or re-index the keyword table BEFORE any vector commits. A lock timeout
+            # during a one-time re-index then fails the ingest with nothing written, so a retry
+            # is safe; after it, no chunk can end up with a vector but no keyword row.
+            conn = self._fts_connect()
+            try:
+                self._ensure_fts_table(conn)
+            finally:
+                conn.close()
+        self._ensure_store()
+        if vectors is None:
+            vectors = self.embed_for_insert(documents, stage_timings=stage_timings, progress_cb=progress_cb)
+        elif len(vectors) != len(documents):
+            raise RuntimeError(
+                f"Got {len(vectors)} vectors for {len(documents)} documents; bailing before any insert."
+            )
         scope = self._scope()
 
         # C2 (issue #183 step 4): build (id, embedding, metadata) tuples once
@@ -1100,10 +1122,10 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
                 partial = True
                 # Progress emit fires inside the worker thread's loop. Safe
                 # because ``_safe_progress`` swallows callback errors.
-                _safe_progress("insert", n, total_items)
+                self._safe_progress(progress_cb, "insert", n, total_items)
             return n
 
-        _safe_progress("insert_start", 0, total_items)
+        self._safe_progress(progress_cb, "insert_start", 0, total_items)
 
         t_insert = time.monotonic()
         count = self._run_embedding_coro(_add_all())
