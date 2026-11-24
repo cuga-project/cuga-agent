@@ -65,10 +65,15 @@ def _engine(monkeypatch) -> tuple[KnowledgeEngine, _Adapter]:
     async def _not_stored(*_a, **_k):
         return False
 
+    async def _no_tasks(*_a, **_k):
+        return []
+
     monkeypatch.setattr(eng, "_ensure_metadata_ready", _noop)
     monkeypatch.setattr(eng, "_ensure_vector_store_cached", _noop)
     monkeypatch.setattr(
-        eng, "_metadata", SimpleNamespace(document_exists=_not_stored, delete_collection_metadata=_noop)
+        eng,
+        "_metadata",
+        SimpleNamespace(document_exists=_not_stored, delete_collection_metadata=_noop, list_tasks=_no_tasks),
     )
     uploading = _Adapter()
     eng._vector_stores[UPLOADING] = uploading
