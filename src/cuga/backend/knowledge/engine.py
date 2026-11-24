@@ -1992,8 +1992,8 @@ class KnowledgeEngine:
         # ``ReindexSupersededError`` if it moved past them.
         self._apply_generation: int = 0
 
-        # Bounds concurrent Docling parses process-wide (the heavy, GPU/CPU-bound
-        # step). Inserts still serialize per-collection via the lock above.
+        # Bounds concurrent Docling parses and embeddings process-wide (the heavy,
+        # GPU/CPU-bound steps). Inserts still serialize per-collection via the lock above.
         # ponytail: one global semaphore; per-collection parse limits if a single
         # collection ever needs to starve others.
         self._ingest_sem = asyncio.Semaphore(config.max_ingest_workers)
@@ -2460,6 +2460,25 @@ class KnowledgeEngine:
         await self._ensure_vector_store_cached(collection)
         return pinned, self._vector_stores[collection].embeddings
 
+    async def _embed_for_insert_async(
+        self,
+        collection: str,
+        docs: list,
+        stage_timings: dict[str, Any] | None,
+        progress_cb: Any,
+    ) -> tuple[Embeddings, list[list[float]]] | None:
+        """Embed an upload's chunks without the collection lock: the embedder used and the
+        vectors, for ``_insert_documents_async(precomputed=...)``. None when the adapter cannot
+        embed apart from its insert; the insert then embeds as before."""
+        await self._ensure_vector_store_cached(collection)
+        with self._vector_store_lock:
+            adapter = self._vector_stores.get(collection)
+        embed = getattr(adapter, "embed_for_insert", None)
+        if embed is None:
+            return None
+        vectors = await asyncio.to_thread(embed, docs, stage_timings=stage_timings, progress_cb=progress_cb)
+        return adapter.embeddings, vectors
+
     def _create_vector_adapter(self, collection: str, embeddings: Embeddings):
         from cuga.backend.knowledge.vector_store import create_vector_store
 
@@ -2640,10 +2659,10 @@ class KnowledgeEngine:
     ) -> None:
         """Run ingestion for a single file in a background thread.
 
-        Parsing runs concurrently, bounded by ``_ingest_sem`` (max_ingest_workers).
-        Only the vector-store insert is serialized per-collection (lock taken
-        inside ``_ingest_inner``). Docling parsing runs in a thread to avoid
-        blocking the event loop.
+        Parsing and embedding run concurrently, bounded by ``_ingest_sem``
+        (max_ingest_workers). Only the vector-store insert is serialized
+        per-collection (lock taken inside ``_ingest_inner``). Docling parsing
+        and embedding run in a thread to avoid blocking the event loop.
         """
         cancel_event = asyncio.Event()
         self._active_tasks[task_id] = cancel_event
@@ -2651,7 +2670,7 @@ class KnowledgeEngine:
         coll = _sanitize_collection(collection)
         await self._ensure_metadata_ready()
 
-        # Parse runs concurrently (bounded by the semaphore); the per-collection
+        # Parse and embed run concurrently (bounded by the semaphore); the per-collection
         # lock is taken inside _ingest_inner around just the vector-store insert.
         async with self._ingest_sem:
             try:
@@ -2783,8 +2802,8 @@ class KnowledgeEngine:
                 },
             )
 
-            # The adapter's progress_cb is called from the worker thread (via
-            # asyncio.to_thread(_vector_mutation)). To get those updates back
+            # The adapter's progress_cb is called from worker threads (the
+            # embedding and _vector_mutation run in asyncio.to_thread). To get those updates back
             # into the metadata store, we capture the outer event loop here
             # and ferry each emit via run_coroutine_threadsafe. Futures are
             # tracked and drained before the completion update so the final
@@ -2905,23 +2924,44 @@ class KnowledgeEngine:
                 logger.debug(f"Sample metadata for {filename}: {docs[0].metadata}")
 
             _check_supersede()
+            # Cheap exit before the embedding, which takes minutes for a large
+            # file with a local embedder.
+            _check_cancelled()
+
+            # Embed BEFORE taking the collection lock. Uploads, deletes, drop
+            # and reindex of this collection all take that lock, and they used
+            # to wait for the whole embedding (an upload request took minutes
+            # on a small machine). Embedding writes nothing to any store, so it
+            # sits before the point of no return and a cancel during it is
+            # still honoured. None means the adapter cannot embed separately;
+            # it then embeds inside the lock as before.
+            t_insert_total = time.monotonic()
+            precomputed = await self._embed_for_insert_async(collection, docs, stage_timings, progress_cb)
+            # Drain the embed progress emits now: an emit replaces the
+            # file-task entry without a status, so one landing after a cancel
+            # or supersede write below would hide that outcome.
+            for fut in progress_futures:
+                try:
+                    await asyncio.wait_for(asyncio.wrap_future(fut), timeout=2.0)
+                except (asyncio.TimeoutError, Exception):
+                    pass
+
+            _check_supersede()
             # Last cheap exit: abandoning here avoids even queuing behind the
-            # collection lock, which a large concurrent ingest may hold for
-            # minutes.
+            # collection lock, which a concurrent insert may hold.
             _check_cancelled()
 
             logger.info(
                 f"Inserting {len(docs)} chunks into {self._knowledge_vector_backend()} "
                 f"collection {collection} for {filename}"
             )
-            t_insert_total = time.monotonic()
             # Per-collection critical section: ensure config/vector-store exist
             # and insert. Dedup correctness depends on this being serialized;
-            # the parse above is not.
+            # the parse and the embedding above are not.
             async with self._get_collection_lock(collection):
                 # Re-check supersede INSIDE the lock, immediately before the
-                # collection config is pinned + vectors inserted. The check at
-                # 2477 is outside the lock, so a concurrent commit_knowledge_update
+                # collection config is pinned + vectors inserted. The checks
+                # above are outside the lock, so a concurrent commit_knowledge_update
                 # could bump _apply_generation between there and here; without
                 # this a stale worker would pin _ensure_collection_config to the
                 # NEW provider/dim and write old-embedder vectors under it — a
@@ -2949,6 +2989,7 @@ class KnowledgeEngine:
                     replace_duplicates,
                     stage_timings=stage_timings,
                     progress_cb=progress_cb,
+                    precomputed=precomputed,
                 )
             stage_timings["insert_total_s"] = round(time.monotonic() - t_insert_total, 3)
 
@@ -3146,13 +3187,14 @@ class KnowledgeEngine:
         retry: bool = True,
         stage_timings: dict[str, Any] | None = None,
         progress_cb: Any = None,
+        precomputed: tuple[Embeddings, list[list[float]]] | None = None,
     ) -> dict:
         try:
             doc_exists = await self._metadata.document_exists(collection, filename)
 
             def _vector_mutation() -> dict:
-                # The global lock guards the adapter cache only. Inserting embeds every chunk of
-                # the file (minutes with a local embedder), and every search takes this lock to
+                # The global lock guards the adapter cache only. Inserting can embed every chunk
+                # of the file (minutes with a local embedder), and every search takes this lock to
                 # find its collection, so holding it here stopped all searches until the upload
                 # finished. Writes to one collection are serialized by its collection lock, which
                 # the ingest holds around this call.
@@ -3163,6 +3205,16 @@ class KnowledgeEngine:
                     common_kwargs["stage_timings"] = stage_timings
                 if progress_cb is not None:
                     common_kwargs["progress_cb"] = progress_cb
+                if precomputed is not None:
+                    # Vectors embedded before the lock are used only by the adapter whose
+                    # embedder made them. If the adapter was rebuilt with another embedder
+                    # meanwhile (a pinned collection evicted from the cache, or dropped and
+                    # recreated), embed again here: slower, but never vectors of another model
+                    # or dimension.
+                    if precomputed[0] is getattr(adapter, "embeddings", None):
+                        common_kwargs["vectors"] = precomputed[1]
+                    else:
+                        logger.info(f"Embedder of {collection} changed during the embedding; embedding again")
                 if replace_duplicates and doc_exists:
                     try:
                         adapter.delete_by_source(source_id)
@@ -3202,6 +3254,7 @@ class KnowledgeEngine:
                     pass
                 await self._metadata.delete_collection_metadata(collection)
                 await self._ensure_vector_store_cached(collection)
+                # No precomputed vectors: the rebuilt adapter embeds again with its own embedder.
                 return await self._insert_documents_async(
                     collection,
                     docs,
@@ -4698,7 +4751,7 @@ class KnowledgeEngine:
         collection = _sanitize_collection(collection)
 
         # The collection lock waits for an insert in progress (an ingest holds it while it
-        # writes), so the table is not dropped under it.
+        # writes, not while it embeds), so the table is not dropped under it.
         async with self._get_collection_lock(collection):
             # The global lock guards the adapter cache only (every search takes it); the drop
             # runs outside it and off the event loop. The collection lock serializes writes.
