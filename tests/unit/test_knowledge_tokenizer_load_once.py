@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import threading
 import time
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -48,47 +47,34 @@ def _run_concurrently(n: int) -> list:
 
 
 def test_concurrent_first_calls_load_tokenizer_once():
-    calls = 0
-    count_lock = threading.Lock()
-
     def slow_load(repo_id):
-        nonlocal calls
-        with count_lock:
-            calls += 1
         # Long enough that every thread misses the cache while the first load runs.
         time.sleep(0.3)
-        return SimpleNamespace(model_max_length=512)
+        return object()
 
-    with patch("transformers.AutoTokenizer.from_pretrained", side_effect=slow_load):
+    with patch("transformers.AutoTokenizer.from_pretrained", side_effect=slow_load) as load:
         results = _run_concurrently(8)
 
-    assert calls == 1
-    assert all(r is results[0] for r in results)
-    assert results[0].model_max_length == 512
+    assert load.call_count == 1
+    assert results[0] is not None and all(r is results[0] for r in results)
 
 
 def test_concurrent_failed_loads_share_one_attempt_and_are_not_cached():
     """Callers that arrive while a load is failing share that failure instead of each retrying in
     turn. A Hub lookup that times out (~10 s) would otherwise cost one timeout per waiting ingest.
     The failure is still not cached: a later call loads again."""
-    calls = 0
-    count_lock = threading.Lock()
 
     def failing_load(repo_id):
-        nonlocal calls
-        with count_lock:
-            calls += 1
         # Long enough that every thread arrives while the first load is still running.
         time.sleep(0.3)
         raise OSError("Hub 503")
 
-    with patch("transformers.AutoTokenizer.from_pretrained", side_effect=failing_load):
+    with patch("transformers.AutoTokenizer.from_pretrained", side_effect=failing_load) as load:
         results = _run_concurrently(6)
         assert results == [None] * 6
-        assert calls == 1
+        assert load.call_count == 1
         assert _load_hf_tokenizer_for_chunking(_REPO) is None
-
-    assert calls == 2
+        assert load.call_count == 2
 
 
 def test_cache_hit_does_not_wait_for_another_repos_load():
@@ -102,7 +88,7 @@ def test_cache_hit_does_not_wait_for_another_repos_load():
         if repo_id == "other/model":
             other_started.set()
             release_other.wait(timeout=30)
-        return SimpleNamespace(model_max_length=512)
+        return object()
 
     with patch("transformers.AutoTokenizer.from_pretrained", side_effect=load):
         cached = _load_hf_tokenizer_for_chunking(_REPO)
