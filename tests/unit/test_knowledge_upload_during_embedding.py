@@ -299,3 +299,37 @@ async def test_progress_write_slower_than_the_drain_does_not_kill_the_ingest():
 
     assert (await eng._metadata.get_task("t1"))["status"] == "completed"
     assert len(adapter.added) == 1
+
+
+class _ProbeRejectingEmbeddings(_CountingEmbeddings):
+    """A rate-limited provider: document batches go through, the dimension probe is rejected."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.queries: list[str] = []
+
+    def embed_query(self, text: str) -> list[float]:
+        self.queries.append(text)
+        raise RuntimeError("429 rate limited")
+
+
+@pytest.mark.unit
+def test_first_insert_with_given_vectors_sizes_the_table_from_them(tmp_path: Path):
+    """The file was already embedded outside the lock: probing the embedder for the dimension
+    afterwards costs a request, and when it is rate limited the upload failed with its vectors
+    thrown away."""
+    pytest.importorskip("sqlite_vec")
+    from cuga.backend.knowledge.storage.local import create_storage_local_knowledge_store
+
+    emb = _ProbeRejectingEmbeddings()
+    store = create_storage_local_knowledge_store("kb_new", emb, str(tmp_path / "kb.db"))
+    docs = [
+        Document(page_content=f"chunk {i}", metadata={"source": "kb/a.txt", "filename": "a.txt"})
+        for i in range(3)
+    ]
+
+    vectors = store.embed_for_insert(docs)
+    result = store.add_documents(docs, vectors=vectors)
+
+    assert result["num_added"] == 3
+    assert emb.queries == []

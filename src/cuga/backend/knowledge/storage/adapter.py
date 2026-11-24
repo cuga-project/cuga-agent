@@ -225,10 +225,12 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
     def _scope(self) -> dict[str, str]:
         return {"tenant_id": get_tenant_id(), "instance_id": get_service_instance_id()}
 
-    def _ensure_store(self) -> None:
+    def _ensure_store(self, dim: int | None = None) -> None:
+        """Open the store, sized by ``dim`` when vectors are at hand, else by a probe embedding."""
         if self._store is not None:
             return
-        dim = len(self._embeddings.embed_query("probe"))
+        if dim is None:
+            dim = len(self._embeddings.embed_query("probe"))
         schema = knowledge_embedding_schema(dim)
         if self._use_prod:
             from cuga.backend.storage.embedding.prod import ProdEmbeddingStore
@@ -947,7 +949,9 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
                 self._ensure_fts_table(conn)
             finally:
                 conn.close()
-        self._ensure_store()
+        # Vectors embedded before the insert give the dimension: no probe request, which a
+        # rate-limited provider could reject after the whole file was embedded.
+        self._ensure_store(len(vectors[0]) if vectors else None)
         if vectors is None:
             vectors = self.embed_for_insert(documents, stage_timings=stage_timings, progress_cb=progress_cb)
         scope = self._scope()
