@@ -1430,6 +1430,21 @@ _LITELLM_ROUTE_PREFIXES = (
 )
 
 
+# LiteLLM routes to a server the deployment runs itself (llama.cpp, vLLM, TEI, Ollama, ...). An
+# org/name model behind one is an HF model whose tokenizer may be missing offline; hosted routes
+# (watsonx/, huggingface/, together_ai/) keep their own fallback.
+_SELF_HOSTED_LITELLM_ROUTES = (
+    "openai/",
+    "hosted_vllm/",
+    "ollama/",
+    "ollama_chat/",
+    "lm_studio/",
+    "llamafile/",
+    "infinity/",
+    "xinference/",
+)
+
+
 def _strip_litellm_route_prefix(name: str) -> str:
     """Strip ONE matching route prefix (case-insensitive). Single-strip so
     ``litellm/openai/x`` becomes ``openai/x``, not ``x``."""
@@ -1499,7 +1514,7 @@ def _hf_repo_id_candidate(model_name: str) -> Optional[str]:
 
 
 @functools.lru_cache(maxsize=8)
-def _load_hf_tokenizer_cached(repo_id: str):
+def _load_hf_tokenizer_cached(repo_id: str, local_files_only: bool = False):
     """Inner cache for ``_load_hf_tokenizer_for_chunking``. Only caches
     SUCCESSFUL loads — failures propagate to the outer wrapper, which
     logs them but does NOT cache. Reason: a transient Hub 503 used to
@@ -1509,16 +1524,20 @@ def _load_hf_tokenizer_cached(repo_id: str):
     cheaper than the operational pager-call on a transient 503."""
     from transformers import AutoTokenizer
 
+    if local_files_only:
+        return AutoTokenizer.from_pretrained(repo_id, local_files_only=True)
     return AutoTokenizer.from_pretrained(repo_id)
 
 
-def _load_hf_tokenizer_for_chunking(repo_id: str):
+def _load_hf_tokenizer_for_chunking(repo_id: str, local_files_only: bool = False):
     """Load HF tokenizer with retry-on-transient-failure semantics.
     Successes are lru_cached via ``_load_hf_tokenizer_cached``; failures
     are logged and dropped (NOT cached) so a flaky Hub doesn't lock the
-    model out of HF-tokenizer-mode for the rest of the process."""
+    model out of HF-tokenizer-mode for the rest of the process.
+    ``local_files_only`` reads only HF_HOME: a miss returns at once, with no
+    Hub request to retry."""
     try:
-        tok = _load_hf_tokenizer_cached(repo_id)
+        tok = _load_hf_tokenizer_cached(repo_id, local_files_only)
         # [#400] Fires once per (process, repo_id) — lru_cache on the
         # inner function makes the second call a hit. Grep ``[#400]
         # hub-hit`` to count distinct HF HEADs the deleted allow-list
@@ -1654,6 +1673,11 @@ _TIKTOKEN_SAFE_MAX = _OPENAI_TIKTOKEN_HARD_CAP - _HF_TOKEN_SAFETY_MARGIN  # 8175
 # limit; the char-based splitter doesn't risk an embedder-side
 # context-window-exceeded error because it splits by chars, not tokens.
 _DEFAULT_APPROXIMATE_CAP = 8192
+
+
+def _nfkc_len(text: str) -> int:
+    """Length of ``text`` after NFKC, the length the ``approximate`` kind bounds."""
+    return len(unicodedata.normalize("NFKC", text))
 
 
 @functools.lru_cache(maxsize=32)
@@ -4935,9 +4959,11 @@ class KnowledgeEngine:
               model (``:tag`` dropped, last two segments kept) ->
               AutoTokenizer.from_pretrained via HF Hub or HF_HOME (PR-A
               made the Hub the source of truth; no curated allow-list).
-              On a miss for a self-hosted HF model (openai/ollama provider
-              or a litellm route with org/name) -> 'approximate' capped at
-              496 characters, which a 512-token model can always read
+              The openai/ollama providers and the openai/ route read HF_HOME
+              only. On a miss for a self-hosted HF model (openai/ollama
+              provider or a self-hosted litellm route) -> 'approximate'
+              capped at 496 NFKC characters, which a 512-token sentencepiece
+              or wordpiece model can read
           4. everything else -> 'approximate' kind (cohere/voyage/gemini
               when their HF lookup 404s, plain-named local models, etc.)
         """
@@ -5017,15 +5043,14 @@ class KnowledgeEngine:
                 if outer.startswith(outer_prefix):
                     outer = outer[len(outer_prefix) :]
                     break
-            # OpenAI and Azure model or deployment names never contain an
-            # org, so an org/name behind the openai provider or the openai/
-            # route is an HF model on an OpenAI-compatible server (llama.cpp,
-            # vLLM, TEI): cl100k undercounts its tokens, so it goes to 3b.
+            # OpenAI model names never contain an org, so an org/name behind
+            # the openai provider or the openai/ route is an HF model on an
+            # OpenAI-compatible server (llama.cpp, vLLM, TEI): cl100k
+            # undercounts its tokens, so it goes to 3b.
             inner = _strip_litellm_route_prefix(outer)
-            if (
-                provider != "ollama"
-                and (provider == "openai" or outer.startswith(("openai/", "azure/")))
-                and "/" not in inner
+            openai_compatible = provider == "openai" or outer.startswith("openai/")
+            if provider != "ollama" and (
+                outer.startswith("azure/") or (openai_compatible and "/" not in inner)
             ):
                 try:
                     import tiktoken
@@ -5049,7 +5074,13 @@ class KnowledgeEngine:
             # a guaranteed Hub HEAD miss.
             repo_id = _hf_repo_id_candidate(model_raw)
             if repo_id:
-                auto_tok = _load_hf_tokenizer_for_chunking(repo_id)
+                # These paths took tiktoken or the 8192 cap before, with no Hub
+                # request. Keep it that way: on an air-gapped cluster whose
+                # firewall drops egress (HF_HUB_OFFLINE unset), a Hub lookup
+                # stalls for minutes on retries, and a miss is not cached, so
+                # every file would pay it again. The tokenizer comes from HF_HOME.
+                local_only = openai_compatible or provider == "ollama"
+                auto_tok = _load_hf_tokenizer_for_chunking(repo_id, local_files_only=local_only)
                 if auto_tok is not None:
                     return _make(
                         "hf",
@@ -5058,15 +5089,18 @@ class KnowledgeEngine:
                         _hf_tokenizer_seq_limit(auto_tok),
                     )
                 # An HF org/name behind the openai or ollama provider, or
-                # behind a litellm route, is a self-hosted HF model, most
-                # likely BERT-sized (e5, bge: 512 tokens). Without its
-                # tokenizer (air-gapped, no transformers) the 8192 cap below
-                # lets the server reject or truncate chunks, so cap at 496
-                # characters: each sentencepiece or wordpiece token covers at
-                # least one character, and the 16 spare tokens cover the
-                # special tokens and prefix, so no 512-token model overflows.
-                # Two-segment vendor names (cohere/, voyage/) keep 8192.
-                if provider in ("openai", "ollama") or outer.count("/") >= 2:
+                # behind a self-hosted litellm route, is a self-hosted HF
+                # model, most likely BERT-sized (e5, bge: 512 tokens). Without
+                # its tokenizer (air-gapped, no transformers) the 8192 cap
+                # below lets the server reject or truncate chunks, so cap at
+                # 496 characters, counted after NFKC (XLM-R normalizes so, and
+                # one character can become 18): each sentencepiece or wordpiece
+                # token covers at least one normalized character, and the 16
+                # spare tokens cover the special tokens and prefix. A
+                # byte-level BPE model can still emit more tokens than that, but
+                # those are rarely 512-token embedders. Hosted routes (watsonx/,
+                # huggingface/, cohere/) keep 8192.
+                if provider in ("openai", "ollama") or outer.startswith(_SELF_HOSTED_LITELLM_ROUTES):
                     logger.warning(
                         f"[#400] no tokenizer for self-hosted model {repo_id!r}; chunks capped at "
                         f"{_hf_tokenizer_seq_limit(None)} characters. Put its tokenizer files in "
@@ -5150,7 +5184,12 @@ class KnowledgeEngine:
         # char-based fallback. Use the token-aware ``cap``/``overlap`` (NOT the
         # raw chunk_size) so a failed tokenizer path can't emit a chunk that
         # exceeds the embedder's boundary (CR — the whole point of the cap).
-        return RecursiveCharacterTextSplitter(chunk_size=cap, chunk_overlap=overlap)
+        # ``approximate`` counts NFKC characters, as its guard does (see there).
+        return RecursiveCharacterTextSplitter(
+            chunk_size=cap,
+            chunk_overlap=overlap,
+            length_function=_nfkc_len if tok.kind == "approximate" else len,
+        )
 
     @staticmethod
     def _exact_chunk_tokens(text: str, tok: "ChunkingTokenizer") -> int:
@@ -5691,9 +5730,10 @@ class KnowledgeEngine:
         # ``approximate`` path has no exact counter, so it is checked in
         # characters: Docling sized those chunks in cl100k tokens, which
         # undercount sentencepiece models (~1.4x for XLM-R), and each such
-        # token covers at least one character, so a chunk within safe_max
-        # characters fits. Only the chunks over the limit are re-split; the others stay
-        # as they are.
+        # token covers at least one character after NFKC normalization (which
+        # XLM-R applies, and which can turn one character into 18), so a chunk
+        # within safe_max NFKC characters fits. Only the chunks over the limit
+        # are re-split; the others stay as they are.
         if docs:
             tok_info = self.get_chunking_tokenizer(pinned)
             too_long: list[bool] = []
@@ -5707,7 +5747,7 @@ class KnowledgeEngine:
                     logger.debug(f"post-chunk token check skipped for {file_path.name}: {e!r}")
             elif tok_info.kind == "approximate":
                 # Re-split below by _build_text_splitter, char-based at min(chunk_size, safe_max).
-                too_long = [len(d.page_content) > tok_info.safe_max_tokens for d in docs]
+                too_long = [_nfkc_len(d.page_content) > tok_info.safe_max_tokens for d in docs]
             over = sum(too_long)
             if over:
                 if tok_info.kind == "fastembed":
