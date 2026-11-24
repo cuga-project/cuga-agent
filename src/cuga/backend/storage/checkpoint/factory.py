@@ -15,6 +15,7 @@ Keep this module import-light: ``aiosqlite``, ``psycopg_pool`` and
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,6 +107,29 @@ async def _create_sqlite(path: Path) -> CheckpointerHandle:
     return CheckpointerHandle(saver=saver, kind="sqlite", _close=conn.close)
 
 
+_SCHEMA_LOCK = "hashtextextended('cuga.checkpoint', 0)"
+
+
+async def _setup_postgres_schema(conn: Any, saver_cls: Any) -> None:
+    """Run the saver's migrations on ``conn`` while no other replica runs them.
+
+    ``setup()`` is idempotent but not safe concurrently: two replicas on a fresh database both
+    create the tables and insert the same migration rows, and one fails with a unique violation.
+    Polls instead of blocking in ``pg_advisory_lock``: a statement blocked there is an open
+    transaction, which the lock holder's ``CREATE INDEX CONCURRENTLY`` waits for (a deadlock).
+    The database user needs DDL rights.
+    """
+    while True:
+        cur = await conn.execute(f"SELECT pg_try_advisory_lock({_SCHEMA_LOCK}) AS locked")
+        if (await cur.fetchone())["locked"]:
+            break
+        await asyncio.sleep(0.1)
+    try:
+        await saver_cls(conn).setup()
+    finally:
+        await conn.execute(f"SELECT pg_advisory_unlock({_SCHEMA_LOCK})")
+
+
 async def _create_postgres(url: str, *, min_size: int, max_size: int) -> CheckpointerHandle:
     if min_size < 1 or min_size > max_size:
         raise ValueError(
@@ -128,8 +152,9 @@ async def _create_postgres(url: str, *, min_size: int, max_size: int) -> Checkpo
     )
     try:
         await pool.open(wait=True)
+        async with pool.connection() as conn:
+            await _setup_postgres_schema(conn, AsyncPostgresSaver)
         saver = AsyncPostgresSaver(pool, serde=build_checkpoint_serde())
-        await saver.setup()  # idempotent; the database user needs DDL rights
     except BaseException:
         await pool.close()
         raise

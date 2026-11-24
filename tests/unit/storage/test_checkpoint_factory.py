@@ -20,8 +20,10 @@ import os
 import stat
 import sys
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from dynaconf import Dynaconf, ValidationError
@@ -182,6 +184,10 @@ async def test_prod_mode_opens_pool_for_the_saver_and_closes_it_when_setup_fails
         async def close(self):
             created["closed"] = True
 
+        @asynccontextmanager
+        async def connection(self):
+            yield _LockConn()
+
     class FakeSaver:
         fail = False
 
@@ -212,6 +218,52 @@ async def test_prod_mode_opens_pool_for_the_saver_and_closes_it_when_setup_fails
     with pytest.raises(RuntimeError):
         await create_checkpointer(storage)
     assert created["closed"]
+
+
+class _LockConn:
+    """Autocommit connection whose advisory lock is free after ``busy`` failed tries."""
+
+    def __init__(self, busy: int = 0):
+        self.busy = busy
+        self.calls: list[str] = []
+
+    async def execute(self, sql):
+        self.calls.append(sql)
+        locked = "pg_try_advisory_lock" in sql and len(self.calls) > self.busy
+
+        class _Cursor:
+            async def fetchone(self):
+                return {"locked": locked}
+
+        return _Cursor()
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["ok", "setup-fails"])
+async def test_postgres_setup_runs_under_the_schema_lock_and_releases_it(monkeypatch, fail):
+    """Replicas on a fresh database run the migrations one at a time: setup() is not concurrent-safe."""
+    from cuga.backend.storage.checkpoint import factory
+
+    monkeypatch.setattr(factory.asyncio, "sleep", AsyncMock())
+    conn = _LockConn(busy=2)
+
+    class FakeSaver:
+        def __init__(self, setup_conn, serde=None):
+            assert setup_conn is conn
+
+        async def setup(self):
+            conn.calls.append("setup")
+            if fail:
+                raise RuntimeError("no DDL rights")
+
+    if fail:
+        with pytest.raises(RuntimeError):
+            await factory._setup_postgres_schema(conn, FakeSaver)
+    else:
+        await factory._setup_postgres_schema(conn, FakeSaver)
+
+    tries = [c for c in conn.calls if "pg_try_advisory_lock" in c]
+    assert len(tries) == 3  # polls while another replica holds the lock, never blocks in Postgres
+    assert conn.calls[3:] == ["setup", "SELECT pg_advisory_unlock(hashtextextended('cuga.checkpoint', 0))"]
 
 
 @pytest.mark.pgvector

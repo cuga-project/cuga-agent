@@ -19,6 +19,11 @@ def _placeholders(sql: str) -> str:
     return re.sub(r"\?", repl, sql)
 
 
+# Two sessions that create the same table or index at once both pass the IF NOT EXISTS check;
+# the second then fails with a unique violation in the catalog (or "relation already exists").
+_CREATE_IF_NOT_EXISTS = re.compile(r"\s*CREATE\s+(UNIQUE\s+)?(TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\b", re.I)
+
+
 class ProdRelationalStore:
     def __init__(self, postgres_url: str, db_name: str):
         self._postgres_url = postgres_url
@@ -48,7 +53,14 @@ class ProdRelationalStore:
         sql = _placeholders(sql)
         pool = await self._get_pool()
         async with pool.acquire() as conn:
-            result = await conn.execute(sql, *params)
+            try:
+                result = await conn.execute(sql, *params)
+            except (asyncpg.exceptions.UniqueViolationError, asyncpg.exceptions.DuplicateTableError):
+                if not _CREATE_IF_NOT_EXISTS.match(sql):
+                    raise
+                # The other session's create has committed by now (the catalog insert waited for
+                # it), so IF NOT EXISTS skips on the second run.
+                result = await conn.execute(sql, *params)
             if result:
                 parts = result.split()
                 try:
