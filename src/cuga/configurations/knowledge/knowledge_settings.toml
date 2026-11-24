@@ -30,6 +30,10 @@ api_key = ""
 #   ollama:     optional override (default http://localhost:11434)
 #   openrouter: auto-set to https://openrouter.ai/api/v1; override only as an escape hatch
 #   others:     ignored
+# A self-hosted server (llama.cpp, vLLM, TEI, Ollama) serving an HF model: set model to
+# its HF repo id (e.g. "intfloat/multilingual-e5-large", optionally with a route prefix or
+# :tag). Chunks then follow that model's tokenizer from HF_HOME (set HF_HUB_OFFLINE=1 when
+# air-gapped); without its tokenizer files, chunks are capped at 496 characters.
 base_url = ""
 # Adapter batching (issue #183 steps 4-7). Smaller batch = finer progress
 # granularity; larger = lower per-call overhead. Concurrency only applies to

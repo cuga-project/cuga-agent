@@ -1464,6 +1464,8 @@ _HF_REPO_ALIASES: dict[str, str] = {
     # explicitly by users; map the bare name.
     "nomic-embed-text-v1.5": "nomic-ai/nomic-embed-text-v1.5",
     "nomic-embed-text-v1": "nomic-ai/nomic-embed-text-v1",
+    # Ollama mirror of multilingual-e5-large (pulled as ``jeffh/intfloat-multilingual-e5-large:f16``).
+    "jeffh/intfloat-multilingual-e5-large": "intfloat/multilingual-e5-large",
 }
 
 
@@ -1481,14 +1483,19 @@ def _hf_repo_id_candidate(model_name: str) -> Optional[str]:
 
     Aliases (``_HF_REPO_ALIASES``) are consulted FIRST so litellm
     model names like ``jina-embeddings-v3`` resolve to the canonical
-    HF repo ``jinaai/jina-embeddings-v3`` without a wasted 404 HEAD."""
-    stripped = _strip_litellm_route_prefix(model_name)
+    HF repo ``jinaai/jina-embeddings-v3`` without a wasted 404 HEAD.
+
+    A ``:tag`` (Ollama ``:f16``, Bedrock ``:0``) is dropped, since HF repo
+    ids never contain ``:``. Only the last two segments are kept: an HF
+    repo id is ``org/name``, so anything before it is a route
+    (``hosted_vllm/``, ``together_ai/``, ``hf.co/``) the Hub would reject."""
+    stripped = _strip_litellm_route_prefix(model_name).split(":", 1)[0]
     alias = _HF_REPO_ALIASES.get(stripped.lower())
     if alias is not None:
         return alias
     if "/" not in stripped:
         return None
-    return stripped
+    return "/".join(stripped.split("/")[-2:])
 
 
 @functools.lru_cache(maxsize=8)
@@ -1557,8 +1564,7 @@ def _load_hf_tokenizer_for_chunking(repo_id: str):
         return None
     except Exception as e:
         logger.warning(
-            f"[#400] hub-miss repo={repo_id!r} err={e!r}; "
-            f"falling back to tiktoken. Pre-cache via HF_HOME to silence."
+            f"[#400] hub-miss repo={repo_id!r} err={e!r}; falling back. Pre-cache via HF_HOME to silence."
         )
         return None
 
@@ -5055,11 +5061,16 @@ class KnowledgeEngine:
           1. fastembed -> Rust ONNX tokenizer (exact match w/ embedder)
           2. huggingface -> a tokenizer of its own for the model, loaded
               apart from the embedder's (sharing it fails in parallel ingest)
-          3a. litellm/openrouter/openai routed to openai/azure -> tiktoken
-              cl100k_base (no Hub HEAD; correct encoding for these models)
-          3b. litellm/openrouter/openai with any other slash-containing
-              model -> AutoTokenizer.from_pretrained via HF Hub (PR-A
-              made the Hub the source of truth; no curated allow-list)
+          3a. litellm/openrouter/openai routed to openai/azure, with a model
+              name that has no org -> tiktoken cl100k_base (no Hub HEAD;
+              correct encoding for these models)
+          3b. litellm/openrouter/openai/ollama with any other slash-containing
+              model (``:tag`` dropped, last two segments kept) ->
+              AutoTokenizer.from_pretrained via HF Hub or HF_HOME (PR-A
+              made the Hub the source of truth; no curated allow-list).
+              On a miss for a self-hosted HF model (openai/ollama provider
+              or a litellm route with org/name) -> 'approximate' capped at
+              496 characters, which a 512-token model can always read
           4. everything else -> 'approximate' kind (cohere/voyage/gemini
               when their HF lookup 404s, plain-named local models, etc.)
         """
@@ -5128,8 +5139,8 @@ class KnowledgeEngine:
                     _hf_tokenizer_seq_limit(tok),
                 )
 
-        # 3. litellm/openrouter/openai routes.
-        if provider in ("litellm", "openrouter", "openai"):
+        # 3. litellm/openrouter/openai/ollama routes.
+        if provider in ("litellm", "openrouter", "openai", "ollama"):
             # 3a. tiktoken FIRST for openai-native + azure routes (no HTTP
             # cost). Strip only the outer routing prefix (litellm/ or
             # openrouter/) so we can still see the inner openai/ or
@@ -5139,7 +5150,16 @@ class KnowledgeEngine:
                 if outer.startswith(outer_prefix):
                     outer = outer[len(outer_prefix) :]
                     break
-            if provider == "openai" or outer.startswith(("openai/", "azure/")):
+            # OpenAI and Azure model or deployment names never contain an
+            # org, so an org/name behind the openai provider or the openai/
+            # route is an HF model on an OpenAI-compatible server (llama.cpp,
+            # vLLM, TEI): cl100k undercounts its tokens, so it goes to 3b.
+            inner = _strip_litellm_route_prefix(outer)
+            if (
+                provider != "ollama"
+                and (provider == "openai" or outer.startswith(("openai/", "azure/")))
+                and "/" not in inner
+            ):
                 try:
                     import tiktoken
 
@@ -5170,6 +5190,22 @@ class KnowledgeEngine:
                         repo_id,
                         _hf_tokenizer_seq_limit(auto_tok),
                     )
+                # An HF org/name behind the openai or ollama provider, or
+                # behind a litellm route, is a self-hosted HF model, most
+                # likely BERT-sized (e5, bge: 512 tokens). Without its
+                # tokenizer (air-gapped, no transformers) the 8192 cap below
+                # lets the server reject or truncate chunks, so cap at 496
+                # characters: each sentencepiece or wordpiece token covers at
+                # least one character, and the 16 spare tokens cover the
+                # special tokens and prefix, so no 512-token model overflows.
+                # Two-segment vendor names (cohere/, voyage/) keep 8192.
+                if provider in ("openai", "ollama") or outer.count("/") >= 2:
+                    logger.warning(
+                        f"[#400] no tokenizer for self-hosted model {repo_id!r}; chunks capped at "
+                        f"{_hf_tokenizer_seq_limit(None)} characters. Put its tokenizer files in "
+                        f"HF_HOME (with HF_HUB_OFFLINE=1 when air-gapped) for full-size chunks."
+                    )
+                    return _make("approximate", None, "char-based", _hf_tokenizer_seq_limit(None))
 
         # 4. everything else — no precise tokenizer available. Caller
         # decides how to react (chunker uses a HybridChunker default;
@@ -5784,12 +5820,16 @@ class KnowledgeEngine:
         # item, or a docling-core regression). This converts a SILENT
         # embedder-side truncation — degraded retrieval, near-impossible to
         # debug — into a clean token-aware re-split plus one visible WARNING.
-        # ``hf``, ``tiktoken`` and ``fastembed`` are checked here; the
-        # ``approximate`` path has no exact counter and falls to the coarse net
-        # below. Only the chunks over the limit are re-split; the others stay
+        # ``hf``, ``tiktoken`` and ``fastembed`` are checked in tokens. The
+        # ``approximate`` path has no exact counter, so it is checked in
+        # characters: Docling sized those chunks in cl100k tokens, which
+        # undercount sentencepiece models (~1.4x for XLM-R), and each such
+        # token covers at least one character, so a chunk within safe_max
+        # characters fits. Only the chunks over the limit are re-split; the others stay
         # as they are.
         if docs:
             tok_info = self.get_chunking_tokenizer(pinned)
+            too_long: list[bool] = []
             if tok_info.kind in ("hf", "tiktoken", "fastembed"):
                 try:
                     too_long = [
@@ -5798,37 +5838,39 @@ class KnowledgeEngine:
                     ]
                 except Exception as e:  # noqa: BLE001 — never let the guard break ingest
                     logger.debug(f"post-chunk token check skipped for {file_path.name}: {e!r}")
-                    too_long = []
-                over = sum(too_long)
-                if over:
-                    if tok_info.kind == "fastembed":
-                        # The fastembed text splitter counts characters, and a piece of ``cap``
-                        # characters can still be over the limit (one token per CJK character).
-                        # The splitter adds up the length of each piece it joins, so it counts
-                        # them without the prefix and special tokens, which are taken off once.
-                        counter = tok_info.encoder.passage_token_counter()
-                        cap = min(
-                            chunk_size, tok_info.safe_max_tokens
-                        ) - tok_info.encoder.count_passage_tokens("")
-                        splitter = RecursiveCharacterTextSplitter(
-                            chunk_size=cap,
-                            chunk_overlap=min(chunk_overlap, max(cap // 4, 1)),
-                            length_function=lambda t: len(counter.encode(t, add_special_tokens=False).ids),
-                        )
-                    else:
-                        splitter = self._build_text_splitter(chunk_size, chunk_overlap, pinned)
-                    n_before = len(docs)
-                    docs = [
-                        piece
-                        for d, long_ in zip(docs, too_long)
-                        for piece in (splitter.split_documents([d]) if long_ else [d])
-                    ]
-                    logger.warning(
-                        f"Token-bound re-split for {file_path.name}: {over}/{n_before} chunk(s) "
-                        f"exceeded safe_max_tokens={tok_info.safe_max_tokens} for "
-                        f"{tok_info.name!r}; token-aware split -> {len(docs)} chunks. "
-                        f"HybridChunker emitted an over-limit chunk — investigate if recurrent."
+            elif tok_info.kind == "approximate":
+                # Re-split below by _build_text_splitter, char-based at min(chunk_size, safe_max).
+                too_long = [len(d.page_content) > tok_info.safe_max_tokens for d in docs]
+            over = sum(too_long)
+            if over:
+                if tok_info.kind == "fastembed":
+                    # The fastembed text splitter counts characters, and a piece of ``cap``
+                    # characters can still be over the limit (one token per CJK character).
+                    # The splitter adds up the length of each piece it joins, so it counts
+                    # them without the prefix and special tokens, which are taken off once.
+                    counter = tok_info.encoder.passage_token_counter()
+                    cap = min(chunk_size, tok_info.safe_max_tokens) - tok_info.encoder.count_passage_tokens(
+                        ""
                     )
+                    splitter = RecursiveCharacterTextSplitter(
+                        chunk_size=cap,
+                        chunk_overlap=min(chunk_overlap, max(cap // 4, 1)),
+                        length_function=lambda t: len(counter.encode(t, add_special_tokens=False).ids),
+                    )
+                else:
+                    splitter = self._build_text_splitter(chunk_size, chunk_overlap, pinned)
+                n_before = len(docs)
+                docs = [
+                    piece
+                    for d, long_ in zip(docs, too_long)
+                    for piece in (splitter.split_documents([d]) if long_ else [d])
+                ]
+                logger.warning(
+                    f"Token-bound re-split for {file_path.name}: {over}/{n_before} chunk(s) "
+                    f"exceeded safe_max_tokens={tok_info.safe_max_tokens} for "
+                    f"{tok_info.name!r}; token-aware split -> {len(docs)} chunks. "
+                    f"HybridChunker emitted an over-limit chunk — investigate if recurrent."
+                )
 
         # Coarse net for the paths WITHOUT an exact token counter above
         # (fastembed / char-based ``approximate``) and any pathological
