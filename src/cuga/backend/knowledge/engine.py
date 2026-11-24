@@ -13,6 +13,7 @@ import functools
 import hashlib
 import ipaddress
 from loguru import logger as loguru_logger
+import math
 import random
 import re
 import shutil
@@ -1284,16 +1285,29 @@ _RATE_LIMIT_MAX_DELAY_S = 8.0
 _RATE_LIMIT_QUERY_BUDGET_S = 4.0
 _RATE_LIMIT_BATCH_BUDGET_S = 60.0
 
+# A search embeds its query inside the shared default executor, so a search sleeping on a 429
+# holds a slot that every other to_thread call needs. Only a few may sleep at once; with every
+# slot taken, a rate-limited search fails fast instead of filling the executor.
+_RATE_LIMIT_QUERY_BACKOFF_SLOTS = threading.BoundedSemaphore(2)
+
 
 def _retry_after_s(exc: Exception) -> float | None:
-    """Seconds from a 429's Retry-After header; None when absent or an HTTP date."""
+    """Seconds from a 429's Retry-After header; None when absent, an HTTP date or not finite."""
     headers = getattr(exc, "litellm_response_headers", None)
     if headers is None:
         headers = getattr(getattr(exc, "response", None), "headers", None)
     try:
-        return float(headers.get("retry-after"))
+        seconds = float(headers.get("retry-after"))
     except (AttributeError, TypeError, ValueError):
         return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def _rate_limit_wait(exc: Exception, delay: float, deadline: float) -> float | None:
+    """Seconds to back off after a 429; None when that would pass the deadline."""
+    # Retry-After is a floor; jitter keeps concurrent batches out of lockstep.
+    wait = max(_retry_after_s(exc) or 0.0, random.uniform(delay / 2, delay))
+    return None if time.monotonic() + wait > deadline else wait
 
 
 class _LiteLLMEmbeddings(Embeddings):
@@ -1354,10 +1368,7 @@ class _LiteLLMEmbeddings(Embeddings):
             k: v for k, v in (extra_params or {}).items() if k not in _reserved
         }
 
-    def _embed(self, texts: list[str], budget_s: float) -> list[list[float]]:
-        from litellm import RateLimitError
-        from litellm import embedding as litellm_embedding
-
+    def _request_kwargs(self, texts: list[str]) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"model": self._model, "input": texts}
         if self._api_key:
             kwargs["api_key"] = self._api_key
@@ -1365,20 +1376,9 @@ class _LiteLLMEmbeddings(Embeddings):
             kwargs["api_base"] = self._base_url
         if self._extra_params:
             kwargs.update(self._extra_params)
-        deadline = time.monotonic() + budget_s
-        delay = _RATE_LIMIT_FIRST_DELAY_S
-        while True:
-            try:
-                resp = litellm_embedding(**kwargs)
-                break
-            except RateLimitError as exc:
-                # Retry-After is a floor; jitter keeps concurrent batches out of lockstep.
-                wait = max(_retry_after_s(exc) or 0.0, random.uniform(delay / 2, delay))
-                delay = min(delay * 2, _RATE_LIMIT_MAX_DELAY_S)
-                if time.monotonic() + wait > deadline:
-                    raise
-                logger.debug(f"Embedding rate-limited ({self._model}); retrying in {wait:.2f}s")
-                time.sleep(wait)
+        return kwargs
+
+    def _vectors(self, resp: Any, n_texts: int) -> list[list[float]]:
         # LiteLLM normalises to an OpenAI-shaped response object.
         # ``resp.data`` is a list of {"embedding": [...], "index": ...}.
         data = list(resp.data) if hasattr(resp, "data") else resp["data"]
@@ -1390,17 +1390,67 @@ class _LiteLLMEmbeddings(Embeddings):
         for item in ordered:
             vec = item["embedding"] if isinstance(item, dict) else item.embedding
             out.append(list(vec))
-        if len(out) != len(texts):
+        if len(out) != n_texts:
             raise RuntimeError(
-                f"litellm returned {len(out)} vectors for {len(texts)} inputs (model={self._model!r})"
+                f"litellm returned {len(out)} vectors for {n_texts} inputs (model={self._model!r})"
             )
         return out
+
+    def _embed(
+        self, texts: list[str], budget_s: float, backoff_slots: threading.BoundedSemaphore | None = None
+    ) -> list[list[float]]:
+        from litellm import RateLimitError
+        from litellm import embedding as litellm_embedding
+
+        kwargs = self._request_kwargs(texts)
+        deadline = time.monotonic() + budget_s
+        delay = _RATE_LIMIT_FIRST_DELAY_S
+        while True:
+            try:
+                resp = litellm_embedding(**kwargs)
+                break
+            except RateLimitError as exc:
+                wait = _rate_limit_wait(exc, delay, deadline)
+                # Past the deadline, or every backoff slot taken: fail fast with the 429.
+                if wait is None or (backoff_slots is not None and not backoff_slots.acquire(blocking=False)):
+                    raise
+                delay = min(delay * 2, _RATE_LIMIT_MAX_DELAY_S)
+                logger.debug(f"Embedding rate-limited ({self._model}); retrying in {wait:.2f}s")
+                try:
+                    time.sleep(wait)
+                finally:
+                    if backoff_slots is not None:
+                        backoff_slots.release()
+        return self._vectors(resp, len(texts))
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return self._embed(texts, _RATE_LIMIT_BATCH_BUDGET_S)
 
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        # The concurrent ingest path. Backing off with asyncio.sleep, not time.sleep in a worker
+        # thread, lets asyncio.run cancel the sibling batches once one batch of a file fails;
+        # their threads would otherwise keep calling the provider until their budgets ran out.
+        from litellm import RateLimitError
+        from litellm import embedding as litellm_embedding
+
+        kwargs = self._request_kwargs(texts)
+        deadline = time.monotonic() + _RATE_LIMIT_BATCH_BUDGET_S
+        delay = _RATE_LIMIT_FIRST_DELAY_S
+        while True:
+            try:
+                resp = await asyncio.to_thread(litellm_embedding, **kwargs)
+                break
+            except RateLimitError as exc:
+                wait = _rate_limit_wait(exc, delay, deadline)
+                if wait is None:
+                    raise
+                delay = min(delay * 2, _RATE_LIMIT_MAX_DELAY_S)
+                logger.debug(f"Embedding rate-limited ({self._model}); retrying in {wait:.2f}s")
+                await asyncio.sleep(wait)
+        return self._vectors(resp, len(texts))
+
     def embed_query(self, text: str) -> list[float]:
-        return self._embed([text], _RATE_LIMIT_QUERY_BUDGET_S)[0]
+        return self._embed([text], _RATE_LIMIT_QUERY_BUDGET_S, _RATE_LIMIT_QUERY_BACKOFF_SLOTS)[0]
 
 
 def _fastembed_docling_seq_limit(model_name: str) -> int:
