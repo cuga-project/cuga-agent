@@ -16,6 +16,7 @@ real database in the ``pgvector-integration`` CI job and skips when
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 import sys
@@ -271,23 +272,31 @@ async def test_postgres_setup_runs_under_the_schema_lock_and_releases_it(monkeyp
                 raise RuntimeError("no DDL rights")
 
     if fail:
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="no DDL rights"):
             await factory._setup_postgres_schema(conn, FakeSaver)
     else:
         await factory._setup_postgres_schema(conn, FakeSaver)
 
     tries = [c for c in conn.calls if "pg_try_advisory_lock" in c]
     assert len(tries) == 3  # polls while another replica holds the lock, never blocks in Postgres
-    assert conn.calls[3:] == ["setup", "SELECT pg_advisory_unlock(hashtextextended('cuga.checkpoint', 0))"]
+    if fail:
+        # No unlock: the caller closes the pool, which ends the session and frees the lock.
+        assert conn.calls[3:] == ["setup"]
+    else:
+        assert conn.calls[3:] == [
+            "setup",
+            "SELECT pg_advisory_unlock(hashtextextended('cuga.checkpoint', 0))",
+        ]
 
 
-def _saver_on(conn, error: Exception | None = None):
+def _saver_on(conn, error: Exception | None = None, duration_s: float = 0):
     class FakeSaver:
         def __init__(self, setup_conn, serde=None):
             assert setup_conn is conn
 
         async def setup(self):
             conn.calls.append("setup")
+            await asyncio.sleep(duration_s)
             if error is not None:
                 raise error
 
@@ -327,7 +336,8 @@ async def test_postgres_setup_gives_up_when_the_schema_lock_is_never_released(mo
     conn = _LockConn(busy=10**9)
 
     with pytest.raises(RuntimeError, match="not released within 0.05 s") as excinfo:
-        await factory._setup_postgres_schema(conn, _saver_on(conn))
+        # wait_for: a regressed deadline fails here instead of hanging the CI job.
+        await asyncio.wait_for(factory._setup_postgres_schema(conn, _saver_on(conn)), 5)
 
     message = str(excinfo.value)
     assert "transaction-mode pooler" in message
@@ -337,15 +347,26 @@ async def test_postgres_setup_gives_up_when_the_schema_lock_is_never_released(mo
     assert not [c for c in conn.calls if "pg_advisory_unlock" in c]  # never held, never released
 
 
-async def test_postgres_setup_error_survives_a_failing_unlock(log_lines):
+async def test_postgres_setup_warns_while_the_migrations_run_long(monkeypatch, log_lines):
+    """The replica holding the lock says why it is stuck, instead of hanging startup silently.
+
+    setup() is not cancelled: a cancelled CREATE INDEX CONCURRENTLY leaves an invalid index
+    that the next setup() skips (IF NOT EXISTS) and records as migrated.
+    """
     from cuga.backend.storage.checkpoint import factory
 
-    conn = _LockConn(unlock_error=OSError("connection lost"))
+    monkeypatch.setattr(factory, "_SCHEMA_SETUP_WARN_S", 0.02)
+    conn = _LockConn()
 
-    with pytest.raises(RuntimeError, match="no DDL rights"):
-        await factory._setup_postgres_schema(conn, _saver_on(conn, RuntimeError("no DDL rights")))
+    await asyncio.wait_for(factory._setup_postgres_schema(conn, _saver_on(conn, duration_s=0.1)), 5)
 
-    assert any(line.startswith("DEBUG") and "connection lost" in line for line in log_lines)
+    warnings = [line for line in log_lines if line.startswith("WARNING")]
+    assert len(warnings) >= 2  # repeats while setup() runs
+    assert "idle in transaction" in warnings[0]
+    assert conn.calls[-1] == "SELECT pg_advisory_unlock(hashtextextended('cuga.checkpoint', 0))"
+
+    await asyncio.sleep(0.1)
+    assert len([line for line in log_lines if line.startswith("WARNING")]) == len(warnings)  # stops after
 
 
 async def test_postgres_unlock_error_surfaces_when_setup_succeeds():

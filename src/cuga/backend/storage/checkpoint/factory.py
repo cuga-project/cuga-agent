@@ -111,6 +111,19 @@ async def _create_sqlite(path: Path) -> CheckpointerHandle:
 _SCHEMA_LOCK = "hashtextextended('cuga.checkpoint', 0)"
 _SCHEMA_LOCK_WAIT_S = 300.0
 _SCHEMA_LOCK_POLL_S = 0.1
+_SCHEMA_SETUP_WARN_S = 30.0
+
+
+async def _warn_while_setup_runs() -> None:
+    started = time.monotonic()
+    while True:
+        await asyncio.sleep(_SCHEMA_SETUP_WARN_S)
+        logger.warning(
+            "Checkpoint schema setup has run for {:.0f} s and other replicas wait for it. CREATE INDEX "
+            "CONCURRENTLY waits for every open transaction: look for a session that is idle in "
+            "transaction on the checkpoint database (pg_stat_activity).",
+            time.monotonic() - started,
+        )
 
 
 async def _setup_postgres_schema(conn: Any, saver_cls: Any) -> None:
@@ -121,8 +134,10 @@ async def _setup_postgres_schema(conn: Any, saver_cls: Any) -> None:
     Polls instead of blocking in ``pg_advisory_lock``: a statement blocked there is an open
     transaction, which the lock holder's ``CREATE INDEX CONCURRENTLY`` waits for (a deadlock).
     Gives up after ``_SCHEMA_LOCK_WAIT_S`` so a stuck or leaked lock fails startup instead of
-    hanging it. The lock is held by the session, so ``conn`` must be a direct or session-pooled
-    connection. The database user needs DDL rights.
+    hanging it. The holder logs a warning while ``setup()`` runs long but never cancels it: a
+    cancelled ``CREATE INDEX CONCURRENTLY`` leaves an invalid index that the next ``setup()`` skips
+    and records as migrated. The lock is held by the session, so ``conn`` must be a direct or
+    session-pooled connection. The database user needs DDL rights.
     """
     deadline = time.monotonic() + _SCHEMA_LOCK_WAIT_S
     waiting = False
@@ -143,17 +158,13 @@ async def _setup_postgres_schema(conn: Any, saver_cls: Any) -> None:
                 "Reach the checkpoint database directly or through a session-mode pooler."
             )
         await asyncio.sleep(_SCHEMA_LOCK_POLL_S)
+    # On any error from here on, the caller closes the pool, which ends the session and frees the
+    # lock, so a connection that may still hold it never goes back into the pool.
+    watchdog = asyncio.create_task(_warn_while_setup_runs())
     try:
         await saver_cls(conn).setup()
-    except BaseException:
-        # Keep the setup error. The caller closes the pool, which ends the session and its lock.
-        try:
-            await conn.execute(f"SELECT pg_advisory_unlock({_SCHEMA_LOCK})")
-        except Exception as exc:
-            logger.debug("Could not release the checkpoint schema lock after a failed setup: {}", exc)
-        raise
-    # An unlock error here raises: the caller then closes the pool, so a connection that may still
-    # hold the lock never goes back into the pool to block the other replicas.
+    finally:
+        watchdog.cancel()
     await conn.execute(f"SELECT pg_advisory_unlock({_SCHEMA_LOCK})")
 
 
