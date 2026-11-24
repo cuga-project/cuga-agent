@@ -3254,7 +3254,6 @@ class KnowledgeEngine:
                     pass
                 await self._metadata.delete_collection_metadata(collection)
                 await self._ensure_vector_store_cached(collection)
-                # No precomputed vectors: the rebuilt adapter embeds again with its own embedder.
                 return await self._insert_documents_async(
                     collection,
                     docs,

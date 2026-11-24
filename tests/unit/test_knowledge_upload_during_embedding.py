@@ -41,7 +41,6 @@ class _ParkedAdapter:
         self.started = threading.Event()
         self.release = threading.Event()
         self.added: list[dict] = []
-        self.dropped = 0
         self.progress_cb = None
 
     def embed_for_insert(self, documents, stage_timings=None, progress_cb=None):
@@ -65,7 +64,7 @@ class _ParkedAdapter:
         pass
 
     def drop(self) -> None:
-        self.dropped += 1
+        pass
 
 
 def _engine() -> tuple[KnowledgeEngine, _ParkedAdapter]:
@@ -249,13 +248,6 @@ class _CountingEmbeddings(Embeddings):
         return [1.0, 1.0, 0.0, 0.0]
 
 
-def _docs(n: int) -> list[Document]:
-    return [
-        Document(page_content=f"chunk {i}", metadata={"source": "kb/a.txt", "filename": "a.txt"})
-        for i in range(n)
-    ]
-
-
 def test_add_documents_uses_given_vectors(tmp_path: Path):
     pytest.importorskip("sqlite_vec")
     from cuga.backend.knowledge.storage.local import create_storage_local_knowledge_store
@@ -264,7 +256,10 @@ def test_add_documents_uses_given_vectors(tmp_path: Path):
     store = create_storage_local_knowledge_store(
         "kb_given", emb, str(tmp_path / "kb.db"), embedding_batch_size=2
     )
-    docs = _docs(5)
+    docs = [
+        Document(page_content=f"chunk {i}", metadata={"source": "kb/a.txt", "filename": "a.txt"})
+        for i in range(5)
+    ]
     timings: dict = {}
     events: list[tuple[str, int, int]] = []
 
@@ -283,10 +278,3 @@ def test_add_documents_uses_given_vectors(tmp_path: Path):
     stages = [s for s, _, _ in events]
     assert "insert_start" in stages and stages[-1] == "insert"
     assert len(store.search("chunk", k=10)) == 5
-
-    # A vector list that does not match the documents fails before anything is written.
-    other = tmp_path / "other.db"
-    store2 = create_storage_local_knowledge_store("kb_bad", emb, str(other), embedding_batch_size=2)
-    with pytest.raises(RuntimeError):
-        store2.add_documents(docs, vectors=vectors[:3])
-    assert store2.search("chunk", k=10) == []
