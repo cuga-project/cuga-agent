@@ -5223,18 +5223,13 @@ class KnowledgeEngine:
                         repo_id,
                         _hf_tokenizer_seq_limit(auto_tok),
                     )
-                # An HF org/name behind the openai or ollama provider, or
-                # behind a self-hosted litellm route, is a self-hosted HF
-                # model, most likely BERT-sized (e5, bge: 512 tokens). Without
-                # its tokenizer (air-gapped, no transformers) the 8192 cap
-                # below lets the server reject or truncate chunks, so cap at
-                # 496 characters, counted after NFKC (XLM-R normalizes so, and
-                # one character can become 18): each sentencepiece or wordpiece
-                # token covers at least one normalized character, and the 16
-                # spare tokens cover the special tokens and prefix. A
-                # byte-level BPE model can still emit more tokens than that, but
-                # those are rarely 512-token embedders. Hosted routes (watsonx/,
-                # huggingface/, cohere/) keep 8192.
+                # An HF org/name behind the openai or ollama provider, or a
+                # self-hosted litellm route, is most likely a 512-token
+                # BERT-sized model (e5, bge). Without its tokenizer, cap at 496
+                # NFKC characters (why: see the post-chunk guard); the 16 spare
+                # tokens cover the special tokens and prefix. Byte-level BPE
+                # models can exceed that, but are rarely 512-token embedders.
+                # Hosted routes (watsonx/, huggingface/, cohere/) keep 8192.
                 if provider in ("openai", "ollama") or outer.startswith(_SELF_HOSTED_LITELLM_ROUTES):
                     logger.warning(
                         f"[#400] no tokenizer for self-hosted model {repo_id!r}; chunks capped at "
