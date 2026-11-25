@@ -25,6 +25,8 @@ def cgroup(monkeypatch, tmp_path):
     monkeypatch.setattr(cpu_quota, "_CGROUP_V2_CPU_MAX", v2)
     monkeypatch.setattr(cpu_quota, "_CGROUP_V1_DIRS", (v1,))
     monkeypatch.setattr(cpu_quota.os, "cpu_count", lambda: 10)
+    # Not pinned: the process may run on every core (tests must not depend on the runner's own pinning).
+    monkeypatch.setattr(cpu_quota, "_affinity_cpus", lambda: None)
     cpu_quota.onnx_threads.cache_clear()
 
     def write(cpu_max=None, cfs_quota=None, cfs_period=None):
@@ -62,6 +64,27 @@ def test_no_cgroup_files_means_no_quota(cgroup):
 def test_never_more_threads_than_visible_cores(cgroup):
     cgroup(cpu_max="1600000 100000")
     assert cpu_quota.onnx_threads() == 10
+
+
+@pytest.mark.parametrize(("pinned", "threads"), [(2, 2), (10, None)])
+def test_pinned_cores_without_a_quota(cgroup, monkeypatch, pinned, threads):
+    """taskset, a cpuset or a batch-scheduler job: ONNX Runtime still starts a thread per core of
+    the node (about 130 on 2 pinned cores ran 35 times slower than 2 threads)."""
+    monkeypatch.setattr(cpu_quota, "_affinity_cpus", lambda: pinned)
+    assert cpu_quota.onnx_threads() == threads
+
+
+def test_pinned_cores_cap_the_quota(cgroup, monkeypatch):
+    cgroup(cpu_max="400000 100000")
+    monkeypatch.setattr(cpu_quota, "_affinity_cpus", lambda: 2)
+    assert cpu_quota.onnx_threads() == 2
+
+
+def test_affinity_reads_the_process_cpu_set(monkeypatch):
+    monkeypatch.setattr(cpu_quota.os, "sched_getaffinity", lambda pid: {0, 3, 5}, raising=False)
+    assert cpu_quota._affinity_cpus() == 3
+    monkeypatch.delattr(cpu_quota.os, "sched_getaffinity")
+    assert cpu_quota._affinity_cpus() is None
 
 
 def _fake_text_embedding(monkeypatch, tmp_path) -> list[dict]:
