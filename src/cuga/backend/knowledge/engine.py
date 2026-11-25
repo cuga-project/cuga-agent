@@ -2953,6 +2953,9 @@ class KnowledgeEngine:
                     await asyncio.wait_for(asyncio.wrap_future(fut), timeout=2.0)
                 except (asyncio.TimeoutError, Exception):
                     pass
+            # A timeout above cancels that emit; awaiting it again in the drain
+            # after the insert would raise CancelledError and kill the ingest.
+            progress_futures.clear()
 
             _check_supersede()
             # Last cheap exit: abandoning here avoids even queuing behind the
