@@ -278,3 +278,24 @@ def test_add_documents_uses_given_vectors(tmp_path: Path):
     stages = [s for s, _, _ in events]
     assert "insert_start" in stages and stages[-1] == "insert"
     assert len(store.search("chunk", k=10)) == 5
+
+
+async def test_progress_write_slower_than_the_drain_does_not_kill_the_ingest():
+    eng, adapter = _engine()
+    worker = await _start_ingest(eng, adapter)
+    real_update = eng._metadata.update_task
+
+    async def slow_embed_update(task_id, **fields):
+        # Slower than the 2 s drain: the first drain gives up on it and cancels it.
+        if any(ft.get("stage") == "embed" for ft in (fields.get("file_tasks") or {}).values()):
+            await asyncio.sleep(3)
+        return await real_update(task_id, **fields)
+
+    eng._metadata.update_task = slow_embed_update
+    adapter.release.set()
+    # The second drain used to await the cancelled emit again; its CancelledError
+    # escaped the drain and left the task processing forever.
+    await asyncio.wait_for(worker, 15)
+
+    assert (await eng._metadata.get_task("t1"))["status"] == "completed"
+    assert len(adapter.added) == 1
