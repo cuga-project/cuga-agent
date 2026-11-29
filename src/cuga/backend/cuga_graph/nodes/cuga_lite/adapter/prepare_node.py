@@ -13,6 +13,7 @@ from loguru import logger
 from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id, workspace_thread_id
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.code_extraction import make_tool_awaitable
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.arg_warning import make_arg_warning_callable
+from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.user_interaction_pause import pause_on_user_interaction
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.todos import create_update_todos_tool
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import (
     ExecutionRouter,
@@ -447,6 +448,9 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                     getattr(tool, "args_schema", None),
                     enable=_warn_args,
                 )
+                if tool.name in _direct_tool_names:
+                    # Only tools registered with the SDK can pause the run for a user interaction (#1254).
+                    tool_func = pause_on_user_interaction(tool_func, tool.name, _param_names)
                 awaitable_tool = make_tool_awaitable(tool_func)
                 if tool.name in _direct_tool_names and not _decorator_records:
                     awaitable_tool = make_recording_awaitable(
