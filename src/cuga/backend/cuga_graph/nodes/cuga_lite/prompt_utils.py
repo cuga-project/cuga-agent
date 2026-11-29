@@ -237,16 +237,45 @@ class FindToolsOutput(BaseModel):
     )
 
 
+FIND_TOOLS_COMPACT_DESC_CHARS = 400
+
+
 def _render_find_tools_markdown(
     query: str,
     enriched_tools: List[Tool],
     tool_descriptions: Dict[str, Optional[str]],
 ) -> str:
-    """Assemble find_tools discovery markdown with conditional schema blocks."""
+    """Assemble find_tools discovery markdown with conditional schema blocks.
+
+    With ``advanced_features.cuga_lite_find_tools_compact``: per tool only its name, its description (cut at
+    FIND_TOOLS_COMPACT_DESC_CHARS) and one line of parameter names. Use it only where the found tools are bound to the
+    model with their full schema (function calling with a bind mode or dynamic binding that binds them); elsewhere the
+    model would lose the parameter types and the response schema."""
     markdown_lines = [
         f"# Found {len(enriched_tools)} Matching Tool(s)\n",
         f"**Query:** {query}\n",
     ]
+    _features = getattr(settings, "advanced_features", None)
+    if bool(getattr(_features, "cuga_lite_find_tools_compact", False)):
+        for idx, tool in enumerate(enriched_tools, 1):
+            markdown_lines.append(f"## {idx}. `{tool.name}`\n")
+            desc = (tool_descriptions.get(tool.name) or "").strip()
+            if desc:
+                cut = (
+                    desc
+                    if len(desc) <= FIND_TOOLS_COMPACT_DESC_CHARS
+                    else desc[: FIND_TOOLS_COMPACT_DESC_CHARS - 3] + "..."
+                )
+                markdown_lines.append(f"**Description:** {cut}\n")
+            schema = tool.input_ if isinstance(tool.input_, dict) else {}
+            props = list((schema.get("properties") or {}).keys())
+            required = set(schema.get("required") or [])
+            names = ", ".join(f"{p} (required)" if p in required else p for p in props)
+            markdown_lines.append(
+                f"**Parameters:** {names or 'none'} (the full schema comes with the tool)\n"
+            )
+            markdown_lines.append("---\n")
+        return "\n".join(markdown_lines)
     for idx, tool in enumerate(enriched_tools, 1):
         markdown_lines.append(f"## {idx}. `{tool.name}`\n")
 
