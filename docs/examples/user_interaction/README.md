@@ -1,0 +1,61 @@
+# user_interaction
+
+A tool pauses the run so that the user can work in the host application's own UI, for example to edit a draft in a table editor. When the user finishes, the host resumes the run once, and the agent continues with the exact result. See issue #1254.
+
+## How it works
+
+1. A tool given to `CugaAgent(tools=[...])` does its own work (for example, it stores a draft), then returns `UserInteraction(kind, data, expires_at=None)`.
+2. The code block stops at that call. The calls before it ran, and their variables are kept. The statements after it do not run.
+3. `invoke()` returns the request in `result.pending_interaction` (`id`, `tool_name`, `tool_call_id`, `kind`, `data`, `created_at`, `expires_at`). `stream()` ends with `((), {"pending_interaction": ...})`. `agent.get_pending_interaction(thread_id)` returns it again after a page reload or a reconnect.
+4. The host runs the whole interaction. It needs no calls to CUGA until it has the final result.
+5. The host resumes once:
+
+```python
+result = await agent.invoke(
+    None,
+    thread_id=thread_id,
+    resume=InteractionResume(id=pending.id, status="resolved", result={"rows": rows}),
+)
+```
+
+| Status | What the agent gets |
+|---|---|
+| `resolved` | `result` becomes the tool's result, unchanged. In CodeAct it is stored in the variable that the code assigned the call to (`edited = await open_table_editor(...)`). In function calling it is the paused call's reply. The tool is not called again. |
+| `cancelled` / `expired` | The tool's result says so (with `reason`, if given). The agent continues, for example to tell the user. |
+
+## Rules
+
+- Each interaction id can be resumed once. A repeated, unknown or stale resume raises `InteractionResumeError` and changes nothing.
+- After `expires_at`, only `expired` or `cancelled` is accepted.
+- A new message on a thread with a pending interaction raises `InteractionPendingError`, and nothing changes. To discard the interaction, resume it with `status="cancelled"`.
+- A thread has at most one pending interaction.
+- Only tools registered with the SDK can pause. A result from an MCP or OpenAPI tool that looks like a request is ordinary data.
+- In function-calling mode, the calls before the paused one in the same turn run; the calls after it are answered "not executed".
+- CodeAct needs the local executor (the default). E2B and execd do not support it yet.
+
+## Persistence
+
+The default `MemorySaver` keeps a pending interaction only while the `CugaAgent` object lives. To keep it across restarts, pass a persistent async checkpointer:
+
+```python
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+async with AsyncSqliteSaver.from_conn_string("threads.db") as saver:
+    agent = CugaAgent(tools=[...], checkpointer=saver)
+```
+
+## Check it works (no API key, no LLM)
+
+```bash
+cd docs/examples/user_interaction && uv run --project ../../../ python check.py
+```
+
+## Run the agent
+
+With a model configured in the repo's `.env`:
+
+```bash
+cd docs/examples/user_interaction && uv run --project ../../../ python main.py
+```
+
+The answer should give a total revenue of 155 (the edited quantity 15 × 5, plus 4 × 20).
