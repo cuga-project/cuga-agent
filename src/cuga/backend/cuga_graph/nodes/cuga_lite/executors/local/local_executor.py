@@ -7,7 +7,7 @@ import re
 import traceback
 from typing import Any, Optional
 
-from ..base_executor import BaseExecutor, CodeExecutionTimeout
+from ..base_executor import BaseExecutor, BlockPause, CodeExecutionTimeout
 from ..common.restricted_environment import RestrictedEnvironment
 from ..common.security import CodeSyntaxError, SecurityValidator
 from ..common.benchmark_mode import is_relaxed_execution, warn_if_relaxed
@@ -186,6 +186,12 @@ class LocalExecutor(BaseExecutor):
             )
             captured = stdout_buf.getvalue()
             return f"{note}{captured}" if captured.strip() else f"{note}(no output printed)"
+        except BlockPause as pause:
+            # A tool paused the run: keep what the block computed and printed before the call
+            # (same as a timeout / exit()), so nothing before it has to run again.
+            context_locals.update(self._locals_from_frame(pause, "_async_main"))
+            pause.output = stdout_buf.getvalue()
+            raise
         except Exception as e:
             # Preserve prints from earlier successful lines so the agent still
             # sees discovery output (e.g. find_tools) when a later line raises.
