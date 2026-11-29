@@ -192,6 +192,14 @@ async def test_close_cascades_through_actual_untraced_stream(monkeypatch, traces
     agent = agent_for(None)
     agent._stream_untraced = MethodType(sdk.CugaAgent._stream_untraced, agent)
     agent._in_hooks_run = MethodType(sdk.CugaAgent._in_hooks_run, agent)
+    for name in (
+        "_check_interaction",
+        "_read_pending_interaction",
+        "get_pending_interaction",
+        "_pending_interaction_update",
+    ):
+        setattr(agent, name, MethodType(getattr(sdk.CugaAgent, name), agent))
+    agent._compiled_graph = agent._checkpointer = None  # no saved thread: no pending user interaction
     agent.graph = SimpleNamespace(astream=graph_stream)
     agent.hooks = SimpleNamespace(in_run=lambda: False, run_stream=hooks_stream) if with_hooks else None
     agent._ensure_initialized = initialized
