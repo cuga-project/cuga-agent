@@ -105,6 +105,15 @@ from cuga.backend.cuga_graph.utils.run_receipt import (
     build_run_receipt,
 )
 
+# Eager for the same reason (``InvokeResult.pending_interaction``). The module holds only the
+# public user-interaction models (pydantic) and imports nothing from CugaLite.
+from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import (
+    InteractionPendingError,
+    InteractionResume,
+    InteractionResumeError,
+    PendingInteraction,
+)
+
 _llm_manager_instance = None
 
 # Stream driver tasks whose cleanup outlived the grace period. The event loop holds only weak
@@ -177,6 +186,11 @@ class InvokeResult(BaseModel):
         default_factory=list,
         description="Lifecycle hook events of this invocation (hook, summary, outcome, message, details), "
         "when CugaAgent(hooks=...) is set",
+    )
+    pending_interaction: Optional[PendingInteraction] = Field(
+        default=None,
+        description="Set when a tool paused the run for a user interaction (it returned UserInteraction). "
+        "Resume with invoke(None, thread_id=..., resume=InteractionResume(id=..., status=..., result=...)).",
     )
 
     def __str__(self) -> str:
@@ -2539,6 +2553,16 @@ class CugaAgent:
                     f"Callback handling HITL response with action_id: {state.hitl_response.action_id}"
                 )
 
+                if state.hitl_response.action_id == ActionIds.USER_INTERACTION:
+                    # The host finished the interaction a tool started: its outcome becomes the
+                    # paused call's result, and the agent continues.
+                    from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import apply_resume
+
+                    apply_resume(state, output_limit=settings.advanced_features.execution_output_max_length)
+                    state.hitl_response = None
+                    state.sender = "SDKCallback"
+                    return Command(update=state.model_dump(), goto="CugaLiteSubgraph")
+
                 # Check if user approved or denied
                 confirmed = state.hitl_response.confirmed
 
@@ -2563,9 +2587,12 @@ class CugaAgent:
                     state.sender = NodeNames.CUGA_LITE
                     return Command(update=state.model_dump(), goto=NodeNames.FINAL_ANSWER_AGENT)
 
-            # Check if we need to route to HITL for tool approval (first time, after subgraph)
-            if state.hitl_action and state.hitl_action.action_id == ActionIds.TOOL_APPROVAL:
-                logger.info("Tool approval required - routing to SuggestHumanActions")
+            # Check if we need to route to HITL for tool approval or a user interaction (first time, after subgraph)
+            if state.hitl_action and state.hitl_action.action_id in (
+                ActionIds.TOOL_APPROVAL,
+                ActionIds.USER_INTERACTION,
+            ):
+                logger.info(f"{state.hitl_action.action_id} - routing to SuggestHumanActions")
                 # IMPORTANT: Set sender so WaitForResponse knows where to return to
                 state.sender = "SDKCallback"
                 logger.info(f"Set sender to: {state.sender}")
@@ -2829,6 +2856,66 @@ class CugaAgent:
             logger.debug(f"Could not check interrupt state: {e}")
             return False
 
+    async def get_pending_interaction(self, thread_id: Optional[str]) -> Optional[PendingInteraction]:
+        """The user interaction that ``thread_id`` waits for, read from the checkpoint, or None.
+
+        A tool starts one by returning ``UserInteraction``. Use this after a page reload, a reconnect or a
+        restart. The default ``MemorySaver`` keeps it only while this agent object lives; pass a persistent
+        async checkpointer (for example ``AsyncSqliteSaver``) to keep it across restarts.
+        """
+        if not thread_id or (
+            getattr(self, "_compiled_graph", None) is None and getattr(self, "_checkpointer", None) is None
+        ):
+            return None  # the default saver is created with the graph, so it holds nothing yet
+        from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import pending_from_snapshot
+
+        return pending_from_snapshot(await self.graph.aget_state({"configurable": {"thread_id": thread_id}}))
+
+    async def _check_interaction(
+        self,
+        message: Any,
+        thread_id: Optional[str],
+        action_response: Optional[Any],
+        resume: Optional[InteractionResume],
+        check_message: bool = True,
+    ) -> Optional[Any]:
+        """Apply the user-interaction rules before a run starts; return the ``action_response`` to run with.
+
+        A resume must answer the thread's pending interaction: once, by its id, and 'resolved' only before
+        ``expires_at`` (else ``InteractionResumeError``). A new message or another resume on a thread that
+        waits for an interaction raises ``InteractionPendingError``. Both errors leave the thread unchanged.
+        ``check_message=False``: the caller checks a new message itself, from the state it reads anyway.
+        """
+        from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import check_resume
+        from cuga.backend.cuga_graph.utils.nodes_names import ActionIds
+
+        if resume is not None:
+            if message is not None or action_response is not None:
+                raise ValueError("resume= is used alone: pass message=None and no action_response")
+            if not thread_id:
+                raise ValueError("thread_id is required to resume a user interaction")
+            action_response = resume.to_action_response()
+        if not thread_id:
+            return action_response
+        if action_response is not None and action_response.action_id == ActionIds.USER_INTERACTION:
+            parsed = InteractionResume.from_action_response(action_response)
+            if parsed is None:
+                raise InteractionResumeError("action_response does not carry a valid InteractionResume")
+            check_resume(await self.get_pending_interaction(thread_id), parsed)  # read errors propagate
+        elif action_response is not None or (message is not None and check_message):
+            pending = await self._read_pending_interaction(thread_id)
+            if pending is not None:
+                raise InteractionPendingError(pending)
+        return action_response
+
+    async def _read_pending_interaction(self, thread_id: Optional[str]) -> Optional[PendingInteraction]:
+        """``get_pending_interaction``, or None when the state cannot be read (the run reports that itself)."""
+        try:
+            return await self.get_pending_interaction(thread_id)
+        except Exception as e:
+            logger.debug(f"Could not read the pending user interaction of thread {thread_id}: {e}")
+            return None
+
     async def _thread_snapshot(self, thread_id: Optional[str]) -> Optional[Tuple[Optional[str], List[Any]]]:
         """The thread's last checkpoint id and its ``chat_messages``, read before a run, so that
         ``_save_rewritten_answer`` can tell what the run added. ``(None, [])`` when nothing is saved for the
@@ -2925,6 +3012,7 @@ class CugaAgent:
         shortlister: Optional["Shortlister"],
         execution_mode: Optional[str],
         step_discipline: Optional[str],
+        resume: Optional[InteractionResume] = None,
     ) -> "InvokeResult":
         """Run invoke() inside the session_start, on_user_message, before_reply and on_task_end hooks.
 
@@ -2936,7 +3024,10 @@ class CugaAgent:
         reg = self.hooks
 
         async def run(
-            turn: Union[str, List[BaseMessage], None], turn_thread_id: Optional[str], resume: Optional[Any]
+            turn: Union[str, List[BaseMessage], None],
+            turn_thread_id: Optional[str],
+            response: Optional[Any],
+            interaction: Optional[InteractionResume] = None,
         ) -> Tuple["InvokeResult", Optional[Tuple[Optional[str], List[Any]]]]:
             """One invoke() (inside this run it does not run the hooks again), and the thread as it was before."""
             before = await self._thread_snapshot(turn_thread_id)
@@ -2944,7 +3035,8 @@ class CugaAgent:
                 turn,
                 thread_id=turn_thread_id,
                 config=config,
-                action_response=resume,
+                action_response=response,
+                resume=interaction,
                 user_context=user_context,
                 track_tool_calls=track_tool_calls,
                 variables=variables,
@@ -2964,7 +3056,7 @@ class CugaAgent:
                     return InvokeResult(
                         answer=guard.answer, thread_id=thread_id, hook_events=reg.run_events()
                     )
-            result, before = await run(message, thread_id, action_response)
+            result, before = await run(message, thread_id, action_response, resume)
             for attempt in range(3):
                 reg.set_thread(result.thread_id)
                 if not result.error and await self._approval_pending(result.thread_id):
@@ -3018,10 +3110,18 @@ class CugaAgent:
         shortlister: Optional["Shortlister"] = None,
         execution_mode: Optional[str] = None,
         step_discipline: Optional[str] = None,
+        resume: Optional[InteractionResume] = None,
     ) -> InvokeResult:
+        """Run one turn, or resume a paused one; see ``_invoke_untraced`` for the arguments.
+
+        ``resume``: the host's outcome of the interaction a tool started (``result.pending_interaction``).
+        Call ``invoke(None, thread_id=..., resume=InteractionResume(id=..., status=..., result=...))``.
+        """
         # One Langfuse trace per call when advanced_features.langfuse_tracing is on (see observability/langfuse_sdk.py).
         from cuga.backend.observability.langfuse_sdk import run_trace
 
+        # A new message is checked in _invoke_untraced, from the thread state it reads anyway.
+        await self._check_interaction(message, thread_id, action_response, resume, check_message=False)
         config = self._trace_run_config(config)
         thread_id = self._trace_thread_id(message, thread_id, action_response, config)
         async with run_trace(
@@ -3032,6 +3132,7 @@ class CugaAgent:
                 thread_id=thread_id,
                 config=config,
                 action_response=action_response,
+                resume=resume,
                 user_context=user_context,
                 track_tool_calls=track_tool_calls,
                 variables=variables,
@@ -3039,6 +3140,7 @@ class CugaAgent:
                 execution_mode=execution_mode,
                 step_discipline=step_discipline,
             )
+            result.pending_interaction = await self._read_pending_interaction(result.thread_id)
             trace.end(
                 result.answer,
                 error=result.error,
@@ -3058,6 +3160,7 @@ class CugaAgent:
         shortlister: Optional["Shortlister"] = None,
         execution_mode: Optional[str] = None,
         step_discipline: Optional[str] = None,
+        resume: Optional[InteractionResume] = None,
     ) -> InvokeResult:
         """
         Invoke the agent with a message and get the response.
@@ -3141,7 +3244,10 @@ class CugaAgent:
                 shortlister=shortlister,
                 execution_mode=execution_mode,
                 step_discipline=step_discipline,
+                resume=resume,
             )
+        if resume is not None:  # checked by invoke(); resumes the graph like any HITL response
+            action_response = resume.to_action_response()
         # Initialize OpenLit observability (idempotent, no-op if disabled or not installed)
         init_openlit()
 
@@ -3335,6 +3441,14 @@ class CugaAgent:
         existing_state = None
         try:
             state_snapshot = await self.graph.aget_state(run_config)
+        except Exception as exc:
+            raise RuntimeError("Could not read conversation state. Please retry.") from exc
+        from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import pending_from_snapshot
+
+        pending = pending_from_snapshot(state_snapshot)
+        if pending is not None:  # resume it first; the thread stays unchanged
+            raise InteractionPendingError(pending)
+        try:
             if state_snapshot and state_snapshot.values:
                 existing_state = AgentState(**state_snapshot.values)
                 logger.debug(f"Found existing state for thread_id: {thread_id}")
@@ -3600,12 +3714,16 @@ class CugaAgent:
         shortlister: Optional["Shortlister"] = None,
         execution_mode: Optional[str] = None,
         step_discipline: Optional[str] = None,
+        resume: Optional[InteractionResume] = None,
     ):
         """Stream graph updates. Close the iterator explicitly when stopping early.
 
         For deterministic cleanup after ``break`` (especially if keeping the iterator), use
         ``async with contextlib.aclosing(agent.stream(...)) as updates:`` around the loop,
         or call ``await updates.aclose()``. Breaking an ``async for`` alone does not close it.
+
+        When a tool paused the run for a user interaction, the last update is
+        ``((), {"pending_interaction": PendingInteraction})``. ``resume`` works as in ``invoke()``.
         """
         # A dedicated pull task owns the trace context for the whole stream. It advances only on
         # demand: neither tracing nor graph ContextVars leak into the consumer between updates.
@@ -3632,6 +3750,7 @@ class CugaAgent:
                 shortlister=shortlister,
                 execution_mode=execution_mode,
                 step_discipline=step_discipline,
+                resume=resume,
             )
 
         if not enabled() or caller_has_trace(config, getattr(self, "_callbacks", None)):
@@ -3754,6 +3873,7 @@ class CugaAgent:
         shortlister: Optional["Shortlister"] = None,
         execution_mode: Optional[str] = None,
         step_discipline: Optional[str] = None,
+        resume: Optional[InteractionResume] = None,
     ):
         """
         Stream the agent's execution step by step.
@@ -3795,6 +3915,9 @@ class CugaAgent:
             ```
         """
         from contextlib import aclosing
+
+        # Before any work: a refused message or resume leaves the thread unchanged.
+        action_response = await self._check_interaction(message, thread_id, action_response, resume)
 
         # Initialize OpenLit observability (idempotent, no-op if disabled or not installed)
         init_openlit()
@@ -3859,6 +3982,8 @@ class CugaAgent:
             ) as updates:
                 async for state in updates:
                     yield state
+            async for state in self._pending_interaction_update(thread_id):
+                yield state
             return
 
         # Normal streaming case
@@ -3914,6 +4039,14 @@ class CugaAgent:
         ) as updates:
             async for state in updates:
                 yield state
+        async for state in self._pending_interaction_update(thread_id):
+            yield state
+
+    async def _pending_interaction_update(self, thread_id: Optional[str]):
+        """The last stream update when the run paused for a user interaction (none otherwise)."""
+        pending = await self._read_pending_interaction(thread_id)
+        if pending is not None:
+            yield ((), {"pending_interaction": pending})
 
     def _in_hooks_run(self, updates: Any, thread_id: Optional[str]) -> Any:
         """The graph updates of one stream(), read inside a hook run of their own, as invoke() has one: tool notes
