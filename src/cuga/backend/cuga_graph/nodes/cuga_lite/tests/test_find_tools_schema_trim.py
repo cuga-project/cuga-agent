@@ -6,7 +6,16 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from langchain_core.tools import StructuredTool
 
+from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.find_tools import (
+    create_find_tools_tool,
+    find_tools_compact_enabled,
+)
+from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import (
+    EXECUTION_MODE_CODEACT,
+    EXECUTION_MODE_FUNCTION_CALLING,
+)
 from cuga.backend.cuga_graph.nodes.cuga_lite.prompt_utils import (
     PromptUtils,
     Tool,
@@ -14,6 +23,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.prompt_utils import (
     input_schema_adds_detail,
     should_emit_output_schema,
 )
+from cuga.config import settings
 
 
 @pytest.mark.unit
@@ -389,3 +399,102 @@ def test_build_shortlister_payload_still_includes_full_schemas():
     assert tools_as_dict["rich_tool"]["args_schema"]["properties"]["role"]["enum"] == ["a", "b"]
     assert "success" in tools_as_dict["rich_tool"]["_response_schemas"]
     assert tools_as_dict["rich_tool"]["_param_constraints"]["role"] == ["enum: a|b"]
+
+
+# --- compact result (advanced_features.cuga_lite_find_tools_compact, function calling only) ---
+
+_COMPACT_SCHEMA = {
+    "type": "object",
+    "properties": {"invoice_id": {"type": "string"}, "note": {"type": "string"}},
+    "required": ["invoice_id"],
+}
+
+
+@pytest.fixture
+def compact_setting():
+    old = getattr(settings.advanced_features, "cuga_lite_find_tools_compact", False)
+    settings.advanced_features.cuga_lite_find_tools_compact = True
+    yield
+    settings.advanced_features.cuga_lite_find_tools_compact = old
+
+
+def _compact_tool():
+    return _tool(
+        name="acme_invoice_void",
+        input=_COMPACT_SCHEMA,
+        output_schema={"type": "object", "properties": {"id": {"type": "integer"}}},
+        params_doc="- `invoice_id`: str (required)",
+        response_doc="Returns (on success) - Response Schema:\n{\"type\": \"object\"}",
+    )
+
+
+@pytest.mark.unit
+def test_compact_keeps_name_description_and_parameter_names_only():
+    md = _render_find_tools_markdown(
+        "void", [_compact_tool()], {"acme_invoice_void": "Voids one invoice. " + "x" * 600}, compact=True
+    )
+    assert "## 1. `acme_invoice_void`" in md
+    assert "**Parameters:** invoice_id (required), note (the full schema comes with the tool)" in md
+    assert "Response Schema" not in md and "Input Schema" not in md and "Output Schema" not in md
+    assert len(md.split("**Description:** ")[1].split("\n")[0]) == 400
+
+
+@pytest.mark.unit
+def test_renderer_ignores_the_setting_without_the_compact_argument(compact_setting):
+    """The setting alone does not change the result: a CodeAct run has this text only."""
+    md = _render_find_tools_markdown("void", [_compact_tool()], {"acme_invoice_void": "Voids one invoice."})
+    assert "- `invoice_id`: str (required)" in md and "Response Schema" in md
+    assert "the full schema comes with the tool" not in md
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "setting_on, mode, expected",
+    [
+        (True, EXECUTION_MODE_FUNCTION_CALLING, True),
+        (True, EXECUTION_MODE_CODEACT, False),
+        (False, EXECUTION_MODE_FUNCTION_CALLING, False),
+        (False, EXECUTION_MODE_CODEACT, False),
+        (True, None, False),
+    ],
+)
+def test_compact_follows_the_run_execution_mode(setting_on, mode, expected):
+    old = getattr(settings.advanced_features, "cuga_lite_find_tools_compact", False)
+    settings.advanced_features.cuga_lite_find_tools_compact = setting_on
+    try:
+        assert find_tools_compact_enabled(mode) is expected
+    finally:
+        settings.advanced_features.cuga_lite_find_tools_compact = old
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode, compact", [(EXECUTION_MODE_FUNCTION_CALLING, True), (EXECUTION_MODE_CODEACT, False)]
+)
+async def test_find_tools_tool_result_is_compact_only_in_function_calling(
+    compact_setting, monkeypatch, mode, compact
+):
+    """Setting on: the tool built for a function-calling run answers compact, the one for a CodeAct run answers full."""
+    from cuga.backend.cuga_graph.nodes.cuga_lite.shortlister import ShortlistCandidate, ShortlistResult
+
+    def acme_invoice_void(invoice_id: str, note: str = "") -> dict:
+        """Voids one invoice."""
+        return {"id": 1}
+
+    tool = StructuredTool.from_function(acme_invoice_void)
+
+    async def fake_shortlister(plan, request):
+        return ShortlistResult(candidates=[ShortlistCandidate(name=tool.name, reasoning="matches")], notes=[])
+
+    monkeypatch.setattr(
+        "cuga.backend.cuga_graph.nodes.cuga_lite.shortlister.run_shortlister", fake_shortlister
+    )
+    find_tools = await create_find_tools_tool(
+        all_tools=[tool], all_apps=[], compact=find_tools_compact_enabled(mode)
+    )
+    md = await (find_tools.coroutine or find_tools.func)(query="void an invoice", app_name="acme")
+    assert "## 1. `acme_invoice_void`" in md
+    assert ("the full schema comes with the tool" in md) is compact
+    assert ("**Reasoning:** matches" in md) is (not compact)
+    assert ("`invoice_id`: str" in md) is (not compact)

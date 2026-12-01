@@ -244,19 +244,20 @@ def _render_find_tools_markdown(
     query: str,
     enriched_tools: List[Tool],
     tool_descriptions: Dict[str, Optional[str]],
+    compact: bool = False,
 ) -> str:
     """Assemble find_tools discovery markdown with conditional schema blocks.
 
-    With ``advanced_features.cuga_lite_find_tools_compact``: per tool only its name, its description (cut at
-    FIND_TOOLS_COMPACT_DESC_CHARS) and one line of parameter names. Use it only where the found tools are bound to the
-    model with their full schema (function calling with a bind mode or dynamic binding that binds them); elsewhere the
-    model would lose the parameter types and the response schema."""
+    ``compact``: per tool only its name, its description (cut at FIND_TOOLS_COMPACT_DESC_CHARS) and one line of
+    parameter names. The caller decides it per run (``find_tools_compact_enabled``): the setting
+    ``advanced_features.cuga_lite_find_tools_compact`` is on and the run's execution mode is function calling, where
+    the found tools are bound to the model with their full schema. This function does not read the setting, so a
+    CodeAct run, where the model has this text alone, always gets the parameter types and the response schema."""
     markdown_lines = [
         f"# Found {len(enriched_tools)} Matching Tool(s)\n",
         f"**Query:** {query}\n",
     ]
-    _features = getattr(settings, "advanced_features", None)
-    if bool(getattr(_features, "cuga_lite_find_tools_compact", False)):
+    if compact:
         for idx, tool in enumerate(enriched_tools, 1):
             markdown_lines.append(f"## {idx}. `{tool.name}`\n")
             desc = (tool_descriptions.get(tool.name) or "").strip()
@@ -604,6 +605,7 @@ class PromptUtils:
         llm: Optional[Any] = None,
         run_config: Optional[Any] = None,
         task_context: Optional[str] = None,
+        compact: bool = False,
     ) -> str:
         """
         Search tools from given applications and return the relevant matching tools with reasoning.
@@ -620,6 +622,8 @@ class PromptUtils:
                 non-LLM strategy can weight the two (the LLM strategy re-joins them into
                 the string it has always sent). When omitted, ``query`` is assumed to be
                 already composed.
+            compact: Render the compact result (name, short description, parameter names). Set per run by
+                the caller, only for function calling (see ``find_tools_compact_enabled``).
 
         Returns:
             str: A markdown-formatted string of matching tools, each with:
@@ -672,7 +676,7 @@ class PromptUtils:
             candidates = candidates[: plan.max_results]
 
         display_query = compose_query(query, task_context) if task_context else query
-        return render_tools_markdown(candidates, all_tools, display_query, result.notes)
+        return render_tools_markdown(candidates, all_tools, display_query, result.notes, compact=compact)
 
     @staticmethod
     async def shortlist_tool_names(
