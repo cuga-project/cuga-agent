@@ -176,6 +176,7 @@ validators = [
     Validator("advanced_features.cuga_lite_nl_auto_continue", default=True),
     Validator("advanced_features.cuga_lite_fc_dynamic_tools", default=True),
     Validator("advanced_features.cuga_lite_find_tools_names_list", default=True),
+    Validator("advanced_features.cuga_lite_find_tools_compact", default=False),
     Validator("advanced_features.strip_harmony_control_tokens", default="auto"),
     Validator("advanced_features.cuga_lite_warn_suspect_args", default=True),
     Validator("features.chat", default=True),
