@@ -126,6 +126,7 @@ class CodeExecutor:
         variable_manager: Optional[Any] = None,
         keep_listing_vars: bool = False,
         execution_timeout: Optional[float] = None,
+        raise_on_timeout: Optional[bool] = None,
     ) -> tuple[str, dict[str, Any]]:
         """Execute code with async tools available in the local namespace.
 
@@ -190,6 +191,7 @@ class CodeExecutor:
             skills_on=skills_on,
             keep_listing_vars=keep_listing_vars,
             execution_timeout=execution_timeout,
+            raise_on_timeout=raise_on_timeout,
         )
 
     @classmethod
@@ -208,6 +210,7 @@ class CodeExecutor:
         skills_on: bool,
         keep_listing_vars: bool = False,
         execution_timeout: Optional[float] = None,
+        raise_on_timeout: Optional[bool] = None,
     ) -> tuple[str, dict[str, Any]]:
         result = ""
 
@@ -243,7 +246,10 @@ class CodeExecutor:
             f"code_lines={len(code_lines)}"
             + (" (forced local: find_tools/load_skill)" if forced_local else ""),
         )
-        if execution_timeout is not None and mode != 'local':
+        should_raise_on_timeout = (
+            (execution_timeout is not None) if raise_on_timeout is None else raise_on_timeout
+        )
+        if execution_timeout is not None and mode != 'local' and should_raise_on_timeout:
             raise ValueError("Delegation execution_timeout requires mode='local'")
 
         # opensandbox: Python runs locally with run_command in context (forwarded to sandbox)
@@ -301,7 +307,7 @@ class CodeExecutor:
                         if execution_timeout is not None
                         else settings.advanced_features.sandbox_execution_timeout
                     ),
-                    **({"raise_on_timeout": True} if execution_timeout is not None else {}),
+                    **({"raise_on_timeout": True} if should_raise_on_timeout else {}),
                 )
 
         except Exception as e:

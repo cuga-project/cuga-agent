@@ -35,7 +35,6 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.code_extraction imp
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
     EMPTY_RESPONSE_CORRECTION,
     EMPTY_RESPONSE_CORRECTION_KEY,
-    EXECUTION_OUTPUT_PREFIX,
     CoreGraphAdapter,
     enforce_step_limit,
 )
@@ -419,16 +418,6 @@ def create_call_model_node(
             # merely mentions other special tokens is still usable.
             if not contains_harmony_tokens(candidate):
                 final_answer = candidate
-        if not (final_answer or "").strip():
-            exec_prefix = EXECUTION_OUTPUT_PREFIX + "\n"
-            for msg in reversed(modified_messages):
-                if isinstance(msg, HumanMessage):
-                    text = msg.content or ""
-                    if text.startswith(exec_prefix):
-                        body = text[len(exec_prefix) :].strip()
-                        if body:
-                            final_answer = body
-                            break
         if not (content or "").strip() and final_answer:
             final_messages = modified_messages + [AIMessage(content=final_answer)]
 

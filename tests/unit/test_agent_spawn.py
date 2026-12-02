@@ -45,6 +45,7 @@ def test_agent_spawn_defaults():
     assert settings.agent_spawn.enabled is False
     assert settings.agent_spawn.max_spawn_depth == 2
     assert settings.agent_spawn.forward_sync_subagent_events is True
+    assert settings.agent_spawn.collect_block_timeout == 120
 
 
 def test_agent_spawn_package_importable():

@@ -832,11 +832,6 @@ class AgentGraphAdapter(CoreGraphAdapter):
         final_answer = content
         if not final_answer.strip() and reasoning and not contains_harmony_tokens(reasoning):
             final_answer = reasoning.strip()
-        if not final_answer.strip():
-            for m in reversed(history):
-                if _message_role(m) == "tool" and _message_text(m).strip():
-                    final_answer = _message_text(m)
-                    break
         if not content.strip() and final_answer:
             final_messages = history + [AIMessage(content=final_answer)]
 

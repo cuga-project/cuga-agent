@@ -43,6 +43,20 @@ _SUBAGENT_SPECIAL_INSTRUCTIONS = (
     "No preamble, no markdown fencing, no offers to help further."
 )
 
+SPAWN_EMPTY_REPLY = "[SpawnEmpty] the sub-agent finished without an answer"
+DEFAULT_COLLECT_BLOCK_TIMEOUT = 120.0
+
+
+def collect_block_timeout_seconds() -> float:
+    """Return configured ``agent_spawn.collect_block_timeout`` in seconds (default 120s)."""
+    raw = getattr(settings.agent_spawn, "collect_block_timeout", DEFAULT_COLLECT_BLOCK_TIMEOUT)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_COLLECT_BLOCK_TIMEOUT
+    return value if value > 0 else DEFAULT_COLLECT_BLOCK_TIMEOUT
+
+
 # Per-parent-thread async future store + task tracking (graph is process-wide).
 _futures_by_thread: Dict[str, Dict[str, Any]] = {}
 _tasks_by_thread: Dict[str, Set[asyncio.Task]] = {}
@@ -289,6 +303,8 @@ class SpawnAgentRuntime:
         try:
             agent = self._build_agent(tools)
             answer = await self._run_stream(agent, task, thread_id, invoke_cfg, spawn_id=spawn_id)
+            if not (answer or "").strip():
+                answer = SPAWN_EMPTY_REPLY
         except asyncio.CancelledError:
             status = "cancelled"
             answer = "[SpawnError] cancelled"
