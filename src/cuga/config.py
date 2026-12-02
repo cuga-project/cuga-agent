@@ -281,6 +281,10 @@ validators = [
     Validator("llm.resilience.deadline_s", default=120, gt=0),
     Validator("llm.resilience.max_backoff_s", default=30, gt=0),
     Validator("llm.resilience.base_backoff_s", default=2, gt=0),
+    # LiteLLM extended thinking (off by default)
+    Validator("llm.thinking.enabled", default=False),
+    Validator("llm.thinking.effort", default=""),
+    Validator("llm.thinking.budget_tokens", default=0, gte=0),
     # Agent spawning
     Validator("agent_spawn.enabled", default=False),
     Validator("agent_spawn.max_spawn_depth", default=2, is_type_of=int, gt=0),
@@ -393,6 +397,11 @@ try:
 except dynaconf.ValidationError as e:
     accumulative_errors = e.details
     logger.warning(accumulative_errors)
+
+# Fail fast on misspelled [llm.request_params.<profile>] sections or malformed drop specs.
+from cuga.backend.llm.request_params import validate_llm_request_params  # noqa: E402
+
+validate_llm_request_params(settings)
 
 
 def apply_litellm_local_model_cost_map(enabled: bool) -> None:
