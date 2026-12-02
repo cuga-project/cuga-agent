@@ -306,8 +306,9 @@ class CodeExecutor:
                 )
 
         except BlockPause as e:
-            # A tool paused the run (the local executor kept the block's variables): record them
-            # like a finished block's, then hand the pause to the sandbox node below.
+            # Remote executors carry partial locals on the pause; the local executor
+            # has already updated the namespace in place.
+            _locals.update(e.new_vars or {})
             pause = e
             result = e.output
         except Exception as e:

@@ -28,10 +28,12 @@ from __future__ import annotations
 import ast
 import json
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Dict, Literal, Mapping, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue, field_validator
 
 from cuga.backend.cuga_graph.nodes.human_in_the_loop.followup_model import (
     ActionResponse,
@@ -46,6 +48,30 @@ InteractionStatus = Literal["resolved", "cancelled", "expired"]
 # Key of the pending interaction in ``FollowUpAction.additional_data.tool``.
 _PENDING_KEY = "user_interaction"
 _MAX_CALL_CHARS = 300
+_host_interactions_allowed: ContextVar[bool] = ContextVar("host_interactions_allowed", default=True)
+
+
+@contextmanager
+def without_host_interactions():
+    """A delegated run has no host UI to display or resume an interaction."""
+    token = _host_interactions_allowed.set(False)
+    try:
+        yield
+    finally:
+        _host_interactions_allowed.reset(token)
+
+
+def require_interaction_host() -> None:
+    if not _host_interactions_allowed.get():
+        raise ValueError("Host-managed user interactions are not supported in delegated agents.")
+
+
+def _check_json(value: Any) -> Any:
+    try:
+        json.dumps(value, allow_nan=False)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError("UserInteraction.data must contain only JSON-compatible values.") from exc
+    return value
 
 
 class UserInteraction(BaseModel):
@@ -57,13 +83,23 @@ class UserInteraction(BaseModel):
     """
 
     kind: str = Field(..., min_length=1, description="The host's widget, for example 'table_designer'")
-    data: Dict[str, Any] = Field(
+    data: Dict[str, JsonValue] = Field(
         default_factory=dict,
         description="What the host's UI needs to start, for example a draft id. Pass large payloads by reference.",
     )
     expires_at: Optional[datetime] = Field(
         None, description="After this time, only 'expired' or 'cancelled' is accepted. Naive means UTC."
     )
+
+    @field_validator("data")
+    @classmethod
+    def validate_data(cls, value: Dict[str, JsonValue]) -> Dict[str, JsonValue]:
+        return _check_json(value)
+
+    def payload_copy(self) -> "UserInteraction":
+        # Validate again because nested values may have changed after construction.
+        _check_json(self.data)
+        return self.model_copy(deep=True)
 
 
 class PendingInteraction(BaseModel):
@@ -215,12 +251,17 @@ def interaction_action(
     return action, pending
 
 
-def pause_note(pending: PendingInteraction, call: str, output: str) -> str:
+def pause_note(pending: PendingInteraction, call: str, output: str, *, locals_recovered: bool = True) -> str:
     """The CodeAct observation for the paused block; the result follows in the next message."""
     note = (
         f"Execution paused at `{call}`: the tool started the {pending.kind!r} user interaction ({pending.id}). "
-        "The code after this call did not run. The calls before it ran, and their variables are kept. "
-        "The tool's result comes in the next message, after the user finishes."
+        "No subsequent tool calls ran in this block. Do not replay calls that already ran. "
+        + (
+            "Variables computed before the pause were preserved. "
+            if locals_recovered
+            else "The sandbox could not recover the block's local variables. "
+        )
+        + "The tool's result comes in the next message, after the user finishes."
     )
     return f"{note}\n\nOutput before the pause:\n{output}" if output and output.strip() else note
 

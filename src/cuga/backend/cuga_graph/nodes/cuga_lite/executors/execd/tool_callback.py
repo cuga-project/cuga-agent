@@ -43,6 +43,8 @@ from loguru import logger
 
 from cuga.config import settings
 
+from ..common.pause_gate import can_pause
+
 _signing_key = secrets.token_bytes(32)
 
 # Results larger than this are refused with a clear error rather than shipped;
@@ -65,6 +67,7 @@ class _Block:
     # block is in another process, so it is kept and re-raised once the block
     # ends — see ``raise_pending_signal``.
     signal: Optional[BaseException] = None
+    pause_lock: Optional[asyncio.Lock] = None
 
 
 class BlockHandle:
@@ -131,8 +134,10 @@ async def registered_block(
     the caller is cancelled in a way that skips ``finally``.
     """
     block_id = uuid.uuid4().hex
+    callables = flatten_callables(namespace)
     block = _Block(
-        callables=flatten_callables(namespace),
+        callables=callables,
+        pause_lock=asyncio.Lock() if any(can_pause(fn) for fn in callables.values()) else None,
         thread_id=thread_id,
         expires=time.monotonic() + timeout + 60.0,
         context=contextvars.copy_context(),
@@ -238,6 +243,21 @@ async def handle_call(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             "error": {"type": "TypeError", "message": "args must be a list, kwargs an object"},
         }
 
+    if block.pause_lock is not None:
+        async with block.pause_lock:
+            try:
+                # Waiting callers must recheck liveness and the signal after
+                # the active call has returned, before dispatching their tool.
+                _block_for(body.get("block"), body.get("token"))
+            except CallRefused as exc:
+                return exc.status, {"ok": False, "error": {"type": "CallRefused", "message": str(exc)}}
+            return await _run_tool_call(block, name, fn, args, kwargs)
+    return await _run_tool_call(block, name, fn, args, kwargs)
+
+
+async def _run_tool_call(
+    block: _Block, name: str, fn: Any, args: list, kwargs: dict
+) -> tuple[int, dict[str, Any]]:
     async def _invoke() -> Any:
         result = fn(*args, **kwargs)
         while inspect.isawaitable(result):

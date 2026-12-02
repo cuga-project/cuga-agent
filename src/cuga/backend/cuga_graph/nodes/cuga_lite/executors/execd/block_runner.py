@@ -201,6 +201,10 @@ async def _cuga_r_run():
             return ("ok", await _async_main())
         except SystemExit as e:
             return ("exit", (e, _cuga_r_frame_locals(e)))
+        except BaseException as e:
+            if isinstance(e, globals().get("_CugaStop", ())):
+                return ("pause", _cuga_r_frame_locals(e))
+            raise
 
     # The block resolves exit/quit through its globals first, before builtins.
     _block_globals = _async_main.__globals__
@@ -238,6 +242,9 @@ async def _cuga_r_run():
             _cuga_r_emit(outcome)
             return
         _cuga_r_sys.stdout = _real
+        if kind == "pause":
+            _cuga_r_emit({{"status": "pause", "locals": _cuga_r_keep(value), "stdout": _buf.getvalue()}})
+            return
         if kind == "exit":
             exc, frame_locals = value
             reason = str(exc) if str(exc) and not str(exc).isdigit() else ""

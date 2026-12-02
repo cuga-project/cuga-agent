@@ -336,3 +336,38 @@ async def test_resume_works_with_lifecycle_hooks_and_the_task_ends_once():
         resume=InteractionResume(id=pending.id, status="resolved", result={"ok": 1}),
     )
     assert done.answer == "Saved." and ended == ["Saved."]
+
+
+@pytest.mark.asyncio
+async def test_delegated_sdk_turn_rejects_interaction_without_parking_thread():
+    from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import without_host_interactions
+
+    agent = _agent(
+        _ScriptedModel(
+            [_code("edited = await review_table(owner='ana')"), AIMessage(content="Fresh turn finished.")]
+        )
+    )
+    with without_host_interactions():
+        with pytest.raises(ValueError, match="not supported in delegated agents"):
+            await agent.invoke("review my table", thread_id="delegated")
+        assert await agent.get_pending_interaction("delegated") is None
+        result = await agent.invoke("new question", thread_id="delegated")
+    assert result.answer == "Fresh turn finished."
+    assert RAN == [("review_table", "ana")]
+
+
+@pytest.mark.parametrize("value", [object(), float("nan"), float("inf")])
+def test_interaction_rejects_non_json_data(value):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="data"):
+        UserInteraction(kind="review", data={"nested": [value]})
+
+
+def test_mutated_interaction_data_is_revalidated_and_valid_data_is_copied():
+    request = UserInteraction(kind="review", data={"draft": ["a", 1, True, None]})
+    snapshot = request.payload_copy()
+    request.data["draft"].append(object())
+    assert snapshot.data == {"draft": ["a", 1, True, None]}
+    with pytest.raises(ValueError, match="JSON-compatible"):
+        request.payload_copy()

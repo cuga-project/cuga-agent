@@ -152,10 +152,12 @@ def _user_interaction_pause_command(
         interaction_action,
         not_executed_reason,
         pause_note,
+        require_interaction_host,
         waiting_reply,
     )
 
     execution_tool_calls = ToolCallTracker.stop_tracking()
+    require_interaction_host()
     _record_weak_schema_shapes(adapter, execution_tool_calls)
     accumulated_tool_calls = (state.tool_calls or []) + (execution_tool_calls if track_tool_calls else [])
     new_vars = pause.new_vars or {}
@@ -190,7 +192,14 @@ def _user_interaction_pause_command(
         ]
     else:
         new_messages = [
-            HumanMessage(content=pause_note(pending, hitl_action.additional_data.tool["call"], pause.output))
+            HumanMessage(
+                content=pause_note(
+                    pending,
+                    hitl_action.additional_data.tool["call"],
+                    pause.output,
+                    locals_recovered=pause.locals_recovered,
+                )
+            )
         ]
     updated_messages, error_message = core_append_with_step_limit(adapter, state, new_messages, max_steps)
     updates = {

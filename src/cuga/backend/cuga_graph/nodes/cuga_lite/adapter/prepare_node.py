@@ -452,6 +452,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                     # Only tools registered with the SDK can pause the run for a user interaction (#1254).
                     tool_func = pause_on_user_interaction(tool_func, tool.name, _param_names)
                 awaitable_tool = make_tool_awaitable(tool_func)
+                if tool.name in _direct_tool_names:
+                    awaitable_tool._cuga_can_pause = True
                 if tool.name in _direct_tool_names and not _decorator_records:
                     awaitable_tool = make_recording_awaitable(
                         awaitable_tool,

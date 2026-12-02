@@ -10,14 +10,13 @@ class CodeExecutionTimeout(TimeoutError):
 class BlockPause(BaseException):
     """A tool ended the code block so that the run can pause (for example, for a user interaction).
 
-    A ``BaseException`` on purpose: the generated code's ``except Exception`` cannot catch it, so the
-    statements after the call do not run. The local executor keeps the variables that the block computed
-    before the call and re-raises the pause. ``CodeExecutor`` then sets ``output`` (what the block printed,
-    with the variables summary) and ``new_vars``, and re-raises it to the sandbox node.
+    The executor keeps this signal outside the generated program, along with any recoverable
+    pre-pause state. CodeExecutor formats that state and forwards the pause to the graph.
     """
 
     output: str = ""
     new_vars: Optional[dict] = None
+    locals_recovered: bool = True
 
 
 class BaseExecutor(ABC):

@@ -38,7 +38,9 @@ def pause_on_user_interaction(
     def _checked(result: Any, args: tuple, kwargs: Dict[str, Any]) -> Any:
         if isinstance(result, UserInteraction):
             raise UserInteractionPause(
-                result, tool_name=tool_name, arguments=merge_tool_call_args(args, kwargs, param_names or [])
+                result.payload_copy(),
+                tool_name=tool_name,
+                arguments=merge_tool_call_args(args, kwargs, param_names or []),
             )
         return result
 

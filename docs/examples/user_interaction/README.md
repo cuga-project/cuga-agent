@@ -5,7 +5,7 @@ A tool pauses the run so that the user can work in the host application's own UI
 ## How it works
 
 1. A tool given to `CugaAgent(tools=[...])` does its own work (for example, it stores a draft), then returns `UserInteraction(kind, data, expires_at=None)`.
-2. The code block stops at that call. The calls before it ran, and their variables are kept. The statements after it do not run.
+2. The executor stops dispatching tools at the pause. It preserves the block’s pre-pause variables when the executor can recover them. Do not replay tool calls that already ran.
 3. `invoke()` returns the request in `result.pending_interaction` (`id`, `tool_name`, `tool_call_id`, `kind`, `data`, `created_at`, `expires_at`). `stream()` ends with `((), {"pending_interaction": ...})`. `agent.get_pending_interaction(thread_id)` returns it again after a page reload or a reconnect.
 4. The host runs the whole interaction. It needs no calls to CUGA until it has the final result.
 5. The host resumes once:
@@ -31,7 +31,9 @@ result = await agent.invoke(
 - A thread has at most one pending interaction.
 - Only tools registered with the SDK can pause. A result from an MCP or OpenAPI tool that looks like a request is ordinary data.
 - In function-calling mode, the calls before the paused one in the same turn run; the calls after it are answered "not executed".
-- CodeAct needs the local executor (the default). E2B and execd do not support it yet.
+- Use the local executor (the default), or execd with tool callbacks enabled. If the execd kernel stops before reporting its state, unreported block locals are unavailable. E2B does not support these interactions.
+- This SDK API requires a host that can display and resume the interaction. Delegated and spawned agents reject these requests without waiting for input.
+- `data` must contain JSON values. Validate the interaction before committing side effects where possible.
 
 ## Persistence
 
