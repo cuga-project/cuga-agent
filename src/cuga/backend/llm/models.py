@@ -96,7 +96,41 @@ def _get_reasoning_chat_litellm():
 
             Mirrors ReasoningChatOpenAI for backends where the raw completion
             includes ``choices[].message.reasoning_content`` but conversion drops it.
+            Optionally injects LiteLLM ``cache_control_injection_points`` when
+            ``prompt_caching_enabled`` is True and the model supports caching.
             """
+
+            prompt_caching_enabled: bool = False
+
+            def _inject_cache_control_points(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+                if not self.prompt_caching_enabled:
+                    return kwargs
+                if "cache_control_injection_points" in kwargs:
+                    return kwargs
+                from cuga.backend.llm.litellm_caching import (
+                    build_cache_control_injection_points,
+                    supports_litellm_prompt_caching,
+                )
+
+                model_id = self.model_name or self.model
+                if not supports_litellm_prompt_caching(model_id):
+                    return kwargs
+                messages = kwargs.get("messages") or []
+                points = build_cache_control_injection_points(
+                    messages,
+                    has_tools=bool(kwargs.get("tools")),
+                )
+                if not points:
+                    return kwargs
+                return {**kwargs, "cache_control_injection_points": points}
+
+            def completion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
+                kwargs = self._inject_cache_control_points(kwargs)
+                return super().completion_with_retry(run_manager=run_manager, **kwargs)
+
+            async def acompletion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
+                kwargs = self._inject_cache_control_points(kwargs)
+                return await super().acompletion_with_retry(run_manager=run_manager, **kwargs)
 
             def _create_chat_result(self, response: Mapping[str, Any]) -> "ChatResult":
                 result = super()._create_chat_result(response)
@@ -1543,6 +1577,15 @@ class LLMManager:
                         api_key = os.environ.get(apikey_name)
                 if api_key:
                     litellm_params["api_key"] = api_key
+            prompt_caching = model_settings.get("prompt_caching")
+            if prompt_caching is None:
+                adv_features = getattr(settings, "advanced_features", None)
+                prompt_caching = bool(getattr(adv_features, "litellm_prompt_caching", False))
+            if prompt_caching:
+                from cuga.backend.llm.litellm_caching import supports_litellm_prompt_caching
+
+                if supports_litellm_prompt_caching(model_name):
+                    litellm_params["prompt_caching_enabled"] = True
             llm = _get_reasoning_chat_litellm()(**litellm_params)
         else:
             raise ValueError(f"Unsupported platform: {platform}")
