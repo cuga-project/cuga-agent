@@ -375,7 +375,13 @@ trigger_fraction = 0.70  # Trigger at 70% of context window (lowered from 0.75: 
 [connections]
 inference_ca_cert = ""  # Path to a CA certificate for LLM inference HTTP clients (e.g. "vault-root-ca.crt"). Applied to OpenAI and LiteLLM. Env: CUGA_INFERENCE_CA_CERT
 inference_disable_ssl = false  # Disable SSL verification for all inference connections (overrides inference_ca_cert). Env: CUGA_DISABLE_SSL
-llm_http_timeout = 61  # Seconds; OpenAI/Azure/OpenRouter only (see DEFAULT_LLM_HTTP_TIMEOUT in config.py). Env: CUGA_LLM_HTTP_TIMEOUT or LLM_HTTP_TIMEOUT
+llm_http_timeout = 61  # Seconds; OpenAI/Azure/OpenRouter/LiteLLM (see DEFAULT_LLM_HTTP_TIMEOUT in config.py). Env: CUGA_LLM_HTTP_TIMEOUT or LLM_HTTP_TIMEOUT
+
+[llm.resilience]
+# Retry policy for LiteLLM calls (sync invoke and async ainvoke).
+deadline_s = 120    # Total wall-clock budget (seconds) across all retries of one call. Env: DYNACONF_LLM__RESILIENCE__DEADLINE_S
+max_backoff_s = 30  # Maximum wait (seconds) before a single retry attempt. Env: DYNACONF_LLM__RESILIENCE__MAX_BACKOFF_S
+base_backoff_s = 2  # Initial exponential backoff base (seconds) before jitter. Env: DYNACONF_LLM__RESILIENCE__BASE_BACKOFF_S
 
 [observability]
 openlit = false  # Enable OpenLit LLM observability via OpenTelemetry (OTLP). Requires: pip install cuga[observability]

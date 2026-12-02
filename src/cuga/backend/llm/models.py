@@ -90,13 +90,46 @@ def _get_reasoning_chat_litellm():
     try:
         from langchain_litellm import ChatLiteLLM as _ChatLiteLLMBase
         from langchain_core.messages import AIMessage
+        from cuga.backend.llm.resilience import (
+            ResilienceConfig,
+            execute_with_retry_async,
+            execute_with_retry_sync,
+            load_resilience_config,
+        )
 
         class ReasoningChatLiteLLM(_ChatLiteLLMBase):
-            """LiteLLM chat model that preserves ``reasoning_content`` on AIMessage.
+            """LiteLLM chat model with retry resilience and reasoning field preservation.
 
             Mirrors ReasoningChatOpenAI for backends where the raw completion
-            includes ``choices[].message.reasoning_content`` but conversion drops it.
+            includes ``choices[].message.reasoning_content`` but conversion drops it,
+            and applies exponential backoff + jitter + ``Retry-After`` + total deadline
+            to both sync and async completion calls.
             """
+
+            resilience_config: Optional[ResilienceConfig] = None
+
+            def _resolved_resilience_config(self) -> ResilienceConfig:
+                if self.resilience_config is not None:
+                    return self.resilience_config
+                return load_resilience_config()
+
+            def completion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
+                call_kwargs = dict(kwargs)
+                call_kwargs.setdefault("num_retries", 0)
+                return execute_with_retry_sync(
+                    self.client.completion,
+                    config=self._resolved_resilience_config(),
+                    kwargs=call_kwargs,
+                )
+
+            async def acompletion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
+                call_kwargs = dict(kwargs)
+                call_kwargs.setdefault("num_retries", 0)
+                return await execute_with_retry_async(
+                    self.client.acompletion,
+                    config=self._resolved_resilience_config(),
+                    kwargs=call_kwargs,
+                )
 
             def _create_chat_result(self, response: Mapping[str, Any]) -> "ChatResult":
                 result = super()._create_chat_result(response)
@@ -1060,9 +1093,9 @@ class LLMManager:
         return True
 
     def _get_http_timeout(self, model_settings: Dict[str, Any]) -> float:
-        """Return HTTP timeout (seconds) for OpenAI, Azure, and OpenRouter clients.
+        """Return HTTP timeout (seconds) for OpenAI, Azure, OpenRouter, and LiteLLM clients.
 
-        Other platforms (groq, watsonx, rits, google-genai, litellm) ignore this
+        Other platforms (groq, watsonx, rits, google-genai) ignore this
         setting until wired separately.
 
         Priority:
@@ -1499,6 +1532,8 @@ class LLMManager:
                 "model": model_name,
                 "max_tokens": max_tokens,
                 "drop_params": True,
+                "request_timeout": http_timeout,
+                "max_retries": 0,
             }
             if not is_reasoning:
                 litellm_params["temperature"] = temperature

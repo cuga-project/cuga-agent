@@ -277,6 +277,10 @@ validators = [
     Validator("evolve.async_save", default=True),
     Validator("evolve.timeout", default=30.0),
     Validator("connections.llm_http_timeout", default=DEFAULT_LLM_HTTP_TIMEOUT),
+    # LiteLLM retry resilience
+    Validator("llm.resilience.deadline_s", default=120, gt=0),
+    Validator("llm.resilience.max_backoff_s", default=30, gt=0),
+    Validator("llm.resilience.base_backoff_s", default=2, gt=0),
     # Agent spawning
     Validator("agent_spawn.enabled", default=False),
     Validator("agent_spawn.max_spawn_depth", default=2, is_type_of=int, gt=0),
