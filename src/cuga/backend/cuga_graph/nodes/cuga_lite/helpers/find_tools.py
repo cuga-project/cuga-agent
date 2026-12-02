@@ -14,6 +14,7 @@ from loguru import logger
 from pydantic import BaseModel, create_model
 
 from cuga.config import settings
+from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import EXECUTION_MODE_FUNCTION_CALLING
 from cuga.backend.cuga_graph.nodes.cuga_lite.prompt_utils import PromptUtils
 
 _BUNDLED_FIND_TOOLS_FEW_SHOT_JSON = (
@@ -119,12 +120,28 @@ def _ensure_web_app(apps: List[Any], all_apps: List[Any]) -> List[Any]:
     return apps
 
 
+def find_tools_compact_enabled(execution_mode: Optional[str]) -> bool:
+    """Whether this run's find_tools returns the compact result.
+
+    True only when ``advanced_features.cuga_lite_find_tools_compact`` is on and the run's resolved execution mode is
+    function calling. There the found tools are bound to the model with their full schema, so the result can leave
+    the schemas out. In CodeAct nothing is bound and the model writes code from this text alone, so the result stays
+    full whatever the setting says.
+    """
+    features = getattr(settings, "advanced_features", None)
+    return (
+        bool(getattr(features, "cuga_lite_find_tools_compact", False))
+        and execution_mode == EXECUTION_MODE_FUNCTION_CALLING
+    )
+
+
 async def create_find_tools_tool(
     all_tools,
     all_apps: List[Any],
     app_to_tools_map: Optional[Dict[str, List[StructuredTool]]] = None,
     llm: Optional[Any] = None,
     initial_user_message: Optional[str] = None,
+    compact: bool = False,
 ) -> StructuredTool:
     """Create a find_tools StructuredTool for tool discovery.
 
@@ -133,6 +150,8 @@ async def create_find_tools_tool(
         all_apps: All available app definitions
         app_to_tools_map: Optional mapping of app_name -> list of tools. If provided, used for filtering by app_name.
         initial_user_message: First human message in the session; combined with the tool `query` for shortlisting.
+        compact: Return the compact result (name, short description, parameter names). Pass
+            ``find_tools_compact_enabled(execution_mode)``; the default keeps the full result.
 
     Returns:
         StructuredTool configured for finding relevant tools
@@ -205,6 +224,7 @@ async def create_find_tools_tool(
                 llm=llm,
                 run_config=nested_langgraph_invoke_config(),
                 task_context=initial_user_message,
+                compact=compact,
             )
         except OutputParserException as e:
             logger.bind(
