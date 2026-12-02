@@ -39,12 +39,16 @@ def _get_prompt_template():
 # ── Phase 1: Configuration ─────────────────────────────────────────────────
 
 
+@pytest.mark.unit
 def test_agent_spawn_defaults():
     from cuga.config import settings
 
     assert settings.agent_spawn.enabled is False
     assert settings.agent_spawn.max_spawn_depth == 2
     assert settings.agent_spawn.forward_sync_subagent_events is True
+    assert settings.agent_spawn.max_task_chars == 0
+    assert settings.agent_spawn.default_mode == "sync"
+    assert settings.agent_spawn.default_share_workspace is False
 
 
 def test_agent_spawn_package_importable():
@@ -778,3 +782,142 @@ async def test_execute_async_calls_set_session_before_create_task(monkeypatch):
     set_idx = next(i for i, s in enumerate(call_order) if s.startswith("set_session"))
     task_idx = call_order.index("create_task")
     assert set_idx < task_idx, f"set_session_attribute not before create_task: {call_order}"
+
+
+# ── Issue #1224: Execution mode forwarding, max_task_chars, configurable defaults ──
+
+
+@pytest.mark.unit
+def test_build_invoke_config_forwards_execution_mode(monkeypatch):
+    from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime
+
+    monkeypatch.setattr(
+        "cuga.backend.agent_spawn.runtime.sync_langfuse_callbacks_from_config",
+        lambda cfg: None,
+    )
+    monkeypatch.setattr(
+        "cuga.backend.agent_spawn.runtime.get_langfuse_invoke_config",
+        lambda: {"configurable": {}},
+    )
+
+    parent_cfg = {
+        "configurable": {
+            "thread_id": "parent-fc",
+            "cuga_lite_execution_mode": "function_calling",
+        }
+    }
+    rt = SpawnAgentRuntime([], parent_config=parent_cfg)
+    cfg = rt._build_invoke_config()
+    assert cfg["configurable"]["cuga_lite_execution_mode"] == "function_calling"
+
+    # Absent or None on parent should not inject a None override into child config.
+    rt_none = SpawnAgentRuntime(
+        [], parent_config={"configurable": {"thread_id": "parent-none", "cuga_lite_execution_mode": None}}
+    )
+    cfg_none = rt_none._build_invoke_config()
+    assert "cuga_lite_execution_mode" not in cfg_none.get("configurable", {})
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_spawn_agent_schema_omits_max_length_when_zero(monkeypatch):
+    from cuga.backend.agent_spawn.tools import create_spawn_tools
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "max_task_chars", 0, raising=False)
+
+    received: list[str] = []
+
+    async def _fake_execute(self, task, spawn_id="", share_workspace=False):
+        received.append(task)
+        return "ok"
+
+    monkeypatch.setattr("cuga.backend.agent_spawn.runtime.SpawnAgentRuntime.execute", _fake_execute)
+
+    tools = create_spawn_tools({})
+    spawn = next(t for t in tools if t.name == "spawn_agent")
+    task_schema = spawn.args_schema.model_json_schema()["properties"]["task"]
+    assert "maxLength" not in task_schema
+
+    long_task = "a" * 5000
+    result = await spawn.coroutine(task=long_task)
+    assert result == "ok"
+    assert received == [long_task]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_spawn_agent_max_task_chars_advertised_and_enforced(monkeypatch):
+    from cuga.backend.agent_spawn.tools import create_spawn_tools
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "max_task_chars", 50, raising=False)
+
+    called = False
+
+    async def _fake_execute(self, task, spawn_id="", share_workspace=False):
+        nonlocal called
+        called = True
+        return "ok"
+
+    monkeypatch.setattr("cuga.backend.agent_spawn.runtime.SpawnAgentRuntime.execute", _fake_execute)
+
+    tools = create_spawn_tools({})
+    spawn = next(t for t in tools if t.name == "spawn_agent")
+    task_schema = spawn.args_schema.model_json_schema()["properties"]["task"]
+    assert task_schema["maxLength"] == 50
+
+    over = await spawn.coroutine(task="x" * 51)
+    assert over.startswith("[SpawnError]")
+    assert "50" in over
+    assert called is False
+
+    within = await spawn.coroutine(task="x" * 50)
+    assert within == "ok"
+    assert called is True
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_spawn_agent_uses_configured_default_mode_and_share_workspace(monkeypatch):
+    from cuga.backend.agent_spawn.tools import create_spawn_tools
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "default_mode", "async", raising=False)
+    monkeypatch.setattr(settings.agent_spawn, "default_share_workspace", True, raising=False)
+
+    async_calls: list[tuple[str, bool]] = []
+    sync_calls: list[tuple[str, bool]] = []
+
+    async def _fake_execute_async(self, task, share_workspace=False):
+        async_calls.append((task, share_workspace))
+        return "future_12345678"
+
+    async def _fake_execute(self, task, spawn_id="", share_workspace=False):
+        sync_calls.append((task, share_workspace))
+        return "sync_ok"
+
+    monkeypatch.setattr(
+        "cuga.backend.agent_spawn.runtime.SpawnAgentRuntime.execute_async",
+        _fake_execute_async,
+    )
+    monkeypatch.setattr("cuga.backend.agent_spawn.runtime.SpawnAgentRuntime.execute", _fake_execute)
+
+    tools = create_spawn_tools({})
+    spawn = next(t for t in tools if t.name == "spawn_agent")
+
+    props = spawn.args_schema.model_json_schema()["properties"]
+    assert props["mode"]["default"] == "async"
+    assert props["share_workspace"]["default"] is True
+    assert "mode='async' (default)" in spawn.description
+    assert "share_workspace=True (default)" in spawn.description
+
+    # Omitting mode and share_workspace uses configured defaults.
+    res_default = await spawn.coroutine(task="bg task")
+    assert res_default == "future_12345678"
+    assert async_calls == [("bg task", True)]
+
+    # Explicit arguments still override the configured defaults.
+    res_override = await spawn.coroutine(task="fg task", mode="sync", share_workspace=False)
+    assert res_override == "sync_ok"
+    assert sync_calls == [("fg task", False)]
