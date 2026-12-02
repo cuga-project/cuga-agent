@@ -1,18 +1,61 @@
+import pytest
+
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.run_output import (
     format_run_command_output,
+    is_grep_or_rg_command,
+    resolve_run_command_timeout,
 )
 
-
-def test_format_run_command_output_appends_stderr_on_failure() -> None:
-    out = format_run_command_output("oops", "detail", failed=True)
-    assert out == "oops\n[stderr]\ndetail"
+pytestmark = pytest.mark.unit
 
 
-def test_format_run_command_output_omits_stderr_on_success() -> None:
-    out = format_run_command_output('{"ok": true}\n', "DeprecationWarning: x", failed=False)
-    assert out == '{"ok": true}\n'
-    assert "[stderr]" not in out
+def test_format_run_command_output_merges_stderr_and_adds_exit_code() -> None:
+    out = format_run_command_output("oops", "detail", returncode=2)
+    assert out == "oops\ndetail\n(exit code 2)"
+
+
+def test_format_run_command_output_merges_stderr_on_success() -> None:
+    out = format_run_command_output("line1\n", "warn1\n", returncode=0)
+    assert out == "line1\nwarn1\n"
 
 
 def test_format_run_command_output_empty_stdout() -> None:
-    assert format_run_command_output("", "", failed=False) == "(command completed with no output)"
+    assert format_run_command_output("", "", returncode=0) == "(command completed with no output)"
+
+
+def test_format_run_command_output_nonzero_without_output() -> None:
+    assert format_run_command_output("", returncode=1, cmd="false") == "(exit code 1)"
+
+
+def test_format_run_command_output_grep_and_rg_no_matches() -> None:
+    assert format_run_command_output("", returncode=1, cmd="grep needle file.txt") == "no matches"
+    assert format_run_command_output("", returncode=1, cmd="rg -n needle src/") == "no matches"
+    assert format_run_command_output("", returncode=1, cmd="cat file.txt | grep needle") == "no matches"
+    assert format_run_command_output("", returncode=1, cmd="LANG=C /usr/bin/grep needle f") == "no matches"
+    # Exit code 2 is an error (e.g. missing file), not "no matches"
+    out = format_run_command_output("grep: missing: No such file\n", returncode=2, cmd="grep x missing")
+    assert out == "grep: missing: No such file\n(exit code 2)"
+
+
+def test_format_run_command_output_preserves_partial_output_on_timeout() -> None:
+    assert (
+        format_run_command_output("partial line\n", timed_out=True, timeout=5.0)
+        == "partial line\n(command timed out after 5s)"
+    )
+    assert format_run_command_output("", timed_out=True, timeout=1.5) == "(command timed out after 1.5s)"
+
+
+def test_is_grep_or_rg_command() -> None:
+    assert is_grep_or_rg_command("grep foo bar")
+    assert is_grep_or_rg_command("rg foo")
+    assert is_grep_or_rg_command("cd dir && rg foo")
+    assert not is_grep_or_rg_command("grep foo bar; echo done")
+    assert not is_grep_or_rg_command("python script.py")
+
+
+def test_resolve_run_command_timeout_clamps_to_max() -> None:
+    assert resolve_run_command_timeout(None, default_timeout=60, max_timeout=120) == 60.0
+    assert resolve_run_command_timeout(30, default_timeout=60, max_timeout=120) == 30.0
+    assert resolve_run_command_timeout(999, default_timeout=60, max_timeout=120) == 120.0
+    assert resolve_run_command_timeout(0, default_timeout=60, max_timeout=120) == 60.0
+    assert resolve_run_command_timeout(-5, default_timeout=60, max_timeout=120) == 60.0

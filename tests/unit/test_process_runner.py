@@ -1,0 +1,197 @@
+"""Unit tests for process-group lifecycle, cancellation, and run_command result shape (#1217)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.process_runner import (
+    run_subprocess_merged,
+)
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.kernel_templates import (
+    shell_tool_code,
+)
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.local import (
+    local_sandbox_executor as _lse,
+)
+
+pytestmark = pytest.mark.unit
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _fake_venv_python(workspace_root: Path) -> Path:
+    if sys.platform == "win32":
+        py = workspace_root / ".venv" / "Scripts" / "python.exe"
+    else:
+        py = workspace_root / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_text("#!/bin/sh\nexit 0\n")
+    py.chmod(0o755)
+    return py
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.asyncio
+async def test_timeout_kills_process_group_and_keeps_partial_output(tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    cmd = f"echo before-timeout; sleep 60 & echo $! > {pid_file}; sleep 60"
+
+    output, rc, timed_out = await run_subprocess_merged(
+        ["/bin/sh", "-c", cmd],
+        shell=False,
+        cwd=str(tmp_path),
+        timeout=0.3,
+        kill_grace_s=0.1,
+    )
+
+    assert timed_out is True
+    assert rc == -1
+    assert "before-timeout" in output
+    child_pid = int(pid_file.read_text().strip())
+    # Give OS a brief moment to reap the killed child.
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(child_pid) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(child_pid), f"Child process {child_pid} leaked after timeout"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.asyncio
+async def test_cancellation_kills_process_group(tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    cmd = f"sleep 60 & echo $! > {pid_file}; sleep 60"
+
+    task = asyncio.create_task(
+        run_subprocess_merged(
+            ["/bin/sh", "-c", cmd],
+            shell=False,
+            cwd=str(tmp_path),
+            timeout=30.0,
+            kill_grace_s=0.1,
+        )
+    )
+    deadline = time.monotonic() + 3.0
+    while not pid_file.exists() and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    assert pid_file.exists()
+    child_pid = int(pid_file.read_text().strip())
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(child_pid) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(child_pid), f"Child process {child_pid} leaked after cancellation"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.asyncio
+async def test_sigterm_ignored_escalates_to_sigkill(tmp_path: Path) -> None:
+    pid_file = tmp_path / "stubborn.pid"
+    cmd = f"trap '' TERM; echo $$ > {pid_file}; echo stubborn; while true; do sleep 1; done"
+
+    started = time.monotonic()
+    output, _rc, timed_out = await run_subprocess_merged(
+        ["/bin/sh", "-c", cmd],
+        shell=False,
+        cwd=str(tmp_path),
+        timeout=0.3,
+        kill_grace_s=0.2,
+    )
+    elapsed = time.monotonic() - started
+
+    assert timed_out is True
+    assert "stubborn" in output
+    assert elapsed < 3.0
+    child_pid = int(pid_file.read_text().strip())
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(child_pid) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(child_pid)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
+@pytest.mark.asyncio
+async def test_stdin_is_closed_devnull(tmp_path: Path) -> None:
+    started = time.monotonic()
+    output, rc, timed_out = await run_subprocess_merged(
+        ["/bin/sh", "-c", "cat"],
+        shell=False,
+        cwd=str(tmp_path),
+        timeout=5.0,
+        kill_grace_s=0.1,
+    )
+    assert not timed_out
+    assert rc == 0
+    assert output == ""
+    assert time.monotonic() - started < 2.0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
+@pytest.mark.asyncio
+async def test_local_executor_env_bytecode_grep_and_per_call_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    thread_root = _lse.local_thread_workspace_root("thread-1217")
+    thread_root.mkdir(parents=True, exist_ok=True)
+    _fake_venv_python(thread_root)
+    (thread_root / "sample.txt").write_text("hello world\n")
+
+    executor = _lse.LocalSandboxExecutor()
+    env = executor._command_env(thread_root, thread_root / ".venv")
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+
+    run = executor.create_run_command_tool("thread-1217")
+
+    # grep with no matches -> "no matches"
+    assert await run("grep nonexistent sample.txt") == "no matches"
+
+    # non-zero exit always adds exit code line
+    assert await run("false") == "(exit code 1)"
+
+    # per-call timeout keeps partial output
+    out = await run("echo started; sleep 10", timeout=1)
+    assert "started" in out
+    assert "(command timed out after 1s)" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
+@pytest.mark.asyncio
+async def test_execd_kernel_shell_shares_timeout_clamp_and_grep_no_matches(tmp_path: Path) -> None:
+    (tmp_path / "data.txt").write_text("alpha\n")
+    kernel: dict = {}
+    exec(shell_tool_code(str(tmp_path), timeout=2, max_timeout=1, kill_grace_s=0.1), kernel)
+
+    assert await kernel["run_command"]("grep missing data.txt") == "no matches"
+
+    # Requesting timeout=999 is clamped to max_timeout=1
+    started = time.monotonic()
+    out = await kernel["run_command"]("echo hi; sleep 10", timeout=999)
+    assert time.monotonic() - started < 4.0
+    assert "hi" in out
+    assert "(command timed out after 1s)" in out
+
+
+def test_run_command_settings_defaults() -> None:
+    from cuga.config import settings
+
+    assert settings.advanced_features.run_command_default_timeout == 120
+    assert settings.advanced_features.run_command_max_timeout == 120
+    assert settings.advanced_features.run_command_kill_grace_s == 1.0

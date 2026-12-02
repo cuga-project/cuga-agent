@@ -7,7 +7,7 @@ grep) are sent from their own source, so host and kernel cannot drift.
 """
 
 import re
-from typing import Callable
+from typing import Callable, Optional
 
 from ..filesystem.paths import normalize_shell_command_paths
 
@@ -84,6 +84,56 @@ def _slice_and_grep_code() -> str:
     )
 
 
+def _process_runner_code() -> str:
+    """Kernel Python defining ``_cuga_sh_run_process``: shared process-group runner."""
+    from ..common.process_runner import (
+        _signal_process_group,
+        run_subprocess_merged,
+        terminate_process_group,
+    )
+
+    return _kernel_function(
+        "_cuga_sh_run_process",
+        "run_subprocess_merged",
+        [
+            "import asyncio",
+            "import os",
+            "import signal",
+            "import subprocess",
+            "import sys",
+            "from typing import Optional, Sequence, Union",
+        ],
+        [_signal_process_group, terminate_process_group, run_subprocess_merged],
+    )
+
+
+def _run_output_format_code() -> str:
+    """Kernel Python defining ``_cuga_sh_format_output``: shared run_command output formatter."""
+    from ..common.run_output import (
+        _CHAIN_SPLIT_RE,
+        _ENV_ASSIGN_RE,
+        _GREP_COMMANDS,
+        _format_timeout_value,
+        format_run_command_output,
+        is_grep_or_rg_command,
+    )
+
+    return _kernel_function(
+        "_cuga_sh_format_output",
+        "format_run_command_output",
+        [
+            "import os",
+            "import re",
+            "import shlex",
+            "from typing import Optional",
+            f"_CHAIN_SPLIT_RE = re.compile({_CHAIN_SPLIT_RE.pattern!r})",
+            f"_ENV_ASSIGN_RE = re.compile({_ENV_ASSIGN_RE.pattern!r})",
+            f"_GREP_COMMANDS = frozenset({sorted(_GREP_COMMANDS)!r})",
+        ],
+        [is_grep_or_rg_command, _format_timeout_value, format_run_command_output],
+    )
+
+
 # Name of the callback the in-kernel tools charge the call budget through.
 CHARGE_NAME = "_cuga_charge_tool_call"
 
@@ -105,7 +155,13 @@ def charged_tools_code(names: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def shell_tool_code(workspace_root: str, index_url: str = "", timeout: int = 120) -> str:
+def shell_tool_code(
+    workspace_root: str,
+    index_url: str = "",
+    timeout: int = 120,
+    max_timeout: Optional[int] = None,
+    kill_grace_s: float = 1.0,
+) -> str:
     """Inline ``run_command`` that runs directly in the sandbox.
 
     Same reasoning as ``filesystem_tools_code``: the agent's kernel already
@@ -117,22 +173,25 @@ def shell_tool_code(workspace_root: str, index_url: str = "", timeout: int = 120
     ``(**kwargs)`` while the prompt documents ``await run_command("cmd")``,
     so every call died with "takes 0 positional arguments but 1 was given".
 
-    Output contract matches ``format_run_command_output``: stdout on success,
-    stdout + "\n[stderr]\n" + stderr on failure.
+    Shares ``run_subprocess_merged`` and ``format_run_command_output`` with
+    the host executors so process-group cleanup and output formatting match.
     """
+    eff_max = int(max_timeout if max_timeout is not None else timeout)
     return f'''
-import asyncio as _cuga_sh_aio
 import importlib as _cuga_sh_importlib
 import os as _cuga_sh_os
 import re as _cuga_sh_re
-import signal as _cuga_sh_signal
 
 _CUGA_SH_ROOT = {workspace_root!r}
 _CUGA_SH_VENV = _cuga_sh_os.path.join(_CUGA_SH_ROOT, ".venv")
 _CUGA_SH_INDEX = {index_url!r}
 # Shorter than the block's own limit, so a hung command is reported here, not as a lost block.
 _CUGA_SH_TIMEOUT = {int(timeout)!r}
+_CUGA_SH_MAX_TIMEOUT = {eff_max!r}
+_CUGA_SH_KILL_GRACE_S = {float(kill_grace_s)!r}
 {_workspace_rewrite_code()}
+{_process_runner_code()}
+{_run_output_format_code()}
 
 # Matches `uv pip install` or `pip install` so we can rewrite them to target
 # the thread venv explicitly and refresh the kernel's import cache afterwards.
@@ -161,50 +220,44 @@ def _cuga_sh_rewrite_install(cmd: str) -> str:
     )
 
 
-async def run_command(cmd: str) -> str:
+async def run_command(cmd: str, timeout: int | None = None) -> str:
     """Run a shell command in the workspace and return its output."""
     _env = dict(_cuga_sh_os.environ)
     _env["VIRTUAL_ENV"] = _CUGA_SH_VENV
     _env["UV_PYTHON"] = _cuga_sh_os.path.join(_CUGA_SH_VENV, "bin", "python")
+    _env["PYTHONDONTWRITEBYTECODE"] = "1"
     _env["PATH"] = _CUGA_SH_VENV + "/bin:" + _env.get("PATH", "")
     if _CUGA_SH_INDEX:
         _env["UV_INDEX_URL"] = _CUGA_SH_INDEX
         _env["PIP_INDEX_URL"] = _CUGA_SH_INDEX
         _env["UV_INDEX_STRATEGY"] = "first-index"
     _cmd = _cuga_sh_rewrite_install(_cuga_sh_rewrite_paths(cmd, _CUGA_SH_ROOT))
+    if timeout is None or timeout <= 0:
+        _eff_timeout = min(float(_CUGA_SH_TIMEOUT), float(_CUGA_SH_MAX_TIMEOUT))
+    else:
+        _eff_timeout = min(float(timeout), float(_CUGA_SH_MAX_TIMEOUT))
     try:
-        # Its own process group, so a timeout can stop the whole command:
-        # `sleep 8; echo x`, `a && b` or a pipe, not only the /bin/sh around them.
-        _proc = await _cuga_sh_aio.create_subprocess_shell(
+        _out, _rc, _timed_out = await _cuga_sh_run_process(
             _cmd,
+            shell=True,
             cwd=_CUGA_SH_ROOT,
             env=_env,
-            stdout=_cuga_sh_aio.subprocess.PIPE,
-            stderr=_cuga_sh_aio.subprocess.PIPE,
-            start_new_session=True,
+            timeout=_eff_timeout,
+            kill_grace_s=_CUGA_SH_KILL_GRACE_S,
         )
     except OSError as e:
         return "[run_command error] " + str(e)
-    try:
-        _out, _err = await _cuga_sh_aio.wait_for(_proc.communicate(), _CUGA_SH_TIMEOUT)
-    except _cuga_sh_aio.TimeoutError:
-        try:
-            _cuga_sh_os.killpg(_proc.pid, _cuga_sh_signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await _proc.wait()
-        return "(command timed out after " + str(_CUGA_SH_TIMEOUT) + "s)\\n[stderr]\\nCommand timed out"
-    _out_s = _out.decode("utf-8", "replace")
-    _err_s = _err.decode("utf-8", "replace")
-    if _proc.returncode != 0:
-        # Like the local shell: a failure is always visible, even with nothing on stderr.
-        _err_s = (_err_s.rstrip("\\n") + "\\n" if _err_s.strip() else "") + "(exit code " + str(_proc.returncode) + ")"
-        return _out_s + "\\n[stderr]\\n" + _err_s
     # After a successful install refresh the kernel's import finder cache so
     # newly installed packages are importable immediately without a restart.
-    if _proc.returncode == 0 and _CUGA_SH_INSTALL_RE.search(cmd):
+    if _rc == 0 and not _timed_out and _CUGA_SH_INSTALL_RE.search(cmd):
         _cuga_sh_importlib.invalidate_caches()
-    return _out_s or "(command completed with no output)"
+    return _cuga_sh_format_output(
+        _out,
+        returncode=_rc,
+        cmd=_cmd,
+        timed_out=_timed_out,
+        timeout=_eff_timeout,
+    )
 '''
 
 

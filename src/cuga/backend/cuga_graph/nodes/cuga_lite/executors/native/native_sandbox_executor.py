@@ -32,8 +32,13 @@ from loguru import logger
 # Canonical workspace path logic lives in the consolidated filesystem
 # package. ``native_thread_workspace_root`` is re-exported under its
 # historical name for back-compat (workspace_sandbox.py imports it).
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.process_runner import (
+    run_subprocess_merged,
+)
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.run_output import (
     format_run_command_output,
+    get_run_command_settings,
+    resolve_run_command_timeout,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.filesystem.paths import (
     CUGA_WORKSPACE_DIRNAME,
@@ -201,9 +206,13 @@ class NativeSandboxExecutor:
                 f"{native_thread_workspace_root(thread_id) / 'skills'}"
             )
 
-    async def _run_sandboxed(
-        self, cmd: str, *, thread_id: Optional[str] = None, timeout: int = 120
-    ) -> tuple[str, str, int]:
+    async def _run_sandboxed_result(
+        self,
+        cmd: str,
+        *,
+        thread_id: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ) -> tuple[str, int, bool, float]:
         self._check_platform()
         self._ensure_policy()
         cmd = normalize_shell_command_paths(cmd)
@@ -221,6 +230,7 @@ class NativeSandboxExecutor:
             f"export HOME={wr_q} "
             f"TMPDIR={wr_q} "
             f"UV_NO_CONFIG=1 "
+            f"PYTHONDONTWRITEBYTECODE=1 "
             f"XDG_CACHE_HOME={shlex.quote(str(workspace_root / '.cache'))} "
             f"UV_CACHE_DIR={shlex.quote(str(workspace_root / '.uv-cache'))} "
             f"NPM_CONFIG_CACHE={shlex.quote(str(workspace_root / '.npm'))} "
@@ -233,30 +243,31 @@ class NativeSandboxExecutor:
         # UV_CACHE_DIR points at an empty per-thread cache.
         child_env = dict(os.environ)
         child_env.pop("UV_OFFLINE", None)
-        proc = await asyncio.create_subprocess_exec(
-            "sandbox-exec",
-            "-f",
-            POLICY_PATH,
-            "/bin/sh",
-            "-c",
-            full_cmd,
+        child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        effective_timeout = resolve_run_command_timeout(timeout)
+        _, _, kill_grace_s = get_run_command_settings()
+        output, returncode, timed_out = await run_subprocess_merged(
+            ["sandbox-exec", "-f", POLICY_PATH, "/bin/sh", "-c", full_cmd],
+            shell=False,
             env=child_env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            timeout=effective_timeout,
+            kill_grace_s=kill_grace_s,
         )
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-            stdout_text = stdout.decode(errors="replace")
-            stderr_text = stderr.decode(errors="replace")
-            returncode = proc.returncode or 0
-            if returncode != 0:
-                stderr_text = (stderr_text + "\n" if stderr_text else "") + (
-                    f"sandbox-exec exited with status {returncode}"
-                )
-            return stdout_text, stderr_text, returncode
-        except asyncio.TimeoutError:
-            proc.kill()
-            raise TimeoutError(f"Command timed out after {timeout}s")
+        return output, returncode, timed_out, effective_timeout
+
+    async def _run_sandboxed(
+        self,
+        cmd: str,
+        *,
+        thread_id: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ) -> tuple[str, str, int]:
+        output, returncode, timed_out, effective_timeout = await self._run_sandboxed_result(
+            cmd, thread_id=thread_id, timeout=timeout
+        )
+        if timed_out:
+            raise TimeoutError(format_run_command_output(output, timed_out=True, timeout=effective_timeout))
+        return output, "", returncode
 
     # ------------------------------------------------------------------ #
     # Tool factories (same interface as OpenSandboxExecutor)              #
@@ -265,17 +276,24 @@ class NativeSandboxExecutor:
     def create_run_command_tool(self, thread_id: Optional[str] = None) -> Callable:
         executor = self
 
-        async def run_command(cmd: str) -> str:
+        async def run_command(cmd: str, timeout: Optional[int] = None) -> str:
             """Run a shell command inside the native macOS sandbox and return its output.
 
             Args:
                 cmd: Shell command (e.g. "uv pip install pandas", "node script.js", "npm install")
+                timeout: Optional per-call timeout in seconds (clamped to the configured maximum).
             """
             try:
-                stdout, stderr, returncode = await executor._run_sandboxed(cmd, thread_id=thread_id)
-                return format_run_command_output(stdout, stderr, failed=returncode != 0)
-            except TimeoutError as exc:
-                return f"[run_command error] {exc}"
+                output, returncode, timed_out, effective_timeout = await executor._run_sandboxed_result(
+                    cmd, thread_id=thread_id, timeout=timeout
+                )
+                return format_run_command_output(
+                    output,
+                    returncode=returncode,
+                    cmd=cmd,
+                    timed_out=timed_out,
+                    timeout=effective_timeout,
+                )
             except Exception as exc:
                 return f"[run_command error] {exc}"
 
@@ -299,8 +317,9 @@ class NativeSandboxExecutor:
                 coroutine=self.create_run_command_tool(thread_id),
                 name="run_command",
                 description=(
-                    "Run a shell command inside the native macOS sandbox and return stdout as a plain string "
-                    "(appends `\\n[stderr]\\n...` on failure) — not a dict. "
+                    "Run a shell command inside the native macOS sandbox and return merged stdout and stderr "
+                    "as a plain string (appends `(exit code N)` on non-zero exit) — not a dict. "
+                    "Accepts an optional `timeout` in seconds (clamped to the configured maximum). "
                     "The working directory is the sandbox workspace — use relative paths for all files "
                     "(e.g. `node ./script.js`, `python ./script.py`, or `uv run --no-project ./script.py`). "
                     "The sandbox virtual environment is pre-activated. "

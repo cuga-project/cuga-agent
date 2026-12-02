@@ -45,7 +45,11 @@ from loguru import logger
 from cuga.backend.cuga_graph.state.agent_state import AgentState, VariablesManager
 from cuga.config import get_tenant_id, settings
 from ..common.benchmark_mode import is_relaxed_execution
-from ..common.run_output import format_run_command_output
+from ..common.run_output import (
+    format_run_command_output,
+    get_run_command_settings,
+    resolve_run_command_timeout,
+)
 from ..base_executor import RemoteExecutor
 from ...tracking.tracker import counted_tool_call
 from . import block_runner, connection, tool_callback
@@ -807,13 +811,15 @@ del _cuga_bootstrap
         command: str,
         thread_id: Optional[str],
         extra_env: Optional[dict[str, str]] = None,
+        *,
+        timeout: Optional[float] = None,
     ) -> tuple[str, str, bool]:
         try:
-            return await cls._run_shell_command_once(command, thread_id, extra_env)
+            return await cls._run_shell_command_once(command, thread_id, extra_env, timeout=timeout)
         except _KernelGone as exc:
             logger.warning(f"[execd:ctx] Kernel gone for thread={thread_id} ({exc}); creating a new context")
             cls._forget_thread(thread_id)
-            return await cls._run_shell_command_once(command, thread_id, extra_env)
+            return await cls._run_shell_command_once(command, thread_id, extra_env, timeout=timeout)
 
     @classmethod
     async def _run_shell_command_once(
@@ -821,6 +827,8 @@ del _cuga_bootstrap
         command: str,
         thread_id: Optional[str],
         extra_env: Optional[dict[str, str]] = None,
+        *,
+        timeout: Optional[float] = None,
     ) -> tuple[str, str, bool]:
         """Run one shell command in the thread's workspace via ``POST /command``.
 
@@ -837,7 +845,7 @@ del _cuga_bootstrap
         context_id = await cls._context_for_thread(thread_id)
         workspace = cls._workspace_path(thread_id)
         venv = f"{workspace}/.venv"
-        timeout_s = float(_block_timeout())
+        timeout_s = float(timeout) if timeout is not None else float(_block_timeout())
 
         # Log the command but not the env (may contain CUGA_FS_SRC — a full
         # Python script — which would drown the log line).
@@ -932,11 +940,14 @@ del _cuga_bootstrap
     def create_run_command_tool(self, thread_id: Optional[str] = None) -> Callable:
         """Build the ``run_command`` coroutine bound to one thread."""
 
-        async def run_command(cmd: str) -> str:
+        async def run_command(cmd: str, timeout: Optional[int] = None) -> str:
             try:
                 normalized = self._confine_to_thread_workspace(cmd, thread_id)
-                stdout, stderr, failed = await self._run_shell_command(normalized, thread_id)
-                return format_run_command_output(stdout, stderr, failed=failed)
+                eff_timeout = resolve_run_command_timeout(timeout)
+                stdout, stderr, failed = await self._run_shell_command(
+                    normalized, thread_id, timeout=eff_timeout
+                )
+                return format_run_command_output(stdout, stderr, failed=failed, cmd=cmd)
             except Exception as exc:
                 return f"[run_command error] {exc}"
 
@@ -1056,11 +1067,15 @@ del _cuga_bootstrap
                 # In-kernel tools bypass the counted wrappers; they charge through this callback.
                 remote[CHARGE_NAME] = _budget_charge()
             fs_code = filesystem_tools_code(workspace) if any(n != "run_command" for n in in_kernel) else ""
+            rc_default, rc_max, rc_grace = get_run_command_settings()
+            block_cap = max(5, _block_timeout() - 5)
             shell_code = (
                 shell_tool_code(
                     workspace,
                     getattr(settings.advanced_features, "execd_package_index", "") or "",
-                    timeout=max(5, min(120, _block_timeout() - 5)),
+                    timeout=min(rc_default, block_cap),
+                    max_timeout=min(rc_max, block_cap),
+                    kill_grace_s=rc_grace,
                 )
                 if "run_command" in in_kernel
                 else ""

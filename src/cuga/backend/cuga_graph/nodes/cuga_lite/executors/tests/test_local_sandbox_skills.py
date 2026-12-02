@@ -158,13 +158,10 @@ def test_local_sandbox_run_command_rewrites_workspace_upload_paths(
     assert "No such file" not in stderr
 
 
+@pytest.mark.unit
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
-def test_run_command_omits_stderr_on_success_with_warnings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """DeprecationWarning on stderr must not break json.loads on stdout JSON."""
-    import json
-
+def test_run_command_merges_stderr_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """stderr is merged into stdout in the order written (no separate [stderr] block)."""
     monkeypatch.chdir(tmp_path)
     _enable_skills(monkeypatch)
     thread_root = tmp_path / "cuga_workspace" / _lse._safe_thread_id("thread-A")
@@ -177,10 +174,11 @@ def test_run_command_omits_stderr_on_success_with_warnings(
     run = executor.create_run_command_tool("thread-A")
     out = asyncio.run(
         run(
-            "python -c \"import datetime, json; "
-            "datetime.datetime.utcfromtimestamp(1); "
-            "print(json.dumps({'ok': True}))\""
+            "python -c \"import sys; "
+            "print('first', flush=True); "
+            "print('warn', file=sys.stderr, flush=True); "
+            "print('last', flush=True)\""
         )
     )
     assert "[stderr]" not in out
-    assert json.loads(out.split("\n[stderr]\n", 1)[0].strip()) == {"ok": True}
+    assert out.splitlines() == ["first", "warn", "last"]
