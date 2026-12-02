@@ -1,5 +1,6 @@
 """Apply published/draft config to runtime app state (LLM, tools, policies)."""
 
+import asyncio
 import os
 from typing import Any
 
@@ -40,7 +41,8 @@ async def apply_published_config(app_state: Any, config: dict[str, Any]) -> None
             app_state.current_llm = None
         else:
             try:
-                app_state.current_llm = create_llm_from_config(llm_cfg)
+                # off the event loop: a provider client may block on network calls while it is built
+                app_state.current_llm = await asyncio.to_thread(create_llm_from_config, llm_cfg)
                 logger.info(
                     "Applied LLM from config (mode=%s): provider=%s model=%s",
                     secrets_mode,

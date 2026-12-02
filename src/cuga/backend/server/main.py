@@ -4537,7 +4537,7 @@ async def generate_tool_guard_for_policy(
             try:
                 from cuga.backend.llm.models import create_llm_from_config
 
-                _model = create_llm_from_config(_llm_config)
+                _model = await asyncio.to_thread(create_llm_from_config, _llm_config)
             except ValueError:
                 logger.warning(
                     "Failed to build model from llm_config for ToolGuard generation; using default"
