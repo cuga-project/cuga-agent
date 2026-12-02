@@ -20,6 +20,12 @@ from cuga.config import settings
 
 _spawn_depth: contextvars.ContextVar[int] = contextvars.ContextVar("_spawn_depth", default=0)
 
+
+def is_subagent_context() -> bool:
+    """Return ``True`` when executing inside a spawned sub-agent."""
+    return _spawn_depth.get() > 0
+
+
 # Per-request emit callback — ContextVar so concurrent AgentLoop streams never share one global.
 _event_callback: contextvars.ContextVar[Optional[Callable[[str, dict], None]]] = contextvars.ContextVar(
     "_event_callback", default=None
