@@ -72,6 +72,17 @@ function credentialMapFrom(servers: GatewayServerCredential[] | undefined): Serv
   return map;
 }
 
+/** Identifies a gateway instance: the URL's origin and its instance ID ("" when not a gateway URL). */
+function gatewayInstanceKey(url: string): string {
+  const id = parseGatewayInstanceUrl(url);
+  if (!id) return "";
+  try {
+    return `${new URL(url.trim()).origin}\u0000${id}`;
+  } catch {
+    return "";
+  }
+}
+
 // Pre-configured tool templates
 interface ToolTemplate {
   id: string;
@@ -228,11 +239,23 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     if (previousDiscoveryContext.current !== discoveryContext) {
       setGatewayServers(null);
       setGatewaySelected(new Set());
-      setServerKeyModes({});
       setGatewayError("");
     }
     previousDiscoveryContext.current = discoveryContext;
   }, [discoveryContext]);
+
+  // Per-server credential settings belong to one gateway instance. They are reset only when the
+  // instance changes (back to the saved ones when returning to the edited entry's instance);
+  // a change of key or run_as on the same instance keeps them.
+  const savedInstanceKey = initial?.gateway ? gatewayInstanceKey(initial.gateway.instance_url) : "";
+  const currentInstanceKey = gatewayInstanceKey(url);
+  const sameInstanceAsSaved = !!savedInstanceKey && currentInstanceKey === savedInstanceKey;
+  const previousInstanceKey = useRef(currentInstanceKey);
+  useEffect(() => {
+    if (previousInstanceKey.current === currentInstanceKey) return;
+    previousInstanceKey.current = currentInstanceKey;
+    setServerKeyModes(sameInstanceAsSaved ? credentialMapFrom(initial?.gateway?.servers) : {});
+  }, [currentInstanceKey, sameInstanceAsSaved, initial]);
 
   useEffect(() => {
     setSecretsLoading(true);
@@ -315,8 +338,12 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
       return { ...prev, [server]: next };
     });
   // The `servers` to save: every entry the admin changed or that was saved before (never dropped on edit).
+  // Saved entries of the same instance that are not in the form state are kept as they were.
   const savedServers = (): GatewayServerCredential[] =>
-    Object.values(serverKeyModes)
+    [
+      ...Object.values(serverKeyModes),
+      ...(sameInstanceAsSaved ? initial?.gateway?.servers ?? [] : []).filter((s) => !(s.name in serverKeyModes)),
+    ]
       .filter((c) => c.credential !== "gateway" || initial?.gateway?.servers?.some((s) => s.name === c.name))
       .map((c) => ({
         name: c.name,
@@ -584,7 +611,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   };
 
   // Servers of the saved entry, shown for editing before the next Connect.
-  const savedServerNames = [
+  const savedServerNames = !sameInstanceAsSaved ? [] : [
     ...new Set([
       ...(initial?.gateway?.tools ?? []).map((t) => t.server).filter((n): n is string => !!n),
       ...(initial?.gateway?.servers ?? []).map((s) => s.name),

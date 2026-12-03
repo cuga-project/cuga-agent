@@ -56,3 +56,7 @@
   font-size: var(--cds-helper-text-01-font-size, 0.75rem);
   margin-top: var(--cds-spacing-02, 0.25rem);
 }
+
+.personal-key-status__load-error {
+  margin-bottom: var(--cds-spacing-03, 0.5rem);
+}

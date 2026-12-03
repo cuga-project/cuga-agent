@@ -105,26 +105,21 @@ export function PersonalKeyStatus({ agentId, loadingFallback }: { agentId: strin
   };
 
   if (loading) return <>{loadingFallback}</>;
-  if (loadError) {
-    return (
-      <div className="personal-key-status">
-        <InlineNotification
-          kind="error"
-          lowContrast
-          hideCloseButton
-          title="Your keys"
-          subtitle={loadError}
-        />
-        <Button kind="ghost" size="sm" onClick={() => void load(false)}>
-          Retry
-        </Button>
-      </div>
-    );
-  }
+  // A failed refresh keeps the rows the user already has and offers a retry above them.
+  const loadErrorNotice = loadError ? (
+    <div className="personal-key-status__load-error">
+      <InlineNotification kind="error" lowContrast hideCloseButton title="Your keys" subtitle={loadError} />
+      <Button kind="ghost" size="sm" onClick={() => void load(false)}>
+        Retry
+      </Button>
+    </div>
+  ) : null;
+  if (loadError && rows.length === 0) return <div className="personal-key-status">{loadErrorNotice}</div>;
   if (rows.length === 0) return null;
 
   return (
     <section className="personal-key-status" aria-labelledby="personal-key-status-title">
+      {loadErrorNotice}
       <h4 id="personal-key-status-title" className="personal-key-status__title">
         Your keys
       </h4>
@@ -205,6 +200,12 @@ export function PersonalKeyStatus({ agentId, loadingFallback }: { agentId: strin
           open
           initialTarget={addFor}
           onClose={() => {
+            // The row leaves "choose" mode; it shows the new key, or stays "Needs your key" if none was added.
+            setChoosing((prev) => {
+              const next = new Set(prev);
+              next.delete(targetId(addFor));
+              return next;
+            });
             setAddFor(null);
             void load(false);
           }}
