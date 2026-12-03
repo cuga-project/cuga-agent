@@ -498,3 +498,73 @@ def test_set_current_owner_is_task_local_and_resettable():
     assert personal_keys.CURRENT_OWNER.get() == "alice"
     personal_keys.CURRENT_OWNER.reset(reset)
     assert personal_keys.CURRENT_OWNER.get() is None
+
+
+# --- Docker / E2B sandboxes: generated call_api ------------------------------------------
+
+
+@pytest.fixture
+def sandbox_call_api(monkeypatch):
+    """The generated sandbox call_api, with urlopen answering from a list of (status, body)."""
+    import io
+    import urllib.error
+    import urllib.request
+
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common import CallApiHelper
+
+    sent: list[dict] = []
+    answers: list[tuple[int, dict]] = []
+
+    def urlopen(req, **kwargs):
+        sent.append(json.loads(req.data))
+        status, body = answers.pop(0)
+        data = json.dumps(body).encode()
+        if status != 200:
+            raise urllib.error.HTTPError(req.full_url, status, "error", {}, io.BytesIO(data))
+        return io.BytesIO(data)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    source = CallApiHelper.create_remote_call_api_code("http://registry")
+    namespace: dict = {}
+    exec(compile(source, "<sandbox>", "exec"), namespace)
+    return SimpleNamespace(call_api=namespace["call_api"], sent=sent, answers=answers)
+
+
+KEY_REQUIRED_RESULT = {
+    "status": "exception",
+    "message": "This tool needs your personal key for github. Add it in My keys and try again.",
+}
+
+
+@pytest.mark.unit
+async def test_sandbox_call_api_retries_once_with_personal_key_absent(sandbox_call_api):
+    sandbox_call_api.answers.extend([KEY_ASK, (200, KEY_REQUIRED_RESULT)])
+    result = await sandbox_call_api.call_api("team_tools", GITHUB_FN, {"q": 1})
+    assert result == KEY_REQUIRED_RESULT
+    first, second = sandbox_call_api.sent
+    assert "personal_key_absent" not in first and "personal_key" not in first
+    assert second == {**first, "personal_key_absent": True}
+
+
+@pytest.mark.unit
+async def test_sandbox_call_api_does_not_retry_twice(sandbox_call_api):
+    sandbox_call_api.answers.extend([KEY_ASK, KEY_ASK, OK])
+    with pytest.raises(Exception, match="HTTP 401"):
+        await sandbox_call_api.call_api("team_tools", GITHUB_FN, {})
+    assert len(sandbox_call_api.sent) == 2
+
+
+@pytest.mark.unit
+async def test_sandbox_call_api_other_401_is_not_retried(sandbox_call_api):
+    sandbox_call_api.answers.extend([TOKEN_ASK, OK])
+    with pytest.raises(Exception, match="HTTP 401"):
+        await sandbox_call_api.call_api("team_tools", GITHUB_FN, {})
+    assert len(sandbox_call_api.sent) == 1
+    assert "personal_key_absent" not in sandbox_call_api.sent[0]
+
+
+@pytest.mark.unit
+async def test_sandbox_call_api_success_is_one_post(sandbox_call_api):
+    sandbox_call_api.answers.append(OK)
+    assert await sandbox_call_api.call_api("team_tools", PLAIN_FN, {}) == {"ok": True}
+    assert len(sandbox_call_api.sent) == 1
