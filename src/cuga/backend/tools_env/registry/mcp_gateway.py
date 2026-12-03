@@ -35,6 +35,22 @@ ERROR_USER_TOKEN_REQUIRED = "gateway_user_token_required"
 # (instance ID, user's instance token) for the tool call being served (registry, task-local).
 # The instance ID is kept with the token so a token is never sent to another instance's server.
 CALL_USER_TOKEN: ContextVar[tuple[str, str] | None] = ContextVar("cuga_gateway_call_user_token", default=None)
+# (instance ID, Forge server, Authorization header value) of the user's personal key for the tool
+# call being served (registry, task-local). It is sent only to that server of that instance.
+CALL_UPSTREAM_AUTH: ContextVar[tuple[str, str, str] | None] = ContextVar(
+    "cuga_gateway_call_upstream_auth", default=None
+)
+
+# How a Forge server takes its credential: the gateway's own, the user's personal key, or the
+# personal key with a shared one as fallback.
+CREDENTIAL_GATEWAY = "gateway"
+CREDENTIAL_PERSONAL = "personal"
+CREDENTIAL_PERSONAL_OR_SHARED = "personal_or_shared"
+_CREDENTIAL_MODES = (CREDENTIAL_GATEWAY, CREDENTIAL_PERSONAL, CREDENTIAL_PERSONAL_OR_SHARED)
+HEADER_BEARER = "bearer"
+HEADER_RAW = "raw"
+_HEADER_FORMATS = (HEADER_BEARER, HEADER_RAW)
+_TOOL_SERVER_SEPARATORS = ("-", "_", ".")
 
 # A token is renewed this long before it expires.
 RENEW_BEFORE_SECONDS = 300
@@ -160,10 +176,94 @@ def stored_tools(config: Any) -> list[dict[str, Any]] | None:
             "description": t.get("description") or "",
             "inputSchema": t.get("inputSchema") or {"type": "object", "properties": {}},
             "outputSchema": {},
+            **({"server": t["server"]} if isinstance(t.get("server"), str) and t["server"] else {}),
         }
         for t in tools
         if isinstance(t, dict) and t.get("name")
     ]
+
+
+def normalize_servers(servers: Any) -> list[dict[str, Any]]:
+    """The per-server credential settings of a gateway block, with unknown values defaulted.
+
+    An unknown credential becomes "gateway" and an unknown header format "bearer".
+    ``shared_ref`` is kept only for "personal_or_shared".
+    """
+    if not isinstance(servers, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in servers:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]:
+            continue
+        credential = item.get("credential")
+        credential = credential if credential in _CREDENTIAL_MODES else CREDENTIAL_GATEWAY
+        header_format = item.get("header_format")
+        header_format = header_format if header_format in _HEADER_FORMATS else HEADER_BEARER
+        shared_ref = item.get("shared_ref")
+        result.append(
+            {
+                "name": item["name"],
+                "credential": credential,
+                "shared_ref": shared_ref
+                if credential == CREDENTIAL_PERSONAL_OR_SHARED and isinstance(shared_ref, str) and shared_ref
+                else None,
+                "header_format": header_format,
+            }
+        )
+    return result
+
+
+def gateway_servers(gateway: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The normalized ``servers`` of a gateway block."""
+    return normalize_servers((gateway or {}).get("servers"))
+
+
+def forge_server_for_tool(gateway: dict[str, Any] | None, tool_name: str) -> str | None:
+    """The Forge server a tool belongs to, or None.
+
+    The stored tool's ``server`` wins. Otherwise the longest server name that the tool name
+    starts with, followed by "-", "_" or ".".
+    """
+    gateway = gateway or {}
+    for tool in gateway.get("tools") or []:
+        if isinstance(tool, dict) and tool.get("name") == tool_name:
+            server = tool.get("server")
+            if isinstance(server, str) and server:
+                return server
+            break
+    best: str | None = None
+    for entry in gateway_servers(gateway):
+        name = entry["name"]
+        if any(tool_name.startswith(name + sep) for sep in _TOOL_SERVER_SEPARATORS):
+            if best is None or len(name) > len(best):
+                best = name
+    return best
+
+
+def personal_key_need(config: Any, tool_name: str) -> dict[str, Any] | None:
+    """What a tool call needs from the user's personal keys, or None.
+
+    Set when the tool's Forge server has the credential "personal" or "personal_or_shared".
+    """
+    gateway = getattr(config, "gateway", None) or {}
+    server = forge_server_for_tool(gateway, tool_name)
+    if not server or not gateway.get("instance_id"):
+        return None
+    for entry in gateway_servers(gateway):
+        if entry["name"] == server and entry["credential"] != CREDENTIAL_GATEWAY:
+            return {
+                "gateway_instance_id": str(gateway["instance_id"]),
+                "server": server,
+                "credential": entry["credential"],
+                "shared_ref": entry["shared_ref"],
+                "header_format": entry["header_format"],
+            }
+    return None
+
+
+def upstream_auth_value(header_format: str, value: str) -> str:
+    """The Authorization header value for a personal key."""
+    return value if header_format == HEADER_RAW else f"Bearer {value}"
 
 
 def user_token_required_body(instance_id: str) -> dict[str, str]:
