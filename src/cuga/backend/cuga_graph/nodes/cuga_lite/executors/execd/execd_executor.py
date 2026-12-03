@@ -1122,7 +1122,9 @@ import asyncio
                         block.raise_pending_signal()
                     except BlockPause as pause:
                         outcome = block_runner.parse_outcome(raw)
-                        pause.locals_recovered = bool(outcome and outcome.get("status") == "pause")
+                        # Keep the locals whenever the kernel reported them: status "pause", or
+                        # "ok" (or another status with locals) when the block's code caught the stop.
+                        pause.locals_recovered = bool(outcome) and "locals" in outcome
                         if pause.locals_recovered:
                             pause.new_vars = outcome.get("locals") or {}
                             pause.output = outcome.get("stdout") or ""

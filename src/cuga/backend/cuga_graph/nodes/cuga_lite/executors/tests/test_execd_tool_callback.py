@@ -476,8 +476,23 @@ def test_a_tool_description_cannot_break_the_stub_code(doc):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("report_state", [True, False])
-async def test_execd_forwards_pause_with_available_kernel_state(cuga_server, monkeypatch, report_state):
+@pytest.mark.parametrize(
+    "report_state, block_code, stdout",
+    [
+        (True, "rows = ['draft']\nprint('prepared')\nawait request_input()", "prepared\n"),
+        (False, "rows = ['draft']\nprint('prepared')\nawait request_input()", ""),
+        # The block's code catches the stop: the kernel ends with status "ok" and still reports its locals.
+        (
+            True,
+            "rows = ['draft']\nprint('prepared')\ntry:\n    await request_input()\nexcept:\n    print('caught')",
+            "prepared\ncaught\n",
+        ),
+    ],
+    ids=["stopped", "no-report", "caught"],
+)
+async def test_execd_forwards_pause_with_available_kernel_state(
+    cuga_server, monkeypatch, report_state, block_code, stdout
+):
     import ast
     import contextlib
     import io
@@ -513,7 +528,7 @@ async def test_execd_forwards_pause_with_available_kernel_state(cuga_server, mon
 
     with pytest.raises(BlockPause) as stopped:
         await ExecdExecutor().execute_for_cuga_lite(
-            CodeWrapper.wrap_code("rows = ['draft']\nprint('prepared')\nawait request_input()"),
+            CodeWrapper.wrap_code(block_code),
             {"request_input": request_input},
             None,
         )
@@ -521,4 +536,4 @@ async def test_execd_forwards_pause_with_available_kernel_state(cuga_server, mon
     assert stopped.value is pause
     assert pause.locals_recovered is report_state
     assert pause.new_vars == ({"rows": ["draft"]} if report_state else None)
-    assert pause.output == ("prepared\n" if report_state else "")
+    assert pause.output == stdout
