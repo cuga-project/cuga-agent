@@ -40,6 +40,10 @@ CALL_USER_TOKEN: ContextVar[tuple[str, str] | None] = ContextVar("cuga_gateway_c
 CALL_UPSTREAM_AUTH: ContextVar[tuple[str, str, str] | None] = ContextVar(
     "cuga_gateway_call_upstream_auth", default=None
 )
+# The gateway renames this header to Authorization for the upstream server of the called tool.
+UPSTREAM_AUTH_HEADER = "X-Upstream-Authorization"
+# The registry's 401 body when a tool needs the user's personal key; it names the target.
+ERROR_PERSONAL_KEY_REQUIRED = "personal_key_required"
 
 # How a Forge server takes its credential: the gateway's own, the user's personal key, or the
 # personal key with a shared one as fallback.
@@ -287,6 +291,15 @@ def user_token_required_body(instance_id: str) -> dict[str, str]:
         "error": ERROR_USER_TOKEN_REQUIRED,
         "instance_id": instance_id,
         "message": "This gateway tool runs as the signed-in user, and the call had no user token.",
+    }
+
+
+def personal_key_required_body(gateway_instance_id: str, server: str) -> dict[str, str]:
+    return {
+        "error": ERROR_PERSONAL_KEY_REQUIRED,
+        "gateway_instance_id": gateway_instance_id,
+        "server": server,
+        "message": f"This tool needs your personal key for {server}.",
     }
 
 

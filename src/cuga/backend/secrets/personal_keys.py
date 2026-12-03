@@ -6,10 +6,12 @@ owner id, and ``key_id`` must be a UUID, so no part of the path comes from the c
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import threading
 import time
 import uuid
+from contextvars import ContextVar, Token
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -18,6 +20,15 @@ from loguru import logger
 _lock = threading.Lock()
 _client: Any = None
 _cache: dict[tuple[str, str], tuple[float, str]] = {}
+
+# Key owner of the signed-in user of this agent run (agent process, task-local). ``/stream``
+# sets it; ``resolve_for_call`` reads it when the registry asks for a personal key.
+CURRENT_OWNER: ContextVar[str | None] = ContextVar("cuga_personal_key_owner", default=None)
+
+
+def set_current_owner(owner: str | None) -> Token:
+    """Make the key owner available to tool calls of this run (task-local)."""
+    return CURRENT_OWNER.set(owner)
 
 
 def _sec() -> Any:
@@ -176,6 +187,36 @@ class PersonalKeyVault:
             )
         except hvac.exceptions.InvalidPath:
             pass  # already gone: a retry after a partial delete must succeed
+
+
+async def resolve_for_call(gateway_instance_id: str, server: str) -> str | None:
+    """The current user's key value for one server of a gateway instance, or None.
+
+    None when the feature is off, the run has no key owner, the owner bound no key to the
+    server, or the key has no value in Vault. Logs the key id and the target, never the value.
+    """
+    if not enabled():
+        return None
+    owner = CURRENT_OWNER.get()
+    if not owner:
+        return None
+    from cuga.backend.storage import personal_keys_store as store
+    from cuga.config import get_tenant_id
+
+    key_id = await store.get_bound_key_id(get_tenant_id(), owner, gateway_instance_id, server)
+    if not key_id:
+        return None
+    value = await asyncio.to_thread(PersonalKeyVault().read, owner, key_id)
+    if not value:
+        logger.warning(
+            "Personal key {} bound to gateway instance {} server {} has no value in Vault",
+            key_id,
+            gateway_instance_id,
+            server,
+        )
+        return None
+    logger.info("Personal key {} used for gateway instance {} server {}", key_id, gateway_instance_id, server)
+    return value
 
 
 # Limits of the self-service API (design section 7.4).

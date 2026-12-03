@@ -1186,23 +1186,55 @@ class MCPManager:
 
         return flattened
 
-    def _call_transport(self, server_name: str):
-        """The stored transport, or for a user-mode gateway server a transport for this call
-        with the user's instance token (listing keeps using the instance API key)."""
-        from cuga.backend.tools_env.registry import mcp_gateway
+    @staticmethod
+    def _upstream_auth(config: ServiceConfig | None, tool_name: str) -> str | None:
+        """The personal key header value for this call, only when the called tool is on the
+        Forge server the key is bound to, in this config's gateway instance."""
+        bound = mcp_gateway.CALL_UPSTREAM_AUTH.get()
+        gateway = getattr(config, "gateway", None)
+        if not bound or not gateway or not gateway.get("instance_id"):
+            return None
+        instance_id, server, value = bound
+        if instance_id != str(gateway["instance_id"]):
+            return None
+        if server != mcp_gateway.forge_server_for_tool(gateway, tool_name):
+            return None
+        return value
 
+    def _call_transport(self, server_name: str, tool_name: str):
+        """The stored transport, or for a user-mode gateway server a transport for this call
+        with the user's instance token (listing keeps using the instance API key).
+
+        ``tool_name`` is the tool name the gateway knows. When the user's personal key is bound
+        to that tool's Forge server, the call gets its own transport with the same auth plus
+        ``X-Upstream-Authorization``; other servers of the instance never see the header.
+        """
         config = self.schema_urls.get(server_name)
+        upstream = self._upstream_auth(config, tool_name)
         instance_id = mcp_gateway.user_mode_instance(config)
         if not instance_id:
-            return self.mcp_transports[server_name]
+            stored = self.mcp_transports[server_name]
+            if not upstream:
+                return stored
+            if not isinstance(stored, StreamableHttpTransport):
+                raise Exception(f"MCP gateway entry '{server_name}' cannot send a personal key")
+            return StreamableHttpTransport(
+                url=stored.url,
+                headers={**stored.headers, mcp_gateway.UPSTREAM_AUTH_HEADER: upstream},
+                auth=stored.auth,
+                verify=stored.verify,
+            )
         bound = mcp_gateway.CALL_USER_TOKEN.get()
         if not bound or bound[0] != instance_id:
             # No token, or a token of another instance: never send it to this server.
             raise Exception(mcp_gateway.user_token_required_body(instance_id)["message"])
         token = bound[1]
+        headers = {"Authorization": f"Bearer {token}"}
+        if upstream:
+            headers[mcp_gateway.UPSTREAM_AUTH_HEADER] = upstream
         return StreamableHttpTransport(
             url=config.url,
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
             verify=mcp_gateway.gateway_settings()["gateway_verify"],
         )
 
@@ -1225,7 +1257,7 @@ class MCPManager:
                 # that the MCP server registered under.
                 original_tool_name = self.original_tool_name_by_sanitized[tool_name]
 
-                transport = self._call_transport(server_name)
+                transport = self._call_transport(server_name, original_tool_name)
                 client = FastMCPClient(transport)
 
                 async with client:

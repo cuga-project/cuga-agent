@@ -1,0 +1,500 @@
+"""Personal API keys at call time: registry decision, per-call transport header, agent retry."""
+
+from __future__ import annotations
+
+import copy
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from loguru import logger
+from mcp.types import TextContent
+
+from cuga.backend.secrets import personal_keys
+from cuga.backend.server.auth import gateway_tokens
+from cuga.backend.tools_env.registry import mcp_gateway
+from cuga.backend.tools_env.registry.config.config_loader import _create_service_config
+from cuga.backend.tools_env.registry.mcp_manager.mcp_manager import MCPManager, StreamableHttpTransport
+from cuga.backend.tools_env.registry.utils.api_utils import post_registry_call
+
+INSTANCE = "7f3c9a10-5d2e-4b8a-9c61-0e4f2a7b8d93"
+OTHER_INSTANCE = "8a1b2c3d-0000-4b8a-9c61-0e4f2a7b8d93"
+URL = f"https://gw.example.com/?instance={INSTANCE}"
+KEY = "secret-val"  # pragma: allowlist secret
+GITHUB_FN = "team_tools_github_create_issue"
+JIRA_FN = "team_tools_jira_search"
+PLAIN_FN = "team_tools_plain_ping"
+
+
+@pytest.fixture(autouse=True)
+def allowed_gateway_hosts(monkeypatch):
+    monkeypatch.setattr(mcp_gateway, "allowed_hosts", lambda: ["gw.example.com"])
+
+
+def _config(run_as="service", github="personal", jira="personal_or_shared", header_format="bearer"):
+    config = _create_service_config(
+        "team_tools",
+        {
+            "url": URL,
+            "gateway": {
+                "run_as": run_as,
+                "tools": [
+                    {"name": "github-create_issue", "server": "github"},
+                    {"name": "jira-search", "server": "jira"},
+                    {"name": "plain-ping", "server": "plain"},
+                ],
+                "servers": [
+                    {"name": "github", "credential": github, "header_format": header_format},
+                    {"name": "jira", "credential": jira, "shared_ref": "jira-shared"},
+                    {"name": "plain", "credential": "gateway"},
+                ],
+            },
+            "auth": {"type": "account_iam_apikey", "value": "db://k"},
+        },
+        is_mcp_server=True,
+    )
+    config.gateway["secret_agent_id"] = "agent-1"
+    return config
+
+
+# --- registry ----------------------------------------------------------------------------
+
+
+class Registry:
+    """The registry's view of one gateway entry; records what a call saw."""
+
+    def __init__(self, monkeypatch, config):
+        from cuga.backend.tools_env.registry.registry import api_registry_server as server
+
+        self.server = server
+        self.seen: list = []
+        mgr = SimpleNamespace(
+            schema_urls={"team_tools": config},
+            server_by_tool={GITHUB_FN: "team_tools", JIRA_FN: "team_tools", PLAIN_FN: "team_tools"},
+            original_tool_name_by_sanitized={
+                GITHUB_FN: "github-create_issue",
+                JIRA_FN: "jira-search",
+                PLAIN_FN: "plain-ping",
+            },
+            auth_config={},
+        )
+
+        async def call_function(**kwargs):
+            self.seen.append(mcp_gateway.CALL_UPSTREAM_AUTH.get())
+            return [TextContent(type="text", text='{"ok": true}')]
+
+        self.reg = SimpleNamespace(
+            show_apis_for_app=AsyncMock(return_value={}), call_function=AsyncMock(side_effect=call_function)
+        )
+        monkeypatch.setattr(server, "mcp_manager", mgr, raising=False)
+        monkeypatch.setattr(server, "registry", self.reg, raising=False)
+        monkeypatch.setattr(server, "database_mode", False)
+        monkeypatch.setattr(server.rejected_call_guard, "check", lambda *a, **kw: None)
+
+    async def call(self, function_name, headers=None, **fields):
+        request = self.server.FunctionCallRequest(
+            app_name="team_tools", function_name=function_name, args={}, **fields
+        )
+        return await self.server.call_mcp_function(
+            request, http_request=SimpleNamespace(headers=headers or {})
+        )
+
+
+@pytest.mark.unit
+async def test_registry_asks_for_personal_key(monkeypatch):
+    registry = Registry(monkeypatch, _config())
+    response = await registry.call(GITHUB_FN)
+    assert response.status_code == 401
+    assert json.loads(response.body) == {
+        "error": "personal_key_required",
+        "gateway_instance_id": INSTANCE,
+        "server": "github",
+        "message": "This tool needs your personal key for github.",
+    }
+    registry.reg.call_function.assert_not_awaited()
+
+
+@pytest.mark.unit
+async def test_personal_required_without_key_returns_key_required(monkeypatch):
+    registry = Registry(monkeypatch, _config())
+    response = await registry.call(GITHUB_FN, personal_key_absent=True)
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["status"] == "exception"
+    assert body["message"] == "This tool needs your personal key for github. Add it in My keys and try again."
+    assert body["gateway_instance_id"] == INSTANCE and body["server"] == "github"
+    registry.reg.call_function.assert_not_awaited()
+
+
+@pytest.mark.unit
+async def test_personal_or_shared_uses_shared_ref(monkeypatch):
+    import cuga.backend.secrets as secrets
+
+    calls = []
+
+    def fake_resolve(ref, *, agent_id=None):
+        calls.append((ref, agent_id))
+        return "shared"
+
+    monkeypatch.setattr(secrets, "resolve_secret", fake_resolve)
+    registry = Registry(monkeypatch, _config())
+    response = await registry.call(JIRA_FN, personal_key_absent=True)
+    assert response == {"ok": True}
+    assert calls == [("jira-shared", "agent-1")]
+    assert registry.seen == [(INSTANCE, "jira", "Bearer shared")]
+    assert mcp_gateway.CALL_UPSTREAM_AUTH.get() is None
+
+
+@pytest.mark.unit
+async def test_personal_or_shared_without_a_shared_value_returns_key_required(monkeypatch):
+    import cuga.backend.secrets as secrets
+
+    monkeypatch.setattr(secrets, "resolve_secret", lambda ref, *, agent_id=None: None)
+    registry = Registry(monkeypatch, _config())
+    response = await registry.call(JIRA_FN, personal_key_absent=True)
+    assert response.status_code == 200
+    assert json.loads(response.body)["message"] == (
+        "This tool needs your personal key for jira. Add it in My keys and try again."
+    )
+    registry.reg.call_function.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("header_format,expected", [("bearer", f"Bearer {KEY}"), ("raw", KEY)])
+async def test_registry_sets_the_key_for_the_call_only(monkeypatch, header_format, expected):
+    registry = Registry(monkeypatch, _config(header_format=header_format))
+    response = await registry.call(GITHUB_FN, personal_key=KEY)
+    assert response == {"ok": True}
+    assert registry.seen == [(INSTANCE, "github", expected)]
+    assert mcp_gateway.CALL_UPSTREAM_AUTH.get() is None
+
+
+@pytest.mark.unit
+async def test_registry_ignores_a_key_for_a_tool_without_a_personal_credential(monkeypatch):
+    registry = Registry(monkeypatch, _config())
+    response = await registry.call(PLAIN_FN)
+    assert response == {"ok": True}
+    response = await registry.call(PLAIN_FN, personal_key=KEY)
+    assert response == {"ok": True}
+    assert registry.seen == [None, None]
+
+
+@pytest.mark.unit
+async def test_user_mode_asks_for_the_token_before_the_key(monkeypatch):
+    registry = Registry(monkeypatch, _config(run_as="user"))
+    response = await registry.call(GITHUB_FN)
+    assert response.status_code == 401
+    assert json.loads(response.body)["error"] == mcp_gateway.ERROR_USER_TOKEN_REQUIRED
+    response = await registry.call(GITHUB_FN, headers={mcp_gateway.USER_TOKEN_HEADER: "tok"})
+    assert response.status_code == 401
+    assert json.loads(response.body)["error"] == "personal_key_required"
+
+
+@pytest.mark.unit
+def test_request_repr_hides_personal_key():
+    from cuga.backend.tools_env.registry.registry.api_registry_server import FunctionCallRequest
+
+    req = FunctionCallRequest(app_name="a", function_name="f", args={}, personal_key=KEY)
+    assert req.personal_key == KEY
+    assert KEY not in repr(req)
+    assert KEY not in str(req.model_dump())
+    assert KEY not in req.model_dump_json()
+    assert FunctionCallRequest(app_name="a", function_name="f", args={}).personal_key_absent is False
+
+
+# --- transport ---------------------------------------------------------------------------
+
+
+def _manager(run_as="service"):
+    config = _config(run_as=run_as)
+    mgr = MCPManager({"team_tools": config})
+    stored = StreamableHttpTransport(url=config.url, auth=mcp_gateway._Bearer("svc"), verify=True)
+    mgr.mcp_transports["team_tools"] = stored
+    return mgr, stored
+
+
+def _with(var, value, fn):
+    reset = var.set(value)
+    try:
+        return fn()
+    finally:
+        var.reset(reset)
+
+
+@pytest.mark.unit
+def test_header_only_for_bound_server():
+    mgr, stored = _manager()
+    bound = (INSTANCE, "github", "Bearer k")
+    jira = _with(
+        mcp_gateway.CALL_UPSTREAM_AUTH, bound, lambda: mgr._call_transport("team_tools", "jira-search")
+    )
+    assert jira is stored
+    assert "X-Upstream-Authorization" not in jira.headers
+    github = _with(
+        mcp_gateway.CALL_UPSTREAM_AUTH,
+        bound,
+        lambda: mgr._call_transport("team_tools", "github-create_issue"),
+    )
+    assert github is not stored
+    assert github.headers["X-Upstream-Authorization"] == "Bearer k"
+    assert github.auth is stored.auth  # the service ID's token, as for every call
+    assert github.url == stored.url
+    assert "X-Upstream-Authorization" not in stored.headers
+
+
+@pytest.mark.unit
+def test_user_mode_header_only_for_bound_server():
+    mgr, _stored = _manager(run_as="user")
+    bound = (INSTANCE, "github", "Bearer k")
+
+    def call(tool):
+        return _with(mcp_gateway.CALL_UPSTREAM_AUTH, bound, lambda: mgr._call_transport("team_tools", tool))
+
+    github = _with(mcp_gateway.CALL_USER_TOKEN, (INSTANCE, "tok"), lambda: call("github-create_issue"))
+    assert github.headers == {"Authorization": "Bearer tok", "X-Upstream-Authorization": "Bearer k"}
+    jira = _with(mcp_gateway.CALL_USER_TOKEN, (INSTANCE, "tok"), lambda: call("jira-search"))
+    assert jira.headers == {"Authorization": "Bearer tok"}
+
+
+@pytest.mark.unit
+def test_transport_unchanged_without_binding():
+    mgr, stored = _manager()
+    assert mgr._call_transport("team_tools", "github-create_issue") is stored
+    other = (OTHER_INSTANCE, "github", "Bearer k")
+    assert (
+        _with(
+            mcp_gateway.CALL_UPSTREAM_AUTH,
+            other,
+            lambda: mgr._call_transport("team_tools", "github-create_issue"),
+        )
+        is stored
+    )
+    user_mgr, _ = _manager(run_as="user")
+    transport = _with(
+        mcp_gateway.CALL_USER_TOKEN,
+        (INSTANCE, "tok"),
+        lambda: user_mgr._call_transport("team_tools", "github-create_issue"),
+    )
+    assert transport.headers == {"Authorization": "Bearer tok"}
+
+
+# --- agent -> registry -------------------------------------------------------------------
+
+
+class FakeResponse:
+    def __init__(self, status, body):
+        self.status, self._body = status, body
+
+    async def text(self):
+        return json.dumps(self._body)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class FakeSession:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.posts: list[dict] = []
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.posts.append({"json": copy.deepcopy(json), "headers": dict(headers or {})})
+        return FakeResponse(*self.responses.pop(0))
+
+
+KEY_ASK = (401, mcp_gateway.personal_key_required_body(INSTANCE, "github"))
+TOKEN_ASK = (401, mcp_gateway.user_token_required_body(INSTANCE))
+OK = (200, {"ok": True})
+
+
+@pytest.fixture
+def resolver(monkeypatch):
+    calls: list[tuple[str, str]] = []
+    state = {"value": KEY}
+
+    async def resolve_for_call(gateway_instance_id, server):
+        calls.append((gateway_instance_id, server))
+        return state["value"]
+
+    monkeypatch.setattr(personal_keys, "resolve_for_call", resolve_for_call)
+    return SimpleNamespace(calls=calls, state=state)
+
+
+@pytest.mark.unit
+async def test_post_registry_call_retries_with_key(resolver):
+    session = FakeSession(KEY_ASK, OK)
+    payload = {"app_name": "team_tools", "function_name": GITHUB_FN, "args": {}}
+    status, text = await post_registry_call(session, "http://registry/functions/call", payload, 10)
+    assert (status, json.loads(text)) == (200, {"ok": True})
+    assert len(session.posts) == 2
+    assert "personal_key" not in session.posts[0]["json"]
+    assert session.posts[1]["json"]["personal_key"] == KEY
+    assert "personal_key_absent" not in session.posts[1]["json"]
+    assert resolver.calls == [(INSTANCE, "github")]
+    assert "personal_key" not in payload  # the caller's payload is not changed
+
+
+@pytest.mark.unit
+async def test_post_registry_call_handles_token_then_key(resolver):
+    class Provider:
+        async def token(self, instance_id):
+            assert instance_id == INSTANCE
+            return "instance-token"
+
+    reset = gateway_tokens._provider.set(Provider())
+    try:
+        session = FakeSession(TOKEN_ASK, KEY_ASK, OK)
+        status, _text = await post_registry_call(session, "http://registry/functions/call", {"args": {}}, 10)
+    finally:
+        gateway_tokens._provider.reset(reset)
+    assert status == 200
+    assert len(session.posts) == 3
+    assert mcp_gateway.USER_TOKEN_HEADER not in session.posts[0]["headers"]
+    assert session.posts[1]["headers"][mcp_gateway.USER_TOKEN_HEADER] == "instance-token"
+    assert "personal_key" not in session.posts[1]["json"]
+    assert session.posts[2]["headers"][mcp_gateway.USER_TOKEN_HEADER] == "instance-token"
+    assert session.posts[2]["json"]["personal_key"] == KEY
+
+
+@pytest.mark.unit
+async def test_post_registry_call_sends_absent_when_no_binding(resolver):
+    resolver.state["value"] = None
+    session = FakeSession(KEY_ASK, OK)
+    status, _text = await post_registry_call(session, "http://registry/functions/call", {"args": {}}, 10)
+    assert status == 200
+    assert session.posts[1]["json"]["personal_key_absent"] is True
+    assert "personal_key" not in session.posts[1]["json"]
+
+
+@pytest.mark.unit
+async def test_post_registry_call_stops_when_asked_the_same_again(resolver):
+    session = FakeSession(KEY_ASK, KEY_ASK, OK)
+    status, text = await post_registry_call(session, "http://registry/functions/call", {"args": {}}, 10)
+    assert status == 401 and json.loads(text)["error"] == "personal_key_required"
+    assert len(session.posts) == 2
+
+
+@pytest.mark.unit
+async def test_post_registry_call_does_not_retry_an_invalid_instance(resolver):
+    body = {"error": "personal_key_required", "gateway_instance_id": "../x", "server": "github"}
+    session = FakeSession((401, body), OK)
+    status, _text = await post_registry_call(session, "http://registry/functions/call", {"args": {}}, 10)
+    assert status == 401
+    assert len(session.posts) == 1
+    assert resolver.calls == []
+
+
+@pytest.mark.unit
+async def test_post_registry_call_reports_a_failed_key_read(monkeypatch):
+    async def broken(gateway_instance_id, server):
+        raise RuntimeError("vault is down")
+
+    monkeypatch.setattr(personal_keys, "resolve_for_call", broken)
+    session = FakeSession(KEY_ASK, OK)
+    status, text = await post_registry_call(session, "http://registry/functions/call", {"args": {}}, 10)
+    assert status == 502
+    assert "github" in text
+    assert len(session.posts) == 1
+
+
+# --- agent: resolve_for_call -------------------------------------------------------------
+
+
+class FakeVault:
+    reads: list[tuple[str, str]] = []
+
+    def read(self, owner_id, key_id):
+        FakeVault.reads.append((owner_id, key_id))
+        return {"alice": KEY}.get(owner_id)
+
+
+@pytest.fixture
+def key_lookup(monkeypatch):
+    from cuga.backend.storage import personal_keys_store as store
+
+    bound: dict[tuple[str, str, str, str], str] = {("t1", "alice", INSTANCE, "github"): "key-1"}
+
+    async def get_bound_key_id(tenant_id, owner, gateway_instance_id, server):
+        return bound.get((tenant_id, owner, gateway_instance_id, server))
+
+    monkeypatch.setenv("DYNACONF_SERVICE__TENANT_ID", "t1")
+    monkeypatch.setattr(store, "get_bound_key_id", get_bound_key_id)
+    monkeypatch.setattr(personal_keys, "PersonalKeyVault", FakeVault)
+    monkeypatch.setattr(personal_keys, "enabled", lambda: True)
+    FakeVault.reads = []
+    return bound
+
+
+def _as_owner(owner, coro_fn):
+    async def run():
+        reset = personal_keys.set_current_owner(owner)
+        try:
+            return await coro_fn()
+        finally:
+            personal_keys.CURRENT_OWNER.reset(reset)
+
+    return run()
+
+
+@pytest.mark.unit
+async def test_resolve_for_call_reads_the_bound_key_and_logs_no_value(key_lookup):
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="INFO")
+    try:
+        value = await _as_owner("alice", lambda: personal_keys.resolve_for_call(INSTANCE, "github"))
+    finally:
+        logger.remove(sink)
+    assert value == KEY
+    assert FakeVault.reads == [("alice", "key-1")]
+    text = "\n".join(logged)
+    assert "key-1" in text and INSTANCE in text and "github" in text
+    assert KEY not in text
+
+
+@pytest.mark.unit
+async def test_resolve_for_call_returns_none_without_owner_binding_or_feature(key_lookup, monkeypatch):
+    assert await personal_keys.resolve_for_call(INSTANCE, "github") is None  # no owner
+    assert await _as_owner("alice", lambda: personal_keys.resolve_for_call(INSTANCE, "jira")) is None
+    key_lookup[("t1", "bob", INSTANCE, "github")] = "key-2"
+    assert (
+        await _as_owner("bob", lambda: personal_keys.resolve_for_call(INSTANCE, "github")) is None
+    )  # no value
+    monkeypatch.setattr(personal_keys, "enabled", lambda: False)
+    assert await _as_owner("alice", lambda: personal_keys.resolve_for_call(INSTANCE, "github")) is None
+    assert FakeVault.reads == [("bob", "key-2")]
+
+
+# --- agent: the run's key owner ----------------------------------------------------------
+
+
+@pytest.mark.unit
+async def test_the_extension_endpoint_passes_the_key_owner(monkeypatch):
+    from cuga.backend.server import main
+
+    seen = {}
+
+    async def fake_event_stream(*args, **kwargs):
+        seen.update(kwargs)
+        yield 'data: {"data": "done"}'
+
+    monkeypatch.setattr(main, "event_stream", fake_event_stream)
+    monkeypatch.setattr(main, "_assert_thread_access", AsyncMock())
+    monkeypatch.setattr(gateway_tokens, "provider_from_request", lambda request, user: None)
+    request = SimpleNamespace(json=AsyncMock(return_value={"query": "what time is it?"}))
+    response = await main.extension_agent_query(request, current_user=SimpleNamespace(sub="alice"))
+    async for _ in response.body_iterator:
+        pass
+    assert seen["personal_key_owner"] == "alice"
+
+
+@pytest.mark.unit
+def test_set_current_owner_is_task_local_and_resettable():
+    assert personal_keys.CURRENT_OWNER.get() is None
+    reset = personal_keys.set_current_owner("alice")
+    assert personal_keys.CURRENT_OWNER.get() == "alice"
+    personal_keys.CURRENT_OWNER.reset(reset)
+    assert personal_keys.CURRENT_OWNER.get() is None
