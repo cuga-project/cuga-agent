@@ -921,13 +921,20 @@ async def lifespan(app: FastAPI):
     owners, cancelled the background tasks and closed the stores. It is also closed
     when startup fails after it was opened (aiosqlite runs a non-daemon thread).
     """
+    from cuga.backend.storage import secrets_store
+
+    loop = asyncio.get_running_loop()
     await _open_checkpointer()
     try:
+        # A model build on a worker thread reads its keys with get_secret_sync; the lookup then runs
+        # on this loop, which owns the config store (see secrets_store.get_secret_sync).
+        secrets_store.set_server_loop(loop)
         await _initialize_conversation_storage()
         async with _app_lifespan(app):
             yield
     finally:
         await _close_checkpointer()
+        secrets_store.clear_server_loop(loop)
 
 
 @asynccontextmanager

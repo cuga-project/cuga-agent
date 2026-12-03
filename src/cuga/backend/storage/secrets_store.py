@@ -13,6 +13,28 @@ from cuga.backend.storage import get_storage
 from cuga.config import get_service_instance_id, get_tenant_id
 
 
+# How long a sync caller waits for a lookup that runs on the server's event loop.
+SYNC_LOOKUP_TIMEOUT_S = 5.0
+
+# The event loop the server runs on. The server's lifespan sets it. The config store is used on this
+# loop (the SQLite store's lock, the Postgres store's pool), so a sync lookup from a worker thread
+# (for example a model build in ``asyncio.to_thread``) runs here instead of on a new loop in that thread.
+_server_loop: asyncio.AbstractEventLoop | None = None
+
+
+def set_server_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """Record the server's event loop. Call it at startup, on that loop."""
+    global _server_loop
+    _server_loop = loop
+
+
+def clear_server_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """Forget the server's event loop at shutdown. Does nothing if another loop was recorded since."""
+    global _server_loop
+    if _server_loop is loop:
+        _server_loop = None
+
+
 def _get_store():
     return get_storage().get_relational_store("config")
 
@@ -142,6 +164,30 @@ async def get_secret(
         return None
 
 
+def _get_secret_on_loop(
+    loop: asyncio.AbstractEventLoop,
+    secret_id: str,
+    *,
+    tenant_id: str | None,
+    instance_id: str | None,
+    agent_id: str | None,
+    version: str,
+) -> str | None:
+    """Run the lookup on *loop*, which runs in another thread, and wait for it at most
+    ``SYNC_LOOKUP_TIMEOUT_S``."""
+    future = asyncio.run_coroutine_threadsafe(
+        get_secret(
+            secret_id, tenant_id=tenant_id, instance_id=instance_id, agent_id=agent_id, version=version
+        ),
+        loop,
+    )
+    try:
+        return future.result(timeout=SYNC_LOOKUP_TIMEOUT_S)
+    except TimeoutError:
+        future.cancel()
+        raise TimeoutError(f"get_secret_sync timed out after {SYNC_LOOKUP_TIMEOUT_S:g}s") from None
+
+
 def get_secret_sync(
     secret_id: str,
     *,
@@ -150,11 +196,31 @@ def get_secret_sync(
     agent_id: str | None = None,
     version: str = "*",
 ) -> str | None:
+    """Read a secret from sync code.
+
+    - On a thread that runs an event loop, the lookup runs on a side thread with its own loop, and
+      the caller waits at most 5 s (it cannot wait for work on its own loop).
+    - On a thread with no event loop while the server runs (a worker thread), the lookup runs on the
+      server's loop, and the caller waits at most ``SYNC_LOOKUP_TIMEOUT_S``. A lookup on a new loop
+      would wait forever if a request on the server's loop held the SQLite store's lock.
+    - With no server loop (scripts, the CLI, tests), the lookup runs on a new loop in this thread.
+    """
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         loop = None
     if loop is None:
+        server_loop = _server_loop
+        if server_loop is not None and server_loop.is_running():
+            # No loop runs in this thread, so the server's loop runs in another one: waiting is safe.
+            return _get_secret_on_loop(
+                server_loop,
+                secret_id,
+                tenant_id=tenant_id,
+                instance_id=instance_id,
+                agent_id=agent_id,
+                version=version,
+            )
         return asyncio.run(
             get_secret(
                 secret_id, tenant_id=tenant_id, instance_id=instance_id, agent_id=agent_id, version=version
