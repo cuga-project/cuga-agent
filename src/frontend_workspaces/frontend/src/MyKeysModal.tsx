@@ -106,36 +106,40 @@ export function MyKeysModal({ open, onClose, initialTarget }: MyKeysModalProps) 
     setNameTaken(false);
   }, []);
 
-  const load = useCallback(async () => {
+  /** Reloads keys and targets. Returns the loaded keys, or null when the load failed or was superseded. */
+  const load = useCallback(async (): Promise<PersonalKey[] | null> => {
     const seq = ++loadSeq.current;
     setLoadFailed(false);
     setTargetsFailed(false);
     try {
       const [keysRes, targetsRes] = await Promise.allSettled([api.getMyKeys(), api.getMyKeyTargets()]);
-      if (seq !== loadSeq.current || !openRef.current) return;
+      if (seq !== loadSeq.current || !openRef.current) return null;
       if (keysRes.status !== "fulfilled" || !keysRes.value.ok) {
         const message = keysRes.status === "fulfilled"
           ? await errorMessage(keysRes.value, "Could not load your keys")
           : "Could not load your keys";
-        if (seq !== loadSeq.current || !openRef.current) return;
+        if (seq !== loadSeq.current || !openRef.current) return null;
         setLoadFailed(true);
         setError(message);
-        return;
+        return null;
       }
       const keyData = await keysRes.value.json();
       let targetData: PersonalKeyTarget[] | null = null;
       if (targetsRes.status === "fulfilled" && targetsRes.value.ok) {
         targetData = await targetsRes.value.json();
       }
-      if (seq !== loadSeq.current || !openRef.current) return;
-      setKeys(Array.isArray(keyData) ? keyData : []);
+      if (seq !== loadSeq.current || !openRef.current) return null;
+      const loadedKeys: PersonalKey[] = Array.isArray(keyData) ? keyData : [];
+      setKeys(loadedKeys);
       if (targetData) setTargets(Array.isArray(targetData) ? targetData : []);
       setTargetsFailed(targetData === null);
       setError(null);
+      return loadedKeys;
     } catch {
-      if (seq !== loadSeq.current || !openRef.current) return;
+      if (seq !== loadSeq.current || !openRef.current) return null;
       setLoadFailed(true);
       setError("Could not load your keys");
+      return null;
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
@@ -296,9 +300,13 @@ export function MyKeysModal({ open, onClose, initialTarget }: MyKeysModalProps) 
           }
         }
         if (failure) {
-          setError(`The key was saved, but its servers were not all updated. ${failure}`);
           setValue("");
-          await load();
+          const fresh = await load();
+          // load() clears the error on success, so set it after the reload. A retry then
+          // diffs against the current state of the key.
+          const reloaded = fresh?.find((k) => k.id === original.id);
+          if (reloaded) setForm({ kind: "edit", key: reloaded });
+          setError(`The key was saved, but its servers were not all updated. ${failure}`);
           return;
         }
         resetForm();
