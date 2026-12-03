@@ -161,7 +161,7 @@ class LocalExecutor(BaseExecutor):
                     raise
                 finally:
                     if gate:
-                        gate.closed = True
+                        gate.stop()
                     if pause_waiter:
                         pause_waiter.cancel()
                         await asyncio.gather(pause_waiter, return_exceptions=True)

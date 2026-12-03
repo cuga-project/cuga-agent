@@ -43,7 +43,7 @@ from loguru import logger
 
 from cuga.config import settings
 
-from ..common.pause_gate import can_pause
+from ..common.pause_gate import BlockStopping, PauseGate, can_pause
 
 _signing_key = secrets.token_bytes(32)
 
@@ -67,7 +67,8 @@ class _Block:
     # block is in another process, so it is kept and re-raised once the block
     # ends — see ``raise_pending_signal``.
     signal: Optional[BaseException] = None
-    pause_lock: Optional[asyncio.Lock] = None
+    # Set when the block can call a pause-capable tool: such a call runs alone (see PauseGate).
+    gate: Optional[PauseGate] = None
 
 
 class BlockHandle:
@@ -137,7 +138,7 @@ async def registered_block(
     callables = flatten_callables(namespace)
     block = _Block(
         callables=callables,
-        pause_lock=asyncio.Lock() if any(can_pause(fn) for fn in callables.values()) else None,
+        gate=PauseGate() if any(can_pause(fn) for fn in callables.values()) else None,
         thread_id=thread_id,
         expires=time.monotonic() + timeout + 60.0,
         context=contextvars.copy_context(),
@@ -147,6 +148,8 @@ async def registered_block(
         yield BlockHandle(block_id, _sign(block_id), block)
     finally:
         _blocks.pop(block_id, None)
+        if block.gate is not None:
+            block.gate.stop()
 
 
 class CallRefused(Exception):
@@ -243,16 +246,22 @@ async def handle_call(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             "error": {"type": "TypeError", "message": "args must be a list, kwargs an object"},
         }
 
-    if block.pause_lock is not None:
-        async with block.pause_lock:
+    if block.gate is None:
+        return await _run_tool_call(block, name, fn, args, kwargs)
+    try:
+        async with block.gate.turn(alone=can_pause(fn)):
+            # A caller that waited must recheck liveness and the signal before
+            # dispatching its tool.
+            _block_for(body.get("block"), body.get("token"))
             try:
-                # Waiting callers must recheck liveness and the signal after
-                # the active call has returned, before dispatching their tool.
-                _block_for(body.get("block"), body.get("token"))
-            except CallRefused as exc:
-                return exc.status, {"ok": False, "error": {"type": "CallRefused", "message": str(exc)}}
-            return await _run_tool_call(block, name, fn, args, kwargs)
-    return await _run_tool_call(block, name, fn, args, kwargs)
+                return await _run_tool_call(block, name, fn, args, kwargs)
+            finally:
+                if block.signal is not None:
+                    block.gate.stop()
+    except BlockStopping:
+        return 409, {"ok": False, "error": {"type": "CallRefused", "message": "the code block is stopping"}}
+    except CallRefused as exc:
+        return exc.status, {"ok": False, "error": {"type": "CallRefused", "message": str(exc)}}
 
 
 async def _run_tool_call(
