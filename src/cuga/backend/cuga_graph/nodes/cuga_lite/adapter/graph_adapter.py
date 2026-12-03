@@ -31,6 +31,7 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
 )
 from cuga.backend.cuga_graph.utils.harmony import contains_harmony_tokens, strip_harmony_tokens
 from cuga.backend.cuga_graph.utils.surrogates import repair_message
+from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.execute_python import EXECUTE_PYTHON_NAME
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     FC_PENDING_KEY,
     plan_tool_calls,
@@ -46,7 +47,6 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.bind_tools import (
     _bind_tools_mode_from_settings,
     resolve_model_with_bind_tools,
 )
-from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.execute_python import EXECUTE_PYTHON_NAME
 from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import (
     EXECUTION_MODE_HYBRID,
     STEP_DISCIPLINE_ONE_TOOL_PER_STEP,
@@ -395,18 +395,17 @@ class AgentGraphAdapter(CoreGraphAdapter):
         # default is bind mode "none". Upgrade only when the *resolved* mode is none
         # — an explicit non-none choice from configurable, a model profile or
         # settings is respected. Additive: no effect in codeact.
-        execution_mode = self._execution_mode(configurable)
-        if is_native_execution_mode(execution_mode):
+        if is_native_execution_mode(self._execution_mode(configurable)):
             if self._resolved_bind_mode(configurable) == "none":
                 # Advertise exactly the executable set prepare built (filtered per
                 # sub-task / relevant apps), not the registry-wide catalogue: a tool
                 # the model can see but the sandbox could not call is an
                 # "Unknown tool" reply waiting to happen.
-                names = list((self._tools_context_ref or {}).get("_lc_bind_tools_executable_names") or [])
-                if execution_mode == EXECUTION_MODE_HYBRID and EXECUTE_PYTHON_NAME not in names:
-                    # prepare puts execute_python in the overlay; it is not in the
-                    # tools context (code must not call it), so it is added here.
-                    names.append(EXECUTE_PYTHON_NAME)
+                ctx = self._tools_context_ref or {}
+                names = list(ctx.get("_lc_bind_tools_executable_names") or [])
+                # Reserved overlay tools (hybrid's execute_python) are bound but not
+                # in the tools context, so they are not in the executable set.
+                names += [n for n in ctx.get("_lc_bind_tools_reserved_names") or [] if n not in names]
                 if names:
                     configurable = {
                         **(configurable or {}),
@@ -835,12 +834,11 @@ class AgentGraphAdapter(CoreGraphAdapter):
             # (charged as a step); a second fence is delivered as the answer, so a
             # fence-happy model cannot loop to cuga_lite_max_steps. Only Python
             # blocks count — a ```json or ```text snippet in an answer is fine.
-            # Hybrid runs code too, but only through execute_python: the fence is
-            # not run, and the correction points at the tool.
+            # In hybrid mode the correction points at execute_python.
             violations = prior_violations + 1
             correction = HYBRID_MODE_VIOLATION_CORRECTION if hybrid else FC_MODE_VIOLATION_CORRECTION
             logger.warning(
-                "[fc] mode violation: python block emitted in function-calling mode — one corrective turn"
+                "[fc] mode violation: python block emitted in {} mode — one corrective turn", execution_mode
             )
             return Command(
                 goto="call_model",

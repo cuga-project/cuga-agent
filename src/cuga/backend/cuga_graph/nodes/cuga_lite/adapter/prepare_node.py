@@ -38,8 +38,8 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.knowledge import (
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import (
     EXECUTION_MODE_HYBRID,
-    is_native_execution_mode,
     STEP_DISCIPLINE_ONE_TOOL_PER_STEP,
+    is_native_execution_mode,
     resolve_execution_mode,
     resolve_fc_prompt_fragments,
     resolve_step_discipline,
@@ -265,7 +265,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 initial_user_message=_first_user_message_text(state.chat_messages),
                 # compact only for a function-calling run: there the found tools are bound with their schema
                 compact=find_tools_compact_enabled(_execution_mode),
-                # hybrid: a found tool the bind cap left out is still callable from execute_python
+                # a found tool the bind cap left out is still callable from execute_python
                 code_hint=_execution_mode == EXECUTION_MODE_HYBRID,
             )
             tools_for_prompt = [find_tool]
@@ -751,10 +751,9 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             lc_bind_tools_meta["_lc_bind_tools_overlay_structured_tools"] = [
                 t for t in (tools_for_prompt or []) if getattr(t, "name", None)
             ]
-            # Hybrid's execute_python: a bindable schema only (plan_tool_calls splices
-            # its code into the block), kept out of the tools context so code cannot
-            # call it, and reserved so the bind cap's shortlister never drops it.
-            # Reset every turn: the mode can change per invoke.
+            # execute_python is bound but kept out of the tools context, so code
+            # cannot call it, and reserved so the bind cap never drops it. Reset
+            # every turn: the execution mode can change per invoke.
             lc_bind_tools_meta["_lc_bind_tools_reserved_names"] = []
             if _execution_mode == EXECUTION_MODE_HYBRID:
                 execute_python_tool = create_execute_python_tool()
@@ -787,7 +786,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         dynamic_prompt = adapter._static_prompt
 
         if is_native_execution_mode(_execution_mode):
-            # Function-calling (and hybrid) mode: the CodeAct prompt is never rendered. Tools
+            # Function-calling and hybrid: the CodeAct prompt is never rendered. Tools
             # travel natively via bind_tools, so this prompt is only the behavioural
             # contract plus the same instructions / special_instructions. A static
             # prompt is ignored here: it is CodeAct-shaped and would tell the model

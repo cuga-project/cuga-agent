@@ -1,20 +1,10 @@
-"""``execute_python`` — the one tool ``cuga_lite_execution_mode = "hybrid"`` adds to function calling.
+"""The ``execute_python`` tool that ``cuga_lite_execution_mode = "hybrid"`` adds to function calling.
 
-Hybrid is function calling plus code: the model calls tools natively for a single
-lookup or action, and calls ``execute_python`` for anything iterative — paging
-through results, looping over items, filtering, counting, summing, acting on every
-item of a list — which native calls can only do one round trip at a time.
-
-The tool has no executor of its own. Like every native call in this mode
-(``fc_actions``), its code becomes part of the turn's sandbox block, so tool
-approval, the pre-execute VERIFY gate, variables, output trimming, the block
-timeout and the tool-call budgets apply to it exactly as they apply to a CodeAct
-block. Inside the code every tool is an async function under its real name, the
-results of earlier native calls are variables (``tool_result_<call id>``), and the
-variables the code creates persist. The reply is what the code printed.
-
-The bound tool is a schema only: ``plan_tool_calls`` recognises the name and
-splices the ``code`` argument into the block; the tool's own coroutine never runs.
+The bound tool is a schema only. ``plan_tool_calls`` (``fc_actions``) splices its
+``code`` argument into the turn's sandbox block, after the turn's native calls, so
+the code goes through the same approval check, VERIFY gate, budgets and timeout
+as any other block. Inside the code every tool is an async function, earlier
+results are variables, and the reply is what the code printed.
 """
 
 from __future__ import annotations
@@ -23,6 +13,9 @@ from typing import Any
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
+
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.benchmark_mode import is_relaxed_execution
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.security import SecurityValidator
 
 EXECUTE_PYTHON_NAME = "execute_python"
 
@@ -50,10 +43,7 @@ EXTRA_CODE_CALL_REPLY = (
 
 
 def _imports_sentence() -> str:
-    """What the code may import. Function-calling blocks always run on the local executor."""
-    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.benchmark_mode import is_relaxed_execution
-    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.security import SecurityValidator
-
+    """What the code may import on the local executor, which runs every native-mode block."""
     if is_relaxed_execution():
         return " Any standard-library module can be imported."
     allowed = sorted(m for m in SecurityValidator.ALLOWED_IMPORTS if not m.startswith("_"))
@@ -68,12 +58,12 @@ class ExecutePythonInput(BaseModel):
     code: str = Field(..., description="Python code to run. Await tool calls; end with print().")
 
 
-async def _not_called_directly(**_: Any) -> str:  # pragma: no cover - plan_tool_calls splices the code
+async def _not_called_directly(**_: Any) -> str:  # pragma: no cover
     raise RuntimeError("execute_python runs inside the sandbox block; it is never called directly")
 
 
 def create_execute_python_tool() -> StructuredTool:
-    """The bindable ``execute_python`` schema (its code runs through ``plan_tool_calls``)."""
+    """The bindable ``execute_python`` schema."""
     return StructuredTool.from_function(
         coroutine=_not_called_directly,
         name=EXECUTE_PYTHON_NAME,
@@ -83,6 +73,6 @@ def create_execute_python_tool() -> StructuredTool:
 
 
 def call_code(args: Any) -> str:
-    """The non-empty ``code`` of an execute_python call's arguments, else ``""``."""
+    """The ``code`` argument of an ``execute_python`` call, or ``""`` when it is missing or blank."""
     code = args.get("code") if isinstance(args, dict) else None
     return code if isinstance(code, str) and code.strip() else ""

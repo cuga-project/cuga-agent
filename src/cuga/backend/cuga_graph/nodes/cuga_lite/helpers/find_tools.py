@@ -15,6 +15,12 @@ from cuga.config import settings
 from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import is_native_execution_mode
 from cuga.backend.cuga_graph.nodes.cuga_lite.prompt_utils import PromptUtils
 
+HYBRID_FIND_TOOLS_NOTE = (
+    "Any tool listed here can be called from `execute_python` (`result = await tool_name(arg=...)`), "
+    "including tools that are not among your native tools: if you cannot call one natively, call it there."
+)
+"""Appended to the find_tools result in hybrid mode, where a found tool may not be bound natively."""
+
 _BUNDLED_FIND_TOOLS_FEW_SHOT_JSON = (
     Path(__file__).resolve().parent.parent / "prompts" / "find_tools_few_shot_examples.json"
 )
@@ -52,12 +58,6 @@ def _ensure_web_app(apps: List[Any], all_apps: List[Any]) -> List[Any]:
     return apps
 
 
-HYBRID_FIND_TOOLS_NOTE = (
-    "Any tool listed here can be called from `execute_python` (`result = await tool_name(arg=...)`), "
-    "including tools that are not among your native tools: if you cannot call one natively, call it there."
-)
-
-
 def find_tools_compact_enabled(execution_mode: Optional[str]) -> bool:
     """Whether this run's find_tools returns the compact result.
 
@@ -90,9 +90,8 @@ async def create_find_tools_tool(
         initial_user_message: First human message in the session; combined with the tool `query` for shortlisting.
         compact: Return the compact result (name, short description, parameter names). Pass
             ``find_tools_compact_enabled(execution_mode)``; the default keeps the full result.
-        code_hint: Hybrid mode. The bind cap ranks tools against the first user message, so a tool
-            found later may not be bound; every executable tool is callable from ``execute_python``,
-            and the result says so (``HYBRID_FIND_TOOLS_NOTE``).
+        code_hint: Append ``HYBRID_FIND_TOOLS_NOTE`` to the result. For hybrid mode, where the bind
+            cap may leave a found tool unbound but ``execute_python`` can still call it.
 
     Returns:
         StructuredTool configured for finding relevant tools

@@ -398,8 +398,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                 if pagination_notes:
                     rendered_notes = render_pagination_notes(pagination_notes)
                     output = f"{output}\n\n{rendered_notes}"
-                    # Native calls answer with the ToolMessages built above, not with
-                    # this output: the note rides on the turn's last reply.
+                    # Native calls reply with fc_replies, not with output.
                     fc_replies = _with_note_on_last_reply(fc_replies, rendered_notes)
                     adapter._tracker.collect_step(
                         step=Step(name="PaginationAudit", data=json.dumps(pagination_notes))

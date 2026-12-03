@@ -291,9 +291,8 @@ async def apply_bind_tools_cap_and_merge(
     ``query``, take top-K (reserving 1 slot for ``find_tools`` when applicable), and return
     the ranked subset.
 
-    Tools named in ``tools_context_ref["_lc_bind_tools_reserved_names"]`` (hybrid's
-    ``execute_python``) get the same guarantee as ``find_tools``: they are kept out of
-    the ranking pool, take one capped slot each, and are always bound.
+    Tools named in ``tools_context_ref["_lc_bind_tools_reserved_names"]`` are kept out
+    of the ranking pool, take one capped slot each, and are always bound.
 
     Raises ``RuntimeError`` with an actionable message when the cap is exceeded but
     shortlisting is impossible — no user query, shortlister failure, or empty ranking.
