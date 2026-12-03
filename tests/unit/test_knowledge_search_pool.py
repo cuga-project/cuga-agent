@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from asyncpg.exceptions import UndefinedTableError
+from loguru import logger
 
 from cuga.backend.knowledge import engine as engine_mod
 from cuga.backend.knowledge.config import KnowledgeConfig
@@ -64,7 +65,18 @@ def created_pools(monkeypatch) -> list[_Pool]:
         return created[-1]
 
     monkeypatch.setattr(prod, "create_vector_pool", create_vector_pool)
+    monkeypatch.setattr(prod, "_missing_tables_reported", set())
     return created
+
+
+@contextlib.contextmanager
+def _logged(level: str):
+    messages: list[str] = []
+    handler = logger.add(lambda m: messages.append(m.record["message"]), level=level)
+    try:
+        yield messages
+    finally:
+        logger.remove(handler)
 
 
 def _adapter(collection: str) -> StorageBackedKnowledgeVectorStore:
@@ -92,7 +104,7 @@ def test_searches_through_the_callers_pool_run_no_ddl(created_pools):
     assert all(len(r) == 1 and r[0][0].page_content == "chunk text" for r in results)
 
 
-def test_a_missing_table_reads_as_empty_and_is_not_created(created_pools):
+def test_a_missing_table_reads_as_empty_is_not_created_and_is_reported_once(created_pools):
     pool = _Pool({})
     pool.connection.fetch.side_effect = UndefinedTableError("relation does not exist")
     first, second = _adapter("kb_missing_a"), _adapter("kb_missing_b")
@@ -100,8 +112,11 @@ def test_a_missing_table_reads_as_empty_and_is_not_created(created_pools):
     async def main():
         return [await a.asearch("question", pool=pool) for a in (first, first, first, second)]
 
-    assert asyncio.run(main()) == [[], [], [], []]
+    with _logged("WARNING") as warnings:
+        assert asyncio.run(main()) == [[], [], [], []]
 
+    # One warning per table per process, so a lost table is visible without flooding the log.
+    assert len([w for w in warnings if "does not exist" in w]) == 2
     # During a reindex in another process, creating the table again would use the old vector size.
     assert pool.connection.fetchval.await_count + pool.connection.execute.await_count == 0
 

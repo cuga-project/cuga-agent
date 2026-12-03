@@ -70,6 +70,10 @@ async def create_vector_pool(
     )
 
 
+# Tables a search through a caller's pool found missing; each is reported once per process.
+_missing_tables_reported: set[str] = set()
+
+
 class ProdEmbeddingStore:
     def __init__(self, postgres_url: str, collection_name: str, schema: EmbeddingSchemaConfig):
         self._postgres_url = postgres_url
@@ -272,6 +276,14 @@ class ProdEmbeddingStore:
             # Not created yet, or dropped by drop() or another process: nothing to find. A search
             # never creates the table: during a reindex in another process, it would create it
             # again with the old vector size, and the reindex would then fail on insert.
+            if self._collection_name not in _missing_tables_reported:
+                _missing_tables_reported.add(self._collection_name)
+                logger.warning(
+                    "Knowledge table {} does not exist, so its searches find nothing. That is expected "
+                    "before the first upload; after uploads it means the table was dropped outside CUGA "
+                    "or by a failed migration. Reported once per process.",
+                    self._collection_name,
+                )
             return []
         return [tuple(r) for r in rows]
 
