@@ -35,6 +35,45 @@ def _pg_type(s: str) -> str:
     return m.get(s.lower(), "TEXT")
 
 
+async def create_vector_pool(
+    postgres_url: str, *, min_size: int, max_size: int, application_name: str = ""
+) -> Any:
+    """An asyncpg pool whose every connection can store and return vectors."""
+    import asyncpg
+
+    try:
+        from pgvector.asyncpg import register_vector
+    except ImportError:
+        raise ImportError("pgvector is required for storage.mode=prod. Install with: uv add pgvector")
+
+    async def prepare_connection(conn: Any) -> None:
+        # Runs for every connection the pool opens, so each one accepts and returns vectors.
+        try:
+            await conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        except asyncpg.exceptions.UniqueViolationError:
+            pass  # another session created it at the same moment
+        except asyncpg.exceptions.InsufficientPrivilegeError:
+            logger.warning(
+                "Permission denied for CREATE EXTENSION vector; assuming it was pre-installed by "
+                "a database admin. If pgvector is not installed in this database, embedding store "
+                "setup will fail next."
+            )
+        await register_vector(conn)
+
+    return await asyncpg.create_pool(
+        postgres_url,
+        min_size=min_size,
+        max_size=max_size,
+        command_timeout=60,
+        init=prepare_connection,
+        server_settings={"application_name": application_name} if application_name else None,
+    )
+
+
+# Tables a search through a caller's pool found missing; each is reported once per process.
+_missing_tables_reported: set[str] = set()
+
+
 class ProdEmbeddingStore:
     def __init__(self, postgres_url: str, collection_name: str, schema: EmbeddingSchemaConfig):
         self._postgres_url = postgres_url
@@ -64,34 +103,7 @@ class ProdEmbeddingStore:
         return pool
 
     async def _create_pool(self) -> Any:
-        import asyncpg
-
-        try:
-            from pgvector.asyncpg import register_vector
-        except ImportError:
-            raise ImportError("pgvector is required for storage.mode=prod. Install with: uv add pgvector")
-
-        async def prepare_connection(conn: Any) -> None:
-            # Runs for every connection the pool opens, so each one accepts and returns vectors.
-            try:
-                await conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
-            except asyncpg.exceptions.UniqueViolationError:
-                pass  # another session created it at the same moment
-            except asyncpg.exceptions.InsufficientPrivilegeError:
-                logger.warning(
-                    "Permission denied for CREATE EXTENSION vector; assuming it was pre-installed by "
-                    "a database admin. If pgvector is not installed in this database, embedding store "
-                    "setup will fail next."
-                )
-            await register_vector(conn)
-
-        pool = await asyncpg.create_pool(
-            self._postgres_url,
-            min_size=1,
-            max_size=4,
-            command_timeout=60,
-            init=prepare_connection,
-        )
+        pool = await create_vector_pool(self._postgres_url, min_size=1, max_size=4)
         try:
             await self._ensure_table(pool)
         except BaseException:
@@ -226,9 +238,18 @@ class ProdEmbeddingStore:
                 await conn.executemany(sql, rows)
 
     async def search(
-        self, query_embedding: List[float], limit: int, metadata_filter: Dict[str, Any]
+        self,
+        query_embedding: List[float],
+        limit: int,
+        metadata_filter: Dict[str, Any],
+        *,
+        pool: Any = None,
     ) -> List[tuple]:
-        pool = await self._get_pool()
+        """Nearest rows. With ``pool`` (the caller's, on the running loop) the search runs no DDL:
+        a missing table reads as empty. Without it, the store's own pool creates the table."""
+        callers_pool = pool is not None
+        if not callers_pool:
+            pool = await self._get_pool()
         id_col = self._schema.id_column
         aux_keys = self._aux_keys()
         where_parts: List[str] = []
@@ -244,8 +265,26 @@ class ProdEmbeddingStore:
             f"SELECT {id_col}, {', '.join(aux_keys)}, (embedding <=> ${i1}) AS distance "
             f"FROM {self._collection_name}{where}ORDER BY embedding <=> ${i2} LIMIT ${i3}"
         )
-        async with pool.acquire() as conn:
-            rows = await conn.fetch(sql, *params)
+        from asyncpg.exceptions import UndefinedTableError
+
+        try:
+            async with pool.acquire() as conn:
+                rows = await conn.fetch(sql, *params)
+        except UndefinedTableError:
+            if not callers_pool:
+                raise
+            # Not created yet, or dropped by drop() or another process: nothing to find. A search
+            # never creates the table: during a reindex in another process, it would create it
+            # again with the old vector size, and the reindex would then fail on insert.
+            if self._collection_name not in _missing_tables_reported:
+                _missing_tables_reported.add(self._collection_name)
+                logger.warning(
+                    "Knowledge table {} does not exist, so its searches find nothing. That is expected "
+                    "before the first upload; after uploads it means the table was dropped outside CUGA "
+                    "or by a failed migration. Reported once per process.",
+                    self._collection_name,
+                )
+            return []
         return [tuple(r) for r in rows]
 
     async def get(self, id: str, tenant_id: str = "", instance_id: str = "") -> Optional[Dict[str, Any]]:
