@@ -32,10 +32,8 @@ _NAME_RE = re.compile(personal_keys.NAME_PATTERN)
 _MAX_SERVER_CHARS = 256
 
 _VAULT_WRITE_FAILED = "The key could not be saved in Vault. Try again later."
-_VAULT_DELETE_FAILED = (
-    "The key was removed from your list, but its value could not be deleted from Vault. "
-    "Ask the CUGA administrator to remove it."
-)
+_VAULT_DELETE_FAILED = "The key could not be deleted from Vault. Nothing was changed. Try again later."
+_ROWS_DELETE_FAILED = "The key value was deleted, but the key could not be removed from your list. Try again."
 
 
 def _vault() -> Any:
@@ -67,7 +65,7 @@ async def _json_object(request: Request) -> dict[str, Any]:
 
 
 def _name(raw: Any) -> str:
-    if not isinstance(raw, str) or not _NAME_RE.match(raw):
+    if not isinstance(raw, str) or not _NAME_RE.fullmatch(raw):
         raise _unprocessable("name must be 1 to 64 characters: letters, digits, '.', '_' or '-'")
     return raw
 
@@ -234,13 +232,20 @@ async def update_my_key(key_id: str, request: Request, owner: str = Depends(_own
 async def delete_my_key(key_id: str, owner: str = Depends(_owner)) -> Response:
     _uuid_or_404(key_id)
     tenant = get_tenant_id()
-    if not await store.delete_key(tenant, owner, key_id):  # rows first, then Vault
+    if await store.get_key(tenant, owner, key_id) is None:
         raise HTTPException(status_code=404, detail="Key not found")
+    # Vault first: if it fails nothing else changes and a retry works. If the rows fail
+    # afterwards, a retry still works because deleting a missing Vault path succeeds.
     try:
         await asyncio.to_thread(_vault().delete, owner, key_id)
     except Exception as e:
         logger.error("Personal key {}: Vault delete failed ({})", key_id, type(e).__name__)
         raise HTTPException(status_code=503, detail=_VAULT_DELETE_FAILED) from None
+    try:
+        await store.delete_key(tenant, owner, key_id)
+    except Exception as e:
+        logger.error("Personal key {}: deleting the rows failed ({})", key_id, type(e).__name__)
+        raise HTTPException(status_code=503, detail=_ROWS_DELETE_FAILED) from None
     logger.info("Personal key {} deleted", key_id)
     return Response(status_code=204)
 

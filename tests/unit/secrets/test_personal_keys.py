@@ -156,6 +156,16 @@ def test_vault_write_read_delete_paths(vault):
     assert [c[0] for c in vault.calls].count("read") == 2
 
 
+def test_delete_of_a_missing_path_succeeds(vault):
+    import hvac
+
+    def missing(path, mount_point):
+        raise hvac.exceptions.InvalidPath()
+
+    vault.delete_metadata_and_all_versions = missing
+    personal_keys.PersonalKeyVault().delete("alice", str(uuid.uuid4()))  # must not raise
+
+
 def test_read_cache_expires(vault, monkeypatch, sec):
     sec(personal_keys_cache_seconds=60)
     now = {"t": 1000.0}

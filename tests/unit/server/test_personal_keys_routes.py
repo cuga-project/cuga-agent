@@ -156,7 +156,7 @@ async def test_multibyte_value_counts_bytes(client):
     assert (await _create(client, name="a", value="é" * 4097)).status_code == 422
 
 
-@pytest.mark.parametrize("name", ["a/b", "", "x" * 65, "has space", "ü"])
+@pytest.mark.parametrize("name", ["a/b", "", "x" * 65, "has space", "ü", "ok\n", "x" * 64 + "\n"])
 async def test_bad_name_rejected(client, name):
     r = await _create(client, name=name)
     assert r.status_code == 422
@@ -270,7 +270,7 @@ async def test_delete_removes_vault_entry_and_targets(client, vault):
     assert (await client.delete(f"/api/me/keys/{kid}")).status_code == 404
 
 
-async def test_delete_orders_db_before_vault(client, vault, monkeypatch):
+async def test_delete_orders_vault_before_db(client, vault, monkeypatch):
     kid = (await _create(client)).json()["id"]
     order: list[str] = []
     real = pks.delete_key
@@ -282,16 +282,46 @@ async def test_delete_orders_db_before_vault(client, vault, monkeypatch):
     monkeypatch.setattr(pks, "delete_key", spy)
     monkeypatch.setattr(vault, "delete", lambda o, k: order.append("vault"))
     assert (await client.delete(f"/api/me/keys/{kid}")).status_code == 204
-    assert order == ["db", "vault"]
+    assert order == ["vault", "db"]
 
 
-async def test_delete_vault_failure_is_503(client, vault):
-    kid = (await _create(client)).json()["id"]
+async def test_delete_vault_failure_is_503_and_retry_works(client, vault):
+    kid = (await _create(client, targets=[{"gateway_instance_id": GW, "server": "github"}])).json()["id"]
     vault.fail_delete = True
     r = await client.delete(f"/api/me/keys/{kid}")
     assert r.status_code == 503
     assert SECRET not in r.text
-    assert (await client.get("/api/me/keys")).json() == []  # rows are gone, as ordered
+    # nothing changed: the key and its target are still listed, the value is still in Vault
+    listed = (await client.get("/api/me/keys")).json()
+    assert [k["id"] for k in listed] == [kid]
+    assert listed[0]["targets"] == [{"gateway_instance_id": GW, "server": "github"}]
+    assert vault.data == {("alice", kid): SECRET}
+
+    vault.fail_delete = False
+    assert (await client.delete(f"/api/me/keys/{kid}")).status_code == 204
+    assert (await client.get("/api/me/keys")).json() == []
+    assert vault.data == {}
+
+
+async def test_delete_db_failure_is_503_and_retry_works(client, vault, monkeypatch):
+    kid = (await _create(client)).json()["id"]
+    real = pks.delete_key
+
+    async def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(pks, "delete_key", boom)
+    r = await client.delete(f"/api/me/keys/{kid}")
+    assert r.status_code == 503
+    assert SECRET not in r.text
+    assert vault.data == {}  # Vault was deleted first
+    assert [k["id"] for k in (await client.get("/api/me/keys")).json()] == [kid]  # row still there
+
+    monkeypatch.setattr(pks, "delete_key", real)
+    assert (
+        await client.delete(f"/api/me/keys/{kid}")
+    ).status_code == 204  # Vault delete of a missing entry is fine
+    assert (await client.get("/api/me/keys")).json() == []
 
 
 async def test_bind_and_unbind_target(client):

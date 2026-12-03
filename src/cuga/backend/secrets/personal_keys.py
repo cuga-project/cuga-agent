@@ -168,14 +168,20 @@ class PersonalKeyVault:
     def delete(self, owner_id: str, key_id: str) -> None:
         path = vault_key_path(owner_id, key_id)
         _cache.pop((owner_id, key_id), None)
-        _with_client(
-            lambda c: c.secrets.kv.v2.delete_metadata_and_all_versions(path=path, mount_point=_mount())
-        )
+        import hvac
+
+        try:
+            _with_client(
+                lambda c: c.secrets.kv.v2.delete_metadata_and_all_versions(path=path, mount_point=_mount())
+            )
+        except hvac.exceptions.InvalidPath:
+            pass  # already gone: a retry after a partial delete must succeed
 
 
 # Limits of the self-service API (design section 7.4).
 MAX_VALUE_BYTES = 8192
 MAX_DESCRIPTION_CHARS = 256
+# Match with ``re.fullmatch``: with ``re.match`` the ``$`` also accepts a trailing newline.
 NAME_PATTERN = r"^[A-Za-z0-9._-]{1,64}$"
 
 # Never accepted from a client of the proxy: only the agent process sets them, after its own lookup.
