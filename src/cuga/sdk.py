@@ -2031,8 +2031,9 @@ class CugaAgent:
                 `Shortlister(strategy="hybrid")`. None = use `[shortlister]` settings
                 (default `"llm"`, i.e. unchanged behavior). Overridable per invoke()/stream().
             execution_mode: How the model drives tools — `"codeact"` (default: the model writes
-                Python that calls tools in the sandbox) or `"function_calling"` (the model emits
-                native tool calls, executed one round-trip at a time). None = use
+                Python that calls tools in the sandbox), `"function_calling"` (the model emits
+                native tool calls, executed one round-trip at a time) or `"hybrid"` (function
+                calling plus an `execute_python` tool for iterative work). None = use
                 `advanced_features.cuga_lite_execution_mode`. Overridable per invoke()/stream().
             step_discipline: `"one_tool_per_step"` lets the model run only one tool per step
                 (in both execution modes); `"off"` (default) allows any number. None = use
@@ -3076,7 +3077,7 @@ class CugaAgent:
                 Used when delegating from a supervisor to pass context to sub-agents.
             shortlister: Overrides the agent's shortlister for this call only, e.g.
                 `Shortlister(strategy="hybrid")`. None = use the agent default.
-            execution_mode: `"codeact"` or `"function_calling"` for this call only.
+            execution_mode: `"codeact"`, `"function_calling"` or `"hybrid"` for this call only.
                 None = use the agent default.
             step_discipline: `"off"` or `"one_tool_per_step"` for this call only.
                 None = use the agent default.
@@ -3772,7 +3773,7 @@ class CugaAgent:
             action_response: Optional ActionResponse for resuming after approval/interruption
             shortlister: Overrides the agent's shortlister for this call only, e.g.
                 `Shortlister(strategy="hybrid")`. None = use the agent default.
-            execution_mode: `"codeact"` or `"function_calling"` for this call only.
+            execution_mode: `"codeact"`, `"function_calling"` or `"hybrid"` for this call only.
                 None = use the agent default.
             step_discipline: `"off"` or `"one_tool_per_step"` for this call only.
                 None = use the agent default.
