@@ -303,6 +303,10 @@ vault_mount = "secret"
 vault_kv_version = ""  # "1" or "2"; empty = KV v2 (use "1" only for KV v1 mounts)
 vault_secret_path = ""  # Base path for secrets (env: DYNACONF_SECRETS__VAULT_SECRET_PATH)
 vault_write_enabled = false
+personal_keys_enabled = false  # users save personal API keys in Vault; needs mode = "vault"
+personal_keys_vault_base = ""  # overrides <cluster>/<tenant> (vault_secret_path without its last segment)
+personal_keys_cache_seconds = 60  # how long the agent process caches a key value
+personal_keys_owner_claim = "sub"  # token claim that identifies the key owner
 aws_region = ""
 
 [auth]
