@@ -90,26 +90,149 @@ def _get_reasoning_chat_litellm():
     try:
         from langchain_litellm import ChatLiteLLM as _ChatLiteLLMBase
         from langchain_core.messages import AIMessage
+        from cuga.backend.llm.resilience import (
+            ResilienceConfig,
+            execute_with_retry_async,
+            execute_with_retry_sync,
+            load_resilience_config,
+        )
 
         class ReasoningChatLiteLLM(_ChatLiteLLMBase):
-            """LiteLLM chat model that preserves ``reasoning_content`` on AIMessage.
+            """LiteLLM chat model with retry resilience, thinking blocks, cache counts, and param drops.
 
-            Mirrors ReasoningChatOpenAI for backends where the raw completion
-            includes ``choices[].message.reasoning_content`` but conversion drops it.
+            - Applies exponential backoff + jitter + ``Retry-After`` + total deadline
+              to both sync and async completion calls.
+            - Preserves ``reasoning_content`` and signed ``thinking_blocks`` on AIMessage
+              and forwards ``thinking_blocks`` back on subsequent turns (required by
+              Anthropic extended thinking with tool use).
+            - Restores nested ``prompt_tokens_details`` cache counts when LiteLLM returns
+              them as a Pydantic model rather than a dict.
+            - Drops configured per-model request parameters before calling LiteLLM.
             """
+
+            resilience_config: Optional[ResilienceConfig] = None
+            dropped_params: tuple[str, ...] = ()
+            min_max_tokens: Optional[int] = None
+
+            def _resolved_resilience_config(self) -> ResilienceConfig:
+                if self.resilience_config is not None:
+                    return self.resilience_config
+                return load_resilience_config()
+
+            def _strip_dropped_params(self, params: Dict[str, Any]) -> Dict[str, Any]:
+                if not self.dropped_params:
+                    return params
+                for key in self.dropped_params:
+                    params.pop(key, None)
+                return params
+
+            def completion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
+                call_kwargs = self._strip_dropped_params(dict(kwargs))
+                call_kwargs.setdefault("num_retries", 0)
+                return execute_with_retry_sync(
+                    self.client.completion,
+                    config=self._resolved_resilience_config(),
+                    kwargs=call_kwargs,
+                )
+
+            async def acompletion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
+                call_kwargs = self._strip_dropped_params(dict(kwargs))
+                call_kwargs.setdefault("num_retries", 0)
+                return await execute_with_retry_async(
+                    self.client.acompletion,
+                    config=self._resolved_resilience_config(),
+                    kwargs=call_kwargs,
+                )
+
+            def _create_message_dicts(
+                self, messages: Any, stop: Optional[list[str]]
+            ) -> tuple[list[Dict[str, Any]], Dict[str, Any]]:
+                message_dicts, params = super()._create_message_dicts(messages, stop)
+                for msg, msg_dict in zip(messages, message_dicts):
+                    if isinstance(msg, AIMessage):
+                        thinking_blocks = msg.additional_kwargs.get("thinking_blocks")
+                        if thinking_blocks:
+                            msg_dict["thinking_blocks"] = thinking_blocks
+                self._strip_dropped_params(params)
+                return message_dicts, params
 
             def _create_chat_result(self, response: Mapping[str, Any]) -> "ChatResult":
                 result = super()._create_chat_result(response)
-                choices = response.get("choices") or []
+                choices = (
+                    response.get("choices")
+                    if isinstance(response, Mapping)
+                    else getattr(response, "choices", None)
+                ) or []
                 for i, res in enumerate(choices):
                     if i >= len(result.generations):
                         break
-                    raw_msg = res.get("message") or {}
-                    reasoning = raw_msg.get("reasoning_content")
-                    if reasoning and isinstance(result.generations[i].message, AIMessage):
-                        result.generations[i].message.additional_kwargs.setdefault(
-                            "reasoning_content", reasoning
+                    raw_msg = (
+                        res.get("message") if isinstance(res, Mapping) else getattr(res, "message", None)
+                    ) or {}
+                    gen_msg = result.generations[i].message
+                    if not isinstance(gen_msg, AIMessage):
+                        continue
+                    reasoning = (
+                        raw_msg.get("reasoning_content")
+                        if isinstance(raw_msg, Mapping)
+                        else getattr(raw_msg, "reasoning_content", None)
+                    )
+                    if reasoning:
+                        gen_msg.additional_kwargs.setdefault("reasoning_content", reasoning)
+                    raw_thinking_blocks = (
+                        raw_msg.get("thinking_blocks")
+                        if isinstance(raw_msg, Mapping)
+                        else getattr(raw_msg, "thinking_blocks", None)
+                    )
+                    if raw_thinking_blocks:
+                        normalized_blocks = [
+                            blk.model_dump()
+                            if hasattr(blk, "model_dump")
+                            else dict(blk)
+                            if isinstance(blk, Mapping)
+                            else blk
+                            for blk in raw_thinking_blocks
+                        ]
+                        gen_msg.additional_kwargs["thinking_blocks"] = normalized_blocks
+
+                # Restore nested prompt_tokens_details cache counts when LiteLLM returns
+                # a Pydantic model instead of a plain dict (langchain_litellm skips non-dicts).
+                token_usage = (
+                    response.get("usage")
+                    if isinstance(response, Mapping)
+                    else getattr(response, "usage", None)
+                )
+                if token_usage is not None:
+                    prompt_details = (
+                        token_usage.get("prompt_tokens_details")
+                        if isinstance(token_usage, Mapping)
+                        else getattr(token_usage, "prompt_tokens_details", None)
+                    )
+                    if prompt_details is not None:
+                        cached_tokens = (
+                            prompt_details.get("cached_tokens")
+                            if isinstance(prompt_details, Mapping)
+                            else getattr(prompt_details, "cached_tokens", None)
                         )
+                        cache_creation_tokens = (
+                            prompt_details.get("cache_creation_tokens")
+                            if isinstance(prompt_details, Mapping)
+                            else getattr(prompt_details, "cache_creation_tokens", None)
+                        )
+                        if cached_tokens is not None or cache_creation_tokens is not None:
+                            for gen in result.generations:
+                                if (
+                                    not isinstance(gen.message, AIMessage)
+                                    or gen.message.usage_metadata is None
+                                ):
+                                    continue
+                                details = dict(gen.message.usage_metadata.get("input_token_details") or {})
+                                if cached_tokens is not None and "cache_read" not in details:
+                                    details["cache_read"] = int(cached_tokens)
+                                if cache_creation_tokens is not None and "cache_creation" not in details:
+                                    details["cache_creation"] = int(cache_creation_tokens)
+                                if details:
+                                    gen.message.usage_metadata["input_token_details"] = details
                 return result
 
         _get_reasoning_chat_litellm._cls = ReasoningChatLiteLLM
@@ -396,12 +519,14 @@ class LLMManager:
         if hasattr(model, 'model_kwargs') and model.model_kwargs is not None:
             model_kwargs = model.model_kwargs.copy()
 
-        # Check if this is a reasoning model
+        # Check if this is a reasoning model or drops temperature via request_params
         model_name = getattr(model, 'model_name', '') or getattr(model, 'model', '')
         is_reasoning = self._is_reasoning_model(model_name)
+        dropped_params = getattr(model, 'dropped_params', ()) or ()
+        drop_temperature = 'temperature' in dropped_params
 
-        # Update temperature only for non-reasoning models
-        if not is_reasoning:
+        # Update temperature only for non-reasoning models that do not drop temperature
+        if not is_reasoning and not drop_temperature:
             if hasattr(model, 'temperature'):
                 logger.debug(f"Updating model temperature: {temperature}")
                 if hasattr(model, 'model_kwargs') and model.model_kwargs is not None:
@@ -411,10 +536,17 @@ class LLMManager:
             elif 'temperature' in model_kwargs:
                 model_kwargs['temperature'] = temperature
         else:
-            logger.debug(f"Skipping temperature update for reasoning model: {model_name}")
+            logger.debug(f"Skipping temperature update for reasoning/dropped-param model: {model_name}")
+
+        # Honor any thinking-raised output floor so get_model() does not shrink max_tokens back down.
+        min_max_tokens = getattr(model, 'min_max_tokens', None)
+        if isinstance(min_max_tokens, int) and min_max_tokens > max_tokens:
+            max_tokens = min_max_tokens
 
         # Set max_completion_tokens (defaults to max_tokens if not provided)
         completion_tokens = max_completion_tokens if max_completion_tokens is not None else max_tokens
+        if isinstance(min_max_tokens, int) and min_max_tokens > completion_tokens:
+            completion_tokens = min_max_tokens
 
         # Update max_tokens
         if hasattr(model, 'max_tokens'):
@@ -626,10 +758,21 @@ class LLMManager:
         # Add resolved values to ensure cache key reflects actual configuration
         platform = model_settings.get('platform')
         if platform:
-            d['resolved_model_name'] = self._get_model_name(model_settings, platform)
+            resolved_model_name = self._get_model_name(model_settings, platform)
+            d['resolved_model_name'] = resolved_model_name
             d['resolved_api_version'] = self._get_api_version(model_settings, platform)
             d['resolved_base_url'] = self._get_base_url(model_settings, platform)
             d['resolved_http_timeout'] = self._get_http_timeout(model_settings)
+            from cuga.backend.llm.request_params import get_dropped_request_params, load_thinking_config
+
+            d['resolved_dropped_params'] = list(get_dropped_request_params(platform, resolved_model_name))
+            if platform == 'litellm':
+                thinking_cfg = load_thinking_config()
+                d['resolved_thinking'] = {
+                    'enabled': thinking_cfg.enabled,
+                    'effort': thinking_cfg.effort,
+                    'budget_tokens': thinking_cfg.budget_tokens,
+                }
 
         settings_str = json.dumps(d, sort_keys=True)
         # CodeQL reports this line under the rule py/weak-sensitive-data-hashing,
@@ -1060,9 +1203,9 @@ class LLMManager:
         return True
 
     def _get_http_timeout(self, model_settings: Dict[str, Any]) -> float:
-        """Return HTTP timeout (seconds) for OpenAI, Azure, and OpenRouter clients.
+        """Return HTTP timeout (seconds) for OpenAI, Azure, OpenRouter, and LiteLLM clients.
 
-        Other platforms (groq, watsonx, rits, google-genai, litellm) ignore this
+        Other platforms (groq, watsonx, rits, google-genai) ignore this
         setting until wired separately.
 
         Priority:
@@ -1489,18 +1632,41 @@ class LLMManager:
             ssl_verify = self._get_ssl_verify(model_settings)
 
             import litellm
+            from cuga.backend.llm.request_params import (
+                get_dropped_request_params,
+                load_thinking_config,
+                resolve_thinking_params,
+            )
 
             litellm.drop_params = True
             if ssl_verify is not True:
                 litellm.ssl_verify = ssl_verify
 
             is_reasoning = self._is_reasoning_model(model_name)
+            dropped_params = get_dropped_request_params("litellm", model_name)
+            thinking_cfg = load_thinking_config()
+            thinking_kwargs, effective_max_tokens, suppress_temp = resolve_thinking_params(
+                thinking_cfg,
+                configured_max_tokens=max_tokens,
+                existing_extra=_safe_extra_params(model_settings.get("extra_params")),
+            )
+            effective_dropped_params = (
+                tuple(sorted(set(dropped_params) | {"temperature"})) if suppress_temp else dropped_params
+            )
+
             litellm_params: Dict[str, Any] = {
                 "model": model_name,
-                "max_tokens": max_tokens,
+                "max_tokens": effective_max_tokens,
                 "drop_params": True,
+                "request_timeout": http_timeout,
+                "max_retries": 0,
             }
-            if not is_reasoning:
+            if effective_max_tokens > max_tokens:
+                litellm_params["min_max_tokens"] = effective_max_tokens
+            if effective_dropped_params:
+                litellm_params["dropped_params"] = effective_dropped_params
+
+            if not is_reasoning and not suppress_temp and "temperature" not in effective_dropped_params:
                 litellm_params["temperature"] = temperature
                 # Only send top_p when explicitly set (Bedrock/Claude via OpenAI-compatible).
                 _merge_optional_sampling(
@@ -1509,12 +1675,22 @@ class LLMManager:
                     keys=("top_p", "frequency_penalty", "presence_penalty", "stop", "top_k"),
                 )
             else:
-                logger.debug(f"Skipping temperature for reasoning model (litellm): {model_name}")
+                logger.debug(
+                    f"Skipping temperature for reasoning/thinking/dropped-param model (litellm): {model_name}"
+                )
                 _merge_optional_sampling(
                     litellm_params,
                     model_settings,
                     keys=("stop",),
                 )
+            if thinking_kwargs:
+                merged_model_kwargs = dict(litellm_params.get("model_kwargs") or {})
+                merged_model_kwargs.update(thinking_kwargs)
+                litellm_params["model_kwargs"] = merged_model_kwargs
+            for dropped_key in effective_dropped_params:
+                litellm_params.pop(dropped_key, None)
+                if isinstance(litellm_params.get("model_kwargs"), dict):
+                    litellm_params["model_kwargs"].pop(dropped_key, None)
             # Tell litellm to use the OpenAI-compatible code path without parsing
             # a provider from the model name (e.g. "ibm-granite/granite-4.0-1b"
             # would otherwise be misread as provider=ibm-granite).
