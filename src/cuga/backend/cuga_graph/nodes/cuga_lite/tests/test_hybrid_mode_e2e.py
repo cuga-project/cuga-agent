@@ -330,6 +330,64 @@ async def test_a_code_block_in_reply_text_is_corrected_not_executed():
     assert len(corrections) == 1
 
 
+# ── what the model is told about partial pages ───────────────────────────────
+
+
+def _rows_tool():
+    """A paged listing: page_index / page_limit, five rows in all. Records its call as registry tools do."""
+    from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import ToolCallTracker
+
+    async def list_rows(page_index: int = 0, page_limit: int = 2) -> list:
+        """List rows, page_limit per page."""
+        CALLS.append(("list_rows", page_index, page_limit))
+        rows = [{"id": i} for i in range(5)][page_index * page_limit : (page_index + 1) * page_limit]
+        ToolCallTracker.record_call(
+            tool_name="list_rows",
+            arguments={"page_index": page_index, "page_limit": page_limit},
+            result=rows,
+            app_name="test_app",
+        )
+        return rows
+
+    return StructuredTool.from_function(coroutine=list_rows, name="list_rows", description="List rows.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [EXECUTION_MODE_HYBRID, "function_calling"])
+async def test_a_full_page_from_a_native_call_is_flagged_in_its_reply(mode):
+    """The pagination audit's note reaches the model in native modes too, not only in CodeAct output."""
+    model = _ScriptedModel(
+        [
+            AIMessage(
+                content="", tool_calls=[_tc("list_rows", {"page_index": 0, "page_limit": 2}, "call_1")]
+            ),
+            AIMessage(content="2 rows"),
+        ]
+    )
+
+    result = await _run(model, _config(f"page-{mode}", mode=mode), _rows_tool())
+
+    reply = _replies(result["chat_messages"])["call_1"]
+    assert "Pagination check" in reply.content and "page_index=1 was never requested" in reply.content
+    assert "Pagination check" in _replies(model.seen[1])["call_1"].content, "the model read the note"
+
+
+@pytest.mark.asyncio
+async def test_a_short_page_from_a_native_call_is_not_flagged():
+    model = _ScriptedModel(
+        [
+            AIMessage(
+                content="", tool_calls=[_tc("list_rows", {"page_index": 2, "page_limit": 2}, "call_1")]
+            ),
+            AIMessage(content="1 row"),
+        ]
+    )
+
+    result = await _run(model, _config("page-short"), _rows_tool())
+
+    assert "Pagination check" not in _replies(result["chat_messages"])["call_1"].content
+
+
 # ── function calling is untouched ────────────────────────────────────────────
 
 

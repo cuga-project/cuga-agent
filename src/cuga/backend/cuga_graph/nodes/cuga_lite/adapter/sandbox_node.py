@@ -101,6 +101,14 @@ def _pagination_audit_enabled() -> bool:
     return bool(getattr(settings.advanced_features, "pagination_audit_enabled", True))
 
 
+def _with_note_on_last_reply(replies: list, note: str) -> list:
+    """Append ``note`` to the last native-call reply (a no-op when there are none)."""
+    if not replies or not isinstance(replies[-1].content, str):
+        return replies
+    last = replies[-1]
+    return [*replies[:-1], last.model_copy(update={"content": f"{last.content}\n\n{note}"})]
+
+
 def _needs_shape_tracking(adapter: Any) -> bool:
     """True when at least one weak-schema tool's shape hasn't been observed yet this session."""
     weak_schema_tool_names = getattr(adapter, "_weak_schema_tool_names", frozenset())
@@ -388,7 +396,11 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     ToolCallTracker.get_current_calls(), length_rule=not one_tool_per_step
                 )
                 if pagination_notes:
-                    output = f"{output}\n\n{render_pagination_notes(pagination_notes)}"
+                    rendered_notes = render_pagination_notes(pagination_notes)
+                    output = f"{output}\n\n{rendered_notes}"
+                    # Native calls answer with the ToolMessages built above, not with
+                    # this output: the note rides on the turn's last reply.
+                    fc_replies = _with_note_on_last_reply(fc_replies, rendered_notes)
                     adapter._tracker.collect_step(
                         step=Step(name="PaginationAudit", data=json.dumps(pagination_notes))
                     )
