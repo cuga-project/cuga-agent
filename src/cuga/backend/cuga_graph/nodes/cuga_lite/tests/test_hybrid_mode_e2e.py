@@ -259,6 +259,60 @@ async def test_code_that_does_not_parse_is_answered_and_its_sibling_call_still_r
 
 
 @pytest.mark.asyncio
+async def test_a_disallowed_import_is_answered_and_its_sibling_call_still_runs():
+    model = _ScriptedModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    _code("import subprocess\nprint(1)", "py_1"),
+                    _tc("echo", {"value": 9}, "call_1"),
+                ],
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+
+    result = await _run(model, _config("hy-import"), _echo_tool())
+
+    replies = _replies(result["chat_messages"])
+    assert CALLS == [("echo", 9)] and replies["call_1"].content == "9"
+    assert replies["py_1"].status == "error" and "subprocess" in replies["py_1"].content
+
+
+@pytest.mark.asyncio
+async def test_code_that_only_computes_runs():
+    """execute_python may compute from values the model already has, without calling a tool."""
+    model = _ScriptedModel(
+        [AIMessage(content="", tool_calls=[_code("print(2 * 21)")]), AIMessage(content="42")]
+    )
+
+    result = await _run(model, _config("hy-compute"), _echo_tool())
+
+    assert _printed(_replies(result["chat_messages"])["py_1"]) == "42"
+
+
+@pytest.mark.asyncio
+async def test_a_large_code_output_does_not_crowd_out_a_native_result(monkeypatch):
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.advanced_features, "execution_output_max_length", 300, raising=False)
+    model = _ScriptedModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[_code("print('x' * 5000)", "py_1"), _tc("echo", {"value": 4}, "call_1")],
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+
+    result = await _run(model, _config("hy-budget"), _echo_tool())
+
+    assert _replies(result["chat_messages"])["call_1"].content == "4"
+
+
+@pytest.mark.asyncio
 async def test_missing_code_and_a_second_code_call_are_answered_without_running():
     model = _ScriptedModel(
         [
@@ -370,6 +424,28 @@ async def test_a_full_page_from_a_native_call_is_flagged_in_its_reply(mode):
     reply = _replies(result["chat_messages"])["call_1"]
     assert "Pagination check" in reply.content and "page_index=1 was never requested" in reply.content
     assert "Pagination check" in _replies(model.seen[1])["call_1"].content, "the model read the note"
+
+
+@pytest.mark.asyncio
+async def test_the_pagination_note_goes_on_a_call_that_ran_not_on_a_rejected_one():
+    model = _ScriptedModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    _tc("list_rows", {"page_index": 0, "page_limit": 2}, "call_1"),
+                    _tc("no_such_tool", {}, "call_2"),
+                ],
+            ),
+            AIMessage(content="2 rows"),
+        ]
+    )
+
+    result = await _run(model, _config("page-target"), _rows_tool())
+
+    replies = _replies(result["chat_messages"])
+    assert "Pagination check" in replies["call_1"].content
+    assert "Pagination check" not in replies["call_2"].content
 
 
 @pytest.mark.asyncio

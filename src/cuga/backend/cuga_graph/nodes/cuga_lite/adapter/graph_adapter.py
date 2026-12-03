@@ -403,10 +403,10 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 # "Unknown tool" reply waiting to happen.
                 ctx = self._tools_context_ref or {}
                 names = list(ctx.get("_lc_bind_tools_executable_names") or [])
-                # Reserved overlay tools (hybrid's execute_python) are bound but not
-                # in the tools context, so they are not in the executable set.
-                names += [n for n in ctx.get("_lc_bind_tools_reserved_names") or [] if n not in names]
                 if names:
+                    # Reserved overlay tools (hybrid's execute_python) are not in the
+                    # tools context, so they are not in the executable set.
+                    names += [n for n in ctx.get("_lc_bind_tools_reserved_names") or [] if n not in names]
                     configurable = {
                         **(configurable or {}),
                         "cuga_lite_bind_tools_mode": "tools",

@@ -101,12 +101,16 @@ def _pagination_audit_enabled() -> bool:
     return bool(getattr(settings.advanced_features, "pagination_audit_enabled", True))
 
 
-def _with_note_on_last_reply(replies: list, note: str) -> list:
-    """Append ``note`` to the last native-call reply (a no-op when there are none)."""
-    if not replies or not isinstance(replies[-1].content, str):
+def _with_note_on_reply(replies: list, plan: list, note: str) -> list:
+    """Append ``note`` to the code call's reply, else to the reply of the last call that ran."""
+    ran = [i for i, e in enumerate(plan) if e.get("code")] or [
+        i for i, e in enumerate(plan) if not e.get("reply")
+    ]
+    if not ran or len(replies) != len(plan) or not isinstance(replies[ran[-1]].content, str):
         return replies
-    last = replies[-1]
-    return [*replies[:-1], last.model_copy(update={"content": f"{last.content}\n\n{note}"})]
+    i = ran[-1]
+    noted = replies[i].model_copy(update={"content": f"{replies[i].content}\n\n{note}"})
+    return [*replies[:i], noted, *replies[i + 1 :]]
 
 
 def _needs_shape_tracking(adapter: Any) -> bool:
@@ -351,6 +355,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     # must stay among its variables to be read back as the reply.
                     mode="local" if fc_plan else None,
                     keep_listing_vars=bool(fc_plan),
+                    require_context_usage=not fc_plan,
                 )
             finally:
                 if cap_token is not None:
@@ -399,7 +404,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     rendered_notes = render_pagination_notes(pagination_notes)
                     output = f"{output}\n\n{rendered_notes}"
                     # Native calls reply with fc_replies, not with output.
-                    fc_replies = _with_note_on_last_reply(fc_replies, rendered_notes)
+                    fc_replies = _with_note_on_reply(fc_replies, fc_plan or [], rendered_notes)
                     adapter._tracker.collect_step(
                         step=Step(name="PaginationAudit", data=json.dumps(pagination_notes))
                     )

@@ -58,7 +58,7 @@ class ExecutePythonInput(BaseModel):
     code: str = Field(..., description="Python code to run. Await tool calls; end with print().")
 
 
-async def _not_called_directly(**_: Any) -> str:  # pragma: no cover
+async def _not_called_directly(code: str) -> str:  # pragma: no cover
     raise RuntimeError("execute_python runs inside the sandbox block; it is never called directly")
 
 

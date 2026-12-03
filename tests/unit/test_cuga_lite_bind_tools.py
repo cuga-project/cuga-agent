@@ -680,6 +680,7 @@ async def test_bind_tools_cap_reserves_slot_for_find_tools():
     assert [t.name for t in bound] == ["tool_000", "tool_001", "tool_002", "find_tools"]
 
 
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_bind_tools_cap_never_drops_a_reserved_tool():
     """Hybrid reserves execute_python: over the cap it is kept out of the ranking pool,
@@ -722,3 +723,26 @@ async def test_bind_tools_cap_never_drops_a_reserved_tool():
     bound = [t.name for t in model.bind_tools.call_args.args[0]]
     assert "execute_python" not in seen["pool"] and seen["top_k"] == 4
     assert len(bound) == 5 and bound[-1] == "execute_python"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_reserved_tool_is_bound_in_a_mode_that_did_not_select_it():
+    tools = [_stub_tool("tool_000"), _stub_tool("tool_001")]
+    provider = AsyncMock()
+    provider.get_all_tools = AsyncMock(return_value=tools)
+    provider.get_apps = AsyncMock(return_value=[])
+    model = MagicMock()
+
+    await resolve_model_with_bind_tools(
+        model,
+        configurable={"cuga_lite_bind_tools_mode": "tools", "cuga_lite_bind_tools_tool_names": ["tool_000"]},
+        tools_context_ref={
+            "_lc_bind_tools_overlay_structured_tools": [_stub_tool("execute_python")],
+            "_lc_bind_tools_reserved_names": ["execute_python"],
+        },
+        tool_provider=provider,
+        query="q",
+    )
+
+    assert [t.name for t in model.bind_tools.call_args.args[0]] == ["tool_000", "execute_python"]

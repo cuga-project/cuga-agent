@@ -291,8 +291,9 @@ async def apply_bind_tools_cap_and_merge(
     ``query``, take top-K (reserving 1 slot for ``find_tools`` when applicable), and return
     the ranked subset.
 
-    Tools named in ``tools_context_ref["_lc_bind_tools_reserved_names"]`` are kept out
-    of the ranking pool, take one capped slot each, and are always bound.
+    Tools named in ``tools_context_ref["_lc_bind_tools_reserved_names"]`` are bound
+    whatever the bind mode selected (taken from the overlay when missing), kept out of
+    the ranking pool, and take one capped slot each.
 
     Raises ``RuntimeError`` with an actionable message when the cap is exceeded but
     shortlisting is impossible — no user query, shortlister failure, or empty ranking.
@@ -312,9 +313,13 @@ async def apply_bind_tools_cap_and_merge(
     )
 
     reserved_names = set((tools_context_ref or {}).get("_lc_bind_tools_reserved_names") or [])
-    reserved = [t for t in bound if getattr(t, "name", "") in reserved_names]
-    if reserved:
-        bound = [t for t in bound if getattr(t, "name", "") not in reserved_names]
+    overlay = (tools_context_ref or {}).get("_lc_bind_tools_overlay_structured_tools") or []
+    reserved_by_name: Dict[str, StructuredTool] = {}
+    for t in [*bound, *overlay]:
+        if getattr(t, "name", "") in reserved_names:
+            reserved_by_name.setdefault(t.name, t)
+    reserved = list(reserved_by_name.values())
+    bound = [t for t in bound if getattr(t, "name", "") not in reserved_names]
 
     keep_find_tools = include_find_tools and find_tools_tool is not None
     ranking_pool = _build_ranking_pool(

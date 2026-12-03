@@ -12,7 +12,7 @@ from langchain_core.tools import StructuredTool
 from loguru import logger
 
 from cuga.config import settings
-from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import is_native_execution_mode
+from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import EXECUTION_MODE_FUNCTION_CALLING
 from cuga.backend.cuga_graph.nodes.cuga_lite.prompt_utils import PromptUtils
 
 HYBRID_FIND_TOOLS_NOTE = (
@@ -62,13 +62,15 @@ def find_tools_compact_enabled(execution_mode: Optional[str]) -> bool:
     """Whether this run's find_tools returns the compact result.
 
     True only when ``advanced_features.cuga_lite_find_tools_compact`` is on and the run's resolved execution mode is
-    function calling or hybrid. There the found tools are bound to the model with their full schema, so the result can leave
+    function calling. There the found tools are bound to the model with their full schema, so the result can leave
     the schemas out. In CodeAct nothing is bound and the model writes code from this text alone, so the result stays
-    full whatever the setting says.
+    full whatever the setting says. Hybrid keeps it full too: a found tool the bind cap left out is called from
+    ``execute_python``, which needs its schema.
     """
     features = getattr(settings, "advanced_features", None)
-    return bool(getattr(features, "cuga_lite_find_tools_compact", False)) and is_native_execution_mode(
-        execution_mode
+    return (
+        bool(getattr(features, "cuga_lite_find_tools_compact", False))
+        and execution_mode == EXECUTION_MODE_FUNCTION_CALLING
     )
 
 
