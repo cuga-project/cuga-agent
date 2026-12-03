@@ -37,6 +37,7 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
     EMPTY_RESPONSE_CORRECTION_KEY,
     EXECUTION_OUTPUT_PREFIX,
     CoreGraphAdapter,
+    create_error_command,
     enforce_step_limit,
 )
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.tool_approval_handler import ToolApprovalHandler
@@ -45,6 +46,11 @@ from cuga.backend.cuga_graph.utils.surrogates import repair_message
 from cuga.backend.cuga_graph.utils.context_management_utils import (
     apply_context_summarization,
     truncate_text_for_context,
+)
+from cuga.backend.cuga_graph.utils.context_overflow_recovery import (
+    ContextWindowOverflowError,
+    ainvoke_with_overflow_recovery,
+    compact_messages_for_overflow,
 )
 
 
@@ -265,7 +271,22 @@ def create_call_model_node(
         if fc_command is not None:
             return fc_command
 
-        response = await adapter.ainvoke_model(bound, messages_for_model, invoke_config)
+        try:
+            response, _, recovered_from_overflow = await ainvoke_with_overflow_recovery(
+                bound,
+                messages_for_model,
+                ainvoke_fn=lambda payload: adapter.ainvoke_model(bound, payload, invoke_config),
+            )
+        except ContextWindowOverflowError as overflow_exc:
+            logger.error("{}: context window exceeded after recovery retry", adapter.sender_name)
+            return create_error_command(
+                adapter,
+                compact_messages_for_overflow(modified_messages),
+                AIMessage(content=str(overflow_exc)),
+                state.step_count,
+            )
+        if recovered_from_overflow:
+            modified_messages = compact_messages_for_overflow(modified_messages)
         # A lone surrogate (half an emoji) cannot be encoded as UTF-8: it breaks
         # compile(), the next request and every later serializer. Repair the reply
         # before anything reads it, so the history stays encodable (#963).

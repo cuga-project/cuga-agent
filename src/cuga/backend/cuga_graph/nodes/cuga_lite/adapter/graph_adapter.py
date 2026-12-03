@@ -650,7 +650,28 @@ class AgentGraphAdapter(CoreGraphAdapter):
             # Outbound only as well.
             msgs.append(HumanMessage(content=TOOL_BUDGET_EXHAUSTED_INSTRUCTION))
 
-        response, provider_error = await self._invoke_fc_model(bound, msgs, invoke_config)
+        from cuga.backend.cuga_graph.utils.context_overflow_recovery import (
+            ContextWindowOverflowError,
+            ainvoke_with_overflow_recovery,
+            compact_messages_for_overflow,
+        )
+
+        try:
+            (response, provider_error), _, recovered_from_overflow = await ainvoke_with_overflow_recovery(
+                bound,
+                msgs,
+                ainvoke_fn=lambda payload: self._invoke_fc_model(bound, payload, invoke_config),
+            )
+        except ContextWindowOverflowError as overflow_exc:
+            logger.error("[fc] context window exceeded after recovery retry")
+            return create_error_command(
+                self,
+                compact_messages_for_overflow(history),
+                AIMessage(content=str(overflow_exc)),
+                state.step_count,
+            )
+        if recovered_from_overflow:
+            history = compact_messages_for_overflow(history)
         if response is None:
             logger.error("[fc] provider rejected the request twice; ending the turn: {}", provider_error)
             return create_error_command(
