@@ -287,6 +287,9 @@ validators = [
         is_type_of=int,
         gt=0,
     ),
+    Validator("advanced_features.run_command_default_timeout", default=120, is_type_of=int, gt=0),
+    Validator("advanced_features.run_command_max_timeout", default=120, is_type_of=int, gt=0),
+    Validator("advanced_features.run_command_kill_grace_s", default=1.0, gte=0),
     Validator("supervisor.enabled", default=False),
     Validator("supervisor.delegation_execution_timeout", default=300, is_type_of=int, gt=0),
     Validator("supervisor.registry_enabled", default=False),
@@ -310,17 +313,26 @@ if base_settings.advanced_features.tracker_enabled:
 else:
     logger.warning("tracker disabled - logs and trajectory data will not be saved")
 
+
+def _apply_native_sandbox_fallback(configured_mode: str, current_platform: str) -> bool:
+    """Fall back from ``native`` to ``local`` on non-macOS hosts and warn clearly."""
+    if configured_mode == "native" and current_platform != "darwin":
+        logger.warning(
+            f"sandbox_mode='native' requires macOS; current platform is {current_platform!r}. "
+            "Falling back to sandbox_mode='local': shell commands will now run directly on the host "
+            "without a sandbox."
+        )
+        os.environ["DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE"] = "local"
+        return True
+    return False
+
+
 # Auto-override sandbox_mode: "native" requires macOS (sandbox-exec); fall back to "local" elsewhere.
 # Does not override if the user has already explicitly set a non-"native" mode via env var.
 _configured_sandbox_mode = getattr(
     getattr(base_settings, "advanced_features", None), "sandbox_mode", "opensandbox"
 )
-if _configured_sandbox_mode == "native" and platform != "darwin":
-    logger.info(
-        f"sandbox_mode='native' requires macOS; current platform is {platform!r}. "
-        "Falling back to sandbox_mode='local'."
-    )
-    os.environ["DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE"] = "local"
+_apply_native_sandbox_fallback(_configured_sandbox_mode, platform)
 
 # Read and sanitize the model settings filename (Windows users sometimes include quotes)
 default_llm = os.environ.get("AGENT_SETTING_CONFIG", "settings.openai.toml")

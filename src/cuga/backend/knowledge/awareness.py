@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -364,12 +365,15 @@ def get_engine_from_app_state() -> KnowledgeEngine | None:
     """Try to get the knowledge engine from the FastAPI app state singleton.
 
     This avoids needing to pass the engine through LangGraph's configurable dict.
-    Returns None if not available (e.g., running outside FastAPI context).
+    Returns None if not available (e.g., running outside FastAPI context) without
+    importing ``cuga.backend.server.main``.
     """
     try:
-        from cuga.backend.server.main import app
-
-        app_state = getattr(app.state, "app_state", None)
+        server_mod = sys.modules.get("cuga.backend.server.main")
+        if server_mod is None:
+            return None
+        app = getattr(server_mod, "app", None)
+        app_state = getattr(getattr(app, "state", None), "app_state", None) if app is not None else None
         return getattr(app_state, "knowledge_engine", None) if app_state else None
     except Exception:
         return None

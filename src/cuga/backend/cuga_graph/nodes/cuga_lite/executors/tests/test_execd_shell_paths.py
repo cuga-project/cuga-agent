@@ -95,18 +95,19 @@ async def test_kernel_run_command_reports_a_failure_with_its_exit_code(tmp_path)
     """A non-zero exit is visible even when stderr is empty (review item 33)."""
     kernel = _kernel_shell(str(tmp_path))
 
-    assert await kernel["run_command"]("false") == "\n[stderr]\n(exit code 1)"
-    assert await kernel["run_command"]("echo boom >&2; exit 3") == "\n[stderr]\nboom\n(exit code 3)"
+    assert await kernel["run_command"]("false") == "(exit code 1)"
+    assert await kernel["run_command"]("echo boom >&2; exit 3") == "boom\n(exit code 3)"
     assert (await kernel["run_command"]("echo ok")).strip() == "ok"
 
 
 async def test_kernel_run_command_stops_a_hung_command(tmp_path):
     kernel: dict = {}
-    exec(shell_tool_code(str(tmp_path), timeout=1), kernel)
+    exec(shell_tool_code(str(tmp_path), timeout=1, kill_grace_s=0.1), kernel)
 
-    out = await kernel["run_command"]("sleep 10")
+    out = await kernel["run_command"]("echo partial; sleep 10")
 
-    assert "timed out after 1s" in out and "[stderr]" in out
+    assert "partial" in out
+    assert "timed out after 1s" in out
 
 
 @pytest.mark.parametrize("cmd", ["sleep 10; echo late", "sleep 10 && echo late", "sleep 10 | cat"])
@@ -115,7 +116,7 @@ async def test_kernel_run_command_timeout_stops_a_compound_command(tmp_path, cmd
     import time
 
     kernel: dict = {}
-    exec(shell_tool_code(str(tmp_path), timeout=1), kernel)
+    exec(shell_tool_code(str(tmp_path), timeout=1, kill_grace_s=0.1), kernel)
 
     started = time.monotonic()
     out = await kernel["run_command"](cmd)

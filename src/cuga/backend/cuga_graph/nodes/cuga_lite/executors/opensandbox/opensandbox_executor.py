@@ -277,7 +277,13 @@ class OpenSandboxExecutor(RemoteExecutor):
                 stderr = "".join(line.text for line in result.logs.stderr)
                 exit_code = getattr(result, "exit_code", getattr(result, "return_code", None))
                 failed = bool(getattr(result, "error", None)) or (exit_code is not None and exit_code != 0)
-                return format_run_command_output(stdout, stderr, failed=failed)
+                return format_run_command_output(
+                    stdout,
+                    stderr,
+                    failed=failed,
+                    returncode=exit_code,
+                    cmd=cmd,
+                )
             except Exception as exc:
                 return f"[run_command error] {exc}"
 
