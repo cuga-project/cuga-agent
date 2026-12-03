@@ -1039,6 +1039,11 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
               )}
               {gatewayServers && (
                 <div className="add-tool-gateway-tools" aria-label="Gateway tools">
+                  {gatewayServers.length > 0 && (
+                    <h4 className="add-tool-gateway-summary cds--type-heading-compact-01">
+                      {gatewayServers.length} {gatewayServers.length === 1 ? "server" : "servers"} found — choose the tools for each
+                    </h4>
+                  )}
                   <p className="add-tool-gateway-selection" role="status" aria-live="polite">
                     Select the tools this agent may use ({gatewaySelected.size} selected)
                   </p>
@@ -1050,7 +1055,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
                       <div key={sv.name} className="add-tool-gateway-server" role="group" aria-label={sv.name}>
                         <Checkbox
                           id={`gw-server-${sv.name}`}
-                          labelText={<strong>{sv.name} ({names.length})</strong>}
+                          labelText={<><strong>{sv.name}</strong> <span className="add-tool-gateway-server-count">({names.length} {names.length === 1 ? "tool" : "tools"})</span></>}
                           checked={all && names.length > 0}
                           indeterminate={!all && names.some((n) => gatewaySelected.has(n))}
                           onChange={(_e, { checked }) => toggleGatewayTools(names, !!checked)}

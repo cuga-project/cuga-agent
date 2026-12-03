@@ -10,15 +10,24 @@
   margin-top: var(--cds-spacing-06, 1.5rem);
 }
 
+.add-tool-gateway-summary {
+  margin-bottom: var(--cds-spacing-02, 0.25rem);
+}
+
 .add-tool-gateway-selection {
-  margin-bottom: var(--cds-spacing-05, 1rem);
+  margin-bottom: var(--cds-spacing-03, 0.5rem);
   color: var(--cds-text-secondary);
   font-size: var(--cds-label-01-font-size, 0.75rem);
 }
 
 .add-tool-gateway-server {
   border-top: 1px solid var(--cds-border-subtle-01);
-  padding-block: var(--cds-spacing-05, 1rem);
+  padding-block: var(--cds-spacing-04, 0.75rem);
+}
+
+.add-tool-gateway-server-count {
+  color: var(--cds-text-secondary);
+  font-weight: 400;
 }
 
 .add-tool-gateway-server-tools {
@@ -40,14 +49,19 @@
   margin-bottom: var(--cds-spacing-03, 0.5rem);
 }
 
+/* Grid, not flex: each Carbon Select is wrapped in a column-flex `.cds--form-item`,
+   so a flex-basis on `.cds--select` would become a height (14rem) there. */
 .add-tool-gateway-credential {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
   gap: var(--cds-spacing-04, 0.75rem);
   margin: var(--cds-spacing-03, 0.5rem) 0 var(--cds-spacing-03, 0.5rem) var(--cds-spacing-06, 1.5rem);
 }
 
+.add-tool-gateway-credential .cds--form-item {
+  min-inline-size: 0;
+}
+
 .add-tool-gateway-credential .cds--select {
-  min-width: 14rem;
-  flex: 1 1 14rem;
+  inline-size: 100%;
 }
