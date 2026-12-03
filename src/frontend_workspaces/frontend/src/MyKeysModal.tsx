@@ -286,7 +286,12 @@ export function MyKeysModal({ open, onClose, initialTarget }: MyKeysModalProps) 
         const toBind = selected.filter((s) => !original.targets.some((o) => sameTarget(s, o)));
         let failure: string | null = null;
         for (const t of toUnbind) {
-          const res = await api.unbindMyKeyTarget({ gateway_instance_id: t.gateway_instance_id, server: t.server });
+          // With key_id: a server rebound to another key in the meantime keeps that binding.
+          const res = await api.unbindMyKeyTarget({
+            gateway_instance_id: t.gateway_instance_id,
+            server: t.server,
+            key_id: original.id,
+          });
           if (!res.ok) { failure = await errorMessage(res, "Could not remove a server"); break; }
         }
         if (!failure) {
@@ -455,7 +460,7 @@ export function MyKeysModal({ open, onClose, initialTarget }: MyKeysModalProps) 
           onChange={(e) => setValue(e.target.value)}
           invalid={valueError !== null}
           invalidText={valueError ?? ""}
-          autoComplete="off"
+          autoComplete="new-password"
           disabled={saving}
         />
         <TextInput

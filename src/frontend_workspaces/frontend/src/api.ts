@@ -5,7 +5,7 @@
 import type {
   BindPersonalKeyTargetBody,
   CreatePersonalKeyBody,
-  PersonalKeyTargetRef,
+  UnbindPersonalKeyTargetBody,
   UpdatePersonalKeyBody,
 } from "./types/personalKeys";
 
@@ -647,7 +647,7 @@ export async function bindMyKeyTarget(body: BindPersonalKeyTargetBody): Promise<
   return apiFetch("/api/me/key-targets", { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(body) });
 }
 
-export async function unbindMyKeyTarget(body: PersonalKeyTargetRef): Promise<Response> {
+export async function unbindMyKeyTarget(body: UnbindPersonalKeyTargetBody): Promise<Response> {
   return apiFetch("/api/me/key-targets", { method: "DELETE", headers: JSON_HEADERS, body: JSON.stringify(body) });
 }
 

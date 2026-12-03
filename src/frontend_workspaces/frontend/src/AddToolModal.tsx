@@ -24,12 +24,14 @@ import type {
   GatewayServer,
   GatewayRunAs,
   GatewayToolDef,
+  GatewayToolServer,
   GatewayCredentialMode,
   GatewayHeaderFormat,
   GatewayServerCredential,
 } from "./types/tools";
 import { AUTH_TYPE_OPTIONS, parseGatewayInstanceUrl } from "./types/tools";
 import * as api from "./api";
+import { useAuth } from "./AuthContext";
 import { matchSecretRef, secretIdFromRef, storedRefMissingFromList } from "./secretRefUtils";
 import "./AddToolModal.css";
 
@@ -188,6 +190,8 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   }, [launcherButtonRef]);
   const init = initFromTool(initial);
   const gatewayForm = !!gatewayOnly || !!initial?.gateway;
+  // Per-server credential choices are shown (and changed) only when personal keys are on.
+  const { personalKeysEnabled } = useAuth();
   if (gatewayOnly && !initial) {
     init.mcpMode = "gateway";
     init.description = "Tools from the MCP gateway";
@@ -308,12 +312,25 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   const needsKey = !isGateway && (authOption?.needsKey ?? false);
   const gatewayInstanceId = isGateway ? parseGatewayInstanceUrl(url) : null;
   const gatewayUserMode = isGateway && gatewayRunAs === "user";
-  // Definitions of the selected tools: from the last Connect, else as saved on the edited entry.
+  // As saved on the edited entry: full definitions (user mode) or only name and server (service ID mode).
+  const initialTools: (GatewayToolDef | GatewayToolServer)[] = initial?.gateway?.tools ?? [];
+  // Definitions of the selected tools: from the last Connect, else as saved on the edited user-mode entry.
   const selectedToolDefs: GatewayToolDef[] = (() => {
     const known = new Map<string, GatewayToolDef>();
-    (initial?.gateway?.tools ?? []).forEach((t) => known.set(t.name, t));
+    if (initial?.gateway?.run_as === "user") initialTools.forEach((t) => known.set(t.name, { description: "", ...t }));
     (gatewayServers ?? []).forEach((sv) => sv.tools.forEach((t) => known.set(t.name, { ...t, server: sv.name })));
     return [...gatewaySelected].sort().map((n) => known.get(n)).filter((t): t is GatewayToolDef => !!t);
+  })();
+  // The gateway server of each selected tool, from the last Connect, else as saved. A service ID
+  // entry saves only this map: the registry sends a personal key only to the tool's saved server.
+  const selectedToolServers: GatewayToolServer[] = (() => {
+    const servers = new Map<string, string>();
+    initialTools.forEach((t) => { if (t.server) servers.set(t.name, t.server); });
+    (gatewayServers ?? []).forEach((sv) => sv.tools.forEach((t) => servers.set(t.name, sv.name)));
+    return [...gatewaySelected].sort().flatMap((n) => {
+      const server = servers.get(n);
+      return server ? [{ name: n, server }] : [];
+    });
   })();
   // The selected saved secret (by the "Use saved secret" choice, not by the value's form: an env
   // secret is a bare name), else the ref stored on the edited entry when nothing is entered.
@@ -337,10 +354,23 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
       if (next.credential !== "personal_or_shared") delete next.shared_ref;
       return { ...prev, [server]: next };
     });
+  // Servers of the saved entry, shown for editing before the next Connect.
+  const savedServerNames = !sameInstanceAsSaved ? [] : [
+    ...new Set([
+      ...initialTools.map((t) => t.server).filter((n): n is string => !!n),
+      ...(initial?.gateway?.servers ?? []).map((s) => s.name),
+    ]),
+  ].sort();
+  // Servers whose credential control is on screen now (none while personal keys are off).
+  const visibleServerNames = !isGateway || !personalKeysEnabled
+    ? []
+    : gatewayServers ? gatewayServers.map((sv) => sv.name) : savedServerNames;
   // The `servers` to save: every entry the admin changed or that was saved before (never dropped on edit).
-  // Saved entries of the same instance that are not in the form state are kept as they were.
-  const savedServers = (): GatewayServerCredential[] =>
-    [
+  // Saved entries of the same instance that are not in the form state are kept as they were. While
+  // personal keys are off the controls are hidden and the saved entries are kept unchanged.
+  const savedServers = (): GatewayServerCredential[] => !personalKeysEnabled
+    ? (sameInstanceAsSaved ? initial?.gateway?.servers ?? [] : [])
+    : [
       ...Object.values(serverKeyModes),
       ...(sameInstanceAsSaved ? initial?.gateway?.servers ?? [] : []).filter((s) => !(s.name in serverKeyModes)),
     ]
@@ -352,9 +382,11 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
         header_format: c.header_format ?? "bearer",
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
-  const sharedRefMissing = Object.values(serverKeyModes).some(
-    (c) => c.credential === "personal_or_shared" && !c.shared_ref
-  );
+  // Only servers on screen are checked: a hidden entry must not block Save without a visible reason.
+  const sharedRefMissing = visibleServerNames.some((n) => {
+    const c = serverKeyModes[n];
+    return c?.credential === "personal_or_shared" && !c.shared_ref;
+  });
 
   const connectGateway = async () => {
     if (busy) return;
@@ -447,6 +479,8 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
           gateway: {
             instance_url: url.trim(),
             run_as: "service",
+            // Tools are listed from the gateway; only each selected tool's server is saved.
+            ...(selectedToolServers.length > 0 ? { tools: selectedToolServers } : {}),
             ...(savedServers().length > 0 ? { servers: savedServers() } : {}),
           },
           auth: { type: GATEWAY_AUTH_TYPE, value: ref },
@@ -609,14 +643,6 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
       </div>
     );
   };
-
-  // Servers of the saved entry, shown for editing before the next Connect.
-  const savedServerNames = !sameInstanceAsSaved ? [] : [
-    ...new Set([
-      ...(initial?.gateway?.tools ?? []).map((t) => t.server).filter((n): n is string => !!n),
-      ...(initial?.gateway?.servers ?? []).map((s) => s.name),
-    ]),
-  ].sort();
 
   const secretFields = (
     <>
@@ -1029,7 +1055,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
                           indeterminate={!all && names.some((n) => gatewaySelected.has(n))}
                           onChange={(_e, { checked }) => toggleGatewayTools(names, !!checked)}
                         />
-                        {renderCredentialControl(sv.name)}
+                        {personalKeysEnabled && renderCredentialControl(sv.name)}
                         <div className="add-tool-gateway-server-tools">
                           {sv.tools.map((t) => (
                             <Checkbox
@@ -1051,7 +1077,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
                   {gatewaySelected.size} tools selected. Connect to change the selection.
                 </p>
               )}
-              {!gatewayServers && savedServerNames.length > 0 && (
+              {personalKeysEnabled && !gatewayServers && savedServerNames.length > 0 && (
                 <div className="add-tool-gateway-tools" aria-label="Server credentials">
                   <p className="add-tool-gateway-selection">Server credentials</p>
                   {savedServerNames.map((n) => (

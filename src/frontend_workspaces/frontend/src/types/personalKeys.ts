@@ -43,3 +43,8 @@ export interface UpdatePersonalKeyBody {
 export interface BindPersonalKeyTargetBody extends PersonalKeyTargetRef {
   key_id: string;
 }
+
+/** Unbind a target; with `key_id`, only while the target is still bound to that key. */
+export interface UnbindPersonalKeyTargetBody extends PersonalKeyTargetRef {
+  key_id?: string;
+}

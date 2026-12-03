@@ -30,6 +30,12 @@ export interface GatewayToolDef {
   server?: string;
 }
 
+/** A selected tool's gateway MCP server, saved with service ID entries (their tools are listed from the gateway). */
+export interface GatewayToolServer {
+  name: string;
+  server: string;
+}
+
 /** Whose credential a gateway MCP server uses upstream. */
 export type GatewayCredentialMode = "gateway" | "personal" | "personal_or_shared";
 
@@ -49,8 +55,9 @@ export interface GatewayServerCredential {
 export interface ToolGateway {
   instance_url: string;
   run_as: GatewayRunAs;
-  /** Signed-in user mode: the selected tools' definitions, so the registry needs no API key. */
-  tools?: GatewayToolDef[];
+  /** Signed-in user mode: the selected tools' definitions, so the registry needs no API key.
+   *  Service ID mode: only each selected tool's name and server; a personal key is sent only to that server. */
+  tools?: GatewayToolDef[] | GatewayToolServer[];
   /** Per-server credential settings; a server without an entry uses the gateway's own credential. */
   servers?: GatewayServerCredential[];
 }
