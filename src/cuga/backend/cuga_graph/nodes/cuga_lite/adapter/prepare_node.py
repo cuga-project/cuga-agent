@@ -265,6 +265,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 initial_user_message=_first_user_message_text(state.chat_messages),
                 # compact only for a function-calling run: there the found tools are bound with their schema
                 compact=find_tools_compact_enabled(_execution_mode),
+                # hybrid: a found tool the bind cap left out is still callable from execute_python
+                code_hint=_execution_mode == EXECUTION_MODE_HYBRID,
             )
             tools_for_prompt = [find_tool]
             # Add find_tools to tools context for sandbox execution

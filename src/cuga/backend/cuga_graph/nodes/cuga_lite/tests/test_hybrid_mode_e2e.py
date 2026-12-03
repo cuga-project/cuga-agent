@@ -330,7 +330,7 @@ async def test_a_code_block_in_reply_text_is_corrected_not_executed():
     assert len(corrections) == 1
 
 
-# ── what the model is told about partial pages ───────────────────────────────
+# ── what the model is told about partial pages and found tools ───────────────
 
 
 def _rows_tool():
@@ -386,6 +386,23 @@ async def test_a_short_page_from_a_native_call_is_not_flagged():
     result = await _run(model, _config("page-short"), _rows_tool())
 
     assert "Pagination check" not in _replies(result["chat_messages"])["call_1"].content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code_hint", [True, False])
+async def test_find_tools_points_hybrid_at_execute_python(monkeypatch, code_hint):
+    from cuga.backend.cuga_graph.nodes.cuga_lite.helpers import find_tools as find_tools_module
+
+    listing = "# Found 1 Matching Tool(s)\n\n**Query:** list rows\n\n## 1. `list_rows`"
+    monkeypatch.setattr(find_tools_module.PromptUtils, "find_tools", AsyncMock(return_value=listing))
+    tool = await find_tools_module.create_find_tools_tool(
+        all_tools=[_rows_tool()], all_apps=[], app_to_tools_map=None, code_hint=code_hint
+    )
+
+    result = await tool.func(query="list rows", app_name="test_app")
+
+    assert result.startswith(listing)
+    assert (find_tools_module.HYBRID_FIND_TOOLS_NOTE in result) is code_hint
 
 
 # ── function calling is untouched ────────────────────────────────────────────

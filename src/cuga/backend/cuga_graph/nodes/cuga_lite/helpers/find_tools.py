@@ -52,6 +52,12 @@ def _ensure_web_app(apps: List[Any], all_apps: List[Any]) -> List[Any]:
     return apps
 
 
+HYBRID_FIND_TOOLS_NOTE = (
+    "Any tool listed here can be called from `execute_python` (`result = await tool_name(arg=...)`), "
+    "including tools that are not among your native tools: if you cannot call one natively, call it there."
+)
+
+
 def find_tools_compact_enabled(execution_mode: Optional[str]) -> bool:
     """Whether this run's find_tools returns the compact result.
 
@@ -73,6 +79,7 @@ async def create_find_tools_tool(
     llm: Optional[Any] = None,
     initial_user_message: Optional[str] = None,
     compact: bool = False,
+    code_hint: bool = False,
 ) -> StructuredTool:
     """Create a find_tools StructuredTool for tool discovery.
 
@@ -83,6 +90,9 @@ async def create_find_tools_tool(
         initial_user_message: First human message in the session; combined with the tool `query` for shortlisting.
         compact: Return the compact result (name, short description, parameter names). Pass
             ``find_tools_compact_enabled(execution_mode)``; the default keeps the full result.
+        code_hint: Hybrid mode. The bind cap ranks tools against the first user message, so a tool
+            found later may not be bound; every executable tool is callable from ``execute_python``,
+            and the result says so (``HYBRID_FIND_TOOLS_NOTE``).
 
     Returns:
         StructuredTool configured for finding relevant tools
@@ -124,7 +134,7 @@ async def create_find_tools_tool(
             # Query and task context travel separately so a non-LLM strategy can
             # weight them; the LLM strategy re-joins them into the same string
             # `_compose_find_tools_shortlister_query` produces above.
-            return await PromptUtils.find_tools(
+            result = await PromptUtils.find_tools(
                 query=query,
                 all_tools=filtered_tools,
                 all_apps=filtered_apps,
@@ -133,6 +143,9 @@ async def create_find_tools_tool(
                 task_context=initial_user_message,
                 compact=compact,
             )
+            if code_hint and filtered_tools and isinstance(result, str):
+                result = f"{result}\n\n{HYBRID_FIND_TOOLS_NOTE}"
+            return result
         except OutputParserException as e:
             logger.bind(
                 query_len=len(shortlister_query),
