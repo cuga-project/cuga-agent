@@ -291,6 +291,10 @@ async def apply_bind_tools_cap_and_merge(
     ``query``, take top-K (reserving 1 slot for ``find_tools`` when applicable), and return
     the ranked subset.
 
+    Tools named in ``tools_context_ref["_lc_bind_tools_reserved_names"]`` (hybrid's
+    ``execute_python``) get the same guarantee as ``find_tools``: they are kept out of
+    the ranking pool, take one capped slot each, and are always bound.
+
     Raises ``RuntimeError`` with an actionable message when the cap is exceeded but
     shortlisting is impossible — no user query, shortlister failure, or empty ranking.
     Failing loudly is intentional: silent truncation would corrupt research/benchmark
@@ -308,6 +312,11 @@ async def apply_bind_tools_cap_and_merge(
         tools_context_ref=tools_context_ref,
     )
 
+    reserved_names = set((tools_context_ref or {}).get("_lc_bind_tools_reserved_names") or [])
+    reserved = [t for t in bound if getattr(t, "name", "") in reserved_names]
+    if reserved:
+        bound = [t for t in bound if getattr(t, "name", "") not in reserved_names]
+
     keep_find_tools = include_find_tools and find_tools_tool is not None
     ranking_pool = _build_ranking_pool(
         bound,
@@ -317,14 +326,13 @@ async def apply_bind_tools_cap_and_merge(
     )
 
     def _append_find_tools(tools: List[StructuredTool]) -> List[StructuredTool]:
-        if not keep_find_tools or find_tools_tool is None:
-            return tools
-        if find_tools_name in {getattr(t, "name", "") for t in tools}:
-            return tools
-        return [*tools, find_tools_tool]
+        if keep_find_tools and find_tools_tool is not None:
+            if find_tools_name not in {getattr(t, "name", "") for t in tools}:
+                tools = [*tools, find_tools_tool]
+        return [*tools, *reserved]
 
     cap_disabled = max_count <= 0
-    effective_count = len(ranking_pool) + (1 if keep_find_tools else 0)
+    effective_count = len(ranking_pool) + (1 if keep_find_tools else 0) + len(reserved)
     if cap_disabled or effective_count <= max_count:
         return _append_find_tools(ranking_pool)
 
@@ -340,7 +348,7 @@ async def apply_bind_tools_cap_and_merge(
             f"(c) set the cap to 0 to disable (Groq/OpenAI will reject)."
         )
 
-    reserve = 1 if keep_find_tools else 0
+    reserve = (1 if keep_find_tools else 0) + len(reserved)
     target_k = max_count - reserve
     if target_k <= 0:
         return _append_find_tools([])

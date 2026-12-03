@@ -749,12 +749,15 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             lc_bind_tools_meta["_lc_bind_tools_overlay_structured_tools"] = [
                 t for t in (tools_for_prompt or []) if getattr(t, "name", None)
             ]
+            # Hybrid's execute_python: a bindable schema only (plan_tool_calls splices
+            # its code into the block), kept out of the tools context so code cannot
+            # call it, and reserved so the bind cap's shortlister never drops it.
+            # Reset every turn: the mode can change per invoke.
+            lc_bind_tools_meta["_lc_bind_tools_reserved_names"] = []
             if _execution_mode == EXECUTION_MODE_HYBRID:
-                # Bindable schema only: plan_tool_calls splices its code into the
-                # block. Kept out of the tools context so code cannot call it.
-                lc_bind_tools_meta["_lc_bind_tools_overlay_structured_tools"].append(
-                    create_execute_python_tool()
-                )
+                execute_python_tool = create_execute_python_tool()
+                lc_bind_tools_meta["_lc_bind_tools_overlay_structured_tools"].append(execute_python_tool)
+                lc_bind_tools_meta["_lc_bind_tools_reserved_names"] = [execute_python_tool.name]
             # Function-calling advertises exactly what generated code could call: the
             # executable set (already filtered per sub-task / relevant apps, knowledge
             # tools already popped when out of scope) plus the in-graph overlays.

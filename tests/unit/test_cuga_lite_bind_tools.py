@@ -678,3 +678,47 @@ async def test_bind_tools_cap_reserves_slot_for_find_tools():
     model.bind_tools.assert_called_once()
     (bound,), _kwargs = model.bind_tools.call_args
     assert [t.name for t in bound] == ["tool_000", "tool_001", "tool_002", "find_tools"]
+
+
+@pytest.mark.asyncio
+async def test_bind_tools_cap_never_drops_a_reserved_tool():
+    """Hybrid reserves execute_python: over the cap it is kept out of the ranking pool,
+    costs one slot, and is always bound, whatever the shortlister picks."""
+    tools = [_stub_tool(f"tool_{i:03d}") for i in range(10)]
+    execute_python = _stub_tool("execute_python")
+    provider = AsyncMock()
+    provider.get_all_tools = AsyncMock(return_value=tools)
+    provider.get_apps = AsyncMock(return_value=[])
+    model = MagicMock()
+    seen = {}
+
+    async def fake_shortlist(
+        query, all_tools, all_apps, llm=None, top_k=4, instructions=None, run_config=None
+    ):
+        seen["pool"], seen["top_k"] = [t.name for t in all_tools], top_k
+        return [t.name for t in all_tools[:top_k]]
+
+    with (
+        patch(
+            "cuga.backend.cuga_graph.nodes.cuga_lite.helpers.bind_tools.bind_tools_max_count_from_settings",
+            return_value=5,
+        ),
+        patch(
+            "cuga.backend.cuga_graph.nodes.cuga_lite.bind_tools.cap.PromptUtils.shortlist_tool_names",
+            side_effect=fake_shortlist,
+        ),
+    ):
+        await resolve_model_with_bind_tools(
+            model,
+            configurable={"cuga_lite_bind_tools_mode": "all"},
+            tools_context_ref={
+                "_lc_bind_tools_overlay_structured_tools": [execute_python],
+                "_lc_bind_tools_reserved_names": ["execute_python"],
+            },
+            tool_provider=provider,
+            query="sum every page",
+        )
+
+    bound = [t.name for t in model.bind_tools.call_args.args[0]]
+    assert "execute_python" not in seen["pool"] and seen["top_k"] == 4
+    assert len(bound) == 5 and bound[-1] == "execute_python"
