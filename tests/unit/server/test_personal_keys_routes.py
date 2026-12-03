@@ -1,0 +1,557 @@
+"""Routes under /api/me for personal API keys: ownership, limits, Vault order, proxy stripping."""
+
+from __future__ import annotations
+
+import json
+import uuid
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from cuga.backend.secrets import personal_keys
+from cuga.backend.server import personal_keys_routes as routes
+from cuga.backend.server.auth import require_chat_access
+from cuga.backend.server.auth.models import UserInfo
+from cuga.backend.storage import facade, personal_keys_store as pks
+from cuga.backend.tools_env.registry import mcp_gateway
+
+pytestmark = pytest.mark.unit
+
+SECRET = "ghp_SuperSecretValue123"  # pragma: allowlist secret
+GW = "inst-1"
+
+
+class FakeVault:
+    """In-memory stand-in for PersonalKeyVault (sync, like the real one)."""
+
+    def __init__(self) -> None:
+        self.data: dict[tuple[str, str], str] = {}
+        self.fail_write = False
+        self.fail_delete = False
+        self.calls: list[tuple[str, str, str]] = []
+
+    def write(self, owner_id: str, key_id: str, value: str) -> None:
+        self.calls.append(("write", owner_id, key_id))
+        if self.fail_write:
+            raise RuntimeError("vault is down")
+        self.data[(owner_id, key_id)] = value
+
+    def read(self, owner_id: str, key_id: str) -> str | None:
+        return self.data.get((owner_id, key_id))
+
+    def delete(self, owner_id: str, key_id: str) -> None:
+        self.calls.append(("delete", owner_id, key_id))
+        if self.fail_delete:
+            raise RuntimeError("vault is down")
+        self.data.pop((owner_id, key_id), None)
+
+
+@pytest.fixture
+def vault(monkeypatch):
+    fake = FakeVault()
+    monkeypatch.setattr(routes, "_vault", lambda: fake)
+    return fake
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    path = tmp_path / "keys.db"
+    monkeypatch.setattr(facade, "_storage_facade", None)
+    monkeypatch.setattr(facade, "_storage_mode", lambda: "local")
+    monkeypatch.setattr(facade, "_local_db_path", lambda: str(path))
+    monkeypatch.setattr(facade, "_postgres_url", lambda: "")
+    yield path
+    facade.get_storage().get_relational_store("config").close_sync()
+
+
+@pytest.fixture
+def who():
+    """Mutable current user: ``who.sub = "bob"`` switches the caller."""
+
+    class _Who:
+        sub: str | None = "alice"
+
+    return _Who()
+
+
+@pytest.fixture
+def enabled(monkeypatch):
+    monkeypatch.setattr(personal_keys, "enabled", lambda: True)
+
+
+@pytest.fixture
+async def client(db, vault, who, enabled):
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[require_chat_access] = lambda: UserInfo(sub=who.sub) if who.sub else None
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+async def _create(client, name="github", value=SECRET, **extra):
+    return await client.post("/api/me/keys", json={"name": name, "value": value, **extra})
+
+
+async def test_routes_404_when_disabled(db, vault, who, monkeypatch):
+    monkeypatch.setattr(personal_keys, "enabled", lambda: False)
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[require_chat_access] = lambda: UserInfo(sub="alice")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        kid = str(uuid.uuid4())
+        responses = [
+            await c.get("/api/me/keys"),
+            await c.post("/api/me/keys", json={"name": "a", "value": "v"}),
+            await c.put(f"/api/me/keys/{kid}", json={"name": "b"}),
+            await c.delete(f"/api/me/keys/{kid}"),
+            await c.get("/api/me/key-targets"),
+            await c.put(
+                "/api/me/key-targets", json={"gateway_instance_id": GW, "server": "s", "key_id": kid}
+            ),
+            await c.request("DELETE", "/api/me/key-targets", json={"gateway_instance_id": GW, "server": "s"}),
+        ]
+    assert [r.status_code for r in responses] == [404] * 7
+    assert vault.calls == []
+
+
+async def test_no_signed_in_user_is_401(client, who):
+    who.sub = None
+    assert (await client.get("/api/me/keys")).status_code == 401
+
+
+async def test_create_then_list_never_returns_value(client, vault):
+    created = await _create(client, description="work")
+    assert created.status_code == 201
+    body = created.json()
+    assert set(body) == {"id", "name", "description", "created_at", "updated_at", "targets"}
+    assert body["name"] == "github" and body["description"] == "work" and body["targets"] == []
+    assert vault.data[("alice", body["id"])] == SECRET
+
+    listed = await client.get("/api/me/keys")
+    assert listed.status_code == 200
+    assert [k["id"] for k in listed.json()] == [body["id"]]
+    for response in (created, listed):
+        assert SECRET not in response.text
+
+
+async def test_create_with_targets_binds_them(client):
+    created = await _create(client, targets=[{"gateway_instance_id": GW, "server": "github"}])
+    assert created.status_code == 201
+    assert created.json()["targets"] == [{"gateway_instance_id": GW, "server": "github"}]
+    listed = (await client.get("/api/me/keys")).json()
+    assert listed[0]["targets"] == [{"gateway_instance_id": GW, "server": "github"}]
+
+
+async def test_value_too_long_rejected(client, vault):
+    r = await _create(client, value="x" * 8193)
+    assert r.status_code == 422
+    assert "x" * 100 not in r.text
+    assert vault.data == {}
+    assert (await _create(client, value="x" * 8192)).status_code == 201
+
+
+async def test_multibyte_value_counts_bytes(client):
+    assert (await _create(client, name="a", value="é" * 4097)).status_code == 422
+
+
+@pytest.mark.parametrize("name", ["a/b", "", "x" * 65, "has space", "ü"])
+async def test_bad_name_rejected(client, name):
+    r = await _create(client, name=name)
+    assert r.status_code == 422
+    assert SECRET not in r.text
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "line1\nline2", "with\rcr", "nul\x00byte"])
+async def test_bad_value_rejected_without_echo(client, bad):
+    r = await _create(client, value=bad)
+    assert r.status_code == 422
+    assert "line1" not in r.text
+
+
+async def test_description_too_long_rejected(client):
+    assert (await _create(client, description="d" * 257)).status_code == 422
+
+
+async def test_malformed_body_does_not_echo_value(client):
+    r = await client.post(
+        "/api/me/keys",
+        content='{"name": "a", "value": "' + SECRET + '"',
+        headers={"content-type": "application/json"},
+    )
+    assert r.status_code == 422
+    assert SECRET not in r.text
+    r = await client.post("/api/me/keys", json={"name": "a", "value": 123})
+    assert r.status_code == 422
+
+
+async def test_name_taken_is_409_and_leaves_no_vault_entry(client, vault):
+    assert (await _create(client)).status_code == 201
+    r = await _create(client, value="other")
+    assert r.status_code == 409
+    assert len(vault.data) == 1
+    # another user may reuse the name
+    assert (await client.get("/api/me/keys")).status_code == 200
+
+
+async def test_db_failure_on_create_removes_vault_entry(client, vault, monkeypatch):
+    async def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(pks, "create_key", boom)
+    r = await _create(client)
+    assert r.status_code == 500
+    assert SECRET not in r.text
+    assert vault.data == {}
+    assert [c[0] for c in vault.calls] == ["write", "delete"]
+
+
+async def test_update_name_description_and_value(client, vault):
+    kid = (await _create(client)).json()["id"]
+    r = await client.put(
+        f"/api/me/keys/{kid}", json={"name": "renamed", "description": "d", "value": "new-v"}
+    )
+    assert r.status_code == 200
+    assert r.json()["name"] == "renamed" and r.json()["description"] == "d"
+    assert "new-v" not in r.text
+    assert vault.data[("alice", kid)] == "new-v"
+
+    r = await client.put(f"/api/me/keys/{kid}", json={"description": "only"})
+    assert r.status_code == 200 and r.json()["name"] == "renamed"
+    assert vault.data[("alice", kid)] == "new-v"  # value untouched
+
+
+async def test_update_to_taken_name_is_409_and_keeps_value(client, vault):
+    await _create(client, name="one")
+    kid = (await _create(client, name="two", value="v2")).json()["id"]
+    r = await client.put(f"/api/me/keys/{kid}", json={"name": "one", "value": "new"})
+    assert r.status_code == 409
+    assert vault.data[("alice", kid)] == "v2"
+
+
+async def test_update_rejects_empty_body_and_bad_fields(client):
+    kid = (await _create(client)).json()["id"]
+    assert (await client.put(f"/api/me/keys/{kid}", json={})).status_code == 422
+    assert (await client.put(f"/api/me/keys/{kid}", json={"name": "a/b"})).status_code == 422
+    assert (await client.put(f"/api/me/keys/{kid}", json={"value": "x" * 8193})).status_code == 422
+
+
+async def test_cannot_touch_other_users_key(client, vault, who):
+    kid = (await _create(client)).json()["id"]
+    who.sub = "bob"
+    assert (
+        await client.put(f"/api/me/keys/{kid}", json={"name": "mine", "value": "stolen"})
+    ).status_code == 404
+    assert (await client.delete(f"/api/me/keys/{kid}")).status_code == 404
+    bind = await client.put(
+        "/api/me/key-targets", json={"gateway_instance_id": GW, "server": "github", "key_id": kid}
+    )
+    assert bind.status_code == 404
+    assert (await client.get("/api/me/keys")).json() == []
+    assert vault.data == {("alice", kid): SECRET}
+    assert await pks.list_targets("", "bob") == []
+    who.sub = "alice"
+    assert (await client.get("/api/me/keys")).json()[0]["name"] == "github"
+
+
+async def test_non_uuid_key_id_is_404(client):
+    assert (await client.put("/api/me/keys/not-a-uuid", json={"name": "x"})).status_code == 404
+    assert (await client.delete("/api/me/keys/not-a-uuid")).status_code == 404
+
+
+async def test_delete_removes_vault_entry_and_targets(client, vault):
+    kid = (await _create(client, targets=[{"gateway_instance_id": GW, "server": "github"}])).json()["id"]
+    r = await client.delete(f"/api/me/keys/{kid}")
+    assert r.status_code == 204
+    assert vault.data == {}
+    assert await pks.list_targets("", "alice") == []
+    assert (await client.get("/api/me/keys")).json() == []
+    assert (await client.delete(f"/api/me/keys/{kid}")).status_code == 404
+
+
+async def test_delete_orders_db_before_vault(client, vault, monkeypatch):
+    kid = (await _create(client)).json()["id"]
+    order: list[str] = []
+    real = pks.delete_key
+
+    async def spy(*a, **k):
+        order.append("db")
+        return await real(*a, **k)
+
+    monkeypatch.setattr(pks, "delete_key", spy)
+    monkeypatch.setattr(vault, "delete", lambda o, k: order.append("vault"))
+    assert (await client.delete(f"/api/me/keys/{kid}")).status_code == 204
+    assert order == ["db", "vault"]
+
+
+async def test_delete_vault_failure_is_503(client, vault):
+    kid = (await _create(client)).json()["id"]
+    vault.fail_delete = True
+    r = await client.delete(f"/api/me/keys/{kid}")
+    assert r.status_code == 503
+    assert SECRET not in r.text
+    assert (await client.get("/api/me/keys")).json() == []  # rows are gone, as ordered
+
+
+async def test_bind_and_unbind_target(client):
+    kid = (await _create(client)).json()["id"]
+    body = {"gateway_instance_id": GW, "server": "github", "key_id": kid}
+    assert (await client.put("/api/me/key-targets", json=body)).status_code == 204
+    assert await pks.get_bound_key_id("", "alice", GW, "github") == kid
+    assert (await client.get("/api/me/keys")).json()[0]["targets"] == [
+        {"gateway_instance_id": GW, "server": "github"}
+    ]
+    r = await client.request(
+        "DELETE", "/api/me/key-targets", json={"gateway_instance_id": GW, "server": "github"}
+    )
+    assert r.status_code == 204
+    assert await pks.get_bound_key_id("", "alice", GW, "github") is None
+    assert (await client.get("/api/me/keys")).json()[0]["targets"] == []
+
+
+async def test_bind_rebinds_to_another_key(client):
+    k1 = (await _create(client, name="one")).json()["id"]
+    k2 = (await _create(client, name="two")).json()["id"]
+    for kid in (k1, k2):
+        await client.put(
+            "/api/me/key-targets", json={"gateway_instance_id": GW, "server": "s", "key_id": kid}
+        )
+    assert await pks.get_bound_key_id("", "alice", GW, "s") == k2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"gateway_instance_id": "bad id!", "server": "s"},
+        {"gateway_instance_id": GW, "server": ""},
+        {"gateway_instance_id": GW},
+    ],
+)
+async def test_bad_target_rejected(client, body):
+    kid = (await _create(client)).json()["id"]
+    assert (await client.put("/api/me/key-targets", json={**body, "key_id": kid})).status_code == 422
+    assert (await client.request("DELETE", "/api/me/key-targets", json=body)).status_code == 422
+
+
+async def test_vault_failure_returns_503_without_value(client, vault):
+    vault.fail_write = True
+    r = await _create(client)
+    assert r.status_code == 503
+    assert SECRET not in r.text
+    assert (await client.get("/api/me/keys")).json() == []  # no DB row left
+
+    vault.fail_write = False
+    kid = (await _create(client)).json()["id"]
+    vault.fail_write = True
+    r = await client.put(f"/api/me/keys/{kid}", json={"value": "replacement-secret"})
+    assert r.status_code == 503
+    assert "replacement-secret" not in r.text
+
+
+async def test_key_targets_lists_status_for_this_user(client, monkeypatch, who):
+    async def fake_targets():
+        return [
+            {
+                "gateway_instance_id": GW,
+                "gateway_host": "gw.example.com",
+                "server": "github",
+                "credential": "personal",
+                "agents": ["a1"],
+            },
+            {
+                "gateway_instance_id": GW,
+                "gateway_host": "gw.example.com",
+                "server": "jira",
+                "credential": "personal_or_shared",
+                "agents": ["a1", "a2"],
+            },
+        ]
+
+    monkeypatch.setattr(personal_keys, "available_targets", fake_targets)
+    kid = (await _create(client)).json()["id"]
+    await client.put(
+        "/api/me/key-targets", json={"gateway_instance_id": GW, "server": "github", "key_id": kid}
+    )
+    items = (await client.get("/api/me/key-targets")).json()
+    assert {(i["server"], i["key_id"]) for i in items} == {("github", kid), ("jira", None)}
+    assert set(items[0]) == {
+        "gateway_instance_id",
+        "gateway_host",
+        "server",
+        "credential",
+        "agents",
+        "key_id",
+    }
+    who.sub = "bob"
+    assert {i["key_id"] for i in (await client.get("/api/me/key-targets")).json()} == {None}
+
+
+# --- available_targets (reads published configs of this instance's agents) ---
+
+
+@pytest.fixture
+def published(monkeypatch):
+    from cuga.backend.server import config_store
+
+    monkeypatch.setattr(mcp_gateway, "allowed_hosts", lambda: ["gw.example.com"])
+    configs: dict[str, dict] = {}
+
+    async def agents():
+        return [{"agent_id": a, "last_updated": ""} for a in configs]
+
+    async def load(version=None, agent_id="cuga-default"):
+        cfg = configs.get(agent_id)
+        return (cfg, "1") if cfg is not None else (None, None)
+
+    monkeypatch.setattr(config_store, "list_agents_with_configs", agents)
+    monkeypatch.setattr(config_store, "load_config", load)
+    return configs
+
+
+def _tool(name="gw", instance=GW, servers=None):
+    return {
+        "name": name,
+        "type": "mcp",
+        "gateway": {
+            "instance_url": f"https://gw.example.com/?instance={instance}",
+            "instance_id": instance,
+            "run_as": "user",
+            "servers": servers or [],
+        },
+    }
+
+
+async def test_available_targets_merges_agents_and_filters_credentials(published):
+    servers = [
+        {"name": "github", "credential": "personal"},
+        {"name": "jira", "credential": "personal_or_shared", "shared_ref": "db://jira"},
+        {"name": "plain", "credential": "gateway"},
+    ]
+    published["a1"] = {"tools": [_tool(servers=servers), {"name": "local", "type": "mcp"}]}
+    published["a2"] = {"tools": [_tool(servers=servers[:1])]}
+    published["a3"] = {"tools": []}
+    published["a4"] = {}
+    targets = await personal_keys.available_targets()
+    by_server = {t["server"]: t for t in targets}
+    assert set(by_server) == {"github", "jira"}
+    assert by_server["github"] == {
+        "gateway_instance_id": GW,
+        "gateway_host": "gw.example.com",
+        "server": "github",
+        "credential": "personal",
+        "agents": ["a1", "a2"],
+    }
+    assert by_server["jira"]["agents"] == ["a1"]
+    assert by_server["jira"]["credential"] == "personal_or_shared"
+
+
+async def test_available_targets_skips_bad_entries_and_separates_instances(published):
+    bad_host = _tool(servers=[{"name": "x", "credential": "personal"}])
+    bad_host["gateway"]["instance_url"] = "https://evil.example.net/?instance=inst-9"
+    published["a1"] = {
+        "tools": [
+            bad_host,
+            _tool(instance="inst-2", servers=[{"name": "github", "credential": "personal"}]),
+            _tool(instance="inst-1", servers=[{"name": "github", "credential": "personal"}]),
+        ]
+    }
+    targets = await personal_keys.available_targets()
+    assert [(t["gateway_instance_id"], t["server"]) for t in targets] == [
+        ("inst-1", "github"),
+        ("inst-2", "github"),
+    ]
+
+
+async def test_available_targets_empty_without_agents(published):
+    assert await personal_keys.available_targets() == []
+
+
+# --- auth config flag ---
+
+
+async def test_auth_config_reports_flag(monkeypatch):
+    from cuga.backend.server import main
+
+    monkeypatch.setattr(personal_keys, "enabled", lambda: True)
+    assert json.loads((await main.auth_config()).body)["personal_keys_enabled"] is True
+    monkeypatch.setattr(personal_keys, "enabled", lambda: False)
+    body = json.loads((await main.auth_config()).body)
+    assert body["personal_keys_enabled"] is False
+    assert {"enabled", "authorization_enabled"} <= set(body)
+
+
+# --- /functions/call proxy ---
+
+
+def test_strip_client_personal_key_removes_header_and_body_fields():
+    headers = {
+        "X-Upstream-Authorization": "Bearer attacker",
+        "authorization": "Bearer ok",
+        "content-length": "999",
+    }
+    body = json.dumps(
+        {"app_name": "a", "function_name": "f", "args": {}, "personal_key": "k", "personal_key_absent": True}
+    )
+    out_headers, out_body = personal_keys.strip_client_personal_key(headers, body.encode())
+    assert "X-Upstream-Authorization" not in out_headers
+    assert out_headers["authorization"] == "Bearer ok"
+    assert "content-length" not in {h.lower() for h in out_headers}
+    assert json.loads(out_body) == {"app_name": "a", "function_name": "f", "args": {}}
+
+
+def test_strip_client_personal_key_leaves_other_bodies_untouched():
+    headers = {"content-length": "5", "x-upstream-authorization": "v"}
+    out_headers, out_body = personal_keys.strip_client_personal_key(headers, b"not json")
+    assert out_body == b"not json"
+    assert out_headers == {"content-length": "5"}
+    out_headers, out_body = personal_keys.strip_client_personal_key({}, b'{"a": 1}')
+    assert out_body == b'{"a": 1}'  # unchanged bytes when nothing was removed
+    out_headers, out_body = personal_keys.strip_client_personal_key({}, b"[1, 2]")
+    assert out_body == b"[1, 2]"
+
+
+async def test_proxy_strips_personal_key(monkeypatch):
+    from cuga.backend.server import main
+
+    sent: dict = {}
+
+    class FakeResponse:
+        headers = {"content-type": "application/json"}
+        status_code = 200
+
+        def json(self):
+            return {"ok": True}
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, content=None, headers=None, params=None):
+            sent.update(url=url, content=content, headers=headers)
+            return FakeResponse()
+
+    class FakeRequest:
+        headers = {
+            "host": "x",
+            "X-Upstream-Authorization": "Bearer attacker",
+            "content-type": "application/json",
+            "content-length": "80",
+        }
+        query_params: dict = {}
+
+        async def body(self):
+            return json.dumps({"app_name": "a", "personal_key": "k", "personal_key_absent": True}).encode()
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
+    response = await main.proxy_function_call(FakeRequest(), current_user=None)
+    assert response.status_code == 200
+    assert "x-upstream-authorization" not in {h.lower() for h in sent["headers"]}
+    forwarded = json.loads(sent["content"])
+    assert forwarded == {"app_name": "a"}

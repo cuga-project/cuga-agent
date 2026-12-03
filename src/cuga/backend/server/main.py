@@ -2751,9 +2751,11 @@ app.state.draft_app_state = draft_app_state
 # _get_engine() in routes.py returns 503 if engine isn't initialized yet.
 from cuga.backend.knowledge.routes import knowledge_router  # noqa: E402
 from cuga.backend.server.memory_routes import router as memory_router  # noqa: E402
+from cuga.backend.server.personal_keys_routes import router as personal_keys_router  # noqa: E402
 
 app.include_router(knowledge_router)
 app.include_router(memory_router)
+app.include_router(personal_keys_router)
 _cors_origins = (
     ["https://localhost:7860", "https://localhost:3002"]
     if (getattr(settings, "auth", None) and getattr(settings.auth, "enabled", False))
@@ -2863,7 +2865,15 @@ async def readiness(subsystem: Optional[str] = Query(None)):
 
 @app.get("/api/auth/config")
 async def auth_config():
-    return JSONResponse({"enabled": _auth_enabled(), "authorization_enabled": _authorization_enabled()})
+    from cuga.backend.secrets import personal_keys
+
+    return JSONResponse(
+        {
+            "enabled": _auth_enabled(),
+            "authorization_enabled": _authorization_enabled(),
+            "personal_keys_enabled": personal_keys.enabled(),
+        }
+    )
 
 
 @app.get("/api/ui/config")
@@ -5635,6 +5645,11 @@ async def proxy_function_call(
 
         headers.pop('host', None)
         logger.info(f"Function call request host: {host}")
+
+        # A client must not choose the personal key that goes to an upstream server.
+        from cuga.backend.secrets import personal_keys
+
+        headers, body = personal_keys.strip_client_personal_key(headers, body)
 
         trajectory_path = request.query_params.get('trajectory_path')
         params = {}

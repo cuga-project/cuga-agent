@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from loguru import logger
 
@@ -170,3 +171,78 @@ class PersonalKeyVault:
         _with_client(
             lambda c: c.secrets.kv.v2.delete_metadata_and_all_versions(path=path, mount_point=_mount())
         )
+
+
+# Limits of the self-service API (design section 7.4).
+MAX_VALUE_BYTES = 8192
+MAX_DESCRIPTION_CHARS = 256
+NAME_PATTERN = r"^[A-Za-z0-9._-]{1,64}$"
+
+# Never accepted from a client of the proxy: only the agent process sets them, after its own lookup.
+CLIENT_HEADERS_TO_DROP = frozenset({"x-upstream-authorization"})
+CLIENT_BODY_FIELDS_TO_DROP = ("personal_key", "personal_key_absent")
+
+
+def strip_client_personal_key(headers: dict[str, str], body: bytes) -> tuple[dict[str, str], bytes]:
+    """Drop the upstream key header and personal key body fields from a request to forward.
+
+    Used by the ``/functions/call`` proxy so a client cannot choose the key that is sent upstream.
+    The body is changed only when it is a JSON object that has one of the fields; then the stale
+    ``content-length`` header is dropped too.
+    """
+    import json
+
+    clean = {k: v for k, v in headers.items() if k.strip().lower() not in CLIENT_HEADERS_TO_DROP}
+    try:
+        data = json.loads(body) if body else None
+    except (ValueError, UnicodeDecodeError):
+        return clean, body
+    if not isinstance(data, dict) or not any(f in data for f in CLIENT_BODY_FIELDS_TO_DROP):
+        return clean, body
+    for field in CLIENT_BODY_FIELDS_TO_DROP:
+        data.pop(field, None)
+    clean = {k: v for k, v in clean.items() if k.lower() != "content-length"}
+    return clean, json.dumps(data).encode("utf-8")
+
+
+async def available_targets() -> list[dict[str, Any]]:
+    """Servers that need a personal key in the published agents of this CUGA instance.
+
+    One entry per ``(gateway_instance_id, server)`` whose credential is ``personal`` or
+    ``personal_or_shared``, with the ids of the agents that use it. Entries whose instance URL
+    is invalid or not allowed are skipped (the registry skips them too).
+    """
+    from cuga.backend.server import config_store
+    from cuga.backend.tools_env.registry import mcp_gateway
+
+    wanted = (mcp_gateway.CREDENTIAL_PERSONAL, mcp_gateway.CREDENTIAL_PERSONAL_OR_SHARED)
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    for agent in await config_store.list_agents_with_configs():
+        agent_id = agent["agent_id"]
+        config, _version = await config_store.load_config(None, agent_id)
+        for tool in (config or {}).get("tools") or []:
+            gateway = tool.get("gateway") if isinstance(tool, dict) else None
+            if not isinstance(gateway, dict):
+                continue
+            servers = [s for s in mcp_gateway.gateway_servers(gateway) if s["credential"] in wanted]
+            if not servers:
+                continue
+            try:
+                instance = mcp_gateway.parse_instance_url(str(gateway.get("instance_url") or ""))
+            except ValueError:
+                continue
+            host = urlsplit(instance.base_url).hostname or ""
+            for entry in servers:
+                item = found.setdefault(
+                    (instance.instance_id, entry["name"]),
+                    {
+                        "gateway_instance_id": instance.instance_id,
+                        "gateway_host": host,
+                        "server": entry["name"],
+                        "credential": entry["credential"],
+                        "agents": [],
+                    },
+                )
+                if agent_id not in item["agents"]:
+                    item["agents"].append(agent_id)
+    return [found[k] for k in sorted(found)]
