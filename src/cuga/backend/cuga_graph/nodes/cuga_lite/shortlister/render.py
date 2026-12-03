@@ -53,8 +53,11 @@ def render_tools_markdown(
     tools: List[StructuredTool],
     display_query: str,
     notes: Optional[List[str]] = None,
+    compact: bool = False,
 ) -> str:
     """Render ``candidates`` as markdown.
+
+    ``compact`` is passed to ``_render_find_tools_markdown`` (the short result for function calling).
 
     ``display_query`` is shown verbatim in the ``**Query:**`` header — callers
     pass the same composed string the LLM saw, so output is unchanged.
@@ -96,7 +99,7 @@ def render_tools_markdown(
         tool.name: getattr(tool, 'description', None) for tool in tools if hasattr(tool, 'description')
     }
 
-    markdown = _render_find_tools_markdown(display_query, enriched_tools, tool_descriptions)
+    markdown = _render_find_tools_markdown(display_query, enriched_tools, tool_descriptions, compact=compact)
     if note_text:
         return f"{markdown}\n{note_text}"
     return markdown
