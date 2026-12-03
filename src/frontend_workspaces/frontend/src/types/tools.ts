@@ -26,6 +26,23 @@ export interface GatewayToolDef {
   name: string;
   description: string;
   inputSchema?: Record<string, unknown>;
+  /** The gateway MCP server (discovery group name) that provides the tool. */
+  server?: string;
+}
+
+/** Whose credential a gateway MCP server uses upstream. */
+export type GatewayCredentialMode = "gateway" | "personal" | "personal_or_shared";
+
+/** How a personal key is sent in the upstream Authorization header. */
+export type GatewayHeaderFormat = "bearer" | "raw";
+
+/** Credential setting of one gateway MCP server (a discovery group). */
+export interface GatewayServerCredential {
+  name: string;
+  credential: GatewayCredentialMode;
+  /** Agent secret reference; only for `personal_or_shared`. */
+  shared_ref?: string;
+  header_format?: GatewayHeaderFormat;
 }
 
 /** MCP gateway instance entry. `url` holds the instance URL (https://<gateway>/?instance=<id>). */
@@ -34,6 +51,8 @@ export interface ToolGateway {
   run_as: GatewayRunAs;
   /** Signed-in user mode: the selected tools' definitions, so the registry needs no API key. */
   tools?: GatewayToolDef[];
+  /** Per-server credential settings; a server without an entry uses the gateway's own credential. */
+  servers?: GatewayServerCredential[];
 }
 
 /** A tool the gateway instance exposes, grouped by the gateway's MCP server. */

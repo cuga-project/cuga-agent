@@ -39,3 +39,15 @@
   color: var(--cds-text-secondary);
   margin-bottom: var(--cds-spacing-03, 0.5rem);
 }
+
+.add-tool-gateway-credential {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cds-spacing-04, 0.75rem);
+  margin: var(--cds-spacing-03, 0.5rem) 0 var(--cds-spacing-03, 0.5rem) var(--cds-spacing-06, 1.5rem);
+}
+
+.add-tool-gateway-credential .cds--select {
+  min-width: 14rem;
+  flex: 1 1 14rem;
+}

@@ -17,9 +17,20 @@ import {
   Checkbox,
 } from "@carbon/react";
 import { Template, Folder, Connect } from "@carbon/icons-react";
-import type { ToolEntry, ToolAuth, AuthType, GatewayServer, GatewayRunAs, GatewayToolDef } from "./types/tools";
+import type {
+  ToolEntry,
+  ToolAuth,
+  AuthType,
+  GatewayServer,
+  GatewayRunAs,
+  GatewayToolDef,
+  GatewayCredentialMode,
+  GatewayHeaderFormat,
+  GatewayServerCredential,
+} from "./types/tools";
 import { AUTH_TYPE_OPTIONS, parseGatewayInstanceUrl } from "./types/tools";
 import * as api from "./api";
+import { matchSecretRef, secretIdFromRef, storedRefMissingFromList } from "./secretRefUtils";
 import "./AddToolModal.css";
 
 interface AddToolModalProps {
@@ -42,6 +53,23 @@ const SECRET_REF_PREFIXES = ["db://", "vault://", "aws://", "env://"];
 /** A saved secret selected for a gateway: env secrets are listed by their bare name. */
 function gatewaySecretRef(value: string): string {
   return SECRET_REF_PREFIXES.some((p) => value.startsWith(p)) ? value : `env://${value}`;
+}
+
+const CREDENTIAL_OPTIONS: { value: GatewayCredentialMode; text: string }[] = [
+  { value: "gateway", text: "Gateway handles it" },
+  { value: "personal", text: "Each user's personal key" },
+  { value: "personal_or_shared", text: "Personal key, else agent secret" },
+];
+
+/** A server's credential settings as edited in the form (no default fields dropped). */
+type ServerCredentialMap = Record<string, GatewayServerCredential>;
+
+function credentialMapFrom(servers: GatewayServerCredential[] | undefined): ServerCredentialMap {
+  const map: ServerCredentialMap = {};
+  (servers ?? []).forEach((s) => {
+    if (s && typeof s.name === "string" && s.name) map[s.name] = { ...s };
+  });
+  return map;
 }
 
 // Pre-configured tool templates
@@ -184,6 +212,9 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     () => new Set(initial?.gateway ? initial.include ?? [] : [])
   );
   const [gatewayRunAs, setGatewayRunAs] = useState<GatewayRunAs>(initial?.gateway?.run_as ?? "user");
+  const [serverKeyModes, setServerKeyModes] = useState<ServerCredentialMap>(
+    () => credentialMapFrom(initial?.gateway?.servers)
+  );
   const [gatewayConnecting, setGatewayConnecting] = useState(false);
   const [gatewayError, setGatewayError] = useState("");
   const [submitError, setSubmitError] = useState("");
@@ -197,6 +228,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     if (previousDiscoveryContext.current !== discoveryContext) {
       setGatewayServers(null);
       setGatewaySelected(new Set());
+      setServerKeyModes({});
       setGatewayError("");
     }
     previousDiscoveryContext.current = discoveryContext;
@@ -257,7 +289,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   const selectedToolDefs: GatewayToolDef[] = (() => {
     const known = new Map<string, GatewayToolDef>();
     (initial?.gateway?.tools ?? []).forEach((t) => known.set(t.name, t));
-    (gatewayServers ?? []).forEach((sv) => sv.tools.forEach((t) => known.set(t.name, t)));
+    (gatewayServers ?? []).forEach((sv) => sv.tools.forEach((t) => known.set(t.name, { ...t, server: sv.name })));
     return [...gatewaySelected].sort().map((n) => known.get(n)).filter((t): t is GatewayToolDef => !!t);
   })();
   // The selected saved secret (by the "Use saved secret" choice, not by the value's form: an env
@@ -273,6 +305,29 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     const v = authValue.trim();
     return v && !useSavedSecret ? v : "";
   })();
+
+  const credentialOf = (server: string): GatewayServerCredential =>
+    serverKeyModes[server] ?? { name: server, credential: "gateway" };
+  const updateCredential = (server: string, patch: Partial<GatewayServerCredential>) =>
+    setServerKeyModes((prev) => {
+      const next: GatewayServerCredential = { ...(prev[server] ?? { name: server, credential: "gateway" }), ...patch, name: server };
+      if (next.credential !== "personal_or_shared") delete next.shared_ref;
+      return { ...prev, [server]: next };
+    });
+  // The `servers` to save: every entry the admin changed or that was saved before (never dropped on edit).
+  const savedServers = (): GatewayServerCredential[] =>
+    Object.values(serverKeyModes)
+      .filter((c) => c.credential !== "gateway" || initial?.gateway?.servers?.some((s) => s.name === c.name))
+      .map((c) => ({
+        name: c.name,
+        credential: c.credential,
+        ...(c.credential === "personal_or_shared" && c.shared_ref ? { shared_ref: c.shared_ref } : {}),
+        header_format: c.header_format ?? "bearer",
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  const sharedRefMissing = Object.values(serverKeyModes).some(
+    (c) => c.credential === "personal_or_shared" && !c.shared_ref
+  );
 
   const connectGateway = async () => {
     if (busy) return;
@@ -328,7 +383,12 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
           url: url.trim(),
           transport: "http",
           description: description.trim() || undefined,
-          gateway: { instance_url: url.trim(), run_as: "user", tools: selectedToolDefs },
+          gateway: {
+            instance_url: url.trim(),
+            run_as: "user",
+            tools: selectedToolDefs,
+            ...(savedServers().length > 0 ? { servers: savedServers() } : {}),
+          },
           include: [...gatewaySelected].sort(),
         });
         onClose();
@@ -357,7 +417,11 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
           url: url.trim(),
           transport: "http",
           description: description.trim() || undefined,
-          gateway: { instance_url: url.trim(), run_as: "service" },
+          gateway: {
+            instance_url: url.trim(),
+            run_as: "service",
+            ...(savedServers().length > 0 ? { servers: savedServers() } : {}),
+          },
           auth: { type: GATEWAY_AUTH_TYPE, value: ref },
           include: [...gatewaySelected].sort(),
         });
@@ -452,6 +516,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   const gatewayValid =
     !!gatewayInstanceId &&
     gatewaySelected.size > 0 &&
+    !sharedRefMissing &&
     (gatewayUserMode ? selectedToolDefs.length === gatewaySelected.size : !!(gatewayPlainKey || gatewayKeyRef));
   const valid = !nameError && !envError && description.trim().length > 0 && (
     type === "openapi"
@@ -462,6 +527,69 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
           ? command.trim().length > 0
           : url.trim().length > 0
   );
+
+  const renderCredentialControl = (server: string) => {
+    const cred = credentialOf(server);
+    const matchedRef = matchSecretRef(cred.shared_ref ?? "", secretsList);
+    // Env secrets are listed by their bare name.
+    const sharedValue = matchedRef.startsWith("env://") ? matchedRef.slice("env://".length) : matchedRef;
+    const orphan = !!cred.shared_ref && storedRefMissingFromList(cred.shared_ref, secretsList, sharedValue);
+    return (
+      <div className="add-tool-gateway-credential">
+        <Select
+          id={`gw-credential-${server}`}
+          size="sm"
+          labelText="Credential"
+          value={cred.credential}
+          disabled={busy}
+          onChange={(e) => updateCredential(server, { credential: e.target.value as GatewayCredentialMode })}
+        >
+          {CREDENTIAL_OPTIONS.map((o) => (
+            <SelectItem key={o.value} value={o.value} text={o.text} />
+          ))}
+        </Select>
+        {cred.credential === "personal_or_shared" && (
+          <Select
+            id={`gw-shared-${server}`}
+            size="sm"
+            labelText="Agent secret used when a user has no key"
+            value={sharedValue}
+            disabled={busy || secretsLoading}
+            invalid={!cred.shared_ref}
+            invalidText="Choose the agent secret to use when a user has no key"
+            onChange={(e) => updateCredential(server, { shared_ref: e.target.value ? gatewaySecretRef(e.target.value) : "" })}
+          >
+            <SelectItem value="" text="Select a secret" />
+            {orphan && cred.shared_ref && <SelectItem value={cred.shared_ref} text={`${secretIdFromRef(cred.shared_ref)} (not in list)`} />}
+            {secretsList.map((s) => (
+              <SelectItem key={s.id} value={s.ref} text={s.description ? `${s.id} — ${s.description}` : s.id} />
+            ))}
+          </Select>
+        )}
+        {cred.credential !== "gateway" && (
+          <Select
+            id={`gw-header-${server}`}
+            size="sm"
+            labelText="Key is sent as"
+            value={cred.header_format ?? "bearer"}
+            disabled={busy}
+            onChange={(e) => updateCredential(server, { header_format: e.target.value as GatewayHeaderFormat })}
+          >
+            <SelectItem value="bearer" text="Bearer <key>" />
+            <SelectItem value="raw" text="<key> as is" />
+          </Select>
+        )}
+      </div>
+    );
+  };
+
+  // Servers of the saved entry, shown for editing before the next Connect.
+  const savedServerNames = [
+    ...new Set([
+      ...(initial?.gateway?.tools ?? []).map((t) => t.server).filter((n): n is string => !!n),
+      ...(initial?.gateway?.servers ?? []).map((s) => s.name),
+    ]),
+  ].sort();
 
   const secretFields = (
     <>
@@ -874,6 +1002,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
                           indeterminate={!all && names.some((n) => gatewaySelected.has(n))}
                           onChange={(_e, { checked }) => toggleGatewayTools(names, !!checked)}
                         />
+                        {renderCredentialControl(sv.name)}
                         <div className="add-tool-gateway-server-tools">
                           {sv.tools.map((t) => (
                             <Checkbox
@@ -894,6 +1023,17 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
                 <p className="cds--type-helper-text-01" style={{ marginTop: "0.5rem" }}>
                   {gatewaySelected.size} tools selected. Connect to change the selection.
                 </p>
+              )}
+              {!gatewayServers && savedServerNames.length > 0 && (
+                <div className="add-tool-gateway-tools" aria-label="Server credentials">
+                  <p className="add-tool-gateway-selection">Server credentials</p>
+                  {savedServerNames.map((n) => (
+                    <div key={n} className="add-tool-gateway-server" role="group" aria-label={n}>
+                      <strong>{n}</strong>
+                      {renderCredentialControl(n)}
+                    </div>
+                  ))}
+                </div>
               )}
             </FormGroup>
           ) : (

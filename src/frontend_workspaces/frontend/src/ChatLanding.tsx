@@ -4,6 +4,7 @@ import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "./api";
 import { createDraftConversation, restoredServerThreadId } from "./draftConversation";
 import { useAuth } from "./AuthContext";
+import { PersonalKeyStatus } from "./PersonalKeyStatus";
 import { useCarbonFeedback } from "./CarbonFeedback";
 import { ConfigHeader } from "./ConfigHeader";
 import CarbonChat from "./carbon-chat/CarbonChat";
@@ -402,7 +403,7 @@ export function ChatLanding() {
   // carry the right X-Agent-ID before paint, without mutating module state during render.
   const { agentId: routeAgentId } = useParams<{ agentId?: string }>();
   const navigate = useNavigate();
-  const { user, isLoading: authLoading, authorizationEnabled } = useAuth();
+  const { user, isLoading: authLoading, authorizationEnabled, personalKeysEnabled } = useAuth();
   const [agentRegistry, setAgentRegistry] = useState<boolean | null>(null);
   const [memoryEnabled, setMemoryEnabled] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1813,6 +1814,12 @@ export function ChatLanding() {
               {rightSection === "configuration" && configLoading && <ContentSkeleton label="Loading agent details…" />}
               {rightSection === "configuration" && !configLoading && isSupervisor && (
                 <SupervisorRoster members={agentConfig.supervisedAgents ?? []} agents={availableAgents} />
+              )}
+              {rightSection === "configuration" && !configLoading && !isSupervisor && personalKeysEnabled && (
+                <PersonalKeyStatus
+                  agentId={effectiveChatAgentId}
+                  loadingFallback={<ContentSkeleton label="Loading your keys…" rows={2} />}
+                />
               )}
               {rightSection === "configuration" && !configLoading && !isSupervisor && (
                 <div style={{ padding: "1rem" }}>
