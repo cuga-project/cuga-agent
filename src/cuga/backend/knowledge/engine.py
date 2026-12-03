@@ -42,6 +42,7 @@ from cuga.backend.knowledge.config import (
 from cuga.backend.knowledge.interprocess_lock import acquire_exclusive_nonblocking, release_exclusive
 from cuga.backend.knowledge.metadata import create_knowledge_metadata
 from cuga.backend.storage.facade import get_storage_connection_params
+from cuga.backend.storage.loop_lock import PerLoopLock
 from cuga.backend.knowledge.vector_store_base import VectorStoreAdapter
 
 logger = loguru_logger
@@ -66,6 +67,12 @@ _KEYWORD_LEG_BUDGET_S = 5.0
 _KEYWORD_LEG_THREADS = 4
 _KEYWORD_POOL = ThreadPoolExecutor(max_workers=_KEYWORD_LEG_THREADS, thread_name_prefix="cuga-keyword")
 _KEYWORD_SLOTS = threading.BoundedSemaphore(_KEYWORD_LEG_THREADS)
+
+# On Postgres each engine keeps one pool for its dense searches (``_search_pool``). The server
+# runs one engine; an SDK process runs one per agent, so min_size is 0: an idle engine's
+# connections close after asyncpg's idle lifetime (5 minutes).
+_SEARCH_POOL_MAX_SIZE = 8
+_SEARCH_POOL_APPLICATION_NAME = "cuga-knowledge-search"  # visible in pg_stat_activity
 
 # Strong-ref set for fire-and-forget reindex worker tasks — the event loop keeps
 # only WEAK refs to create_task() results, so a GC mid-run would drop the finally
@@ -1983,9 +1990,12 @@ class KnowledgeEngine:
         self._docling_converters: dict[str, Any] = {}
 
         self._vector_store_lock = threading.Lock()
-        # The event loop of the first dense search: only searches on it use that loop's shared
-        # Postgres pool, which aclose() releases there (see ``_dense_search``).
+        # Postgres: dense searches on the loop of the engine's first search (``_search_loop``)
+        # share ``_search_pool``, opened there on first use and closed by aclose() on that loop,
+        # as the metadata pool is. Searches on another loop open a pool for the call, as before.
         self._search_loop: asyncio.AbstractEventLoop | None = None
+        self._search_pool: Any = None
+        self._search_pool_lock = PerLoopLock()
 
         # Per-collection async ingest locks
         self._collection_locks: dict[str, asyncio.Lock] = {}
@@ -2195,15 +2205,18 @@ class KnowledgeEngine:
             await self._metadata.close()
         except Exception as e:
             logger.debug(f"Knowledge metadata close: {e}")
-        # Dense searches on Postgres share their loop's pool per database (``asearch``) with any
-        # other engine on the loop; the last engine to release it closes it. Only on that loop.
-        from cuga.backend.storage.embedding.prod import release_loop_pools
-
-        try:
-            if self._search_loop is asyncio.get_running_loop():
-                await release_loop_pools(self)
-        except Exception as e:
-            logger.debug(f"Knowledge vector pool close: {e}")
+        # The dense-search pool works only on the loop that opened it, so it is closed there.
+        if self._search_loop is asyncio.get_running_loop():
+            pool, self._search_pool, self._search_loop = self._search_pool, None, None
+            if pool is not None:
+                try:
+                    await pool.close()
+                except Exception as e:
+                    logger.debug(f"Knowledge search pool close: {e}")
+        elif self._search_pool is not None:
+            logger.debug(
+                "Knowledge search pool left open: aclose() ran on another loop than the one that opened it"
+            )
         # Close every cached vector store's underlying connection pool.
         # Without this, the asyncpg pool inside ProdEmbeddingStore stays
         # bound to whatever loop first called ``_get_pool()`` — fine in
@@ -2218,6 +2231,21 @@ class KnowledgeEngine:
             except Exception as e:
                 logger.debug(f"close_pool failed for {collection}: {e}")
         self._vector_stores.clear()
+
+    async def _get_search_pool(self, postgres_url: str) -> Any:
+        """The pool of dense searches on ``_search_loop``, opened on first use."""
+        if self._search_pool is None:
+            async with self._search_pool_lock.get():  # concurrent first searches open one pool
+                if self._search_pool is None:
+                    from cuga.backend.storage.embedding.prod import create_vector_pool
+
+                    self._search_pool = await create_vector_pool(
+                        postgres_url,
+                        min_size=0,
+                        max_size=_SEARCH_POOL_MAX_SIZE,
+                        application_name=_SEARCH_POOL_APPLICATION_NAME,
+                    )
+        return self._search_pool
 
     def shutdown(self) -> None:
         """Release resources."""
@@ -3551,19 +3579,17 @@ class KnowledgeEngine:
                     return self._vector_stores[collection]
 
             adapter = await asyncio.to_thread(_adapter)
-            asearch = getattr(adapter, "asearch", None)
+            postgres_url = getattr(adapter, "postgres_url", "")
+            if not postgres_url:  # SQLite opens no pool
+                return await asyncio.to_thread(adapter.search, q, k=k)
             loop = asyncio.get_running_loop()
             if self._search_loop is None:
                 self._search_loop = loop
-            # A caller that runs each call on a new loop (asyncio.run per call) would leave an
-            # open pool on every loop that ended: off the first loop, search as before, on a
-            # short-lived pool of its own.
-            if asearch is None or loop is not self._search_loop:
+            if loop is not self._search_loop:
+                # A caller that runs each call on a new loop (asyncio.run per call) would leave an
+                # open pool on every loop that ended: search as before, on a pool for this call.
                 return await asyncio.to_thread(adapter.search, q, k=k)
-            from cuga.backend.storage.embedding.prod import hold_loop_pools
-
-            hold_loop_pools(self)  # until aclose(): another engine's aclose() leaves them open
-            return await asearch(q, k=k)
+            return await adapter.asearch(q, k=k, pool=await self._get_search_pool(postgres_url))
 
         def _do_lexical_search(k: int, q: str = query):
             with self._vector_store_lock:
