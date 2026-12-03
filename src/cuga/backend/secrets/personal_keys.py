@@ -42,10 +42,24 @@ def _get(name: str, default: Any = None) -> Any:
     return default if value is None else value
 
 
+_TRUE_VALUES = frozenset({"true", "1", "yes", "on"})
+
+
+def _flag(value: Any) -> bool:
+    """True for ``True`` or the text "true", "1", "yes" or "on" (any case); False for anything else.
+
+    An environment variable can reach the settings as text such as "False", and ``bool("False")``
+    is True, so text is compared, not converted.
+    """
+    if isinstance(value, bool):
+        return value
+    return isinstance(value, (str, int)) and str(value).strip().lower() in _TRUE_VALUES
+
+
 def enabled() -> bool:
     """True when the feature flag is on and secrets run in Vault mode."""
     mode = str(_get("mode", "") or "").strip().lower()
-    return bool(_get("personal_keys_enabled", False)) and mode == "vault"
+    return _flag(_get("personal_keys_enabled", False)) and mode == "vault"
 
 
 def owner_id(user: Any) -> str | None:
@@ -226,8 +240,8 @@ MAX_DESCRIPTION_CHARS = 256
 NAME_PATTERN = r"^[A-Za-z0-9._-]{1,64}$"
 
 # Never accepted from a client of the proxy: only the agent process sets them, after its own lookup.
-# ``personal_key_absent`` is kept: the Docker/E2B sandbox sends it. It never adds a key; it only
-# selects the shared key or the "key required" result.
+# ``personal_key_absent`` and ``personal_key_sandbox`` are kept: the Docker/E2B sandbox sends them.
+# They never add a key; they only select the shared key or the "key required" result and its text.
 CLIENT_HEADERS_TO_DROP = frozenset({"x-upstream-authorization"})
 CLIENT_BODY_FIELDS_TO_DROP = ("personal_key", "personal_key_target")
 
@@ -254,44 +268,54 @@ def strip_client_personal_key(headers: dict[str, str], body: bytes) -> tuple[dic
     return clean, json.dumps(data).encode("utf-8")
 
 
-async def available_targets() -> list[dict[str, Any]]:
-    """Servers that need a personal key in the published agents of this CUGA instance.
-
-    One entry per ``(gateway_instance_id, server)`` whose credential is ``personal`` or
-    ``personal_or_shared``, with the ids of the agents that use it. Entries whose instance URL
-    is invalid or not allowed are skipped (the registry skips them too).
-    """
-    from cuga.backend.server import config_store
+def _add_targets(found: dict[tuple[str, str], dict[str, Any]], agent_id: str, config: Any) -> None:
+    """Add the servers of one agent config whose credential is a personal key to ``found``."""
     from cuga.backend.tools_env.registry import mcp_gateway
 
     wanted = (mcp_gateway.CREDENTIAL_PERSONAL, mcp_gateway.CREDENTIAL_PERSONAL_OR_SHARED)
+    for tool in (config or {}).get("tools") or []:
+        gateway = tool.get("gateway") if isinstance(tool, dict) else None
+        if not isinstance(gateway, dict):
+            continue
+        servers = [s for s in mcp_gateway.gateway_servers(gateway) if s["credential"] in wanted]
+        if not servers:
+            continue
+        try:
+            instance = mcp_gateway.parse_instance_url(str(gateway.get("instance_url") or ""))
+        except ValueError:
+            continue
+        host = urlsplit(instance.base_url).hostname or ""
+        for entry in servers:
+            item = found.setdefault(
+                (instance.instance_id, entry["name"]),
+                {
+                    "gateway_instance_id": instance.instance_id,
+                    "gateway_host": host,
+                    "server": entry["name"],
+                    "credential": entry["credential"],
+                    "agents": [],
+                },
+            )
+            if agent_id not in item["agents"]:
+                item["agents"].append(agent_id)
+
+
+async def available_targets(*, include_drafts: bool = False) -> list[dict[str, Any]]:
+    """Servers that need a personal key in the agents of this CUGA instance.
+
+    Reads each agent's published config, and with ``include_drafts`` also its draft (for callers
+    with manage access, so they can bind a key before they publish). One entry per
+    ``(gateway_instance_id, server)`` whose credential is ``personal`` or ``personal_or_shared``,
+    with the ids of the agents that use it. Entries whose instance URL is invalid or not allowed
+    are skipped (the registry skips them too).
+    """
+    from cuga.backend.server import config_store
+
     found: dict[tuple[str, str], dict[str, Any]] = {}
     for agent in await config_store.list_agents_with_configs():
         agent_id = agent["agent_id"]
         config, _version = await config_store.load_config(None, agent_id)
-        for tool in (config or {}).get("tools") or []:
-            gateway = tool.get("gateway") if isinstance(tool, dict) else None
-            if not isinstance(gateway, dict):
-                continue
-            servers = [s for s in mcp_gateway.gateway_servers(gateway) if s["credential"] in wanted]
-            if not servers:
-                continue
-            try:
-                instance = mcp_gateway.parse_instance_url(str(gateway.get("instance_url") or ""))
-            except ValueError:
-                continue
-            host = urlsplit(instance.base_url).hostname or ""
-            for entry in servers:
-                item = found.setdefault(
-                    (instance.instance_id, entry["name"]),
-                    {
-                        "gateway_instance_id": instance.instance_id,
-                        "gateway_host": host,
-                        "server": entry["name"],
-                        "credential": entry["credential"],
-                        "agents": [],
-                    },
-                )
-                if agent_id not in item["agents"]:
-                    item["agents"].append(agent_id)
+        _add_targets(found, agent_id, config)
+        if include_drafts:
+            _add_targets(found, agent_id, await config_store.load_draft(agent_id))
     return [found[k] for k in sorted(found)]

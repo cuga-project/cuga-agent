@@ -192,7 +192,8 @@ async def call_api(app_name, api_name, args=None, *, knowledge_run_token=None):
     }}
     # At most two POSTs: a gateway tool that needs the user's personal key gets a 401
     # personal_key_required; the sandbox cannot read the key, so the call is sent once more
-    # with personal_key_absent (the registry then uses the shared key or answers "key required").
+    # with personal_key_absent (the registry then uses the shared key or answers "key required",
+    # with a note that personal keys are not available in sandboxed runs: personal_key_sandbox).
     for _attempt in range(2):
         req = urllib.request.Request(
             url,
@@ -222,6 +223,7 @@ async def call_api(app_name, api_name, args=None, *, knowledge_run_token=None):
                     needs_key = False
                 if needs_key:
                     body["personal_key_absent"] = True
+                    body["personal_key_sandbox"] = True
                     continue
             raise Exception(
                 f"HTTP {{e.code}} calling {{api_name}} (app={{app_name!r}}): {{err_body or e.reason}}"

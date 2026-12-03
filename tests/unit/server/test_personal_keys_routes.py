@@ -71,6 +71,7 @@ def who():
 
     class _Who:
         sub: str | None = "alice"
+        roles: list[str] | None = None
 
     return _Who()
 
@@ -84,7 +85,9 @@ def enabled(monkeypatch):
 async def client(db, vault, who, enabled):
     app = FastAPI()
     app.include_router(routes.router)
-    app.dependency_overrides[require_chat_access] = lambda: UserInfo(sub=who.sub) if who.sub else None
+    app.dependency_overrides[require_chat_access] = lambda: (
+        UserInfo(sub=who.sub, roles=who.roles) if who.sub else None
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
@@ -200,6 +203,53 @@ async def test_malformed_body_does_not_echo_value(client):
     assert SECRET not in r.text
     r = await client.post("/api/me/keys", json={"name": "a", "value": 123})
     assert r.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        None,
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=x",
+        "application/jsonx",
+        "application/json-patch+json",
+        "application/json; boundary=x",
+    ],
+)
+async def test_body_routes_require_json_content_type(client, vault, content_type):
+    kid = (await _create(client)).json()["id"]
+    await client.put("/api/me/key-targets", json={"gateway_instance_id": GW, "server": "s", "key_id": kid})
+    vault.calls.clear()
+    headers = {"content-type": content_type} if content_type else {}
+    requests = [
+        ("POST", "/api/me/keys", {"name": "form", "value": SECRET}),
+        ("PUT", f"/api/me/keys/{kid}", {"name": "renamed", "value": SECRET}),
+        ("PUT", "/api/me/key-targets", {"gateway_instance_id": GW, "server": "other", "key_id": kid}),
+        ("DELETE", "/api/me/key-targets", {"gateway_instance_id": GW, "server": "s"}),
+    ]
+    for method, url, body in requests:
+        r = await client.request(method, url, content=json.dumps(body), headers=headers)
+        assert r.status_code == 415, (method, url, r.text)
+        assert r.json()["detail"] == routes._NOT_JSON
+        assert SECRET not in r.text
+    assert vault.calls == []
+    listed = (await client.get("/api/me/keys")).json()
+    assert [(k["name"], k["targets"]) for k in listed] == [
+        ("github", [{"gateway_instance_id": GW, "server": "s"}])
+    ]
+
+
+@pytest.mark.parametrize(
+    "content_type", ["application/json", "application/json; charset=utf-8", "Application/JSON;charset=UTF-8"]
+)
+async def test_json_content_type_with_optional_charset_is_accepted(client, content_type):
+    r = await client.post(
+        "/api/me/keys",
+        content=json.dumps({"name": "a", "value": SECRET}),
+        headers={"content-type": content_type},
+    )
+    assert r.status_code == 201
 
 
 async def test_name_taken_is_409_and_leaves_no_vault_entry(client, vault):
@@ -356,6 +406,23 @@ async def test_bind_and_unbind_target(client):
     assert (await client.get("/api/me/keys")).json()[0]["targets"] == []
 
 
+async def test_unbind_with_key_id_keeps_a_target_rebound_to_another_key(client):
+    k1 = (await _create(client, name="one")).json()["id"]
+    k2 = (await _create(client, name="two")).json()["id"]
+    target = {"gateway_instance_id": GW, "server": "github"}
+    await client.put("/api/me/key-targets", json={**target, "key_id": k1})
+    await client.put("/api/me/key-targets", json={**target, "key_id": k2})  # rebound to two
+    # Removing the target while editing key one leaves key two's binding.
+    r = await client.request("DELETE", "/api/me/key-targets", json={**target, "key_id": k1})
+    assert r.status_code == 204
+    assert await pks.get_bound_key_id("", "alice", GW, "github") == k2
+    r = await client.request("DELETE", "/api/me/key-targets", json={**target, "key_id": k2})
+    assert r.status_code == 204
+    assert await pks.get_bound_key_id("", "alice", GW, "github") is None
+    bad = await client.request("DELETE", "/api/me/key-targets", json={**target, "key_id": 5})
+    assert bad.status_code == 422
+
+
 async def test_bind_rebinds_to_another_key(client):
     k1 = (await _create(client, name="one")).json()["id"]
     k2 = (await _create(client, name="two")).json()["id"]
@@ -396,7 +463,7 @@ async def test_vault_failure_returns_503_without_value(client, vault):
 
 
 async def test_key_targets_lists_status_for_this_user(client, monkeypatch, who):
-    async def fake_targets():
+    async def fake_targets(*, include_drafts=False):
         return [
             {
                 "gateway_instance_id": GW,
@@ -441,7 +508,6 @@ def published(monkeypatch):
     from cuga.backend.server import config_store
 
     monkeypatch.setattr(mcp_gateway, "allowed_hosts", lambda: ["gw.example.com"])
-    configs: dict[str, dict] = {}
 
     async def agents():
         return [{"agent_id": a, "last_updated": ""} for a in configs]
@@ -450,9 +516,27 @@ def published(monkeypatch):
         cfg = configs.get(agent_id)
         return (cfg, "1") if cfg is not None else (None, None)
 
+    async def load_draft(agent_id="cuga-default"):
+        return drafts.get(agent_id)
+
+    drafts: dict[str, dict] = {}
+    configs = _Configs(drafts)
     monkeypatch.setattr(config_store, "list_agents_with_configs", agents)
     monkeypatch.setattr(config_store, "load_config", load)
+    monkeypatch.setattr(config_store, "load_draft", load_draft)
     return configs
+
+
+class _Configs(dict):
+    """Published configs by agent id; ``.drafts`` holds draft configs (an agent with only a draft
+    is listed too)."""
+
+    def __init__(self, drafts: dict[str, dict]) -> None:
+        super().__init__()
+        self.drafts = drafts
+
+    def __iter__(self):
+        return iter(dict.fromkeys([*super().__iter__(), *self.drafts]))
 
 
 def _tool(name="gw", instance=GW, servers=None):
@@ -511,6 +595,38 @@ async def test_available_targets_skips_bad_entries_and_separates_instances(publi
 
 async def test_available_targets_empty_without_agents(published):
     assert await personal_keys.available_targets() == []
+    assert await personal_keys.available_targets(include_drafts=True) == []
+
+
+async def test_available_targets_reads_drafts_only_when_asked(published):
+    github = [{"name": "github", "credential": "personal"}]
+    jira = [{"name": "jira", "credential": "personal"}]
+    published["a1"] = {"tools": [_tool(servers=github)]}
+    published.drafts["a1"] = {"tools": [_tool(servers=github + jira)]}
+    published.drafts["a2"] = {"tools": [_tool(servers=jira)]}  # never published
+    assert [t["server"] for t in await personal_keys.available_targets()] == ["github"]
+    targets = {t["server"]: t for t in await personal_keys.available_targets(include_drafts=True)}
+    assert set(targets) == {"github", "jira"}
+    assert targets["github"]["agents"] == ["a1"]
+    assert targets["jira"]["agents"] == ["a1", "a2"]
+    assert set(targets["jira"]) == {"gateway_instance_id", "gateway_host", "server", "credential", "agents"}
+
+
+@pytest.mark.parametrize(
+    "roles,servers", [(["ServiceAdmin"], ["github", "jira"]), (["ServiceUser"], ["github"])]
+)
+async def test_key_targets_show_draft_targets_to_managers_only(
+    client, published, who, monkeypatch, roles, servers
+):
+    from cuga.backend.server.auth import dependencies
+
+    monkeypatch.setattr(dependencies, "_authorization_enabled", lambda: True)
+    monkeypatch.setattr(dependencies, "_get_manage_roles", lambda: {"ServiceAdmin", "ServiceOwner"})
+    published["a1"] = {"tools": [_tool(servers=[{"name": "github", "credential": "personal"}])]}
+    published.drafts["a1"] = {"tools": [_tool(servers=[{"name": "jira", "credential": "personal"}])]}
+    who.roles = roles
+    items = (await client.get("/api/me/key-targets")).json()
+    assert [i["server"] for i in items] == servers
 
 
 # --- auth config flag ---

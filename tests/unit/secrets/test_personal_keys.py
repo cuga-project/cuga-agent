@@ -103,6 +103,33 @@ def test_enabled_requires_flag_and_vault_mode(sec):
     assert personal_keys.enabled() is False
 
 
+@pytest.mark.parametrize(
+    "flag,expected",
+    [
+        ("False", False),
+        ("false", False),
+        ("no", False),
+        ("0", False),
+        ("", False),
+        ("off", False),
+        (None, False),
+        (0, False),
+        (False, False),
+        (True, True),
+        ("true", True),
+        ("TRUE", True),
+        (" yes ", True),
+        ("On", True),
+        ("1", True),
+        (1, True),
+    ],
+)
+def test_enabled_parses_text_flags(sec, flag, expected):
+    # Dynaconf can leave an environment value such as "False" as text; bool("False") is True.
+    sec(personal_keys_enabled=flag, mode="vault")
+    assert personal_keys.enabled() is expected
+
+
 class FakeHvac:
     def __init__(self):
         self.calls = []

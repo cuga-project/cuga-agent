@@ -10,6 +10,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from loguru import logger
+
 from cuga.backend.storage import get_storage
 
 
@@ -52,35 +54,50 @@ def _is_unique_violation(exc: Exception) -> bool:
     return "unique" in name or "integrity" in name
 
 
+_SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS user_keys (
+        tenant_id TEXT NOT NULL DEFAULT '',
+        user_sub TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, user_sub, key_id),
+        UNIQUE (tenant_id, user_sub, name)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_key_targets (
+        tenant_id TEXT NOT NULL DEFAULT '',
+        user_sub TEXT NOT NULL,
+        gateway_instance_id TEXT NOT NULL,
+        server TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, user_sub, gateway_instance_id, server)
+    )
+    """,
+)
+
+
 async def ensure_schema(store) -> None:
-    await store.execute(
-        """
-        CREATE TABLE IF NOT EXISTS user_keys (
-            tenant_id TEXT NOT NULL DEFAULT '',
-            user_sub TEXT NOT NULL,
-            key_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            description TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (tenant_id, user_sub, key_id),
-            UNIQUE (tenant_id, user_sub, name)
-        )
-        """
-    )
-    await store.execute(
-        """
-        CREATE TABLE IF NOT EXISTS user_key_targets (
-            tenant_id TEXT NOT NULL DEFAULT '',
-            user_sub TEXT NOT NULL,
-            gateway_instance_id TEXT NOT NULL,
-            server TEXT NOT NULL,
-            key_id TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (tenant_id, user_sub, gateway_instance_id, server)
-        )
-        """
-    )
+    """Create both tables when they are missing. Existing tables and rows are not changed.
+
+    On PostgreSQL, parallel first requests can run the same ``CREATE TABLE IF NOT EXISTS`` at the
+    same time; the slower ones then fail with a unique violation on ``pg_type`` although the table
+    now exists. So a statement that fails runs once more (it does nothing when the table exists);
+    a second error is raised.
+    """
+    for sql in _SCHEMA_STATEMENTS:
+        try:
+            await store.execute(sql)
+        except Exception as e:
+            logger.warning(
+                "Personal key tables: a CREATE TABLE failed ({}); trying once more", type(e).__name__
+            )
+            await store.execute(sql)
     await store.commit()
 
 
@@ -236,17 +253,25 @@ async def bind_target(tenant_id: str, owner: str, gateway_instance_id: str, serv
     await store.commit()
 
 
-async def unbind_target(tenant_id: str, owner: str, gateway_instance_id: str, server: str) -> bool:
+async def unbind_target(
+    tenant_id: str, owner: str, gateway_instance_id: str, server: str, key_id: str | None = None
+) -> bool:
+    """Remove the owner's binding of a target. With ``key_id``, only while the target is bound to
+    that key (a target rebound to another key stays bound). False when nothing was removed."""
     store, ph = await _ready()
-    if await get_bound_key_id(tenant_id, owner, gateway_instance_id, server) is None:
+    bound = await get_bound_key_id(tenant_id, owner, gateway_instance_id, server)
+    if bound is None or (key_id is not None and bound != key_id):
         return False
-    await store.execute(
-        ph(
-            "DELETE FROM user_key_targets "
-            "WHERE tenant_id = ? AND user_sub = ? AND gateway_instance_id = ? AND server = ?"
-        ),
-        (tenant_id, owner, gateway_instance_id, server),
+    sql = (
+        "DELETE FROM user_key_targets "
+        "WHERE tenant_id = ? AND user_sub = ? AND gateway_instance_id = ? AND server = ?"
     )
+    params: tuple[str, ...] = (tenant_id, owner, gateway_instance_id, server)
+    if key_id is not None:
+        # Also in the statement: the target can be rebound between the read above and this delete.
+        sql += " AND key_id = ?"
+        params = (*params, key_id)
+    await store.execute(ph(sql), params)
     await store.commit()
     return True
 

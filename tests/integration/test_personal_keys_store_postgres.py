@@ -133,6 +133,34 @@ async def test_bind_target_upsert_and_unbind(pg):
     assert await pks.unbind_target(tenant, "alice", "gw1", "github") is False
 
 
+async def test_unbind_with_key_id_keeps_another_keys_binding(pg):
+    from cuga.backend.storage import personal_keys_store as pks
+
+    _store, _schema, tenant, _admin = pg
+    k1, k2 = _kid(), _kid()
+    await pks.create_key(tenant, "alice", k1, "one", "")
+    await pks.create_key(tenant, "alice", k2, "two", "")
+    await pks.bind_target(tenant, "alice", "gw1", "github", k2)
+    assert await pks.unbind_target(tenant, "alice", "gw1", "github", key_id=k1) is False
+    assert await pks.get_bound_key_id(tenant, "alice", "gw1", "github") == k2
+    assert await pks.unbind_target(tenant, "alice", "gw1", "github", key_id=k2) is True
+    assert await pks.get_bound_key_id(tenant, "alice", "gw1", "github") is None
+
+
+async def test_parallel_first_ensure_schema(pg):
+    """Parallel first requests all succeed (CREATE TABLE IF NOT EXISTS can race on pg_type)."""
+    import asyncio
+
+    from cuga.backend.storage import personal_keys_store as pks
+
+    store, schema, _tenant, admin = pg
+    await asyncio.gather(*(pks.ensure_schema(store) for _ in range(4)))
+    tables = await admin.fetch(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = $1", schema
+    )
+    assert {r["table_name"] for r in tables} == {"user_keys", "user_key_targets"}
+
+
 async def test_delete_key_removes_targets(pg):
     from cuga.backend.storage import personal_keys_store as pks
 

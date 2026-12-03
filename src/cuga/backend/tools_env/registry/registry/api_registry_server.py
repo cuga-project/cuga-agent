@@ -58,6 +58,9 @@ class FunctionCallRequest(BaseModel):
     personal_key_target: Optional[dict] = Field(default=None, exclude=True, repr=False)
     # Set by the agent when the user has no key for that server (kept out of traces too).
     personal_key_absent: bool = Field(default=False, exclude=True)
+    # Set with personal_key_absent by the Docker/E2B sandbox, which cannot read personal keys;
+    # the "key required" result then says so. It changes only that text.
+    personal_key_sandbox: bool = Field(default=False, exclude=True)
 
 
 class FunctionCallOnboardRequest(BaseModel):
@@ -352,13 +355,20 @@ KEY_USE = "use"
 KEY_REQUIRED = "key_required"
 
 
-def _key_required_result(need: Dict[str, Any], function_name: str) -> Dict[str, Any]:
+# Added to the "key required" text for a call from a Docker/E2B sandbox, where a bound key is not used.
+SANDBOX_KEY_NOTE = " Personal keys are not available in sandboxed code runs."
+
+
+def _key_required_result(
+    need: Dict[str, Any], function_name: str, *, sandbox: bool = False
+) -> Dict[str, Any]:
     """A tool error (served with HTTP 200, like the rejected-call short-circuit)."""
     server = need["server"]
+    message = f"This tool needs your personal key for {server}. Add it in My keys and try again."
     return {
         "status": "exception",
         "status_code": 401,
-        "message": f"This tool needs your personal key for {server}. Add it in My keys and try again.",
+        "message": message + (SANDBOX_KEY_NOTE if sandbox else ""),
         "error_type": "PersonalKeyRequired",
         "function_name": function_name,
         "gateway_instance_id": need["gateway_instance_id"],
@@ -435,7 +445,9 @@ async def personal_key_decision(
                 f"Gateway instance {instance_id} server '{server}': the shared secret was not found; "
                 "the user has no personal key either"
             )
-    return KEY_REQUIRED, _key_required_result(need, request.function_name)
+    return KEY_REQUIRED, _key_required_result(
+        need, request.function_name, sandbox=request.personal_key_absent and request.personal_key_sandbox
+    )
 
 
 # --- ENDPOINT for Calling Functions ---

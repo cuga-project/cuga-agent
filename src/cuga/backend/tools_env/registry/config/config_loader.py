@@ -244,6 +244,7 @@ def _gateway_block(service_name: str, config: dict) -> Optional[Dict[str, Any]]:
     }
     if isinstance(block.get('tools'), list):
         # User mode: tool definitions saved by Manage, served without listing the instance.
+        # Service mode: only each selected tool's name and Forge server (tools are still listed).
         normalized['tools'] = block['tools']
     if isinstance(block.get('servers'), list):
         # Per Forge server: which credential its tool calls use (gateway, personal key, ...).

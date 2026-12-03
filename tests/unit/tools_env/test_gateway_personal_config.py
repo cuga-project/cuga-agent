@@ -94,27 +94,41 @@ def test_stored_tools_keep_server():
 
 
 @pytest.mark.unit
-def test_forge_server_longest_prefix():
-    gateway = {"servers": [{"name": "git"}, {"name": "github"}]}
-    assert mcp_gateway.forge_server_for_tool(gateway, "github-create_issue") == "github"
-    assert mcp_gateway.forge_server_for_tool(gateway, "git_status") == "git"
-    assert mcp_gateway.forge_server_for_tool(gateway, "gitlab-x") is None
+def test_forge_server_is_never_guessed_from_the_tool_name():
+    # No saved server for the tool: no server, even when a server name is a prefix of the tool name.
+    gateway = {"servers": [{"name": "git"}, {"name": "github"}], "tools": [{"name": "git_status"}]}
+    assert mcp_gateway.forge_server_for_tool(gateway, "github-create_issue") is None
+    assert mcp_gateway.forge_server_for_tool(gateway, "git_status") is None
+    assert mcp_gateway.forge_server_for_tool({**gateway, "tools": None}, "github-x") is None
     assert mcp_gateway.forge_server_for_tool(None, "github-x") is None
 
 
 @pytest.mark.unit
-def test_forge_server_prefers_stored_field():
+def test_forge_server_is_the_stored_field():
     gateway = {
         "servers": [{"name": "git"}],
-        "tools": [{"name": "git-status", "server": "scm"}],
+        "tools": [{"name": "git-status", "server": "scm"}, {"name": "git-log", "server": ""}],
     }
     assert mcp_gateway.forge_server_for_tool(gateway, "git-status") == "scm"
+    assert mcp_gateway.forge_server_for_tool(gateway, "git-log") is None
+
+
+@pytest.mark.unit
+def test_service_mode_tool_servers_are_not_stored_tool_definitions():
+    # A service-mode entry saves {name, server} per selected tool; its tools are still listed
+    # from the gateway, so stored_tools ignores them.
+    config = ServiceConfig(gateway={"run_as": "service", "tools": [{"name": "github-x", "server": "github"}]})
+    assert mcp_gateway.stored_tools(config) is None
+    block = _gateway_block("gw", _entry(run_as="service", tools=[{"name": "github-x", "server": "github"}]))
+    assert block["run_as"] == "service"
+    assert mcp_gateway.forge_server_for_tool(block, "github-x") == "github"
 
 
 @pytest.mark.unit
 def test_personal_key_need_none_for_gateway_credential():
     gateway = {
         "instance_id": INSTANCE,
+        "tools": [{"name": "github-x", "server": "github"}],
         "servers": [{"name": "github", "credential": "gateway", "header_format": "bearer"}],
     }
     assert mcp_gateway.personal_key_need(ServiceConfig(gateway=gateway), "github-x") is None
@@ -126,6 +140,7 @@ def test_personal_key_need_none_for_gateway_credential():
 def test_personal_key_need_for_personal_server():
     gateway = {
         "instance_id": INSTANCE,
+        "tools": [{"name": "github-create_issue", "server": "github"}],
         "servers": [
             {
                 "name": "github",
@@ -142,6 +157,15 @@ def test_personal_key_need_for_personal_server():
         "shared_ref": "gh-shared",
         "header_format": "raw",
     }
+
+
+@pytest.mark.unit
+def test_personal_key_need_none_for_a_tool_without_a_saved_server():
+    gateway = {
+        "instance_id": INSTANCE,
+        "servers": [{"name": "github", "credential": "personal", "header_format": "bearer"}],
+    }
+    assert mcp_gateway.personal_key_need(ServiceConfig(gateway=gateway), "github-create_issue") is None
 
 
 @pytest.mark.unit

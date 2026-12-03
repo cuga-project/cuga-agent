@@ -133,3 +133,62 @@ async def test_ensure_schema_on_existing_db(db_path):
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"old_table", "user_keys", "user_key_targets"} <= names
         assert conn.execute("SELECT id, note FROM old_table").fetchall() == [("a", "kept")]
+
+
+async def test_unbind_with_key_id_removes_only_that_keys_binding(db_path):
+    k1, k2 = _kid(), _kid()
+    await pks.create_key("t1", "alice", k1, "one", "")
+    await pks.create_key("t1", "alice", k2, "two", "")
+    await pks.bind_target("t1", "alice", "gw1", "github", k1)
+    await pks.bind_target("t1", "alice", "gw1", "github", k2)  # rebound to k2
+    # Removing the target while editing k1 leaves k2's binding.
+    assert await pks.unbind_target("t1", "alice", "gw1", "github", key_id=k1) is False
+    assert await pks.get_bound_key_id("t1", "alice", "gw1", "github") == k2
+    assert await pks.unbind_target("t1", "alice", "gw1", "github", key_id=k2) is True
+    assert await pks.get_bound_key_id("t1", "alice", "gw1", "github") is None
+    assert await pks.unbind_target("t1", "alice", "gw1", "github", key_id=k2) is False
+
+
+class _FlakyStore:
+    """Fails the given ``execute`` calls (1-based) like a parallel CREATE TABLE IF NOT EXISTS on PostgreSQL."""
+
+    def __init__(self, failing_calls: set[int]) -> None:
+        self.failing_calls = failing_calls
+        self.calls = 0
+        self.executed: list[str] = []
+        self.commits = 0
+
+    async def execute(self, sql: str, params: tuple = ()) -> None:
+        self.calls += 1
+        if self.calls in self.failing_calls:
+            raise UniqueViolationError(
+                'duplicate key value violates unique constraint "pg_type_typname_nsp_index"'
+            )
+        self.executed.append(" ".join(sql.split()).split(" (")[0])
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+
+class UniqueViolationError(Exception):
+    """Same class name as asyncpg's error."""
+
+
+_CREATED = ["CREATE TABLE IF NOT EXISTS user_keys", "CREATE TABLE IF NOT EXISTS user_key_targets"]
+
+
+@pytest.mark.parametrize("failing_calls", [{1}, {2}, {1, 3}])
+async def test_ensure_schema_retries_a_failed_statement_once(failing_calls):
+    # {1}: the first CREATE fails once; {2}: the second; {1, 3}: each fails once.
+    store = _FlakyStore(failing_calls)
+    await pks.ensure_schema(store)
+    assert store.executed == _CREATED
+    assert store.commits == 1
+
+
+async def test_ensure_schema_raises_a_second_error_of_the_same_statement():
+    store = _FlakyStore({1, 2})
+    with pytest.raises(UniqueViolationError):
+        await pks.ensure_schema(store)
+    assert store.executed == []
+    assert store.commits == 0

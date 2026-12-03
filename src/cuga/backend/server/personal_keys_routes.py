@@ -18,6 +18,7 @@ from loguru import logger
 
 from cuga.backend.secrets import personal_keys
 from cuga.backend.server.auth import require_chat_access
+from cuga.backend.server.auth.dependencies import has_manage_access
 from cuga.backend.server.auth.models import UserInfo
 from cuga.backend.storage import personal_keys_store as store
 from cuga.config import get_tenant_id
@@ -31,6 +32,7 @@ router = APIRouter(
 _NAME_RE = re.compile(personal_keys.NAME_PATTERN)
 _MAX_SERVER_CHARS = 256
 
+_NOT_JSON = "The request body must be sent as JSON (Content-Type: application/json)"
 _VAULT_WRITE_FAILED = "The key could not be saved in Vault. Try again later."
 _VAULT_DELETE_FAILED = "The key could not be deleted from Vault. Nothing was changed. Try again later."
 _ROWS_DELETE_FAILED = "The key value was deleted, but the key could not be removed from your list. Try again."
@@ -54,7 +56,21 @@ def _unprocessable(message: str) -> HTTPException:
     return HTTPException(status_code=422, detail=message)
 
 
+def _require_json_content_type(request: Request) -> None:
+    """415 unless the Content-Type is application/json, optionally with a charset.
+
+    A same-site HTML form can send a text/plain or form body without a CORS preflight; it must
+    not be able to create a key or a binding.
+    """
+    media_type, *params = [
+        part.strip().lower() for part in (request.headers.get("content-type") or "").split(";")
+    ]
+    if media_type != "application/json" or any(p and not p.startswith("charset=") for p in params):
+        raise HTTPException(status_code=415, detail=_NOT_JSON)
+
+
 async def _json_object(request: Request) -> dict[str, Any]:
+    _require_json_content_type(request)
     try:
         data = await request.json()
     except Exception:
@@ -256,15 +272,17 @@ async def delete_my_key(key_id: str, owner: str = Depends(_owner)) -> Response:
 
 
 @router.get("/key-targets")
-async def list_key_targets(owner: str = Depends(_owner)) -> list[dict[str, Any]]:
+async def list_key_targets(
+    owner: str = Depends(_owner), user: Optional[UserInfo] = Depends(require_chat_access)
+) -> list[dict[str, Any]]:
     tenant = get_tenant_id()
     bound = {
         (t["gateway_instance_id"], t["server"]): t["key_id"] for t in await store.list_targets(tenant, owner)
     }
-    return [
-        {**t, "key_id": bound.get((t["gateway_instance_id"], t["server"]))}
-        for t in await personal_keys.available_targets()
-    ]
+    # Users who can manage agents also see the targets of draft configs, so they can bind a key
+    # before they publish. Chat-only users see the targets of published configs only.
+    targets = await personal_keys.available_targets(include_drafts=has_manage_access(user))
+    return [{**t, "key_id": bound.get((t["gateway_instance_id"], t["server"]))} for t in targets]
 
 
 @router.put("/key-targets", status_code=204)
@@ -285,9 +303,15 @@ async def bind_key_target(request: Request, owner: str = Depends(_owner)) -> Res
 
 @router.delete("/key-targets", status_code=204)
 async def unbind_key_target(request: Request, owner: str = Depends(_owner)) -> Response:
-    instance_id, server = _target(await _json_object(request))
-    await store.unbind_target(get_tenant_id(), owner, instance_id, server)
-    logger.info("Personal key target {}/{} unbound", instance_id, server)
+    """Unbind a target. With ``key_id``, only while the target is still bound to that key: a target
+    that was rebound to another key in the meantime stays bound (204 either way)."""
+    data = await _json_object(request)
+    instance_id, server = _target(data)
+    key_id = data.get("key_id")
+    if key_id is not None and not isinstance(key_id, str):
+        raise _unprocessable("key_id must be text")
+    if await store.unbind_target(get_tenant_id(), owner, instance_id, server, key_id=key_id):
+        logger.info("Personal key target {}/{} unbound", instance_id, server)
     return Response(status_code=204)
 
 

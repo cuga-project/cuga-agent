@@ -130,6 +130,34 @@ async def test_personal_required_without_key_returns_key_required(monkeypatch):
 
 
 @pytest.mark.unit
+async def test_sandbox_key_required_text_says_keys_are_not_available(monkeypatch):
+    registry = Registry(monkeypatch, _config())
+    response = await registry.call(GITHUB_FN, personal_key_absent=True, personal_key_sandbox=True)
+    body = json.loads(response.body)
+    assert body["message"] == (
+        "This tool needs your personal key for github. Add it in My keys and try again."
+        " Personal keys are not available in sandboxed code runs."
+    )
+    assert body["error_type"] == "PersonalKeyRequired"
+    registry.reg.call_function.assert_not_awaited()
+    # Without personal_key_absent the sandbox flag changes nothing: the registry asks for the key.
+    response = await registry.call(GITHUB_FN, personal_key_sandbox=True)
+    assert response.status_code == 401
+    assert json.loads(response.body) == mcp_gateway.personal_key_required_body(INSTANCE, "github")
+
+
+@pytest.mark.unit
+async def test_sandbox_flag_does_not_block_the_shared_key(monkeypatch):
+    import cuga.backend.secrets as secrets
+
+    monkeypatch.setattr(secrets, "resolve_secret", lambda ref, *, agent_id=None: "shared")
+    registry = Registry(monkeypatch, _config())
+    response = await registry.call(JIRA_FN, personal_key_absent=True, personal_key_sandbox=True)
+    assert response == {"ok": True}
+    assert registry.seen == [(INSTANCE, "jira", "Bearer shared")]
+
+
+@pytest.mark.unit
 async def test_personal_or_shared_uses_shared_ref(monkeypatch):
     import cuga.backend.secrets as secrets
 
@@ -308,6 +336,11 @@ def test_request_repr_hides_personal_key():
     assert KEY not in req.model_dump_json()
     assert "personal_key_target" not in req.model_dump()
     assert FunctionCallRequest(app_name="a", function_name="f", args={}).personal_key_absent is False
+    assert FunctionCallRequest(app_name="a", function_name="f", args={}).personal_key_sandbox is False
+    flagged = FunctionCallRequest(
+        app_name="a", function_name="f", args={}, personal_key_absent=True, personal_key_sandbox=True
+    )
+    assert "personal_key_sandbox" not in flagged.model_dump()
 
 
 # --- transport ---------------------------------------------------------------------------
@@ -362,6 +395,68 @@ def test_user_mode_header_only_for_bound_server():
     assert github.headers == {"Authorization": "Bearer tok", "X-Upstream-Authorization": "Bearer k"}
     jira = _with(mcp_gateway.CALL_USER_TOKEN, (INSTANCE, "tok"), lambda: call("jira-search"))
     assert jira.headers == {"Authorization": "Bearer tok"}
+
+
+ENTERPRISE_FN = "team_tools_github_enterprise_create_issue"
+
+
+def _github_and_enterprise_config(tools):
+    """Forge slugs ``github`` (personal) and ``github-enterprise`` (gateway, not in ``servers``)."""
+    config = _create_service_config(
+        "team_tools",
+        {
+            "url": URL,
+            "gateway": {
+                "run_as": "service",
+                "tools": tools,
+                "servers": [{"name": "github", "credential": "personal"}],
+            },
+            "auth": {"type": "account_iam_apikey", "value": "db://k"},
+        },
+        is_mcp_server=True,
+    )
+    config.gateway["secret_agent_id"] = "agent-1"
+    return config
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "tools",
+    [
+        # Saved tool -> server map (service mode saves it from discovery).
+        [
+            {"name": "github-create_issue", "server": "github"},
+            {"name": "github-enterprise-create-issue", "server": "github-enterprise"},
+        ],
+        # No saved server for the enterprise tool: never guessed from the "github-" prefix.
+        [{"name": "github-create_issue", "server": "github"}],
+        [],
+    ],
+)
+async def test_key_is_not_sent_to_another_server_with_the_same_name_prefix(monkeypatch, tools):
+    config = _github_and_enterprise_config(tools)
+    registry = Registry(monkeypatch, config)
+    registry.server.mcp_manager.server_by_tool[ENTERPRISE_FN] = "team_tools"
+    registry.server.mcp_manager.original_tool_name_by_sanitized[ENTERPRISE_FN] = (
+        "github-enterprise-create-issue"
+    )
+    # The registry neither asks for the key nor uses one sent for github.
+    assert await registry.call(ENTERPRISE_FN) == {"ok": True}
+    response = await registry.call(ENTERPRISE_FN, personal_key=KEY, personal_key_target=GITHUB_TARGET)
+    assert response == {"ok": True}
+    assert registry.seen == [None, None]
+    # The transport adds no header for the enterprise tool, even with the github key bound.
+    mgr = MCPManager({"team_tools": config})
+    stored = StreamableHttpTransport(url=config.url, auth=mcp_gateway._Bearer("svc"), verify=True)
+    mgr.mcp_transports["team_tools"] = stored
+    bound = (INSTANCE, "github", "Bearer k")
+    transport = _with(
+        mcp_gateway.CALL_UPSTREAM_AUTH,
+        bound,
+        lambda: mgr._call_transport("team_tools", "github-enterprise-create-issue"),
+    )
+    assert transport is stored
+    assert "X-Upstream-Authorization" not in transport.headers
 
 
 @pytest.mark.unit
@@ -478,6 +573,8 @@ async def test_post_registry_call_sends_absent_when_no_binding(resolver):
     assert session.posts[1]["json"]["personal_key_absent"] is True
     assert "personal_key" not in session.posts[1]["json"]
     assert "personal_key_target" not in session.posts[1]["json"]
+    # The agent path keeps the spec text: it never marks the call as a sandbox call.
+    assert "personal_key_sandbox" not in session.posts[1]["json"]
 
 
 @pytest.mark.unit
@@ -602,6 +699,59 @@ async def test_the_extension_endpoint_passes_the_key_owner(monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("user,owner", [(SimpleNamespace(sub="alice"), "alice"), (None, None)])
+async def test_the_stream_endpoint_passes_the_key_owner(monkeypatch, user, owner):
+    from cuga.backend.server import main
+
+    seen = {}
+
+    async def fake_event_stream(*args, **kwargs):
+        seen.update(kwargs)
+        yield 'data: {"data": "done"}'
+
+    db = SimpleNamespace(create_conversation=AsyncMock())
+    monkeypatch.setattr(main, "event_stream", fake_event_stream)
+    monkeypatch.setattr(main, "get_query", AsyncMock(return_value="what time is it?"))
+    monkeypatch.setattr(main, "get_attachment_snapshot", AsyncMock(return_value=None))
+    monkeypatch.setattr(main, "_assert_run_thread_access", AsyncMock())
+    monkeypatch.setattr(main, "get_conversation_db", lambda: db)
+    monkeypatch.setattr(main.events_bridge, "forwards_to_events", lambda *args: False)
+    monkeypatch.setattr(main.agent_registry, "is_agent_registry_enabled", lambda: True)
+    # An agent without a graph: /stream streams event_stream directly, without the thread lease.
+    monkeypatch.setattr(main, "_resolve_stream_agent", AsyncMock(return_value=SimpleNamespace(graph=None)))
+    monkeypatch.setattr(gateway_tokens, "provider_from_request", lambda request, user: None)
+    request = SimpleNamespace(headers={"X-Agent-ID": "agent-1"})
+    response = await main.stream(request, current_user=user)
+    async for _ in response.body_iterator:
+        pass
+    assert "personal_key_owner" in seen
+    assert seen["personal_key_owner"] == owner
+
+
+@pytest.mark.unit
+async def test_event_stream_sets_the_key_owner_for_the_run(monkeypatch):
+    from cuga.backend.server import main
+
+    class StopRun(Exception):
+        """Ends the run right after the owner is set; the rest of event_stream is not needed."""
+
+    owners = []
+    real = personal_keys.set_current_owner
+
+    def spy(owner):
+        reset = real(owner)
+        owners.append(personal_keys.CURRENT_OWNER.get())
+        personal_keys.CURRENT_OWNER.reset(reset)
+        raise StopRun
+
+    monkeypatch.setattr(personal_keys, "set_current_owner", spy)
+    with pytest.raises(StopRun):
+        async for _ in main.event_stream("hi", personal_key_owner="alice"):
+            pass
+    assert owners == ["alice"]
+
+
+@pytest.mark.unit
 def test_set_current_owner_is_task_local_and_resettable():
     assert personal_keys.CURRENT_OWNER.get() is None
     reset = personal_keys.set_current_owner("alice")
@@ -642,7 +792,8 @@ def sandbox_call_api(monkeypatch):
 
 KEY_REQUIRED_RESULT = {
     "status": "exception",
-    "message": "This tool needs your personal key for github. Add it in My keys and try again.",
+    "message": "This tool needs your personal key for github. Add it in My keys and try again."
+    " Personal keys are not available in sandboxed code runs.",
 }
 
 
@@ -653,7 +804,8 @@ async def test_sandbox_call_api_retries_once_with_personal_key_absent(sandbox_ca
     assert result == KEY_REQUIRED_RESULT
     first, second = sandbox_call_api.sent
     assert "personal_key_absent" not in first and "personal_key" not in first
-    assert second == {**first, "personal_key_absent": True}
+    assert "personal_key_sandbox" not in first
+    assert second == {**first, "personal_key_absent": True, "personal_key_sandbox": True}
 
 
 @pytest.mark.unit
@@ -671,6 +823,7 @@ async def test_sandbox_call_api_other_401_is_not_retried(sandbox_call_api):
         await sandbox_call_api.call_api("team_tools", GITHUB_FN, {})
     assert len(sandbox_call_api.sent) == 1
     assert "personal_key_absent" not in sandbox_call_api.sent[0]
+    assert "personal_key_sandbox" not in sandbox_call_api.sent[0]
 
 
 @pytest.mark.unit

@@ -54,7 +54,6 @@ _CREDENTIAL_MODES = (CREDENTIAL_GATEWAY, CREDENTIAL_PERSONAL, CREDENTIAL_PERSONA
 HEADER_BEARER = "bearer"
 HEADER_RAW = "raw"
 _HEADER_FORMATS = (HEADER_BEARER, HEADER_RAW)
-_TOOL_SERVER_SEPARATORS = ("-", "_", ".")
 
 # A token is renewed this long before it expires.
 RENEW_BEFORE_SECONDS = 300
@@ -169,6 +168,8 @@ def stored_tools(config: Any) -> list[dict[str, Any]] | None:
     """Tool definitions saved with a user-mode entry (Connect lists them with the admin's token).
 
     The registry serves these instead of listing the instance, so user mode needs no API key.
+    A service-mode entry saves only ``{name, server}`` per selected tool (for
+    ``forge_server_for_tool``); its tools are still listed from the gateway, so this returns None.
     """
     gateway = getattr(config, "gateway", None) or {}
     tools = gateway.get("tools")
@@ -239,25 +240,17 @@ def gateway_servers(gateway: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 
 def forge_server_for_tool(gateway: dict[str, Any] | None, tool_name: str) -> str | None:
-    """The Forge server a tool belongs to, or None.
+    """The Forge server saved for a tool (``tools[].server`` of the gateway block), or None.
 
-    The stored tool's ``server`` wins. Otherwise the longest server name that the tool name
-    starts with, followed by "-", "_" or ".".
+    The server is never guessed from the tool name: two servers can share a prefix (for
+    example ``github`` and ``github-enterprise``), so a tool without a saved server gets no
+    personal key (fail closed).
     """
-    gateway = gateway or {}
-    for tool in gateway.get("tools") or []:
+    for tool in (gateway or {}).get("tools") or []:
         if isinstance(tool, dict) and tool.get("name") == tool_name:
             server = tool.get("server")
-            if isinstance(server, str) and server:
-                return server
-            break
-    best: str | None = None
-    for entry in gateway_servers(gateway):
-        name = entry["name"]
-        if any(tool_name.startswith(name + sep) for sep in _TOOL_SERVER_SEPARATORS):
-            if best is None or len(name) > len(best):
-                best = name
-    return best
+            return server if isinstance(server, str) and server else None
+    return None
 
 
 def personal_key_need(config: Any, tool_name: str) -> dict[str, Any] | None:
