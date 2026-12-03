@@ -1,5 +1,6 @@
 """Draft save and section PATCH endpoints."""
 
+import asyncio
 from typing import Any, Optional
 
 import httpx
@@ -163,7 +164,7 @@ async def save_manage_config_draft(request: Request, agent_id: Optional[str] = N
 
         if apply_shared_draft and state_to_update:
             llm_cfg = (config or {}).get("llm") or {}
-            apply_llm_to_draft_state(state_to_update, llm_cfg)
+            await asyncio.to_thread(apply_llm_to_draft_state, state_to_update, llm_cfg)
 
         if apply_shared_draft:
             try:
@@ -229,7 +230,7 @@ async def patch_draft_llm(request: Request, agent_id: Optional[str] = None):
         if is_default_agent(agent_id):
             state = getattr(request.app.state, "draft_app_state", None)
             if state:
-                apply_llm_to_draft_state(state, full_draft.get("llm") or {})
+                await asyncio.to_thread(apply_llm_to_draft_state, state, full_draft.get("llm") or {})
                 draft_agent = getattr(state, "agent", None)
                 if draft_agent:
                     draft_agent.llm_config = full_draft.get("llm") or None
@@ -290,7 +291,7 @@ async def patch_draft_tools(request: Request, agent_id: Optional[str] = None):
             logger.warning(f"Failed to reload registry for PATCH tools: {reload_err}")
 
         if apply_shared_draft and state:
-            apply_llm_to_draft_state(state, full_draft.get("llm") or {})
+            await asyncio.to_thread(apply_llm_to_draft_state, state, full_draft.get("llm") or {})
             try:
                 draft_agent = getattr(state, "agent", None)
                 if draft_agent:

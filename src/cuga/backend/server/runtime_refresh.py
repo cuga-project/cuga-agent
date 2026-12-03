@@ -96,7 +96,8 @@ async def prepare_runtime(state: Any, config: dict, *, keep_store_when_list_empt
     else:
         llm_cfg = config.get("llm") or {}
         try:
-            prepared.current_llm = create_llm_from_config(llm_cfg)
+            # off the event loop: a provider client may block on network calls while it is built
+            prepared.current_llm = await asyncio.to_thread(create_llm_from_config, llm_cfg)
         except Exception as exc:
             # Same fallback as apply_published_config: an unresolvable key must not
             # block startup or publish; requests then use the env/TOML model settings.
