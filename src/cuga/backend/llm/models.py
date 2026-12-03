@@ -27,52 +27,60 @@ from cuga.config import DEFAULT_LLM_HTTP_TIMEOUT, settings
 # weakref.ref(loop) on watsonx APIClient for the loop the async httpx client is for.
 _CUGA_ASYNC_LOOP_REF = "_cuga_async_loop_ref"
 
+# Guards the first call of the lazy class factories below; later calls read the cache without it.
+_LAZY_CLASS_LOCK = threading.Lock()
+
 
 def _get_reasoning_chat_openai():
     """Lazy-load and return the ReasoningChatOpenAI class (cached after first call).
 
-    No lock is needed: all callers run on the asyncio event loop (no OS threads
-    reach ``_create_llm_instance``). The cooperative scheduler cannot context-switch
-    in the middle of the synchronous ``class`` statement, so the double-checked
-    cache read/write is safe.
+    Models are built on the event loop and on worker threads (the manager builds them with
+    ``asyncio.to_thread``), so the first call holds ``_LAZY_CLASS_LOCK``: two threads must not
+    each define their own class.
     """
     if _get_reasoning_chat_openai._cls is not None:
         return _get_reasoning_chat_openai._cls
 
-    from langchain_openai import ChatOpenAI
-    from langchain_core.messages import AIMessage
+    with _LAZY_CLASS_LOCK:
+        if _get_reasoning_chat_openai._cls is not None:
+            return _get_reasoning_chat_openai._cls
 
-    class ReasoningChatOpenAI(ChatOpenAI):
-        """ChatOpenAI subclass that preserves non-standard reasoning fields.
+        from langchain_openai import ChatOpenAI
+        from langchain_core.messages import AIMessage
 
-        LangChain's _convert_dict_to_message only forwards function_call, tool_calls,
-        and audio into additional_kwargs. Models that return reasoning_content (e.g.
-        DeepSeek-style or self-hosted reasoning models) have that field silently
-        dropped. This subclass rescues it by post-processing the raw response dict.
-        """
+        class ReasoningChatOpenAI(ChatOpenAI):
+            """ChatOpenAI subclass that preserves non-standard reasoning fields.
 
-        def _create_chat_result(
-            self,
-            response: "dict | openai.BaseModel",
-            generation_info: "dict | None" = None,
-        ) -> "ChatResult":
-            result = super()._create_chat_result(response, generation_info)
-            response_dict = response if isinstance(response, dict) else response.model_dump()
-            choices = response_dict.get("choices") or []
-            for i, res in enumerate(choices):
-                if i >= len(result.generations):
-                    break
-                raw_msg = res.get("message") or {}
-                # Providers disagree on the field name: DeepSeek-style endpoints use
-                # ``reasoning_content``, Mistral on RITS uses ``reasoning``. Accept
-                # either, or the trace is silently lost.
-                reasoning = raw_msg.get("reasoning_content") or raw_msg.get("reasoning")
-                if reasoning and isinstance(result.generations[i].message, AIMessage):
-                    result.generations[i].message.additional_kwargs.setdefault("reasoning_content", reasoning)
-            return result
+            LangChain's _convert_dict_to_message only forwards function_call, tool_calls,
+            and audio into additional_kwargs. Models that return reasoning_content (e.g.
+            DeepSeek-style or self-hosted reasoning models) have that field silently
+            dropped. This subclass rescues it by post-processing the raw response dict.
+            """
 
-    _get_reasoning_chat_openai._cls = ReasoningChatOpenAI
-    return ReasoningChatOpenAI
+            def _create_chat_result(
+                self,
+                response: "dict | openai.BaseModel",
+                generation_info: "dict | None" = None,
+            ) -> "ChatResult":
+                result = super()._create_chat_result(response, generation_info)
+                response_dict = response if isinstance(response, dict) else response.model_dump()
+                choices = response_dict.get("choices") or []
+                for i, res in enumerate(choices):
+                    if i >= len(result.generations):
+                        break
+                    raw_msg = res.get("message") or {}
+                    # Providers disagree on the field name: DeepSeek-style endpoints use
+                    # ``reasoning_content``, Mistral on RITS uses ``reasoning``. Accept
+                    # either, or the trace is silently lost.
+                    reasoning = raw_msg.get("reasoning_content") or raw_msg.get("reasoning")
+                    if reasoning and isinstance(result.generations[i].message, AIMessage):
+                        result.generations[i].message.additional_kwargs.setdefault(
+                            "reasoning_content", reasoning
+                        )
+                return result
+
+        _get_reasoning_chat_openai._cls = ReasoningChatOpenAI
+        return ReasoningChatOpenAI
 
 
 _get_reasoning_chat_openai._cls = None  # type: ignore[attr-defined]
@@ -81,43 +89,46 @@ _get_reasoning_chat_openai._cls = None  # type: ignore[attr-defined]
 def _get_reasoning_chat_litellm():
     """Lazy-load and return the ReasoningChatLiteLLM class, or None if langchain_litellm is missing.
 
-    No lock is needed: same reasoning as ``_get_reasoning_chat_openai`` — all callers
-    are on the asyncio event loop with no OS-thread exposure to this path.
+    The first call holds ``_LAZY_CLASS_LOCK`` for the same reason as ``_get_reasoning_chat_openai``.
     """
     if _get_reasoning_chat_litellm._loaded:
         return _get_reasoning_chat_litellm._cls
 
-    try:
-        from langchain_litellm import ChatLiteLLM as _ChatLiteLLMBase
-        from langchain_core.messages import AIMessage
+    with _LAZY_CLASS_LOCK:
+        if _get_reasoning_chat_litellm._loaded:
+            return _get_reasoning_chat_litellm._cls
 
-        class ReasoningChatLiteLLM(_ChatLiteLLMBase):
-            """LiteLLM chat model that preserves ``reasoning_content`` on AIMessage.
+        try:
+            from langchain_litellm import ChatLiteLLM as _ChatLiteLLMBase
+            from langchain_core.messages import AIMessage
 
-            Mirrors ReasoningChatOpenAI for backends where the raw completion
-            includes ``choices[].message.reasoning_content`` but conversion drops it.
-            """
+            class ReasoningChatLiteLLM(_ChatLiteLLMBase):
+                """LiteLLM chat model that preserves ``reasoning_content`` on AIMessage.
 
-            def _create_chat_result(self, response: Mapping[str, Any]) -> "ChatResult":
-                result = super()._create_chat_result(response)
-                choices = response.get("choices") or []
-                for i, res in enumerate(choices):
-                    if i >= len(result.generations):
-                        break
-                    raw_msg = res.get("message") or {}
-                    reasoning = raw_msg.get("reasoning_content")
-                    if reasoning and isinstance(result.generations[i].message, AIMessage):
-                        result.generations[i].message.additional_kwargs.setdefault(
-                            "reasoning_content", reasoning
-                        )
-                return result
+                Mirrors ReasoningChatOpenAI for backends where the raw completion
+                includes ``choices[].message.reasoning_content`` but conversion drops it.
+                """
 
-        _get_reasoning_chat_litellm._cls = ReasoningChatLiteLLM
-    except ImportError:
-        _get_reasoning_chat_litellm._cls = None
+                def _create_chat_result(self, response: Mapping[str, Any]) -> "ChatResult":
+                    result = super()._create_chat_result(response)
+                    choices = response.get("choices") or []
+                    for i, res in enumerate(choices):
+                        if i >= len(result.generations):
+                            break
+                        raw_msg = res.get("message") or {}
+                        reasoning = raw_msg.get("reasoning_content")
+                        if reasoning and isinstance(result.generations[i].message, AIMessage):
+                            result.generations[i].message.additional_kwargs.setdefault(
+                                "reasoning_content", reasoning
+                            )
+                    return result
 
-    _get_reasoning_chat_litellm._loaded = True
-    return _get_reasoning_chat_litellm._cls
+            _get_reasoning_chat_litellm._cls = ReasoningChatLiteLLM
+        except ImportError:
+            _get_reasoning_chat_litellm._cls = None
+
+        _get_reasoning_chat_litellm._loaded = True
+        return _get_reasoning_chat_litellm._cls
 
 
 _get_reasoning_chat_litellm._loaded = False  # type: ignore[attr-defined]
@@ -127,8 +138,8 @@ _get_reasoning_chat_litellm._cls = None  # type: ignore[attr-defined]
 def _get_chat_wxo():
     """Lazy-load and return the ChatWxO class, or None if ibm_watsonx_orchestrate_sdk is missing.
 
-    No lock is needed: same reasoning as ``_get_reasoning_chat_openai`` — all callers
-    are on the asyncio event loop with no OS-thread exposure to this path.
+    No lock is needed even on worker threads: it defines no class, and two concurrent first calls
+    import and cache the same ``ChatWxO`` class.
     """
     if _get_chat_wxo._loaded:
         return _get_chat_wxo._cls

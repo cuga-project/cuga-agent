@@ -255,3 +255,30 @@ async def test_real_build_on_a_worker_thread_reads_its_key_from_the_db(db_secret
 
     assert "error" not in out, out
     assert out["value"].default_headers["Authorization"] == "Bearer value-from-db"
+
+
+def test_concurrent_first_builds_define_one_reasoning_class(monkeypatch):
+    """Builds run on worker threads now, so two first builds can race in the lazy class factory."""
+
+    class SlowChatOpenAI:
+        def __init_subclass__(cls, **kwargs):
+            super().__init_subclass__(**kwargs)
+            time.sleep(0.05)  # widen the window between the cache check and the cache write
+
+    monkeypatch.setattr("langchain_openai.ChatOpenAI", SlowChatOpenAI)
+    monkeypatch.setattr(models._get_reasoning_chat_openai, "_cls", None)
+    start = threading.Barrier(4)
+    classes = []
+
+    def first_build():
+        start.wait()
+        classes.append(models._get_reasoning_chat_openai())
+
+    threads = [threading.Thread(target=first_build) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert len(classes) == 4
+    assert len(set(classes)) == 1
