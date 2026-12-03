@@ -189,7 +189,8 @@ class InvokeResult(BaseModel):
     )
     pending_interaction: Optional[PendingInteraction] = Field(
         default=None,
-        description="Set when a tool paused the run for a user interaction (it returned UserInteraction). "
+        description="Set when a tool paused the run for a user interaction (it returned UserInteraction; "
+        "only tools marked with metadata={'user_interaction': True} can). "
         "Resume with invoke(None, thread_id=..., resume=InteractionResume(id=..., status=..., result=...)).",
     )
 
@@ -2859,9 +2860,10 @@ class CugaAgent:
     async def get_pending_interaction(self, thread_id: Optional[str]) -> Optional[PendingInteraction]:
         """The user interaction that ``thread_id`` waits for, read from the checkpoint, or None.
 
-        A tool starts one by returning ``UserInteraction``. Use this after a page reload, a reconnect or a
-        restart. The default ``MemorySaver`` keeps it only while this agent object lives; pass a persistent
-        async checkpointer (for example ``AsyncSqliteSaver``) to keep it across restarts.
+        A tool marked with ``metadata={"user_interaction": True}`` starts one by returning ``UserInteraction``.
+        Use this after a page reload, a reconnect or a restart. The default ``MemorySaver`` keeps it only while
+        this agent object lives; pass a persistent async checkpointer (for example ``AsyncSqliteSaver``) to keep
+        it across restarts.
         """
         if not thread_id or (
             getattr(self, "_compiled_graph", None) is None and getattr(self, "_checkpointer", None) is None

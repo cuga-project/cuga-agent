@@ -3,8 +3,9 @@
 This is one more human-in-the-loop action on the existing path (``SuggestHumanActions`` and
 ``WaitForResponse``), like tool approval. Only the trigger and the answer differ:
 
-1. A tool given to ``CugaAgent(tools=...)`` returns :class:`UserInteraction`, after its own work
-   (for example, storing a draft). The tool's wrapper raises ``UserInteractionPause``
+1. A tool given to ``CugaAgent(tools=...)`` and marked with ``metadata={"user_interaction": True}``
+   returns :class:`UserInteraction`, after its own work (for example, storing a draft).
+   The tool's wrapper raises ``UserInteractionPause``
    (``cuga_lite/adapter/user_interaction_pause.py``). It is a ``BlockPause``, so the code block stops at
    that call: the statements after it do not run, and the variables computed before it are kept.
 2. The sandbox node turns the pause into a ``USER_INTERACTION`` action (:func:`interaction_action`).
@@ -15,9 +16,14 @@ This is one more human-in-the-loop action on the existing path (``SuggestHumanAc
    :func:`check_resume` refuses a repeated, stale or late resume before anything runs.
    :func:`apply_resume` gives the agent the result as the paused call's result.
 
-Only tools registered with the SDK can pause: the wrapper is applied to direct LangChain tools only, and
-it checks for a ``UserInteraction`` instance. MCP and OpenAPI tool results are plain data, so a result
-that only looks like a request does not pause the run.
+Only marked tools registered with the SDK can pause (opt-in, :data:`USER_INTERACTION_METADATA_KEY`):
+
+- The wrapper is applied to direct LangChain tools only, and it checks for a ``UserInteraction`` instance.
+  MCP and OpenAPI tool results are plain data, so a result that only looks like a request does not pause.
+- A call to a marked tool runs alone in its code block, so that no other tool call starts after a pause.
+  Calls to unmarked tools keep running in parallel (``asyncio.gather``).
+- An unmarked SDK tool that returns ``UserInteraction`` gets an error that names the missing mark, and the
+  run does not pause.
 
 This module holds the public contract and imports nothing from CugaLite, because ``cuga.sdk`` imports it
 when it loads (``InvokeResult.pending_interaction``).
@@ -50,6 +56,14 @@ _PENDING_KEY = "user_interaction"
 _MAX_CALL_CHARS = 300
 _host_interactions_allowed: ContextVar[bool] = ContextVar("host_interactions_allowed", default=True)
 
+#: Tool metadata key that lets a tool start user interactions: ``metadata={"user_interaction": True}``.
+USER_INTERACTION_METADATA_KEY = "user_interaction"
+
+
+def starts_user_interactions(tool: Any) -> bool:
+    """Whether the tool's author marked it to start user interactions (``tool.metadata["user_interaction"]``)."""
+    return bool((getattr(tool, "metadata", None) or {}).get(USER_INTERACTION_METADATA_KEY))
+
 
 @contextmanager
 def without_host_interactions():
@@ -76,6 +90,19 @@ def _check_json(value: Any) -> Any:
 
 class UserInteraction(BaseModel):
     """Return this from a tool to pause the run until the host application finishes a user interaction.
+
+    Mark the tool first, with ``metadata={"user_interaction": True}``::
+
+        @tool
+        def open_table_editor(rows: list) -> UserInteraction:
+            ...
+            return UserInteraction(kind="table_designer", data={"draft_id": draft_id})
+
+        open_table_editor.metadata = {"user_interaction": True}
+        agent = CugaAgent(tools=[open_table_editor, ...])
+
+    A call to a marked tool runs alone in its code block (calls to other tools still run in parallel).
+    An unmarked tool that returns this gets an error instead, and the run does not pause.
 
     The host gets it back as ``InvokeResult.pending_interaction`` and resumes the run with
     ``agent.invoke(None, thread_id=..., resume=InteractionResume(...))``. The resumed result becomes the

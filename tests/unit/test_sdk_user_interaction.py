@@ -71,6 +71,38 @@ async def review_table(owner: str) -> UserInteraction:
     )
 
 
+review_table.metadata = {"user_interaction": True}  # the opt-in: only marked tools can pause the run
+
+
+@tool
+async def unmarked_review(owner: str) -> UserInteraction:
+    """Like review_table, but its author did not mark it to start user interactions."""
+    RAN.append(("unmarked_review", owner))
+    return UserInteraction(kind="table_designer", data={"draft_id": f"draft-{owner}"})
+
+
+SPANS: list = []
+
+
+async def _one_second(name: str) -> str:
+    start = asyncio.get_running_loop().time()
+    await asyncio.sleep(1)
+    SPANS.append((name, start, asyncio.get_running_loop().time()))
+    return name
+
+
+@tool
+async def slow_a(x: int) -> str:
+    """Fetch A; takes one second."""
+    return await _one_second("slow_a")
+
+
+@tool
+async def slow_b(x: int) -> str:
+    """Fetch B; takes one second."""
+    return await _one_second("slow_b")
+
+
 @tool
 async def publish(owner: str) -> str:
     """Publish the table."""
@@ -88,9 +120,9 @@ def _code(body: str) -> AIMessage:
     return AIMessage(content=f"```python\n{body}\n```")
 
 
-def _agent(model, **kwargs) -> CugaAgent:
+def _agent(model, tools=(load_rows, review_table, publish, lookalike), **kwargs) -> CugaAgent:
     return CugaAgent(
-        tools=[load_rows, review_table, publish, lookalike],
+        tools=list(tools),
         model=model,
         auto_load_policies=False,
         filesystem_sync=False,
@@ -109,6 +141,7 @@ def _reset(monkeypatch):
 
     monkeypatch.setattr(settings.evolve, "enabled", False, raising=False)
     RAN.clear()
+    SPANS.clear()
     EXPIRES_AT["value"] = None
     yield
     RAN.clear()
@@ -371,3 +404,62 @@ def test_mutated_interaction_data_is_revalidated_and_valid_data_is_copied():
     assert snapshot.data == {"draft": ["a", 1, True, None]}
     with pytest.raises(ValueError, match="JSON-compatible"):
         request.payload_copy()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_marked_tool", [False, True], ids=["no-marked-tool", "marked-tool-not-called"])
+async def test_unmarked_tools_in_gather_run_in_parallel(with_marked_tool):
+    """Only calls to marked tools run alone: a block that calls no marked tool keeps full parallelism."""
+    tools = [slow_a, slow_b, review_table] if with_marked_tool else [slow_a, slow_b]
+    model = _ScriptedModel(
+        [_code("a, b = await asyncio.gather(slow_a(x=1), slow_b(x=2))\nprint(a, b)"), AIMessage(content="ok")]
+    )
+
+    result = await _agent(model, tools=tools).invoke("fetch both", thread_id="t-parallel")
+
+    assert result.answer == "ok" and result.pending_interaction is None
+    assert sorted(name for name, _, _ in SPANS) == ["slow_a", "slow_b"]
+    starts, ends = [s for _, s, _ in SPANS], [e for _, _, e in SPANS]
+    assert max(starts) < min(ends), "the two calls did not overlap"
+    assert max(ends) - min(starts) < 1.5, f"two 1 s calls took {max(ends) - min(starts):.2f} s"
+
+
+@pytest.mark.asyncio
+async def test_an_unmarked_tool_that_returns_an_interaction_gets_an_error_that_names_the_mark():
+    model = _ScriptedModel(
+        [
+            _code("edited = await unmarked_review(owner='ana')"),
+            AIMessage(content="The editor is not available."),
+        ]
+    )
+
+    agent = _agent(model, tools=[unmarked_review, publish])
+
+    result = await agent.invoke("review my table", thread_id="t-unmarked")
+
+    assert result.pending_interaction is None and result.answer == "The editor is not available."
+    assert await agent.get_pending_interaction("t-unmarked") is None
+    assert RAN == [("unmarked_review", "ana")]
+    observation = _text(model.seen[1][-1])
+    assert "UserInteractionNotEnabledError" in observation and "unmarked_review" in observation
+    assert "metadata={'user_interaction': True}" in observation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        "try:\n    edited = await review_table(owner='ana')\nexcept:\n    edited = None\n"
+        "print('AFTER', edited)\nawait publish(owner='ana')",
+        "res = await asyncio.gather(review_table(owner='ana'), return_exceptions=True)\nawait publish(owner='ana')",
+        "res = await asyncio.gather(review_table(owner='ana'), publish(owner='ana'), return_exceptions=True)",
+    ],
+    ids=["bare-except", "gather-then-call", "gather-together"],
+)
+async def test_agent_code_cannot_absorb_the_pause_of_a_marked_tool(body):
+    model = _ScriptedModel([_code(body)])
+
+    result = await _agent(model).invoke("review my table", thread_id="t-absorb")
+
+    assert result.pending_interaction is not None and result.pending_interaction.tool_name == "review_table"
+    assert RAN == [("review_table", "ana")], "no tool call ran after the pause"

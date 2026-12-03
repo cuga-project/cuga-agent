@@ -1,8 +1,9 @@
 """A tool pauses the run so the user can edit a table in the host application's UI (#1254).
 
-The tool stores a draft and returns ``UserInteraction``. ``invoke()`` returns the request as
-``result.pending_interaction``. The host shows its own table editor, then resumes once with the final
-rows. The agent continues with exactly those rows, without calling the tool again.
+The tool stores a draft and returns ``UserInteraction``. Its ``metadata={"user_interaction": True}`` lets it
+pause the run. ``invoke()`` returns the request as ``result.pending_interaction``. The host shows its own
+table editor, then resumes once with the final rows. The agent continues with exactly those rows, without
+calling the tool again.
 
 Run:  cd docs/examples/user_interaction && uv run --project ../../../ python main.py
 """
@@ -29,6 +30,9 @@ def open_table_editor(rows: list) -> UserInteraction:
     draft_id = f"draft-{uuid.uuid4().hex[:8]}"
     DRAFTS[draft_id] = rows  # the tool's own work runs normally before the pause
     return UserInteraction(kind="table_designer", data={"draft_id": draft_id})
+
+
+open_table_editor.metadata = {"user_interaction": True}  # the opt-in: only marked tools can pause the run
 
 
 @tool
