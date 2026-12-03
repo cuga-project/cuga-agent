@@ -166,18 +166,25 @@ def get_secret_sync(
     if loop is None:
         return asyncio.run(get_then_close_pools())
     result: list[Any] = [None]
+    error: list[BaseException | None] = [None]
     done = threading.Event()
 
     def run():
-        nonlocal result
-        result[0] = asyncio.run(get_then_close_pools())
-        done.set()
+        try:
+            result[0] = asyncio.run(get_then_close_pools())
+        except BaseException as exc:
+            # Hand the error to the caller; a pool close that fails after the read must not look like a timeout.
+            error[0] = exc
+        finally:
+            done.set()
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
     finished = done.wait(timeout=5.0)
     if not finished:
         raise TimeoutError("get_secret_sync timed out after 5s")
+    if error[0] is not None:
+        raise error[0]
     return result[0]
 
 

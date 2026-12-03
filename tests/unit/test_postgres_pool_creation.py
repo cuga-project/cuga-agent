@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -277,3 +278,23 @@ def test_get_secret_sync_in_the_server_loop_reads_and_closes_on_a_pool_of_its_ow
     (reader_pool,) = [pool for pool in created if pool is not server_pool]
     reader_pool.close.assert_awaited_once()
     server_pool.close.assert_not_awaited()
+
+
+def test_get_secret_sync_in_the_server_loop_raises_a_failed_pool_close_at_once(monkeypatch):
+    """The read is done when the pool close fails: the caller gets that error, not a 5 s timeout."""
+    store, created = _relational_store_with_fake_pools(monkeypatch)
+
+    async def get_secret(secret_id, **kwargs):
+        await store._get_pool()
+        created[-1].close.side_effect = RuntimeError("pool close failed")
+        return f"value of {secret_id}"
+
+    monkeypatch.setattr(secrets_store, "get_secret", get_secret)
+
+    async def server():
+        with pytest.raises(RuntimeError, match="pool close failed"):
+            secrets_store.get_secret_sync("openai-api-key")
+
+    started = time.monotonic()
+    asyncio.run(server())
+    assert time.monotonic() - started < 2
