@@ -1,6 +1,7 @@
 """Gateway config fields for personal API keys: per-server credential mode and tool server."""
 
 import pytest
+from loguru import logger
 
 from cuga.backend.tools_env.registry import mcp_gateway
 from cuga.backend.tools_env.registry.config.config_loader import ServiceConfig, _gateway_block
@@ -53,6 +54,26 @@ def test_gateway_block_defaults_unknown_values():
     assert block["servers"] == [
         {"name": "a", "credential": "gateway", "shared_ref": None, "header_format": "bearer"}
     ]
+
+
+@pytest.mark.unit
+def test_unknown_credential_and_header_format_log_a_warning():
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    try:
+        servers = mcp_gateway.normalize_servers(
+            [
+                {"name": "github", "credential": "personl", "header_format": "Raw"},
+                {"name": "ok", "credential": "personal", "header_format": "raw"},
+                {"name": "unset"},
+            ]
+        )
+    finally:
+        logger.remove(sink)
+    assert [s["credential"] for s in servers] == ["gateway", "personal", "gateway"]
+    text = "\n".join(logged)
+    assert "'github'" in text and "'personl'" in text and "'Raw'" in text
+    assert "'ok'" not in text and "'unset'" not in text
 
 
 @pytest.mark.unit

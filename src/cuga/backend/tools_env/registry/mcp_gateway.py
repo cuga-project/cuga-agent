@@ -196,9 +196,25 @@ def normalize_servers(servers: Any) -> list[dict[str, Any]]:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]:
             continue
         credential = item.get("credential")
-        credential = credential if credential in _CREDENTIAL_MODES else CREDENTIAL_GATEWAY
+        if credential not in _CREDENTIAL_MODES:
+            if credential is not None:
+                logger.warning(
+                    "Gateway server '{}': unknown credential {!r}; using '{}' (the gateway's own credential)",
+                    item["name"],
+                    credential,
+                    CREDENTIAL_GATEWAY,
+                )
+            credential = CREDENTIAL_GATEWAY
         header_format = item.get("header_format")
-        header_format = header_format if header_format in _HEADER_FORMATS else HEADER_BEARER
+        if header_format not in _HEADER_FORMATS:
+            if header_format is not None:
+                logger.warning(
+                    "Gateway server '{}': unknown header_format {!r}; using '{}'",
+                    item["name"],
+                    header_format,
+                    HEADER_BEARER,
+                )
+            header_format = HEADER_BEARER
         shared_ref = item.get("shared_ref")
         result.append(
             {
