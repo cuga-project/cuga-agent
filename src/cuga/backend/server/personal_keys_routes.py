@@ -87,8 +87,13 @@ def _value(raw: Any) -> str:
         raise _unprocessable("value must not be empty")
     if len(value.encode("utf-8")) > personal_keys.MAX_VALUE_BYTES:
         raise _unprocessable(f"value is longer than {personal_keys.MAX_VALUE_BYTES} bytes")
-    if any(ord(c) < 32 or ord(c) == 127 for c in value):
-        raise _unprocessable("value must not contain control characters or line breaks")
+    from cuga.backend.tools_env.registry.mcp_gateway import valid_header_value
+
+    # The value is sent in an HTTP header; other characters would fail at call time.
+    if valid_header_value(value) is None:
+        raise _unprocessable(
+            "value must contain only printable ASCII characters (no line breaks or control characters)"
+        )
     return value
 
 

@@ -145,7 +145,8 @@ async def post_registry_call(
       as a header for that instance only. A GatewayAccessError (no user, no role) becomes the
       call's error text.
     - the user's personal key for one server of a gateway instance, sent as ``personal_key``
-      in the body, or ``personal_key_absent`` when the user has none. The body is never logged.
+      with the ``personal_key_target`` it was read for, or ``personal_key_absent`` when the
+      user has none. The body is never logged.
     """
     from cuga.backend.secrets import personal_keys
     from cuga.backend.server.auth import gateway_tokens
@@ -187,10 +188,12 @@ async def post_registry_call(
                 type(e).__name__,
             )
             return 502, f"Your personal key for {server} could not be read ({type(e).__name__}). Try again."
-        body.pop("personal_key", None)
-        body.pop("personal_key_absent", None)
+        for field in ("personal_key", "personal_key_target", "personal_key_absent"):
+            body.pop(field, None)
         if key:
+            # The registry uses the key only while this is still the called tool's target.
             body["personal_key"] = key
+            body["personal_key_target"] = {"gateway_instance_id": instance_id, "server": server}
         else:
             body["personal_key_absent"] = True
     return status, text

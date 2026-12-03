@@ -53,6 +53,9 @@ class FunctionCallRequest(BaseModel):
     # The user's personal key for the tool's gateway server, sent by the agent after a 401
     # personal_key_required; excluded from traces, repr and logs like knowledge_run_token.
     personal_key: Optional[str] = Field(default=None, exclude=True, repr=False)
+    # The {gateway_instance_id, server} the agent read personal_key for; the key is used only
+    # when it is still the target of the called tool.
+    personal_key_target: Optional[dict] = Field(default=None, exclude=True, repr=False)
     # Set by the agent when the user has no key for that server (kept out of traces too).
     personal_key_absent: bool = Field(default=False, exclude=True)
 
@@ -363,21 +366,51 @@ def _key_required_result(need: Dict[str, Any], function_name: str) -> Dict[str, 
     }
 
 
+def _call_personal_key_need(
+    mcp_mgr: Any, serving_config: Any, function_name: str
+) -> Optional[Dict[str, Any]]:
+    """``personal_key_need`` of the called tool; None when personal keys are off (today's behavior)."""
+    from cuga.backend.secrets import personal_keys
+
+    if not personal_keys.enabled():
+        return None
+    return mcp_gateway.personal_key_need(serving_config, _forge_tool_name(mcp_mgr, function_name))
+
+
+def _same_target(target: Any, instance_id: str, server: str) -> bool:
+    return (
+        isinstance(target, dict)
+        and target.get("gateway_instance_id") == instance_id
+        and target.get("server") == server
+    )
+
+
 async def personal_key_decision(
     need: Optional[Dict[str, Any]], request: FunctionCallRequest, secret_agent_id: Optional[str] = None
 ) -> tuple[str, Any]:
     """Decide a call's personal key from ``personal_key_need`` and the request fields.
 
-    Returns ``(KEY_NOT_NEEDED, None)``; ``(KEY_ASK, 401 body)`` when the agent has not said yet;
-    ``(KEY_USE, (instance ID, server, Authorization value))`` for ``CALL_UPSTREAM_AUTH``; or
-    ``(KEY_REQUIRED, tool error)`` when the user has no key and there is no shared one.
+    Returns ``(KEY_NOT_NEEDED, None)``; ``(KEY_ASK, 401 body)`` when the agent has not said yet
+    or sent a key read for another target; ``(KEY_USE, (instance ID, server, Authorization
+    value))`` for ``CALL_UPSTREAM_AUTH``; or ``(KEY_REQUIRED, tool error)`` when the user has no
+    usable key and there is no usable shared one. A value that an HTTP header cannot carry is
+    never used, logged or returned.
     """
     if not need:
         return KEY_NOT_NEEDED, None
     instance_id, server = need["gateway_instance_id"], need["server"]
     if request.personal_key:
-        value = mcp_gateway.upstream_auth_value(need["header_format"], request.personal_key)
-        return KEY_USE, (instance_id, server, value)
+        if not _same_target(request.personal_key_target, instance_id, server):
+            # Read for another server (for example the config changed between 401 and retry).
+            return KEY_ASK, mcp_gateway.personal_key_required_body(instance_id, server)
+        key = mcp_gateway.valid_header_value(request.personal_key)
+        if key:
+            return KEY_USE, (instance_id, server, mcp_gateway.upstream_auth_value(need["header_format"], key))
+        logger.warning(
+            f"Gateway instance {instance_id} server '{server}': the user's personal key is not a "
+            "valid header value (printable ASCII only); it is not sent"
+        )
+        return KEY_REQUIRED, _key_required_result(need, request.function_name)
     if not request.personal_key_absent:
         return KEY_ASK, mcp_gateway.personal_key_required_body(instance_id, server)
     if need["credential"] == mcp_gateway.CREDENTIAL_PERSONAL_OR_SHARED and need.get("shared_ref"):
@@ -385,16 +418,23 @@ async def personal_key_decision(
 
         # A saved secret is read synchronously (a database secret can wait up to 5 s).
         shared = await asyncio.to_thread(resolve_secret, need["shared_ref"], agent_id=secret_agent_id)
-        if shared:
+        value = mcp_gateway.valid_header_value(shared)
+        if value:
             return KEY_USE, (
                 instance_id,
                 server,
-                mcp_gateway.upstream_auth_value(need["header_format"], shared),
+                mcp_gateway.upstream_auth_value(need["header_format"], value),
             )
-        logger.warning(
-            f"Gateway instance {instance_id} server '{server}': the shared secret was not found; "
-            "the user has no personal key either"
-        )
+        if shared:
+            logger.warning(
+                f"Gateway instance {instance_id} server '{server}': the shared secret is not a "
+                "valid header value (printable ASCII only); it is not sent"
+            )
+        else:
+            logger.warning(
+                f"Gateway instance {instance_id} server '{server}': the shared secret was not found; "
+                "the user has no personal key either"
+            )
     return KEY_REQUIRED, _key_required_result(need, request.function_name)
 
 
@@ -488,7 +528,7 @@ async def call_mcp_function(
         # A gateway server whose credential is the user's personal key: the agent (which knows
         # the user) is asked for the key with a 401 naming the server, as for the user token.
         key_decision, key_detail = await personal_key_decision(
-            mcp_gateway.personal_key_need(serving_config, _forge_tool_name(mcp_mgr, request.function_name)),
+            _call_personal_key_need(mcp_mgr, serving_config, request.function_name),
             request,
             (getattr(serving_config, "gateway", None) or {}).get("secret_agent_id"),
         )

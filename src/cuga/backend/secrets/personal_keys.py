@@ -226,8 +226,10 @@ MAX_DESCRIPTION_CHARS = 256
 NAME_PATTERN = r"^[A-Za-z0-9._-]{1,64}$"
 
 # Never accepted from a client of the proxy: only the agent process sets them, after its own lookup.
+# ``personal_key_absent`` is kept: the Docker/E2B sandbox sends it. It never adds a key; it only
+# selects the shared key or the "key required" result.
 CLIENT_HEADERS_TO_DROP = frozenset({"x-upstream-authorization"})
-CLIENT_BODY_FIELDS_TO_DROP = ("personal_key", "personal_key_absent")
+CLIENT_BODY_FIELDS_TO_DROP = ("personal_key", "personal_key_target")
 
 
 def strip_client_personal_key(headers: dict[str, str], body: bytes) -> tuple[dict[str, str], bytes]:

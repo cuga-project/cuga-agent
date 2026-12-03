@@ -25,6 +25,7 @@ KEY = "secret-val"  # pragma: allowlist secret
 GITHUB_FN = "team_tools_github_create_issue"
 JIRA_FN = "team_tools_jira_search"
 PLAIN_FN = "team_tools_plain_ping"
+GITHUB_TARGET = {"gateway_instance_id": INSTANCE, "server": "github"}
 
 
 @pytest.fixture(autouse=True)
@@ -64,9 +65,10 @@ def _config(run_as="service", github="personal", jira="personal_or_shared", head
 class Registry:
     """The registry's view of one gateway entry; records what a call saw."""
 
-    def __init__(self, monkeypatch, config):
+    def __init__(self, monkeypatch, config, enabled=True):
         from cuga.backend.tools_env.registry.registry import api_registry_server as server
 
+        monkeypatch.setattr(personal_keys, "enabled", lambda: enabled)
         self.server = server
         self.seen: list = []
         mgr = SimpleNamespace(
@@ -164,7 +166,7 @@ async def test_personal_or_shared_without_a_shared_value_returns_key_required(mo
 @pytest.mark.parametrize("header_format,expected", [("bearer", f"Bearer {KEY}"), ("raw", KEY)])
 async def test_registry_sets_the_key_for_the_call_only(monkeypatch, header_format, expected):
     registry = Registry(monkeypatch, _config(header_format=header_format))
-    response = await registry.call(GITHUB_FN, personal_key=KEY)
+    response = await registry.call(GITHUB_FN, personal_key=KEY, personal_key_target=GITHUB_TARGET)
     assert response == {"ok": True}
     assert registry.seen == [(INSTANCE, "github", expected)]
     assert mcp_gateway.CALL_UPSTREAM_AUTH.get() is None
@@ -175,9 +177,111 @@ async def test_registry_ignores_a_key_for_a_tool_without_a_personal_credential(m
     registry = Registry(monkeypatch, _config())
     response = await registry.call(PLAIN_FN)
     assert response == {"ok": True}
-    response = await registry.call(PLAIN_FN, personal_key=KEY)
+    response = await registry.call(PLAIN_FN, personal_key=KEY, personal_key_target=GITHUB_TARGET)
     assert response == {"ok": True}
     assert registry.seen == [None, None]
+
+
+def _log_sink(level="DEBUG"):
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level=level)
+    return logged, sink
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad", ["sec\nret", "sec\rret", "nul\x00", "tök€n", "   ", "x\u00a0y"])
+async def test_an_invalid_personal_key_is_never_sent_or_shown(monkeypatch, bad):
+    registry = Registry(monkeypatch, _config())
+    logged, sink = _log_sink()
+    try:
+        response = await registry.call(GITHUB_FN, personal_key=bad, personal_key_target=GITHUB_TARGET)
+    finally:
+        logger.remove(sink)
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["message"] == "This tool needs your personal key for github. Add it in My keys and try again."
+    registry.reg.call_function.assert_not_awaited()
+    text = "\n".join(logged)
+    assert INSTANCE in text and "github" in text
+    if bad.strip():
+        assert bad.strip() not in text and bad.strip() not in response.body.decode()
+
+
+@pytest.mark.unit
+async def test_a_personal_key_is_stripped(monkeypatch):
+    registry = Registry(monkeypatch, _config())
+    response = await registry.call(GITHUB_FN, personal_key=f"  {KEY}\n", personal_key_target=GITHUB_TARGET)
+    assert response == {"ok": True}
+    assert registry.seen == [(INSTANCE, "github", f"Bearer {KEY}")]
+
+
+@pytest.mark.unit
+async def test_an_invalid_shared_value_is_never_sent_or_shown(monkeypatch):
+    import cuga.backend.secrets as secrets
+
+    shared = "shared-secret\x00x"  # pragma: allowlist secret
+    monkeypatch.setattr(secrets, "resolve_secret", lambda ref, *, agent_id=None: shared)
+    registry = Registry(monkeypatch, _config())
+    logged, sink = _log_sink()
+    try:
+        response = await registry.call(JIRA_FN, personal_key_absent=True)
+    finally:
+        logger.remove(sink)
+    assert response.status_code == 200
+    assert json.loads(response.body)["message"].startswith("This tool needs your personal key for jira.")
+    registry.reg.call_function.assert_not_awaited()
+    text = "\n".join(logged)
+    assert INSTANCE in text and "jira" in text
+    assert "shared-secret" not in text and "shared-secret" not in response.body.decode()
+
+
+@pytest.mark.unit
+async def test_a_shared_value_is_stripped(monkeypatch):
+    import cuga.backend.secrets as secrets
+
+    monkeypatch.setattr(secrets, "resolve_secret", lambda ref, *, agent_id=None: "shared-secret\n")
+    registry = Registry(monkeypatch, _config())
+    assert await registry.call(JIRA_FN, personal_key_absent=True) == {"ok": True}
+    assert registry.seen == [(INSTANCE, "jira", "Bearer shared-secret")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "target",
+    [
+        None,
+        {"gateway_instance_id": INSTANCE, "server": "jira"},
+        {"gateway_instance_id": OTHER_INSTANCE, "server": "github"},
+        {"server": "github"},
+    ],
+)
+async def test_a_key_read_for_another_target_is_not_used(monkeypatch, target):
+    registry = Registry(monkeypatch, _config())
+    response = await registry.call(GITHUB_FN, personal_key=KEY, personal_key_target=target)
+    assert response.status_code == 401
+    assert json.loads(response.body) == mcp_gateway.personal_key_required_body(INSTANCE, "github")
+    registry.reg.call_function.assert_not_awaited()
+
+
+@pytest.mark.unit
+async def test_feature_off_keeps_todays_behavior(monkeypatch):
+    import cuga.backend.secrets as secrets
+
+    monkeypatch.setattr(secrets, "resolve_secret", lambda ref, *, agent_id=None: "shared")
+    registry = Registry(monkeypatch, _config(), enabled=False)
+    assert await registry.call(GITHUB_FN) == {"ok": True}
+    assert await registry.call(GITHUB_FN, personal_key_absent=True) == {"ok": True}
+    assert await registry.call(JIRA_FN, personal_key_absent=True) == {"ok": True}
+    assert await registry.call(GITHUB_FN, personal_key=KEY, personal_key_target=GITHUB_TARGET) == {"ok": True}
+    assert registry.seen == [None, None, None, None]
+
+
+@pytest.mark.unit
+def test_valid_header_value():
+    assert mcp_gateway.valid_header_value("  abc def\n") == "abc def"
+    assert mcp_gateway.valid_header_value("~!@#$%^&*()") == "~!@#$%^&*()"
+    for bad in ["", "   ", "a\nb", "a\tb", "a\x7fb", "tök", "a\u2028b", None, 5]:
+        assert mcp_gateway.valid_header_value(bad) is None
 
 
 @pytest.mark.unit
@@ -195,11 +299,14 @@ async def test_user_mode_asks_for_the_token_before_the_key(monkeypatch):
 def test_request_repr_hides_personal_key():
     from cuga.backend.tools_env.registry.registry.api_registry_server import FunctionCallRequest
 
-    req = FunctionCallRequest(app_name="a", function_name="f", args={}, personal_key=KEY)
-    assert req.personal_key == KEY
-    assert KEY not in repr(req)
+    req = FunctionCallRequest(
+        app_name="a", function_name="f", args={}, personal_key=KEY, personal_key_target=GITHUB_TARGET
+    )
+    assert req.personal_key == KEY and req.personal_key_target == GITHUB_TARGET
+    assert KEY not in repr(req) and "personal_key_target" not in repr(req)
     assert KEY not in str(req.model_dump())
     assert KEY not in req.model_dump_json()
+    assert "personal_key_target" not in req.model_dump()
     assert FunctionCallRequest(app_name="a", function_name="f", args={}).personal_key_absent is False
 
 
@@ -333,6 +440,7 @@ async def test_post_registry_call_retries_with_key(resolver):
     assert len(session.posts) == 2
     assert "personal_key" not in session.posts[0]["json"]
     assert session.posts[1]["json"]["personal_key"] == KEY
+    assert session.posts[1]["json"]["personal_key_target"] == GITHUB_TARGET
     assert "personal_key_absent" not in session.posts[1]["json"]
     assert resolver.calls == [(INSTANCE, "github")]
     assert "personal_key" not in payload  # the caller's payload is not changed
@@ -358,6 +466,7 @@ async def test_post_registry_call_handles_token_then_key(resolver):
     assert "personal_key" not in session.posts[1]["json"]
     assert session.posts[2]["headers"][mcp_gateway.USER_TOKEN_HEADER] == "instance-token"
     assert session.posts[2]["json"]["personal_key"] == KEY
+    assert session.posts[2]["json"]["personal_key_target"] == GITHUB_TARGET
 
 
 @pytest.mark.unit
@@ -368,6 +477,7 @@ async def test_post_registry_call_sends_absent_when_no_binding(resolver):
     assert status == 200
     assert session.posts[1]["json"]["personal_key_absent"] is True
     assert "personal_key" not in session.posts[1]["json"]
+    assert "personal_key_target" not in session.posts[1]["json"]
 
 
 @pytest.mark.unit

@@ -281,6 +281,21 @@ def personal_key_need(config: Any, tool_name: str) -> dict[str, Any] | None:
     return None
 
 
+def valid_header_value(value: Any) -> str | None:
+    """``value`` without surrounding whitespace when an HTTP header can carry it, else None.
+
+    Only printable ASCII (0x20-0x7E) and not empty. An HTTP library rejects other values with
+    an error that contains the value, so a credential must pass this before it is sent.
+    Never log or return the input.
+    """
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or any(not 0x20 <= ord(c) <= 0x7E for c in value):
+        return None
+    return value
+
+
 def upstream_auth_value(header_format: str, value: str) -> str:
     """The Authorization header value for a personal key."""
     return value if header_format == HEADER_RAW else f"Bearer {value}"

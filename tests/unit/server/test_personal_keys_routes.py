@@ -170,6 +170,22 @@ async def test_bad_value_rejected_without_echo(client, bad):
     assert "line1" not in r.text
 
 
+@pytest.mark.parametrize("bad", ["tök€n-value", "ключ", "a\u2028b", "tab\there"])
+async def test_non_printable_ascii_value_rejected_with_fixed_message(client, vault, bad):
+    r = await _create(client, value=bad)
+    assert r.status_code == 422
+    assert r.json()["detail"] == (
+        "value must contain only printable ASCII characters (no line breaks or control characters)"
+    )
+    assert bad not in r.text
+    assert vault.data == {}
+
+
+async def test_value_is_stripped_before_it_is_saved(client, vault):
+    assert (await _create(client, value="  abc-123\n")).status_code == 201
+    assert list(vault.data.values()) == ["abc-123"]
+
+
 async def test_description_too_long_rejected(client):
     assert (await _create(client, description="d" * 257)).status_code == 422
 
@@ -521,13 +537,31 @@ def test_strip_client_personal_key_removes_header_and_body_fields():
         "content-length": "999",
     }
     body = json.dumps(
-        {"app_name": "a", "function_name": "f", "args": {}, "personal_key": "k", "personal_key_absent": True}
+        {
+            "app_name": "a",
+            "function_name": "f",
+            "args": {},
+            "personal_key": "k",
+            "personal_key_target": {"gateway_instance_id": GW, "server": "github"},
+            "personal_key_absent": True,
+        }
     )
     out_headers, out_body = personal_keys.strip_client_personal_key(headers, body.encode())
     assert "X-Upstream-Authorization" not in out_headers
     assert out_headers["authorization"] == "Bearer ok"
     assert "content-length" not in {h.lower() for h in out_headers}
-    assert json.loads(out_body) == {"app_name": "a", "function_name": "f", "args": {}}
+    # personal_key_absent stays: the Docker/E2B sandbox sends it through the proxy.
+    assert json.loads(out_body) == {
+        "app_name": "a",
+        "function_name": "f",
+        "args": {},
+        "personal_key_absent": True,
+    }
+
+
+def test_strip_client_personal_key_keeps_personal_key_absent_bytes():
+    body = b'{"app_name": "a", "personal_key_absent": true}'
+    assert personal_keys.strip_client_personal_key({}, body)[1] == body
 
 
 def test_strip_client_personal_key_leaves_other_bodies_untouched():
@@ -577,11 +611,18 @@ async def test_proxy_strips_personal_key(monkeypatch):
         query_params: dict = {}
 
         async def body(self):
-            return json.dumps({"app_name": "a", "personal_key": "k", "personal_key_absent": True}).encode()
+            return json.dumps(
+                {
+                    "app_name": "a",
+                    "personal_key": "k",
+                    "personal_key_target": {"gateway_instance_id": GW, "server": "github"},
+                    "personal_key_absent": True,
+                }
+            ).encode()
 
     monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
     response = await main.proxy_function_call(FakeRequest(), current_user=None)
     assert response.status_code == 200
     assert "x-upstream-authorization" not in {h.lower() for h in sent["headers"]}
     forwarded = json.loads(sent["content"])
-    assert forwarded == {"app_name": "a"}
+    assert forwarded == {"app_name": "a", "personal_key_absent": True}
