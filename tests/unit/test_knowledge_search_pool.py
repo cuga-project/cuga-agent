@@ -213,7 +213,7 @@ def test_searches_on_the_engines_loop_share_one_pool_that_aclose_closes(monkeypa
     pool.close.assert_awaited_once()
 
 
-def test_a_search_on_another_loop_uses_a_pool_of_its_own(monkeypatch, created_pools):
+def test_a_search_on_another_loop_uses_a_pool_of_its_own_and_is_logged(monkeypatch, created_pools):
     # SDK code that runs each call with asyncio.run: an engine pool on every loop that ended would
     # stay open, so only the first loop gets one.
     adapter = _PostgresAdapter()
@@ -221,13 +221,15 @@ def test_a_search_on_another_loop_uses_a_pool_of_its_own(monkeypatch, created_po
     home = asyncio.new_event_loop()
     try:
         home.run_until_complete(_search(eng))
-        asyncio.run(_search(eng))
+        with _logged("DEBUG") as debug:
+            asyncio.run(_search(eng))
         home.run_until_complete(eng.aclose())
     finally:
         home.close()
 
     assert len(created_pools) == 1
     assert adapter.searches_on_own_pool == 1
+    assert any("another event loop" in m for m in debug)
     created_pools[0].close.assert_awaited_once()
 
 

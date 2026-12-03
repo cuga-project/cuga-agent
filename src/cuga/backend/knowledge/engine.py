@@ -3588,6 +3588,10 @@ class KnowledgeEngine:
             if loop is not self._search_loop:
                 # A caller that runs each call on a new loop (asyncio.run per call) would leave an
                 # open pool on every loop that ended: search as before, on a pool for this call.
+                logger.debug(
+                    "Knowledge dense search on another event loop than the engine's first search: "
+                    "it opens and closes a Postgres pool for this call"
+                )
                 return await asyncio.to_thread(adapter.search, q, k=k)
             return await adapter.asearch(q, k=k, pool=await self._get_search_pool(postgres_url))
 
