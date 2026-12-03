@@ -35,7 +35,6 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.code_extraction imp
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
     EMPTY_RESPONSE_CORRECTION,
     EMPTY_RESPONSE_CORRECTION_KEY,
-    EXECUTION_OUTPUT_PREFIX,
     CoreGraphAdapter,
     enforce_step_limit,
 )
@@ -46,6 +45,7 @@ from cuga.backend.cuga_graph.utils.context_management_utils import (
     apply_context_summarization,
     truncate_text_for_context,
 )
+from cuga.backend.cuga_graph.utils.token_counter import extract_bound_tools
 
 
 TOOL_BUDGET_EXHAUSTED_INSTRUCTION = (
@@ -123,12 +123,21 @@ def create_call_model_node(
         if playbook_guidance:
             summarization_system_prompt += f"\n\n## Task Guidance\n{playbook_guidance}"
 
+        # ── Resolve bound model before summarization so tool schemas are counted ──
+        budget_exhausted = bool(getattr(state, "tool_budget_exhausted", False))
+        bound = (
+            active_model
+            if budget_exhausted
+            else (await adapter.resolve_bind_tools(state, active_model, configurable, config) or active_model)
+        )
+        bound_tools = extract_bound_tools(bound)
+
         # ── Context summarisation ──────────────────────────────────────────
         effective_messages = await apply_context_summarization(
             adapter.get_messages(state) or [],
             active_model,
             system_prompt=summarization_system_prompt,
-            tools=None,
+            tools=bound_tools,
             tracker=adapter.get_tracker(),
             variables_storage=adapter.get_variables_storage(state),
             variable_counter_state=getattr(state, "variable_counter_state", None),
@@ -225,19 +234,11 @@ def create_call_model_node(
         # could have written from data it already had. Instead: withhold the
         # tools, ask for the answer, and end the turn whatever comes back.
         # Asking nicely is not a constraint; an empty tool list is.
-        budget_exhausted = bool(getattr(state, "tool_budget_exhausted", False))
         if budget_exhausted:
             logger.warning("{}: tool budget exhausted — final synthesis pass, no tools", adapter.sender_name)
             # Outbound only, like the variables addendum: this instruction is
             # rebuilt per turn and must not accumulate in persisted history.
             messages_for_model.append({"role": "user", "content": TOOL_BUDGET_EXHAUSTED_INSTRUCTION})
-
-        # ── Resolve bound model (bind-tools, Lite-only) ────────────────────
-        bound = (
-            active_model
-            if budget_exhausted
-            else (await adapter.resolve_bind_tools(state, active_model, configurable, config) or active_model)
-        )
 
         # ── Model invocation ───────────────────────────────────────────────
         # Pass the full node config so LangChain keeps parent_run_id linkage for
@@ -417,16 +418,6 @@ def create_call_model_node(
             # merely mentions other special tokens is still usable.
             if not contains_harmony_tokens(candidate):
                 final_answer = candidate
-        if not (final_answer or "").strip():
-            exec_prefix = EXECUTION_OUTPUT_PREFIX + "\n"
-            for msg in reversed(modified_messages):
-                if isinstance(msg, HumanMessage):
-                    text = msg.content or ""
-                    if text.startswith(exec_prefix):
-                        body = text[len(exec_prefix) :].strip()
-                        if body:
-                            final_answer = body
-                            break
         if not (content or "").strip() and final_answer:
             final_messages = modified_messages + [AIMessage(content=final_answer)]
 

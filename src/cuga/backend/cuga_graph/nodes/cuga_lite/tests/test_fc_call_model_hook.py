@@ -163,17 +163,18 @@ async def test_plain_text_is_the_final_answer():
     assert isinstance(cmd.update["chat_messages"][-1], AIMessage)
 
 
+@pytest.mark.unit
 @pytest.mark.asyncio
-async def test_empty_answer_after_a_retry_falls_back_to_the_last_tool_result():
+async def test_empty_answer_after_a_retry_stays_empty_instead_of_raw_tool_result():
     history = [
         HumanMessage(content="q"),
         AIMessage(content="", tool_calls=[_CALL]),
-        ToolMessage(content="3", tool_call_id="c1", name="add"),
+        ToolMessage(content='{"raw": "json"}', tool_call_id="c1", name="add"),
     ]
     state = _state(history, metadata={EMPTY_RESPONSE_CORRECTION_KEY: True})
     cmd = await _turn(_adapter(), _Model(AIMessage(content="")), state, FC)
 
-    assert cmd.goto == END and cmd.update["final_answer"] == "3"
+    assert cmd.goto == END and cmd.update["final_answer"] == ""
 
 
 @pytest.mark.asyncio

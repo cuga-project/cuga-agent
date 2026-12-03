@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 from typing import Any, Callable, Optional
@@ -58,10 +59,90 @@ from cuga.backend.cuga_graph.utils.context_management_utils import (
     rendered_prompt_chars,
 )
 from cuga.backend.cuga_graph.utils.token_counter import clamp_watsonx_completion_for_messages
+from cuga.backend.agent_spawn.runtime import collect_block_timeout_seconds
 from cuga.backend.llm.models import LLMManager
 from cuga.config import settings
 
 _llm_manager = LLMManager()
+
+SUBAGENT_TOOL_NAMES = frozenset({"spawn_agent", "get_agent_result"})
+_SUBAGENT_BLOCK_ALLOWED_BUILTINS = frozenset(
+    {
+        "print",
+        "len",
+        "str",
+        "repr",
+        "dict",
+        "list",
+        "tuple",
+        "set",
+        "int",
+        "float",
+        "bool",
+        "enumerate",
+        "zip",
+        "range",
+        "sorted",
+        "min",
+        "max",
+        "sum",
+        "any",
+        "all",
+    }
+)
+_SUBAGENT_BLOCK_ALLOWED_ATTR_CALLS = frozenset(
+    {
+        ("asyncio", "gather"),
+        ("json", "dumps"),
+        ("json", "loads"),
+    }
+)
+
+
+def is_subagent_only_block(fc_plan: Optional[list], code: Optional[str]) -> bool:
+    """Return ``True`` when the block invokes only sub-agent tools (``spawn_agent`` / ``get_agent_result``).
+
+    - Function-calling blocks: every executable entry in *fc_plan* targets a sub-agent tool.
+    - CodeAct blocks: AST contains at least one call to a sub-agent tool and every other
+      call is a pure formatting/collection helper (e.g. ``asyncio.gather``, ``json.dumps``,
+      ``print``). Mixed blocks calling any other tool return ``False``.
+    """
+    if fc_plan:
+        executable_targets = [e.get("target") for e in fc_plan if e.get("var")]
+        return bool(executable_targets) and all(t in SUBAGENT_TOOL_NAMES for t in executable_targets)
+
+    if not code or not code.strip():
+        return False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+
+    found_subagent_call = False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            if func.id in SUBAGENT_TOOL_NAMES:
+                found_subagent_call = True
+                continue
+            if func.id in _SUBAGENT_BLOCK_ALLOWED_BUILTINS:
+                continue
+            return False
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            if (func.value.id, func.attr) in _SUBAGENT_BLOCK_ALLOWED_ATTR_CALLS:
+                continue
+        return False
+
+    return found_subagent_call
+
+
+def resolve_sandbox_block_timeout(fc_plan: Optional[list], code: Optional[str]) -> tuple[float, bool]:
+    """Return ``(timeout_seconds, is_subagent_only)`` for a sandbox block."""
+    if is_subagent_only_block(fc_plan, code):
+        return collect_block_timeout_seconds(), True
+    return float(settings.advanced_features.sandbox_execution_timeout), False
 
 
 def _describe_observed_shape(result: Any) -> str:
@@ -330,6 +411,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                 == STEP_DISCIPLINE_ONE_TOOL_PER_STEP
             )
             cap_token = ToolCallTracker.set_block_cap_override(1) if one_tool_per_step else None
+            block_timeout, subagent_only_block = resolve_sandbox_block_timeout(fc_plan, state.script)
             try:
                 output, new_vars = await CodeExecutor.eval_with_tools_async(
                     code=state.script,
@@ -343,6 +425,8 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     # must stay among its variables to be read back as the reply.
                     mode="local" if fc_plan else None,
                     keep_listing_vars=bool(fc_plan),
+                    execution_timeout=block_timeout if subagent_only_block else None,
+                    raise_on_timeout=False if subagent_only_block else None,
                 )
             finally:
                 if cap_token is not None:
@@ -370,7 +454,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     fc_outcomes,
                     output,
                     output_limit=settings.advanced_features.execution_output_max_length,
-                    timeout=settings.advanced_features.sandbox_execution_timeout,
+                    timeout=block_timeout,
                 )
                 # A find_tools listing: the reply carries it, the variables do not.
                 for name in dropped:

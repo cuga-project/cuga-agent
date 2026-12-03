@@ -6,10 +6,20 @@ import asyncio
 from typing import Any, Dict, List, Literal, Optional
 
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
 from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id
-from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime, cancel_spawn_future, pop_spawn_future
+from cuga.backend.agent_spawn.runtime import (
+    DEFAULT_COLLECT_BLOCK_TIMEOUT,
+    SpawnAgentRuntime,
+    cancel_spawn_future,
+    collect_block_timeout_seconds,
+    pop_spawn_future,
+)
+
+
+def _format_timeout_label(seconds: float) -> str:
+    return f"{int(seconds)}s" if float(seconds).is_integer() else f"{seconds:g}s"
 
 
 class SpawnAgentInput(BaseModel):
@@ -25,8 +35,11 @@ class SpawnAgentInput(BaseModel):
         default="sync", description="'sync' waits for result; 'async' returns a future_id"
     )
     timeout: float = Field(
-        default=300.0,
-        description="Seconds to wait for sync-mode completion (ignored for async)",
+        default=DEFAULT_COLLECT_BLOCK_TIMEOUT,
+        description=(
+            f"Seconds to wait for sync-mode completion "
+            f"(default {_format_timeout_label(DEFAULT_COLLECT_BLOCK_TIMEOUT)}; ignored for async)"
+        ),
         gt=0,
     )
     share_workspace: bool = Field(
@@ -36,6 +49,25 @@ class SpawnAgentInput(BaseModel):
             "existing session uploads/files, and files it creates (e.g. .md reports) appear "
             "in the parent session workspace. Default False = isolated empty workspace "
             "(safer for parallel async spawns)."
+        ),
+    )
+
+
+def _build_spawn_agent_input_schema(default_timeout: float) -> type[BaseModel]:
+    """Return a SpawnAgentInput schema advertising *default_timeout* as the sync default."""
+    return create_model(
+        "SpawnAgentInput",
+        __base__=SpawnAgentInput,
+        timeout=(
+            float,
+            Field(
+                default=default_timeout,
+                description=(
+                    f"Seconds to wait for sync-mode completion "
+                    f"(default {_format_timeout_label(default_timeout)}; ignored for async)"
+                ),
+                gt=0,
+            ),
         ),
     )
 
@@ -54,13 +86,16 @@ def create_spawn_tools(
 
     cfg = (parent_config or {}).get("configurable", {})
     parent_thread_id = logical_thread_id(cfg, "")
+    default_sync_timeout = collect_block_timeout_seconds()
+    spawn_input_schema = _build_spawn_agent_input_schema(default_sync_timeout)
 
     async def spawn_agent(
         task: str = "",
         mode: Literal["sync", "async"] = "sync",
         share_workspace: bool = False,
-        timeout: float = 300.0,
+        timeout: Optional[float] = None,
     ) -> str:
+        effective_timeout = default_sync_timeout if timeout is None else timeout
         rt = SpawnAgentRuntime.from_parent(
             parent_config,
             spawn_futures_ref=spawn_futures,
@@ -72,10 +107,10 @@ def create_spawn_tools(
         try:
             return await asyncio.wait_for(
                 rt.execute(task, share_workspace=share_workspace),
-                timeout=timeout,
+                timeout=effective_timeout,
             )
         except asyncio.TimeoutError:
-            return f"[SpawnTimeout] sync spawn_agent did not complete within {timeout}s"
+            return f"[SpawnTimeout] sync spawn_agent did not complete within {effective_timeout}s"
 
     async def get_agent_result(future_id: str, timeout: float = 60.0) -> str:
         if future_id not in spawn_futures:
@@ -123,7 +158,7 @@ def create_spawn_tools(
             "anything the child writes (reports, .md, outputs) is visible in the parent session "
             "(avoid for parallel async writers on the same files)."
         ),
-        args_schema=SpawnAgentInput,
+        args_schema=spawn_input_schema,
     )
     result_tool = StructuredTool.from_function(
         coroutine=get_agent_result,

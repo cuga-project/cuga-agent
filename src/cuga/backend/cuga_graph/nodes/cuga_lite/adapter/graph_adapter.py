@@ -30,7 +30,8 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
     enforce_step_limit,
 )
 from cuga.backend.cuga_graph.utils.harmony import contains_harmony_tokens, strip_harmony_tokens
-from cuga.backend.cuga_graph.utils.surrogates import repair_message
+from cuga.backend.cuga_graph.utils.surrogates import cap_tool_call_nesting, repair_message
+from cuga.backend.llm.finish_reason import extract_finish_reason, is_length_finish_reason
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     FC_PENDING_KEY,
     plan_tool_calls,
@@ -101,6 +102,20 @@ FC_BUDGET_CALL_REPLY = (
     "Not executed: the tool budget for this turn is spent. Answer from the data already retrieved."
 )
 FC_UNANSWERED_CALL_REPLY = "No result was recorded for this call."
+FC_TRUNCATED_TOOL_CALL_REPLY = (
+    "Not executed: your previous reply hit the output token limit and this tool call was cut off. "
+    "Split the work into smaller steps or smaller arguments and try again."
+)
+FC_TRUNCATED_CONTINUE_PROMPT = (
+    "Your previous reply was cut off at the output token limit. "
+    "Continue directly from where you stopped without repeating earlier text."
+)
+FC_TRUNCATED_TEXT_ERROR = (
+    "The model's reply was cut off at the output token limit and remained incomplete "
+    "after 3 continuation attempts."
+)
+FC_SUBAGENT_TRUNCATED_MARKER = "\n\n[Truncated: sub-agent reply hit the output token limit]"
+MAX_TRUNCATED_CONTINUATIONS = 3
 
 
 def _message_role(m: Any) -> str:
@@ -660,9 +675,14 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 state.step_count,
             )
 
+        # Cap deeply nested tool-call arguments (> 64 levels) before reply repair
+        # runs so recursive repair and checkpoint serialization cannot overflow (#1225).
+        response = cap_tool_call_nesting(response)
         # Same reply repair as call_model's CodeAct path (content, reasoning and
         # tool-call arguments), before the reply is kept verbatim (#963).
         response = repair_message(response)
+        finish_reason = extract_finish_reason(response)
+        truncated = is_length_finish_reason(finish_reason)
         tool_calls = list(getattr(response, "tool_calls", None) or [])
         invalid_tool_calls = list(getattr(response, "invalid_tool_calls", None) or [])
         content = strip_harmony_tokens(normalize_assistant_text(getattr(response, "content", "")) or "")
@@ -720,6 +740,26 @@ class AgentGraphAdapter(CoreGraphAdapter):
         base_meta = dict(self.build_metadata_update(state, playbook_fired=playbook_fired) or {})
 
         if has_calls:
+            if truncated:
+                # Cut-off tool call: never execute partial/truncated arguments; tell the
+                # model the output limit was hit and to split the work (#1225).
+                logger.warning(
+                    "[fc] refusing {} cut-off tool call(s) (finish_reason={}); asking model to split work",
+                    len(tool_calls) + len(invalid_tool_calls),
+                    finish_reason,
+                )
+                replies = _unanswered_call_replies(
+                    tool_calls, invalid_tool_calls, FC_TRUNCATED_TOOL_CALL_REPLY
+                )
+                return Command(
+                    goto="call_model",
+                    update={
+                        self.messages_key: final_messages + replies,
+                        "script": None,
+                        "step_count": new_step_count,
+                        self.metadata_key: base_meta,
+                    },
+                )
             one_per_step = (
                 resolve_step_discipline(cfg, self._runtime_model_name(cfg))
                 == STEP_DISCIPLINE_ONE_TOOL_PER_STEP
@@ -783,6 +823,78 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 },
             )
 
+        if truncated:
+            # Cut-off text reply: continue up to MAX_TRUNCATED_CONTINUATIONS times and join
+            # the parts. Preserve raw boundary whitespace when chunks are plain strings so
+            # joined text does not lose spaces between tokens (#1225).
+            raw_first = getattr(response, "content", "")
+            first_part = strip_harmony_tokens(raw_first) if isinstance(raw_first, str) else content
+            parts: List[str] = [first_part]
+            still_truncated = True
+            for attempt in range(1, MAX_TRUNCATED_CONTINUATIONS + 1):
+                logger.warning(
+                    "[fc] text reply cut off (finish_reason={}); continuation {}/{}",
+                    finish_reason,
+                    attempt,
+                    MAX_TRUNCATED_CONTINUATIONS,
+                )
+                cont_msgs = list(msgs) + [
+                    AIMessage(content="".join(parts)),
+                    HumanMessage(content=FC_TRUNCATED_CONTINUE_PROMPT),
+                ]
+                cont_resp, _ = await self._invoke_fc_model(bound, cont_msgs, invoke_config)
+                if cont_resp is None:
+                    break
+                cont_resp = repair_message(cap_tool_call_nesting(cont_resp))
+                raw_cont = getattr(cont_resp, "content", "")
+                cont_text = (
+                    strip_harmony_tokens(raw_cont)
+                    if isinstance(raw_cont, str)
+                    else strip_harmony_tokens(normalize_assistant_text(raw_cont) or "")
+                )
+                if cont_text:
+                    parts.append(cont_text)
+                finish_reason = extract_finish_reason(cont_resp)
+                still_truncated = is_length_finish_reason(finish_reason)
+                if not still_truncated:
+                    break
+
+            content = "".join(parts).strip()
+            response = response.model_copy(update={"content": content})
+            final_messages = history + [response]
+
+            if still_truncated:
+                from cuga.backend.agent_spawn.runtime import is_subagent_context
+
+                if is_subagent_context():
+                    marked = f"{content.rstrip()}{FC_SUBAGENT_TRUNCATED_MARKER}"
+                    logger.warning(
+                        "[fc] sub-agent text reply remained cut off after {} continuations; marking reply",
+                        MAX_TRUNCATED_CONTINUATIONS,
+                    )
+                    return Command(
+                        goto=END,
+                        update={
+                            self.messages_key: history + [AIMessage(content=marked)],
+                            "script": None,
+                            "final_answer": marked,
+                            "execution_complete": True,
+                            "step_count": new_step_count,
+                            self.metadata_key: base_meta,
+                        },
+                    )
+                logger.error(
+                    "[fc] lead text reply remained cut off after {} continuations; failing turn",
+                    MAX_TRUNCATED_CONTINUATIONS,
+                )
+                return create_error_command(
+                    self,
+                    history + [AIMessage(content=FC_TRUNCATED_TEXT_ERROR)],
+                    AIMessage(content=FC_TRUNCATED_TEXT_ERROR),
+                    state.step_count,
+                    additional_updates={self.metadata_key: base_meta},
+                )
+
         # Empty reply: one retry, same contract as the CodeAct path (#756).
         both_blank = not content.strip() and not (reasoning or "").strip()
         already_retried = bool(self.get_metadata(state).get(EMPTY_RESPONSE_CORRECTION_KEY))
@@ -832,11 +944,6 @@ class AgentGraphAdapter(CoreGraphAdapter):
         final_answer = content
         if not final_answer.strip() and reasoning and not contains_harmony_tokens(reasoning):
             final_answer = reasoning.strip()
-        if not final_answer.strip():
-            for m in reversed(history):
-                if _message_role(m) == "tool" and _message_text(m).strip():
-                    final_answer = _message_text(m)
-                    break
         if not content.strip() and final_answer:
             final_messages = history + [AIMessage(content=final_answer)]
 

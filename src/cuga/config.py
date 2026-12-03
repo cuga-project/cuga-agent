@@ -281,6 +281,7 @@ validators = [
     Validator("agent_spawn.enabled", default=False),
     Validator("agent_spawn.max_spawn_depth", default=2, is_type_of=int, gt=0),
     Validator("agent_spawn.forward_sync_subagent_events", default=True),
+    Validator("agent_spawn.collect_block_timeout", default=120, is_type_of=(int, float), gt=0),
     Validator(
         "advanced_features.sandbox_execution_timeout",
         default=30,
