@@ -33,8 +33,15 @@ def allowed_gateway_hosts(monkeypatch):
     monkeypatch.setattr(mcp_gateway, "allowed_hosts", lambda: ["gw.example.com"])
 
 
+_ABSENT = object()  # header_name left out of the saved server
+
+
 def _config(
-    run_as="service", github="personal", jira="personal_or_shared", header_format="bearer", header_name=None
+    run_as="service",
+    github="personal",
+    jira="personal_or_shared",
+    header_format="bearer",
+    header_name=_ABSENT,
 ):
     config = _create_service_config(
         "team_tools",
@@ -52,7 +59,7 @@ def _config(
                         "name": "github",
                         "credential": github,
                         "header_format": header_format,
-                        **({"header_name": header_name} if header_name else {}),
+                        **({} if header_name is _ABSENT else {"header_name": header_name}),
                     },
                     {"name": "jira", "credential": jira, "shared_ref": "jira-shared"},
                     {"name": "plain", "credential": "gateway"},
@@ -201,8 +208,8 @@ async def test_personal_or_shared_without_a_shared_value_returns_key_required(mo
 @pytest.mark.parametrize(
     "header_format,header_name,wire,expected",
     [
-        ("bearer", None, "X-Upstream-Authorization", f"Bearer {KEY}"),
-        ("raw", None, "X-Upstream-Authorization", KEY),
+        ("bearer", _ABSENT, "X-Upstream-Authorization", f"Bearer {KEY}"),
+        ("raw", _ABSENT, "X-Upstream-Authorization", KEY),
         ("raw", "X-API-Key", "X-API-Key", KEY),
         ("bearer", "X-Custom-Token", "X-Custom-Token", f"Bearer {KEY}"),
     ],
@@ -215,6 +222,47 @@ async def test_registry_sets_the_key_for_the_call_only(
     assert response == {"ok": True}
     assert registry.seen == [(INSTANCE, "github", wire, expected)]
     assert mcp_gateway.CALL_UPSTREAM_AUTH.get() is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad", ["Cookie", "X-Upstream-Authorization", "Bad Header", "", None, 7])
+async def test_invalid_header_name_sends_no_key_after_config_load(monkeypatch, bad):
+    # The config goes through the real loader, which normalizes the servers once; the call
+    # normalizes them again and must still find the name invalid.
+    config = _config(header_name=bad)
+    assert config.gateway["servers"][0]["header_name"] is None
+    assert mcp_gateway.personal_key_need(config, "github-create_issue") is None
+    registry = Registry(monkeypatch, config)
+    response = await registry.call(GITHUB_FN, personal_key=KEY, personal_key_target=GITHUB_TARGET)
+    assert response == {"ok": True}
+    assert registry.seen == [None]
+
+
+@pytest.mark.unit
+def test_normalizing_twice_changes_nothing():
+    servers = [
+        {"name": "a", "credential": "personal"},
+        {"name": "b", "credential": "personal", "header_name": "x-api-key"},
+        {"name": "c", "credential": "personal", "header_name": "Cookie"},
+        {"name": "d", "credential": "personal", "header_name": None},
+    ]
+    once = mcp_gateway.normalize_servers(servers)
+    assert [s["header_name"] for s in once] == ["Authorization", "x-api-key", None, None]
+    assert mcp_gateway.normalize_servers(once) == once
+
+
+@pytest.mark.unit
+def test_stored_header_of_another_spelling_is_replaced():
+    mgr, stored = _manager()
+    stored.headers["x-api-key"] = "old"  # pragma: allowlist secret
+    bound = (INSTANCE, "github", "X-API-Key", "k")
+    github = _with(
+        mcp_gateway.CALL_UPSTREAM_AUTH,
+        bound,
+        lambda: mgr._call_transport("team_tools", "github-create_issue"),
+    )
+    assert {k: v for k, v in github.headers.items() if k.lower() == "x-api-key"} == {"X-API-Key": "k"}
+    assert stored.headers["x-api-key"] == "old"
 
 
 @pytest.mark.unit

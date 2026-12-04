@@ -1221,7 +1221,11 @@ class MCPManager:
                 raise Exception(f"MCP gateway entry '{server_name}' cannot send a personal key")
             return StreamableHttpTransport(
                 url=stored.url,
-                headers={**stored.headers, upstream[0]: upstream[1]},
+                headers={
+                    # Header names are case-insensitive: replace a stored one of any spelling.
+                    **{k: v for k, v in stored.headers.items() if k.lower() != upstream[0].lower()},
+                    upstream[0]: upstream[1],
+                },
                 auth=stored.auth,
                 verify=stored.verify,
             )

@@ -220,8 +220,9 @@ def normalize_servers(servers: Any) -> list[dict[str, Any]]:
     """The per-server credential settings of a gateway block, with unknown values defaulted.
 
     An unknown credential becomes "gateway" and an unknown header format "bearer".
-    ``shared_ref`` is kept only for "personal_or_shared". A missing ``header_name`` becomes
-    "Authorization"; an invalid one becomes None, and no key is sent to that server.
+    ``shared_ref`` is kept only for "personal_or_shared". An absent ``header_name`` becomes
+    "Authorization"; an invalid one (including None) becomes None, and no key is sent to that
+    server. The result can be normalized again with no change.
     """
     if not isinstance(servers, list):
         return []
@@ -249,10 +250,12 @@ def normalize_servers(servers: Any) -> list[dict[str, Any]]:
                     HEADER_BEARER,
                 )
             header_format = HEADER_BEARER
+        # Only an absent key defaults. An explicit None is an invalid name kept from an earlier
+        # normalization, so normalizing twice gives the same result (fail closed).
         header_name = HEADER_AUTHORIZATION
-        if item.get("header_name") is not None:
+        if "header_name" in item:
             header_name = valid_header_name(item["header_name"])
-            if header_name is None:
+            if header_name is None and item["header_name"] is not None:
                 logger.warning(
                     "Gateway server '{}': invalid header_name {!r}; no personal key is sent to it",
                     item["name"],
