@@ -742,6 +742,36 @@ def _extract_section_path(dl_meta: Any) -> str:
     return " › ".join(parts)
 
 
+def _without_nul(value: Any) -> Any:
+    """``value`` with NUL removed from every string in it, nested lists and dicts included."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [_without_nul(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _without_nul(v) for k, v in value.items()}
+    return value
+
+
+def _strip_nul(docs: list[Document]) -> list[Document]:
+    """Remove NUL from every chunk and its metadata; drop a chunk that held nothing else.
+
+    Postgres ``text`` and ``jsonb`` reject NUL (``invalid byte sequence for encoding "UTF8":
+    0x00``) while SQLite stores it. Parsers emit it for glyphs they cannot map. NUL carries no
+    meaning in text, so it is removed on both backends, before the text is chunked further,
+    indexed or cited, and the same document gives the same chunks on both.
+    """
+    kept: list[Document] = []
+    for d in docs:
+        had_nul = "\x00" in d.page_content
+        d.page_content = _without_nul(d.page_content)
+        d.metadata = _without_nul(d.metadata)
+        if had_nul and not d.page_content.strip():
+            continue
+        kept.append(d)
+    return kept
+
+
 def _page_from_docling_dl_meta(dl_meta: Any) -> int | None:
     """Infer PDF page from Docling chunk metadata (``doc_items`` → ``prov`` → ``page_no``).
 
@@ -5620,6 +5650,7 @@ class KnowledgeEngine:
                 _forget_semchunk_counters()
 
         logger.info(f"Loaded {len(docs)} raw chunks from {file_path.name}")
+        docs = _strip_nul(docs)
 
         # Post-process re-split (issue #387 follow-up). The old version of
         # this block fired whenever any chunk's CHAR length exceeded

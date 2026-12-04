@@ -118,3 +118,23 @@ async def test_keyword_match_ranks_first_through_the_client(knowledge, tmp_path)
     assert not misses, f"invoice lookups not ranked first: {misses}"
     for name, (_text, query) in OTHER_LANGUAGES.items():
         assert await _top_filename(client, query) == name, f"{query!r} did not rank {name} first"
+
+
+@pytest.mark.asyncio
+async def test_nul_in_parsed_text_is_removed_on_both_backends(knowledge, tmp_path):
+    """A NUL in parsed text must not fail the upload: Postgres rejects it in ``text`` columns and
+    SQLite stores it, so it is removed at parse time and both backends hold the same chunk."""
+    engine, client, _backend = knowledge
+    clean = "Invoice INV-2026-0042 was issued to Contoso for the backup service."
+    nul_path = tmp_path / "nul.txt"
+    nul_path.write_text(clean.replace("Contoso", "Con\x00toso") + "\x00", encoding="utf-8")
+    other_path = tmp_path / "other.txt"
+    other_path.write_text("Receipt R-9 was issued for lunch at the cafe.", encoding="utf-8")
+    await _ingest(engine, client, nul_path)
+    await _ingest(engine, client, other_path)
+
+    # "Contoso" is only a word once the NUL inside it is gone, so this also checks the keyword index.
+    envelope = await client.search_envelope("Contoso", "agent", 5, 0.0)
+    top = envelope["results"][0]
+    assert top["filename"] == "nul.txt"
+    assert top["text"] == clean
