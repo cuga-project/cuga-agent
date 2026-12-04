@@ -178,7 +178,7 @@ gateway:
 | `credential` | `gateway`, `personal`, `personal_or_shared` | `gateway` | Where the upstream credential comes from. |
 | `shared_ref` | agent secret id | none | Used only with `personal_or_shared`. |
 | `header_format` | `bearer`, `raw` | `bearer` | `bearer` sends `Bearer <value>`; `raw` sends `<value>`. |
-| `header_name` | an HTTP header name, 1-64 characters | `Authorization` | The header that carries the key. A missing field means `Authorization`. An explicit `null`, an empty value, an invalid name or a blocked name (for example `Cookie`, `Host`, `Content-Type`, `X-Upstream-Authorization`) means no key is sent to that server, and a warning is logged. The warning names the server, not the value. |
+| `header_name` | a header name: letters, digits and -, 1-64 characters | `Authorization` | The header that carries the key. A missing field means `Authorization`. An explicit `null`, an empty value, an invalid name or a blocked name (for example `Cookie`, `Host`, `Content-Type`, `X-Upstream-Authorization`, `X-Context-Forge-Gateway-Id`) means no key is sent to that server, and a warning is logged. The warning names the server and never the value. Forge drops any other header name without a message, so CUGA does not accept one. |
 
 - `config_loader._gateway_block`, `stored_tools` and the ManagePage normalizer must keep
   `server` and `servers`.
@@ -275,7 +275,7 @@ Rules:
    retries with the key in a request field that is excluded from logs and traces, as
    `knowledge_run_token` is today. If there is no binding, it retries with
    `personal_key_absent: true`.
-4. The registry sets a ContextVar `(gateway_instance_id, server, value)` for the call.
+4. The registry sets a ContextVar `(gateway_instance_id, server, wire header, value)` for the call.
    `MCPManager._call_transport` builds a per-call transport that adds the key header only
    when the called tool's server equals the bound server. The header is
    `X-Upstream-Authorization` when `header_name` is `Authorization` (any case), and
@@ -335,14 +335,16 @@ With the feature off, no route, table use, or header changes behavior.
 | `X-API-Key` | `X-API-Key` <!-- pragma: allowlist secret --> | `ENABLE_HEADER_PASSTHROUGH=true` and the header in the passthrough list. The mcpgw-operator sets this up (below). |
 | any other name | that name, on the call to the bound server only | The same, and an admin adds the name to the server's "Passthrough Headers" field in Forge. |
 
-- Forge 1.0.11 and `main` always rename `X-Upstream-Authorization` to `Authorization`
+- Forge 1.0.11 always renames `X-Upstream-Authorization` to `Authorization`
   (`mcpgateway/utils/passthrough_headers.py`).
 - From Forge 1.1.x, the rename is blocked when the server has a credential stored in Forge:
   auth type `oauth`, `bearer`, `basic`, `authheaders` or `sigv4`. One-time auth keeps
   working.
-- The mcpgw-operator sets `PASSTHROUGH_HEADERS_SOURCE=env`,
-  `DEFAULT_PASSTHROUGH_HEADERS=["X-API-Key"]` and `ENABLE_OVERWRITE_BASE_HEADERS=false`.
-  `X-API-Key` therefore works with no per-server setup.
+- The mcpgw-operator is planned to set `ENABLE_HEADER_PASSTHROUGH=true`,
+  `PASSTHROUGH_HEADERS_SOURCE=env`, `DEFAULT_PASSTHROUGH_HEADERS=["X-API-Key"]` and
+  `ENABLE_OVERWRITE_BASE_HEADERS=false`. This is in the mcpgw-operator branch
+  `feat/forge-header-passthrough` and is not merged yet. After it is merged, `X-API-Key`
+  works with no per-server setup.
 - A per-server "Passthrough Headers" list replaces the default list for that server. If the
   server also uses `X-API-Key`, list it again.
 - If a custom header is not allowed, Forge drops it without an error and the MCP server

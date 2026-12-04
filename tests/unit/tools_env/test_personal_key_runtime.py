@@ -225,7 +225,20 @@ async def test_registry_sets_the_key_for_the_call_only(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("bad", ["Cookie", "X-Upstream-Authorization", "Bad Header", "", None, 7])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "Cookie",
+        "X-Upstream-Authorization",
+        "X-Context-Forge-Gateway-Id",
+        "Bad Header",
+        "X_Key",
+        "a.b",
+        "",
+        None,
+        7,
+    ],
+)
 async def test_invalid_header_name_sends_no_key_after_config_load(monkeypatch, bad):
     # The config goes through the real loader, which normalizes the servers once; the call
     # normalizes them again and must still find the name invalid.

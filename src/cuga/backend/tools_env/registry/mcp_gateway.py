@@ -44,8 +44,9 @@ CALL_UPSTREAM_AUTH: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
 UPSTREAM_AUTH_HEADER = "X-Upstream-Authorization"
 # The header a personal key goes in by default. Any other name is sent as it is.
 HEADER_AUTHORIZATION = "Authorization"
-# A header name is a token (RFC 7230), 1-64 characters.
-_HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}")
+# Letters, digits and "-", 1-64 characters. This is the rule of the gateway (Forge
+# HEADER_NAME_REGEX); it drops any other name without a message.
+_HEADER_NAME_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 # Names (lower case) a personal key can never use: they carry the connection, the session, the
 # gateway's own credentials or the request framing.
 _BLOCKED_HEADER_NAMES = frozenset(
@@ -67,6 +68,7 @@ _BLOCKED_HEADER_NAMES = frozenset(
         "mcp-session-id",
         "x-mcp-session-id",
         "mcp-protocol-version",
+        "x-context-forge-gateway-id",
         "accept",
     }
 )
@@ -256,12 +258,13 @@ def normalize_servers(servers: Any) -> list[dict[str, Any]]:
         if "header_name" in item:
             header_name = valid_header_name(item["header_name"])
             if header_name is None and item["header_name"] is not None:
+                # The value is never logged: an admin may have pasted a key here.
                 logger.warning(
-                    "Gateway server '{}': invalid header_name {!r}; no personal key is sent to it",
+                    "Gateway server '{}': invalid header_name ({}); no personal key is sent to it",
                     item["name"],
-                    item["header_name"]
+                    f"{len(item['header_name'])} characters"
                     if isinstance(item["header_name"], str)
-                    else type(item["header_name"]).__name__,
+                    else f"type {type(item['header_name']).__name__}",
                 )
         shared_ref = item.get("shared_ref")
         result.append(

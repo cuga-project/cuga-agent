@@ -79,9 +79,9 @@ const HEADER_PASSTHROUGH_HELP =
   "The gateway sends this header only if it is in the server's Passthrough Headers in the gateway (X-API-Key is there by default).";
 const HEADER_NAME_INVALID_TEXT = "Use letters, digits and - only; some headers are not allowed";
 
-// Same rules as valid_header_name in the registry (mcp_gateway.py): an HTTP token of 1-64
-// characters that is not one of these names (compared in lower case).
-const HEADER_NAME_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
+// Same rules as valid_header_name in the registry (mcp_gateway.py): letters, digits and "-",
+// 1-64 characters, and not one of these names (compared in lower case).
+const HEADER_NAME_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 const BLOCKED_HEADER_NAMES = new Set([
   "cookie",
   "set-cookie",
@@ -100,6 +100,7 @@ const BLOCKED_HEADER_NAMES = new Set([
   "mcp-session-id",
   "x-mcp-session-id",
   "mcp-protocol-version",
+  "x-context-forge-gateway-id",
   "accept",
 ]);
 
@@ -133,7 +134,7 @@ function headerSettingFor(choice: HeaderChoice): Pick<GatewayServerCredential, "
     case "x_api_key":
       return { header_name: HEADER_X_API_KEY, header_format: "raw" };
     default:
-      return { header_name: "", header_format: "raw" };
+      return { header_name: HEADER_AUTHORIZATION, header_format: "bearer" };
   }
 }
 
@@ -725,9 +726,9 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
               const choice = e.target.value as HeaderChoice;
               const custom = choice === "custom";
               setCustomHeaderServers((prev) => ({ ...prev, [server]: custom }));
-              // Going to Custom keeps the name already shown; any other choice sets its own name.
+              // Going to Custom starts with an empty name (shown as invalid until the admin types one).
               updateCredential(server, custom
-                ? { header_name: headerChoice === "custom" ? headerNameOf(cred) : "", header_format: "raw" }
+                ? { header_name: "", header_format: "raw" }
                 : headerSettingFor(choice));
             }}
           >

@@ -219,7 +219,20 @@ def test_header_name_is_kept_or_defaults(given, expected):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("bad", ["", "Cookie", "X-Upstream-Authorization", "Bad Header", "a" * 65, 7])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "Cookie",
+        "X-Upstream-Authorization",
+        "X-Context-Forge-Gateway-Id",
+        "Bad Header",
+        "X_Key",
+        "a.b",
+        "a" * 65,
+        7,
+    ],
+)
 def test_bad_header_name_sends_no_key(bad):
     gateway = {
         "instance_id": INSTANCE,
@@ -227,7 +240,7 @@ def test_bad_header_name_sends_no_key(bad):
         "servers": [{"name": "github", "credential": "personal", "header_name": bad}],
     }
     logged: list[str] = []
-    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    sink = logger.add(lambda message: logged.append(message.record["message"]), level="WARNING")
     try:
         servers = mcp_gateway.normalize_servers(gateway["servers"])
         need = mcp_gateway.personal_key_need(ServiceConfig(gateway=gateway), "github-x")
@@ -235,7 +248,10 @@ def test_bad_header_name_sends_no_key(bad):
         logger.remove(sink)
     assert servers[0]["header_name"] is None
     assert need is None
-    assert "'github'" in "\n".join(logged)
+    text = "\n".join(logged)
+    assert "'github'" in text
+    if isinstance(bad, str) and bad.strip():
+        assert bad not in text  # the value is never logged
 
 
 @pytest.mark.unit
@@ -243,7 +259,19 @@ def test_valid_header_name():
     assert mcp_gateway.valid_header_name("X-API-Key") == "X-API-Key"
     assert mcp_gateway.valid_header_name("Authorization") == "Authorization"
     assert mcp_gateway.valid_header_name("a" * 64) == "a" * 64
-    for bad in (None, "", "X Key", "X:Key", "X-Key\n", "ACCEPT", "Mcp-Session-Id", "Proxy-Authorization"):
+    for bad in (
+        None,
+        "",
+        "X Key",
+        "X:Key",
+        "X_Key",
+        "a.b",
+        "X-Key\n",
+        "ACCEPT",
+        "Mcp-Session-Id",
+        "Proxy-Authorization",
+        "X-Context-Forge-Gateway-Id",
+    ):
         assert mcp_gateway.valid_header_name(bad) is None
 
 
