@@ -13,6 +13,8 @@ from loguru import logger
 from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id, workspace_thread_id
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.code_extraction import make_tool_awaitable
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.arg_warning import make_arg_warning_callable
+from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.user_interaction_pause import pause_on_user_interaction
+from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import starts_user_interactions
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.todos import create_update_todos_tool
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import (
     ExecutionRouter,
@@ -421,6 +423,12 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             if isinstance(_provider, DirectLangChainToolsProvider)
             else set()
         )
+        # SDK tools whose author marked them with metadata={"user_interaction": True} (#1254).
+        _interaction_tool_names = (
+            {t.name for t in _provider.tools if starts_user_interactions(t)}
+            if isinstance(_provider, DirectLangChainToolsProvider)
+            else set()
+        )
 
         for tool in tools_for_execution:
             # Extract tool function - StructuredTool may use .func, .coroutine, or ._run
@@ -450,7 +458,19 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                     getattr(tool, "args_schema", None),
                     enable=_warn_args,
                 )
+                if tool.name in _direct_tool_names:
+                    # Only marked SDK tools can pause the run for a user interaction (#1254); an
+                    # unmarked one that returns UserInteraction gets an error that names the mark.
+                    tool_func = pause_on_user_interaction(
+                        tool_func,
+                        tool.name,
+                        _param_names,
+                        can_pause=tool.name in _interaction_tool_names,
+                    )
                 awaitable_tool = make_tool_awaitable(tool_func)
+                if tool.name in _interaction_tool_names:
+                    # Calls to this tool run alone in a code block (PauseGate); other calls stay parallel.
+                    awaitable_tool._cuga_can_pause = True
                 if tool.name in _direct_tool_names and not _decorator_records:
                     awaitable_tool = make_recording_awaitable(
                         awaitable_tool,

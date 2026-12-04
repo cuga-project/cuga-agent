@@ -14,7 +14,7 @@ from .docker import DockerExecutor
 from .opensandbox import OpenSandboxExecutor
 from .execd import connection as execd_connection
 from .native import NativeSandboxExecutor
-from .base_executor import BaseExecutor, CodeExecutionTimeout, RemoteExecutor
+from .base_executor import BaseExecutor, BlockPause, CodeExecutionTimeout, RemoteExecutor
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionPlan
 from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import ToolCallTracker, counted_tool_call
 
@@ -280,6 +280,7 @@ class CodeExecutor:
         # otherwise the next block sees its old value.
         prior_values = VariableUtils.snapshot_values(_locals, original_keys, code=code)
 
+        pause: Optional[BlockPause] = None
         try:
             if mode in ('e2b', 'execd'):
                 executor = cls._get_e2b_executor() if mode == 'e2b' else cls._get_execd_executor()
@@ -304,6 +305,12 @@ class CodeExecutor:
                     **({"raise_on_timeout": True} if execution_timeout is not None else {}),
                 )
 
+        except BlockPause as e:
+            # Remote executors carry partial locals on the pause; the local executor
+            # has already updated the namespace in place.
+            _locals.update(e.new_vars or {})
+            pause = e
+            result = e.output
         except Exception as e:
             if isinstance(e, CodeExecutionTimeout):
                 raise
@@ -360,6 +367,9 @@ class CodeExecutor:
             skip_summary_keys={'todos'},
         )
 
+        if pause is not None:
+            pause.output, pause.new_vars = result, new_vars
+            raise pause
         return result, new_vars
 
     @classmethod

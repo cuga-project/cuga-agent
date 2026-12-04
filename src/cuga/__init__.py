@@ -43,6 +43,12 @@ __all__ = [
     # Tool shortlisting: how a large tool set is shrunk before the model sees it.
     "Shortlister",
     "ShortlisterStrategy",
+    # A tool pauses the run for a user interaction that the host application handles.
+    "UserInteraction",
+    "PendingInteraction",
+    "InteractionResume",
+    "InteractionPendingError",
+    "InteractionResumeError",
     # Client-adaptation SDK surface — operators can build / validate / hash
     # adaptation text without going through the HTTP layer.
     "CLIENT_ADAPTATION_MAX_CHARS",
@@ -77,6 +83,13 @@ if TYPE_CHECKING:
         PolicyDecisionStage,
     )
     from cuga.backend.knowledge.query_expansion import expand_query_with_glossary
+    from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import (
+        InteractionPendingError,
+        InteractionResume,
+        InteractionResumeError,
+        PendingInteraction,
+        UserInteraction,
+    )
 
 # Lazy-loading map: attribute name -> (module, attribute).
 # All public exports are deferred to first access via __getattr__ (PEP 562).
@@ -137,6 +150,16 @@ _import_map: dict = {
         "cuga.backend.cuga_graph.policy.models",
         "PolicyDecisionStage",
     ),
+    **{
+        name: ("cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction", name)
+        for name in (
+            "UserInteraction",
+            "PendingInteraction",
+            "InteractionResume",
+            "InteractionPendingError",
+            "InteractionResumeError",
+        )
+    },
 }
 
 
