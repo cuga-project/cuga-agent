@@ -26,7 +26,6 @@ import type {
   GatewayToolDef,
   GatewayToolServer,
   GatewayCredentialMode,
-  GatewayHeaderFormat,
   GatewayServerCredential,
 } from "./types/tools";
 import { AUTH_TYPE_OPTIONS, parseGatewayInstanceUrl } from "./types/tools";
@@ -62,6 +61,81 @@ const CREDENTIAL_OPTIONS: { value: GatewayCredentialMode; text: string }[] = [
   { value: "personal", text: "Each user's personal key" },
   { value: "personal_or_shared", text: "Personal key, else agent secret" },
 ];
+
+const HEADER_AUTHORIZATION = "Authorization";
+const HEADER_X_API_KEY = "X-API-Key"; // pragma: allowlist secret
+
+/** How the "Key is sent as" select shows a header setting. */
+type HeaderChoice = "authorization_bearer" | "authorization_raw" | "x_api_key" | "custom";
+
+const HEADER_CHOICE_OPTIONS: { value: HeaderChoice; text: string }[] = [
+  { value: "authorization_bearer", text: "Authorization: Bearer <key>" },
+  { value: "authorization_raw", text: "Authorization: <key>" },
+  { value: "x_api_key", text: "X-API-Key: <key>" }, // pragma: allowlist secret
+  { value: "custom", text: "Custom header" },
+];
+
+const HEADER_PASSTHROUGH_HELP =
+  "The gateway sends this header only if it is in the server's Passthrough Headers in the gateway (X-API-Key is there by default).";
+const HEADER_NAME_INVALID_TEXT = "Use letters, digits and - only; some headers are not allowed";
+
+// Same rules as valid_header_name in the registry (mcp_gateway.py): an HTTP token of 1-64
+// characters that is not one of these names (compared in lower case).
+const HEADER_NAME_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
+const BLOCKED_HEADER_NAMES = new Set([
+  "cookie",
+  "set-cookie",
+  "host",
+  "content-type",
+  "content-length",
+  "connection",
+  "transfer-encoding",
+  "te",
+  "trailer",
+  "upgrade",
+  "keep-alive",
+  "proxy-authorization",
+  "proxy-connection",
+  "x-upstream-authorization",
+  "mcp-session-id",
+  "x-mcp-session-id",
+  "mcp-protocol-version",
+  "accept",
+]);
+
+function isValidHeaderName(name: string): boolean {
+  return HEADER_NAME_PATTERN.test(name) && !BLOCKED_HEADER_NAMES.has(name.toLowerCase());
+}
+
+/** The saved header name; a missing name means Authorization, a null or empty one stays empty (invalid). */
+function headerNameOf(cred: GatewayServerCredential): string { // pragma: allowlist secret
+  return cred.header_name === undefined ? HEADER_AUTHORIZATION : cred.header_name ?? "";
+}
+
+/** The select choice for a saved setting; any other header name is a custom one. */
+function headerChoiceOf(cred: GatewayServerCredential): HeaderChoice { // pragma: allowlist secret
+  const name = headerNameOf(cred);
+  const format = cred.header_format ?? "bearer";
+  if (name.toLowerCase() === HEADER_AUTHORIZATION.toLowerCase()) {
+    return format === "raw" ? "authorization_raw" : "authorization_bearer";
+  }
+  if (name === HEADER_X_API_KEY && format === "raw") return "x_api_key";
+  return "custom";
+}
+
+/** The `header_name` and `header_format` a select choice sets. */
+function headerSettingFor(choice: HeaderChoice): Pick<GatewayServerCredential, "header_name" | "header_format"> {
+  switch (choice) {
+    case "authorization_bearer":
+      return { header_name: HEADER_AUTHORIZATION, header_format: "bearer" };
+    case "authorization_raw":
+      return { header_name: HEADER_AUTHORIZATION, header_format: "raw" };
+    case "x_api_key":
+      return { header_name: HEADER_X_API_KEY, header_format: "raw" };
+    default:
+      return { header_name: "", header_format: "raw" };
+  }
+}
 
 /** A server's credential settings as edited in the form (no default fields dropped). */
 type ServerCredentialMap = Record<string, GatewayServerCredential>;
@@ -230,6 +304,8 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   const [serverKeyModes, setServerKeyModes] = useState<ServerCredentialMap>(
     () => credentialMapFrom(initial?.gateway?.servers)
   );
+  // Servers where the admin picked "Custom header" (kept even when the typed name equals a preset).
+  const [customHeaderServers, setCustomHeaderServers] = useState<Record<string, boolean>>({});
   const [gatewayConnecting, setGatewayConnecting] = useState(false);
   const [gatewayError, setGatewayError] = useState("");
   const [submitError, setSubmitError] = useState("");
@@ -259,6 +335,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     if (previousInstanceKey.current === currentInstanceKey) return;
     previousInstanceKey.current = currentInstanceKey;
     setServerKeyModes(sameInstanceAsSaved ? credentialMapFrom(initial?.gateway?.servers) : {});
+    setCustomHeaderServers({});
   }, [currentInstanceKey, sameInstanceAsSaved, initial]);
 
   useEffect(() => {
@@ -380,12 +457,19 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
         credential: c.credential,
         ...(c.credential === "personal_or_shared" && c.shared_ref ? { shared_ref: c.shared_ref } : {}),
         header_format: c.header_format ?? "bearer",
+        // A saved invalid name stays as it is (no key is sent); only a missing name means Authorization.
+        header_name: c.header_name === undefined ? HEADER_AUTHORIZATION : c.header_name,
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
   // Only servers on screen are checked: a hidden entry must not block Save without a visible reason.
   const sharedRefMissing = visibleServerNames.some((n) => {
     const c = serverKeyModes[n];
     return c?.credential === "personal_or_shared" && !c.shared_ref;
+  });
+  // A server that sends a personal key needs a valid header name.
+  const headerNameInvalid = visibleServerNames.some((n) => {
+    const c = serverKeyModes[n];
+    return !!c && c.credential !== "gateway" && !isValidHeaderName(headerNameOf(c));
   });
 
   const connectGateway = async () => {
@@ -578,6 +662,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     !!gatewayInstanceId &&
     gatewaySelected.size > 0 &&
     !sharedRefMissing &&
+    !headerNameInvalid &&
     (gatewayUserMode ? selectedToolDefs.length === gatewaySelected.size : !!(gatewayPlainKey || gatewayKeyRef));
   const valid = !nameError && !envError && description.trim().length > 0 && (
     type === "openapi"
@@ -594,6 +679,7 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     const matchedRef = matchSecretRef(cred.shared_ref ?? "", secretsList);
     // Env secrets are listed by their bare name.
     const sharedValue = matchedRef.startsWith("env://") ? matchedRef.slice("env://".length) : matchedRef;
+    const headerChoice: HeaderChoice = customHeaderServers[server] ? "custom" : headerChoiceOf(cred);
     const orphan = !!cred.shared_ref && storedRefMissingFromList(cred.shared_ref, secretsList, sharedValue);
     return (
       <div className="add-tool-gateway-credential">
@@ -632,13 +718,36 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
             id={`gw-header-${server}`}
             size="sm"
             labelText="Key is sent as"
-            value={cred.header_format ?? "bearer"}
+            value={headerChoice}
             disabled={busy}
-            onChange={(e) => updateCredential(server, { header_format: e.target.value as GatewayHeaderFormat })}
+            helperText={headerChoice === "x_api_key" ? HEADER_PASSTHROUGH_HELP : undefined}
+            onChange={(e) => {
+              const choice = e.target.value as HeaderChoice;
+              const custom = choice === "custom";
+              setCustomHeaderServers((prev) => ({ ...prev, [server]: custom }));
+              // Going to Custom keeps the name already shown; any other choice sets its own name.
+              updateCredential(server, custom
+                ? { header_name: headerChoice === "custom" ? headerNameOf(cred) : "", header_format: "raw" }
+                : headerSettingFor(choice));
+            }}
           >
-            <SelectItem value="bearer" text="Bearer <key>" />
-            <SelectItem value="raw" text="<key> as is" />
+            {HEADER_CHOICE_OPTIONS.map((o) => (
+              <SelectItem key={o.value} value={o.value} text={o.text} />
+            ))}
           </Select>
+        )}
+        {cred.credential !== "gateway" && headerChoice === "custom" && (
+          <TextInput
+            id={`gw-header-name-${server}`}
+            size="sm"
+            labelText="Header name"
+            value={headerNameOf(cred)}
+            disabled={busy}
+            invalid={!isValidHeaderName(headerNameOf(cred))}
+            invalidText={HEADER_NAME_INVALID_TEXT}
+            helperText={HEADER_PASSTHROUGH_HELP}
+            onChange={(e) => updateCredential(server, { header_name: e.target.value })}
+          />
         )}
       </div>
     );

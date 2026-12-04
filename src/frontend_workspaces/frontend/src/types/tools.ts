@@ -39,7 +39,7 @@ export interface GatewayToolServer {
 /** Whose credential a gateway MCP server uses upstream. */
 export type GatewayCredentialMode = "gateway" | "personal" | "personal_or_shared";
 
-/** How a personal key is sent in the upstream Authorization header. */
+/** How a personal key is sent in the upstream header. */
 export type GatewayHeaderFormat = "bearer" | "raw";
 
 /** Credential setting of one gateway MCP server (a discovery group). */
@@ -49,6 +49,8 @@ export interface GatewayServerCredential {
   /** Agent secret reference; only for `personal_or_shared`. */
   shared_ref?: string;
   header_format?: GatewayHeaderFormat;
+  /** The header that carries a personal key. Missing means `Authorization`. */
+  header_name?: string;
 }
 
 /** MCP gateway instance entry. `url` holds the instance URL (https://<gateway>/?instance=<id>). */
