@@ -43,7 +43,9 @@ concurrency = 4
 # filtered out by the adapter to prevent override of the dedicated fields.
 extra_params = {}
 # Autodetect available GPU and engage it for local inference (fastembed ONNX /
-# huggingface PyTorch). MPS/CoreML on Apple Silicon works out of the box; CUDA
+# huggingface PyTorch). On Apple Silicon, huggingface models use MPS; fastembed
+# models run on the CPU, because ONNX Runtime's CoreML provider took 13 GB for one
+# batch of the default embedder. CUDA
 # needs the GPU ONNX runtime, which the default CPU install omits — run the GPU
 # image (Dockerfile.gpu) or `uv sync --extra gpu --no-install-package onnxruntime`.
 # Set false to force CPU. No effect on cloud providers (openai/openrouter/ollama).

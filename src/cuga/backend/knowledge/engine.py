@@ -925,8 +925,10 @@ def _detect_accelerator(use_gpu: bool) -> tuple[str, list[str]]:
         providers.append("CUDAExecutionProvider")
         device = "cuda"
     if "CoreMLExecutionProvider" in avail and device == "cpu":
-        providers.append("CoreMLExecutionProvider")
-        # Best PyTorch analogue on Apple Silicon is MPS — used by HF embeddings.
+        # ONNX models stay off CoreML: with the default embedder (multilingual-e5-small, int8)
+        # one batch of 32 passages took the process to 13 GB, against 2.4 GB flat on CPU for
+        # 1,280 passages, and a 1,500-chunk upload went past 16 GB. PyTorch embeddings (the
+        # huggingface provider) still get the Apple GPU through MPS.
         try:
             import torch
 
@@ -2346,10 +2348,16 @@ class KnowledgeEngine:
         Surfaces this so the UI can show users the truth next to the
         ``use_gpu`` toggle (e.g. "GPU requested but CPU is loaded").
         """
-        device, requested = _detect_accelerator(self._config.use_gpu)
+        torch_device, requested = _detect_accelerator(self._config.use_gpu)
         provider = (self._config.embedding_provider or "").lower()
         cloud_providers = {"openai", "openrouter", "ollama"}
         emb_relevant = provider not in cloud_providers
+        # PyTorch (huggingface) uses the Apple GPU through MPS; ONNX models (fastembed) use CUDA or
+        # the CPU, never CoreML (see _detect_accelerator).
+        if provider == "huggingface":
+            device = torch_device
+        else:
+            device = "cuda" if "CUDAExecutionProvider" in requested else "cpu"
         active: list[str] = []
         if emb_relevant and self._default_embeddings is not None:
             active = list(getattr(self._default_embeddings, "_active_providers", []) or [])
@@ -2361,7 +2369,9 @@ class KnowledgeEngine:
         elif device == "cuda":
             label = "NVIDIA CUDA"
         elif device == "mps":
-            label = "Apple GPU (CoreML/MPS)"
+            label = "Apple GPU (MPS)"
+        elif torch_device == "mps":
+            label = "CPU (fastembed models do not run on the Apple GPU)"
         else:
             label = "CPU (no GPU detected)"
         # Honest mismatch flag: requested non-CPU but only CPU loaded.
