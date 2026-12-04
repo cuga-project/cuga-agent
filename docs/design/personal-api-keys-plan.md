@@ -10,6 +10,8 @@
 
 **Spec:** `docs/design/personal-api-keys.md` (read it first; section numbers below refer to it).
 
+**Follow-up:** personal keys in any header (`header_name`) and the Forge registration rule are in `docs/design/personal-api-keys-header-plan.md`. Where the two plans differ on headers, that plan wins.
+
 ## Global Constraints
 
 - Feature flag `secrets.personal_keys_enabled` defaults to `false`; with it off, no route, table, header or behavior changes (spec §4, §7.6).

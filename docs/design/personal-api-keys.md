@@ -67,7 +67,7 @@ user.
 | On agent delete, the cleanup job deletes rows from every table that has an `instance_id` column | `backend/storage/service_instance_cleanup.py` |
 | A secret id that contains `/` escapes the agent path in vault mode | `backend/secrets/backends/vault_backend.py` `_merge_vault_secret_base` (tested) |
 | CUGA calls one Forge endpoint, `<gateway>/mcp/?instance=<id>`, for all servers of a gateway instance | `backend/tools_env/registry/mcp_gateway.py` |
-| Forge 1.0.11 renames `X-Upstream-Authorization` to `Authorization` for the upstream server of the called tool. Forge 1.1.1+ blocks this when the server's auth type is `oauth`, `bearer`, `basic` or `authheaders` | Forge `utils/passthrough_headers.py` |
+| Forge 1.0.11 renames `X-Upstream-Authorization` to `Authorization` for the upstream server of the called tool. Forge 1.1.x blocks this when the server has a stored credential (`oauth`, `bearer`, `basic`, `authheaders`, `sigv4`) | Forge `utils/passthrough_headers.py` |
 | A Forge server registered with `one_time_auth` stores no credential, passes health checks, and accepts the header in 1.0.11 and 1.1.x | Forge `services/gateway_service.py` |
 | Gateway discovery groups tools by Forge `gatewaySlug`, but the saved tool list drops it | `mcp_gateway.py` (discover, `stored_tools`), `config_loader._gateway_block`, ManagePage normalizer |
 | The registry process has no user identity. The agent process knows the user (`sub`) | `api_registry_server.py`, `main.py` `/stream` |
@@ -162,6 +162,7 @@ gateway:
       credential: personal          # gateway | personal | personal_or_shared
       shared_ref: vault://...       # only for personal_or_shared; an agent secret
       header_format: bearer         # bearer (default) -> "Bearer <value>"; raw -> "<value>"
+      header_name: Authorization    # header that carries the key (default Authorization), see 7.7
 ```
 
 - `credential: gateway` (default) means the gateway handles the upstream credential, as
@@ -169,6 +170,16 @@ gateway:
 - `personal`: each user must have a key for this target, otherwise the call fails with a
   "key required" result.
 - `personal_or_shared`: the user's key if set, otherwise the agent secret `shared_ref`.
+- Fields of a `servers` entry:
+
+| Field | Values | Default | Meaning |
+|---|---|---|---|
+| `name` | Forge `gatewaySlug` | none | The Forge server the entry describes. |
+| `credential` | `gateway`, `personal`, `personal_or_shared` | `gateway` | Where the upstream credential comes from. |
+| `shared_ref` | agent secret id | none | Used only with `personal_or_shared`. |
+| `header_format` | `bearer`, `raw` | `bearer` | `bearer` sends `Bearer <value>`; `raw` sends `<value>`. |
+| `header_name` | an HTTP header name, 1-64 characters | `Authorization` | The header that carries the key. A missing field means `Authorization`. An explicit `null`, an empty value, an invalid name or a blocked name (for example `Cookie`, `Host`, `Content-Type`, `X-Upstream-Authorization`) means no key is sent to that server, and a warning is logged. The warning names the server, not the value. |
+
 - `config_loader._gateway_block`, `stored_tools` and the ManagePage normalizer must keep
   `server` and `servers`.
 - Gateway discovery already returns servers grouped by `gatewaySlug`; the Add tool modal
@@ -182,6 +193,18 @@ GitHub (12 tools)          Credential: [ Gateway handles it      ▾ ]
                                        [ Each user's personal key ]
                                        [ Personal key, else agent secret: <secret picker> ]
 ```
+
+Each personal server also shows "Key is sent as", with these choices:
+
+| Choice | `header_name` | `header_format` |
+|---|---|---|
+| `Authorization: Bearer <key>` (default) | `Authorization` | `bearer` |
+| `Authorization: <key>` | `Authorization` | `raw` |
+| `X-API-Key: <key>` | `X-API-Key` | `raw` | <!-- pragma: allowlist secret -->
+| Custom header | the name the admin types | `raw` |
+
+For a header other than `Authorization`, the UI shows a hint that the gateway sends the
+header only if it is in the server's Passthrough Headers.
 
 ### 7.3 User experience
 
@@ -253,14 +276,16 @@ Rules:
    `knowledge_run_token` is today. If there is no binding, it retries with
    `personal_key_absent: true`.
 4. The registry sets a ContextVar `(gateway_instance_id, server, value)` for the call.
-   `MCPManager._call_transport` builds a per-call transport that adds
-   `X-Upstream-Authorization` (format from `header_format`) only when the called tool's
-   server equals the bound server. This applies to `run_as: user` and `run_as: service`
+   `MCPManager._call_transport` builds a per-call transport that adds the key header only
+   when the called tool's server equals the bound server. The header is
+   `X-Upstream-Authorization` when `header_name` is `Authorization` (any case), and
+   `header_name` itself otherwise. The value follows `header_format`. This applies to `run_as: user` and `run_as: service`
    entries.
 5. With `personal_key_absent` the registry uses `shared_ref` for `personal_or_shared`, and
    returns a "key required" tool result for `personal`. The agent shows it to the user;
    the UI offers the key dialog (section 7.3).
-6. Forge renames the header to `Authorization` for the upstream server.
+6. Forge renames `X-Upstream-Authorization` to `Authorization` for the upstream server. A
+   header with another name reaches the server only if Forge passes it through (section 7.7).
 
 The agent may remember, per tool, that a key is needed and send it on the first call to
 save the extra round trip. This is left to the builder.
@@ -287,11 +312,42 @@ With the feature off, no route, table use, or header changes behavior.
 
 ### 7.7 Forge requirements (operations, not code)
 
-- Register the upstream server in Forge with `one_time_auth` (credential used once to list
-  tools, not stored). With `none`, health checks fail with 401 and Forge forwards CUGA's own
-  token when no personal key is sent.
-- On Forge 1.1.1+, `X-Upstream-Authorization` is blocked for servers with `oauth`,
-  `bearer`, `basic` or `authheaders` auth. `one_time_auth` keeps working.
+**Register the server with one-time auth.**
+
+- Register every personal-key server in Forge with auth type **one-time auth**. Forge uses
+  the token once to discover the tools and does not store it. Forge records the auth type
+  as `one_time_auth`.
+- Do not use auth type "none". With "none", when a call has no `X-Upstream-Authorization`
+  (the `X-API-Key` case), Forge forwards the caller's own `Authorization` header to the MCP
+  server. That header is the CUGA user's gateway token, so the server would receive a token
+  that is not meant for it. Health checks also fail with 401.
+- The mcpgw-service Forge patch (p) stops this. It adds the setting
+  `FORWARD_CLIENT_AUTHORIZATION_TO_NO_AUTH_SERVERS` (default `false`). It is planned for
+  mcpgw-service `1.0.11-sov.2`. With it off, Forge sends the caller's `Authorization` to a
+  "none" server only if an admin lists `Authorization` in that server's Passthrough
+  Headers. One-time auth is still the rule, because it does not depend on the patch.
+
+**How the key reaches the server, by header.**
+
+| `header_name` | What CUGA sends to Forge | What Forge needs |
+|---|---|---|
+| `Authorization` (any case) | `X-Upstream-Authorization` | Nothing. The rename to `Authorization` is always on. |
+| `X-API-Key` | `X-API-Key` <!-- pragma: allowlist secret --> | `ENABLE_HEADER_PASSTHROUGH=true` and the header in the passthrough list. The mcpgw-operator sets this up (below). |
+| any other name | that name, on the call to the bound server only | The same, and an admin adds the name to the server's "Passthrough Headers" field in Forge. |
+
+- Forge 1.0.11 and `main` always rename `X-Upstream-Authorization` to `Authorization`
+  (`mcpgateway/utils/passthrough_headers.py`).
+- From Forge 1.1.x, the rename is blocked when the server has a credential stored in Forge:
+  auth type `oauth`, `bearer`, `basic`, `authheaders` or `sigv4`. One-time auth keeps
+  working.
+- The mcpgw-operator sets `PASSTHROUGH_HEADERS_SOURCE=env`,
+  `DEFAULT_PASSTHROUGH_HEADERS=["X-API-Key"]` and `ENABLE_OVERWRITE_BASE_HEADERS=false`.
+  `X-API-Key` therefore works with no per-server setup.
+- A per-server "Passthrough Headers" list replaces the default list for that server. If the
+  server also uses `X-API-Key`, list it again.
+- If a custom header is not allowed, Forge drops it without an error and the MCP server
+  answers 401. CUGA cannot detect this. The Add tool modal shows a hint, and the check is
+  part of the live test.
 
 ## 8. Security
 
