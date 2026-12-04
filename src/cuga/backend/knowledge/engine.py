@@ -11,6 +11,7 @@ import collections
 import copy
 import functools
 import hashlib
+import json
 import ipaddress
 from loguru import logger as loguru_logger
 import re
@@ -66,6 +67,11 @@ _KEYWORD_LEG_BUDGET_S = 5.0
 _KEYWORD_LEG_THREADS = 4
 _KEYWORD_POOL = ThreadPoolExecutor(max_workers=_KEYWORD_LEG_THREADS, thread_name_prefix="cuga-keyword")
 _KEYWORD_SLOTS = threading.BoundedSemaphore(_KEYWORD_LEG_THREADS)
+
+# Uploads are staged in <persist_dir>/staging/<task id>/ while they are processed, so a restart
+# cannot lose them; at start the server resumes the ones a restart left, at most this many times.
+_STAGING_DIR = "staging"
+_MAX_UPLOAD_RESUMES = 2
 
 # Strong-ref set for fire-and-forget reindex worker tasks — the event loop keeps
 # only WEAK refs to create_task() results, so a GC mid-run would drop the finally
@@ -2035,6 +2041,9 @@ class KnowledgeEngine:
         # Background tasks
         self._shutdown_event = asyncio.Event()
         self._background_tasks: list[asyncio.Task] = []
+        # Uploads a restart interrupted: the server (start_background_tasks) resumes them.
+        self._resume_uploads = False
+        self._uploads_to_resume: list[tuple[str, str, str, Path]] = []
 
         self._metadata_ready = False
         self._metadata_init_lock = asyncio.Lock()
@@ -2161,6 +2170,114 @@ class KnowledgeEngine:
         task = asyncio.ensure_future(_maintenance_loop())
         self._background_tasks.append(task)
 
+        self._resume_uploads = True
+
+        async def _resume_after_start():
+            try:
+                await self._ensure_metadata_ready()  # sets the uploads a restart cut off to pending
+                await self._resume_interrupted_uploads()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning(f"Could not resume the uploads a restart interrupted: {e}")
+
+        self._background_tasks.append(asyncio.ensure_future(_resume_after_start()))
+
+    # --- Uploads a restart interrupted ---
+
+    def _staging_dir(self, task_id: str) -> Path:
+        return self._config.persist_dir / _STAGING_DIR / task_id
+
+    def _stage_upload(
+        self, collection: str, file_path: Path, filename: str, task_id: str, replace_duplicates: bool
+    ) -> Path:
+        """Copy an upload next to the knowledge files before it is processed, so an upload that a
+        restart interrupts can be finished after it (``_resume_interrupted_uploads``). Returns the
+        staged copy, which the ingest reads; it is removed when the ingest ends."""
+        directory = self._staging_dir(task_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        staged = directory / filename
+        if file_path.resolve() != staged.resolve():
+            shutil.copy2(file_path, staged)
+        meta = directory / "meta.json"
+        if not meta.exists():
+            meta.write_text(
+                json.dumps(
+                    {
+                        "collection": collection,
+                        "filename": filename,
+                        "replace_duplicates": replace_duplicates,
+                        "resumes": 0,
+                    }
+                )
+            )
+        return staged
+
+    async def _requeue_interrupted_uploads(self) -> list[tuple[str, str, str, Path]]:
+        """Set the uploads a restart interrupted back to pending; returns (task id, collection,
+        filename, staged copy) for ``_resume_interrupted_uploads`` to run.
+
+        Runs inside ``_ensure_metadata_ready`` right after ``recover_stale_tasks`` marked them
+        failed, under the same lock, so no caller (the UI polls the task) sees them failed in
+        between and stops waiting. A staged upload is left only when its ingest did not end: the
+        process died, or the server stopped while it ran. A file resumed ``_MAX_UPLOAD_RESUMES``
+        times is not resumed again: it may be what stops the server (an out-of-memory kill), and
+        must not do so at every start.
+        """
+        root = self._config.persist_dir / _STAGING_DIR
+        if not root.is_dir():
+            return []
+        requeued: list[tuple[str, str, str, Path]] = []
+        for directory in sorted(p for p in root.iterdir() if p.is_dir()):
+            task_id = directory.name
+            try:
+                meta = json.loads((directory / "meta.json").read_text())
+                collection, filename = meta["collection"], meta["filename"]
+            except (OSError, ValueError, KeyError):
+                shutil.rmtree(directory, ignore_errors=True)
+                continue
+            task = await self._metadata.get_task(task_id)
+            staged = directory / filename
+            if task is None or task.get("status") in ("completed", "cancelled") or not staged.is_file():
+                shutil.rmtree(directory, ignore_errors=True)  # finished or gone: nothing to resume
+                continue
+            if meta.get("resumes", 0) >= _MAX_UPLOAD_RESUMES:
+                logger.warning(
+                    f"Not resuming {filename} in {collection} again: restarts interrupted it "
+                    f"{meta['resumes'] + 1} times. Upload it again to retry."
+                )
+                shutil.rmtree(directory, ignore_errors=True)
+                continue
+            meta["resumes"] = meta.get("resumes", 0) + 1
+            (directory / "meta.json").write_text(json.dumps(meta))
+            await self._metadata.update_task(
+                task_id,
+                status="pending",
+                processed_files=0,
+                failed_files=0,
+                file_tasks={filename: {"filename": filename, "status": "pending"}},
+            )
+            requeued.append((task_id, collection, filename, staged))
+        return requeued
+
+    async def _resume_interrupted_uploads(self) -> int:
+        """Run the uploads ``_requeue_interrupted_uploads`` set back to pending; returns how many.
+
+        The rows the interrupted run had inserted are deleted first (inserts commit in batches,
+        before the document row exists), so the file is not indexed twice.
+        """
+        uploads, self._uploads_to_resume = self._uploads_to_resume, []
+        for task_id, collection, filename, staged in uploads:
+            async with self._get_collection_lock(collection):
+                await self._ensure_vector_store_cached(collection)
+                await asyncio.to_thread(self._delete_vector_and_file, collection, filename)
+            logger.info(f"Resuming the upload of {filename} to {collection}, interrupted by a restart")
+            run = asyncio.ensure_future(
+                self._run_ingest(collection, staged, filename, task_id, replace_duplicates=True)
+            )
+            self._background_tasks.append(run)
+        return len(uploads)
+
     async def _ensure_metadata_ready(self) -> None:
         if self._metadata_ready:
             return
@@ -2171,6 +2288,8 @@ class KnowledgeEngine:
             recovered = await self._metadata.recover_stale_tasks()
             if recovered:
                 logger.info(f"Recovered {recovered} stale task(s) from previous crash")
+            if self._resume_uploads:  # the server resumes them; the SDK leaves them failed
+                self._uploads_to_resume = await self._requeue_interrupted_uploads()
             await self._reconcile_deletes()
             purged = await self._metadata.purge_old_tasks(max_age_days=7)
             if purged:
@@ -2643,21 +2762,44 @@ class KnowledgeEngine:
         coll = _sanitize_collection(collection)
         await self._ensure_metadata_ready()
 
-        # Parse runs concurrently (bounded by the semaphore); the per-collection
-        # lock is taken inside _ingest_inner around just the vector-store insert.
-        async with self._ingest_sem:
+        # An upload (not a re-index, which reads the kept files) is staged first, so a restart
+        # cannot lose it; the staged copy goes when the ingest ends, and stays when the server
+        # stops it (cancelled) for the next start to resume.
+        staged_dir: Path | None = None
+        if not skip_file_copy:
             try:
-                await self._ingest_inner(
-                    coll,
-                    file_path,
-                    filename,
-                    task_id,
-                    replace_duplicates,
-                    cancel_event,
-                    skip_file_copy,
+                file_path = await asyncio.to_thread(
+                    self._stage_upload, coll, file_path, filename, task_id, replace_duplicates
                 )
-            finally:
-                await asyncio.to_thread(_release_freed_memory)
+                staged_dir = self._staging_dir(task_id)
+            except OSError as e:
+                # Best effort: without a staged copy (a missing file, a full disk) the upload runs
+                # as before; only a resume after a restart is lost.
+                logger.warning(f"Could not stage {filename} for a resume after a restart: {e}")
+                await asyncio.to_thread(shutil.rmtree, self._staging_dir(task_id), True)
+        stopped = False
+        try:
+            # Parse runs concurrently (bounded by the semaphore); the per-collection
+            # lock is taken inside _ingest_inner around just the vector-store insert.
+            async with self._ingest_sem:
+                try:
+                    await self._ingest_inner(
+                        coll,
+                        file_path,
+                        filename,
+                        task_id,
+                        replace_duplicates,
+                        cancel_event,
+                        skip_file_copy,
+                    )
+                finally:
+                    await asyncio.to_thread(_release_freed_memory)
+        except asyncio.CancelledError:
+            stopped = True
+            raise
+        finally:
+            if staged_dir is not None and not stopped:
+                await asyncio.to_thread(shutil.rmtree, staged_dir, True)
 
     async def ingest(
         self,

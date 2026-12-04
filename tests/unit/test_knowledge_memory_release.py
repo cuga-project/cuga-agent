@@ -80,7 +80,7 @@ def test_release_freed_memory_does_nothing_without_glibc(monkeypatch):
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["indexed", "failed"])
-def test_every_ingest_releases_memory_when_it_ends(monkeypatch, fails):
+def test_every_ingest_releases_memory_when_it_ends(monkeypatch, tmp_path, fails):
     released: list[int] = []
     monkeypatch.setattr(engine_mod, "_release_freed_memory", lambda: released.append(1))
     fake_engine = SimpleNamespace(
@@ -88,6 +88,8 @@ def test_every_ingest_releases_memory_when_it_ends(monkeypatch, fails):
         _ensure_metadata_ready=AsyncMock(),
         _ingest_sem=asyncio.Semaphore(1),
         _ingest_inner=AsyncMock(side_effect=RuntimeError("parse failed") if fails else None),
+        _stage_upload=lambda collection, file_path, *_a: file_path,
+        _staging_dir=lambda task_id: tmp_path / "staging" / task_id,
     )
 
     async def run():
