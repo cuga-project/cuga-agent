@@ -365,6 +365,77 @@ async def wait_for_saved_knowledge_config(app_state, timeout_s: float = 120.0) -
         )
 
 
+# A warmup that fails (a model that did not load, a database that was not up yet) is retried
+# with exponential backoff for about six and a half minutes (5 + 10 + 20 + 40 + 80 + 120 + 120 s)
+# before the subsystem is marked failed. The MCP registry keeps the agent's knowledge tools out
+# until the subsystem reports "ready", so one bad moment at start used to cost them for the run.
+KNOWLEDGE_WARMUP_MAX_ATTEMPTS = 8
+KNOWLEDGE_WARMUP_INITIAL_DELAY_S = 5.0
+KNOWLEDGE_WARMUP_MAX_DELAY_S = 120.0
+# Errors a retry cannot fix: invalid settings (ValueError covers pydantic's ValidationError, an
+# unknown embedding provider or model) and a missing optional dependency (ImportError).
+_KNOWLEDGE_WARMUP_PERMANENT_ERRORS = (ValueError, ImportError)
+
+
+async def warm_knowledge_engine(app_state, engine) -> None:
+    """Load the engine's models, retrying a failed warmup, and publish the outcome as the status.
+
+    The status stays ``starting`` (saying why, and when it retries) while attempts remain and
+    becomes ``failed`` only on a permanent error or when the attempts are used up. Cancelling
+    the task, as shutdown does, stops the retries.
+    """
+    await wait_for_saved_knowledge_config(app_state)
+    delay_s = KNOWLEDGE_WARMUP_INITIAL_DELAY_S
+    for attempt in range(1, KNOWLEDGE_WARMUP_MAX_ATTEMPTS + 1):
+        app_state.set_subsystem_status("knowledge", "starting", "Loading knowledge embedding + parser models")
+        try:
+            warmup_result = await engine.warmup()
+        except Exception as e:
+            if isinstance(e, _KNOWLEDGE_WARMUP_PERMANENT_ERRORS) or attempt == KNOWLEDGE_WARMUP_MAX_ATTEMPTS:
+                logger.exception("Knowledge subsystem warmup failed (attempt {}): {}", attempt, e)
+                app_state.set_subsystem_status(
+                    "knowledge",
+                    "failed",
+                    "Knowledge subsystem failed during warmup",
+                    {"error": str(e), "attempts": attempt},
+                )
+                return
+            reason = str(e) or type(e).__name__
+            logger.warning(
+                "Knowledge warmup attempt {}/{} failed: {}. Retrying in {:g}s",
+                attempt,
+                KNOWLEDGE_WARMUP_MAX_ATTEMPTS,
+                reason,
+                delay_s,
+            )
+            app_state.set_subsystem_status(
+                "knowledge",
+                "starting",
+                f"Knowledge warmup failed ({reason}); retrying in {delay_s:g}s "
+                f"(attempt {attempt + 1} of {KNOWLEDGE_WARMUP_MAX_ATTEMPTS})",
+                {
+                    "error": str(e),
+                    "attempt": attempt,
+                    "max_attempts": KNOWLEDGE_WARMUP_MAX_ATTEMPTS,
+                    "retry_in_s": delay_s,
+                },
+            )
+            await asyncio.sleep(delay_s)
+            delay_s = min(delay_s * 2, KNOWLEDGE_WARMUP_MAX_DELAY_S)
+        else:
+            app_state.set_subsystem_status("knowledge", "ready", "Knowledge subsystem ready", warmup_result)
+            logger.info("Knowledge subsystem warmup complete")
+            return
+
+
+async def run_knowledge_warmup(app_state, engine) -> None:
+    """Warm the engine, then seed the demo PDF (which only seeds once the subsystem is ready)."""
+    await warm_knowledge_engine(app_state, engine)
+    from cuga.backend.server import demo_manage_setup as dms
+
+    await dms.seed_demo_knowledge_oobe_pdf_via_engine_if_needed(app_state)
+
+
 async def run_knowledge_startup(app_state, kb_config, *, init_fn) -> None:
     """Lifespan knowledge boot: isolate init failures so the server still starts."""
     if kb_config.enabled:
@@ -1164,30 +1235,9 @@ async def _app_lifespan(app: FastAPI):
             app_state._knowledge_mcp_started = True
             logger.info(f"Knowledge MCP server starting on http://127.0.0.1:{kb_config.mcp_port}")
 
-        async def _warm():
-            await wait_for_saved_knowledge_config(app_state)
-            try:
-                app_state.set_subsystem_status(
-                    "knowledge", "starting", "Loading knowledge embedding + parser models"
-                )
-                warmup_result = await app_state.knowledge_engine.warmup()
-                app_state.set_subsystem_status(
-                    "knowledge", "ready", "Knowledge subsystem ready", warmup_result
-                )
-                logger.info("Knowledge subsystem warmup complete")
-            except Exception as e:
-                logger.exception("Knowledge subsystem warmup failed: %s", e)
-                app_state.set_subsystem_status(
-                    "knowledge", "failed", "Knowledge subsystem failed during warmup", {"error": str(e)}
-                )
-
-        async def _knowledge_warmup_then_maybe_oobe_pdf():
-            await _warm()
-            from cuga.backend.server import demo_manage_setup as dms
-
-            await dms.seed_demo_knowledge_oobe_pdf_via_engine_if_needed(app_state)
-
-        app_state.background_tasks.append(asyncio.create_task(_knowledge_warmup_then_maybe_oobe_pdf()))
+        app_state.background_tasks.append(
+            asyncio.create_task(run_knowledge_warmup(app_state, app_state.knowledge_engine))
+        )
 
     # Store the initializer on app_state so manage_routes can call it on-demand
     app_state.initialize_knowledge_engine = initialize_knowledge_engine
