@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -12,7 +13,8 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Callable
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -83,6 +85,97 @@ def _pg_todo_index(table: str) -> str:
 def _pg_tsquery(group: list[str]) -> str:
     """One query group as a tsquery literal: its terms adjacent and in order (``<->``)."""
     return " <-> ".join(f"'{term}'" for term in group)
+
+
+# The Postgres keyword score is BM25, which needs the collection's chunk count, average chunk length
+# and each query word's document frequency. Counting them inside every query made each search
+# O(chunks in the tenant's scope): 1.5 s at the median and 3.8 s at p95 on 125,000 chunks. They
+# change slowly, so they are kept for ``_PG_STATS_TTL_S`` and dropped by any write through this
+# adapter. A stale value only moves scores a little: the candidates always come from the live table.
+_PG_STATS_TTL_S = 60.0
+_PG_STATS_MAX_DF = 4096  # word frequencies kept per scope
+_PG_STATS_MAX_SCOPES = 256  # scopes kept per table; the oldest is dropped for a new one
+_PG_STATS_SAMPLE = 3000  # chunks averaged for the average length
+_PG_IDF_FLOOR = 1e-6  # the weight of a word in half the chunks or more, as SQLite's FTS5 floors it
+
+
+@dataclass
+class _PgScopeStats:
+    n: float  # chunks in the scope
+    avgdl: float  # average distinct terms per chunk
+    expires: float
+    df: dict[str, float] = field(default_factory=dict)  # tsquery literal -> chunks it matches
+
+
+class _PgKeywordStats:
+    """The statistics of one keyword table, per (tenant_id, instance_id) scope, safe to share
+    between the worker threads that run keyword searches."""
+
+    def __init__(self, ttl_s: float = _PG_STATS_TTL_S, clock: Callable[[], float] = time.monotonic):
+        self._ttl = ttl_s
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._scopes: dict[tuple[str, str], _PgScopeStats] = {}
+        self._generation = 0
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    def get(self, scope: tuple[str, str]) -> _PgScopeStats | None:
+        with self._lock:
+            stats = self._scopes.get(scope)
+            if stats is not None and self._clock() >= stats.expires:
+                del self._scopes[scope]
+                return None
+            return stats
+
+    def put(self, scope: tuple[str, str], n: float, avgdl: float, generation: int) -> _PgScopeStats:
+        """Keep counts taken after ``generation`` was read, unless a write has invalidated since:
+        counts that raced a write serve their own search and are not kept."""
+        stats = _PgScopeStats(n, avgdl, self._clock() + self._ttl)
+        with self._lock:
+            if generation == self._generation:
+                if scope not in self._scopes and len(self._scopes) >= _PG_STATS_MAX_SCOPES:
+                    del self._scopes[next(iter(self._scopes))]
+                self._scopes[scope] = stats
+        return stats
+
+    def known_df(self, stats: _PgScopeStats, queries: list[str]) -> dict[str, float]:
+        with self._lock:
+            return {q: stats.df[q] for q in queries if q in stats.df}
+
+    def remember_df(self, stats: _PgScopeStats, dfs: dict[str, float]) -> None:
+        with self._lock:
+            if len(stats.df) + len(dfs) > _PG_STATS_MAX_DF:
+                stats.df.clear()
+            stats.df.update(dfs)
+
+    def invalidate(self, scope: tuple[str, str] | None = None) -> None:
+        """Forget one scope's statistics, or every scope's."""
+        with self._lock:
+            self._generation += 1
+            if scope is None:
+                self._scopes.clear()
+            else:
+                self._scopes.pop(scope, None)
+
+
+def _pg_scoring_groups(queries: list[str], dfs: list[float], n: float) -> list[tuple[str, float]]:
+    """The query groups to score and match, as (tsquery, idf).
+
+    A group in half the chunks or more has an idf at its floor and adds about 1e-6 to a score, yet
+    matching it reads most of the table. Such groups are left out, unless every group is one: then
+    all are kept, as before, so a query of only common words still returns chunks.
+    """
+    scored = []
+    for query, df in zip(queries, dfs):
+        df = min(df, n)  # counted live against a count that can be a minute old
+        idf = max(math.log((n - df + 0.5) / (df + 0.5)), _PG_IDF_FLOOR)
+        scored.append((query, idf, df < n / 2))
+    live = [(query, idf) for query, idf, above_floor in scored if above_floor]
+    return live or [(query, idf) for query, idf, _ in scored]
 
 
 def _doc_from_row(chunk_text: Any, meta_json: Any) -> Document:
@@ -210,6 +303,7 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
         self._fts_ready = False
         self._pg_recheck_at = 0.0  # when to look again for rows stored without terms
         self._pg_ensure_lock = threading.Lock()  # one Postgres keyword backfill at a time
+        self._pg_stats = _PgKeywordStats()
         # One keyword-table setup at a time in this process, across adapters (_fts_setup_lock). A
         # re-index of an old table holds SQLite's write lock for about a minute per 50,000 chunks:
         # searches skip the keyword leg meanwhile, and writes wait for it here instead of timing
@@ -224,6 +318,10 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
 
     def _scope(self) -> dict[str, str]:
         return {"tenant_id": get_tenant_id(), "instance_id": get_service_instance_id()}
+
+    def _pg_stats_key(self) -> tuple[str, str]:
+        scope = self._scope()
+        return scope["tenant_id"], scope["instance_id"]
 
     def _ensure_store(self) -> None:
         if self._store is not None:
@@ -590,61 +688,114 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
 
         return _columns
 
+    async def _pg_scope_stats(self, conn, scope: tuple[str, str], left: Callable[[], float]) -> _PgScopeStats:
+        """The scope's chunk count and average length: cached, or counted now.
+
+        The average comes from the 3,000 chunks with the lowest ids, an index range scan on the
+        primary key (tenant, instance, id). Ids are random uuids, so they are a random sample, and
+        the cost is the same however big the table or the scope: averaging every chunk's terms is
+        what made each search O(chunks). A scope of fewer chunks is averaged whole.
+        """
+        stats = self._pg_stats.get(scope)
+        if stats is not None:
+            return stats
+        generation = self._pg_stats.generation  # counts that race a write are not kept
+        n = await conn.fetchval(
+            f"SELECT count(*) FROM {self._collection} WHERE tenant_id = $1 AND instance_id = $2",
+            *scope,
+            timeout=left(),
+        )
+        avgdl = await conn.fetchval(
+            f"SELECT avg(length({_TERMS_COLUMN})) FROM (SELECT {_TERMS_COLUMN} FROM {self._collection} "
+            f"WHERE tenant_id = $1 AND instance_id = $2 ORDER BY id LIMIT {_PG_STATS_SAMPLE}) AS sample",
+            *scope,
+            timeout=left(),
+        )
+        return self._pg_stats.put(scope, float(n), max(float(avgdl or 1.0), 1.0), generation)
+
+    async def _pg_group_dfs(
+        self,
+        conn,
+        stats: _PgScopeStats,
+        scope: tuple[str, str],
+        queries: list[str],
+        left: Callable[[], float],
+    ) -> list[float]:
+        """How many chunks of the scope match each query group: cached, or counted now through the
+        GIN index (one count per group not seen since the stats were taken)."""
+        dfs = self._pg_stats.known_df(stats, queries)
+        missing = [q for q in dict.fromkeys(queries) if q not in dfs]
+        if missing:
+            rows = await conn.fetch(
+                f"SELECT g.q, df.df FROM unnest($1::text[]) AS g(q) CROSS JOIN LATERAL ("
+                f"SELECT count(*)::float8 AS df FROM {self._collection} "
+                f"WHERE tenant_id = $2 AND instance_id = $3 AND {_TERMS_COLUMN} @@ g.q::tsquery) df",
+                missing,
+                *scope,
+                timeout=left(),
+            )
+            counted = {r["q"]: float(r["df"]) for r in rows}
+            self._pg_stats.remember_df(stats, counted)
+            dfs.update(counted)
+        return [dfs[q] for q in queries]
+
     def _pg_search_lexical(self, groups: list[list[str]], k: int) -> list[tuple[Any, Any, float]]:
         from cuga.backend.knowledge.engine import _KEYWORD_LEG_BUDGET_S
 
-        scope = self._scope()
+        key = self._pg_stats_key()
 
         async def _search(conn):
             if not await self._pg_ensure_terms(conn):
                 return []
+            # The engine drops a keyword search slower than this anyway; the server then cancels
+            # it instead of running on for command_timeout. One limit for the statistics queries
+            # and the search together.
+            deadline = time.monotonic() + _KEYWORD_LEG_BUDGET_S
+
+            def left() -> float:
+                return max(deadline - time.monotonic(), 0.001)
+
             # SQLite FTS5's BM25 formula (k1 1.2, b 0.75). Each query group gets FTS5's inverse
             # document frequency in the caller's scope, floored near zero: a group in half or more
-            # of the chunks adds nothing, as "the" should not. Its count in the chunk (ts_rank_cd
-            # with unit weights: 1 per match) saturates, and the chunk's length, against the
-            # scope's average, normalises it. One difference: the length here is the chunk's
-            # distinct terms (a tsvector has one entry per term), where FTS5 counts every token. So
-            # a chunk that repeats its words counts as shorter here, and can rank above a chunk
-            # that SQLite puts first. The weights
-            # are computed once (MATERIALIZED, one indexed count per group), and candidates come
-            # from one indexed match on the union of the groups.
+            # of the chunks adds nothing, as "the" should not, so it is not matched or scored at
+            # all (``_pg_scoring_groups``). Its count in the chunk (ts_rank_cd with unit weights: 1
+            # per match) saturates, and the chunk's length, against the scope's average,
+            # normalises it. One difference: the length here is the chunk's distinct terms (a
+            # tsvector has one entry per term), where FTS5 counts every token. So a chunk that
+            # repeats its words counts as shorter here, and can rank above a chunk that SQLite puts
+            # first. The chunk count, average length and per-group counts are cached (see
+            # ``_PgKeywordStats``) and passed in: candidates come from one indexed match on the
+            # union of the scored groups, and only they are read.
+            stats = await self._pg_scope_stats(conn, key, left)
+            queries = [_pg_tsquery(group) for group in groups]
+            scoring = _pg_scoring_groups(
+                queries, await self._pg_group_dfs(conn, stats, key, queries, left), stats.n
+            )
             return await conn.fetch(
                 f"""
-                WITH n AS (
-                    SELECT count(*)::float8 AS n, greatest(avg(length({_TERMS_COLUMN})), 1)::float8 AS avgdl
-                    FROM {self._collection}
-                    WHERE tenant_id = $2 AND instance_id = $3
-                ),
-                w AS MATERIALIZED (
-                    SELECT g.q::tsquery AS q, greatest(ln((n.n - df.df + 0.5) / (df.df + 0.5)), 1e-6) AS idf
-                    FROM unnest($1::text[]) AS g(q)
-                    CROSS JOIN n
-                    CROSS JOIN LATERAL (
-                        SELECT count(*)::float8 AS df FROM {self._collection}
-                        WHERE tenant_id = $2 AND instance_id = $3 AND {_TERMS_COLUMN} @@ g.q::tsquery
-                    ) df
+                WITH w AS MATERIALIZED (
+                    SELECT g.q::tsquery AS q, g.idf FROM unnest($1::text[], $2::float8[]) AS g(q, idf)
                 )
                 SELECT c.chunk_text, c.meta_json,
-                       (SELECT sum(w.idf * t.tf * 2.2 / (t.tf + 1.2 * (0.25 + 0.75 * length(d.tv) / n.avgdl)))
+                       (SELECT sum(w.idf * t.tf * 2.2 / (t.tf + 1.2 * (0.25 + 0.75 * length(d.tv) / $5::float8)))
                         FROM w CROSS JOIN LATERAL (
                             SELECT ts_rank_cd('{{1,1,1,1}}'::float4[], d.tv, w.q, 0) AS tf
                         ) t
                         WHERE d.tv @@ w.q) AS rank
-                FROM {self._collection} c CROSS JOIN n
+                FROM {self._collection} c
                 -- Each candidate's terms are read (detoasted) once here, not once per group in the
                 -- scoring subquery; OFFSET 0 keeps the planner from inlining it back.
                 CROSS JOIN LATERAL (SELECT c.{_TERMS_COLUMN} || ''::tsvector AS tv OFFSET 0) d
-                WHERE c.tenant_id = $2 AND c.instance_id = $3 AND c.{_TERMS_COLUMN} @@ $5::text::tsquery
-                ORDER BY rank DESC, c.id LIMIT $4  -- a stable order for ties, so results reproduce
+                WHERE c.tenant_id = $3 AND c.instance_id = $4 AND c.{_TERMS_COLUMN} @@ $7::text::tsquery
+                ORDER BY rank DESC, c.id LIMIT $6  -- a stable order for ties, so results reproduce
                 """,
-                [_pg_tsquery(group) for group in groups],
-                scope["tenant_id"],
-                scope["instance_id"],
+                [q for q, _ in scoring],
+                [idf for _, idf in scoring],
+                *key,
+                stats.avgdl,
                 max(1, int(k)),
-                " | ".join(f"({_pg_tsquery(group)})" for group in groups),
-                # The engine drops a keyword search slower than this anyway; the server then
-                # cancels it instead of running on for command_timeout.
-                timeout=_KEYWORD_LEG_BUDGET_S,
+                " | ".join(f"({q})" for q, _ in scoring),
+                timeout=left(),
             )
 
         return [(r["chunk_text"], r["meta_json"], float(r["rank"])) for r in self._pg_keyword_run(_search)]
@@ -1116,7 +1267,10 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
         _safe_progress("insert_start", 0, total_items)
 
         t_insert = time.monotonic()
-        count = self._run_embedding_coro(_add_all())
+        try:
+            count = self._run_embedding_coro(_add_all())
+        finally:
+            self._pg_stats.invalidate(self._pg_stats_key())  # also after a failure that stored batches
         if bare:
             # No keyword column yet (a new table, or one from before keyword search): add it and
             # fill these rows now if the table is free; if it is busy, the next keyword search does.
@@ -1199,7 +1353,10 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
                         instance_id=scope["instance_id"],
                     )
 
-        self._run_embedding_coro(_delete_loop())
+        try:
+            self._run_embedding_coro(_delete_loop())
+        finally:
+            self._pg_stats.invalidate(self._pg_stats_key())  # also after a failure that deleted some
 
     def drop(self) -> None:
         # F2 — drop FTS *after* the main DROP succeeds. The previous
@@ -1255,3 +1412,4 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
         self._store = None
         self._dim = None
         self._fts_ready = False
+        self._pg_stats.invalidate()

@@ -13,6 +13,7 @@ download and isolates the keyword leg. pgvector cases need
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import unicodedata
 
@@ -899,7 +900,10 @@ def test_postgres_ranks_keyword_hits_like_sqlite(make_adapter, monkeypatch):
     these chunks come back in the same order: a word in half or more of the chunks adds nothing,
     a repeated word saturates, and a long chunk is not favoured for its length. Postgres measures
     a chunk's length in distinct terms, not tokens, so a chunk that repeats many of its words can
-    rank differently than on SQLite; these chunks repeat few."""
+    rank differently than on SQLite; these chunks repeat few.
+
+    SQLite also lists the chunks that match only such words ("the", "film"), after the others;
+    Postgres stops after the chunks that match a rarer word, so its list is a prefix of SQLite's."""
     _set_tenant(monkeypatch, "tenant_a")
     chunks = {
         "short_rare": "Zambezi river film notes.",
@@ -919,7 +923,8 @@ def test_postgres_ranks_keyword_hits_like_sqlite(make_adapter, monkeypatch):
         sources = {_add(adapter, collection, name, text): name for name, text in chunks.items()}
         orders[backend] = [sources[doc.metadata["source"]] for doc, _ in adapter.search_lexical(query, k=6)]
 
-    assert orders["pgvector"] == orders["sqlite"]
+    assert len(orders["pgvector"]) == 3  # the chunks with "zambezi" or "river"
+    assert orders["pgvector"] == orders["sqlite"][:3]
 
 
 @pytest.mark.pgvector
@@ -1048,10 +1053,16 @@ def test_postgres_keyword_query_runs_with_the_keyword_budget_as_its_time_limit(m
     conn = MagicMock(fetch=AsyncMock(return_value=[]))
     monkeypatch.setattr(adapter, "_pg_ensure_terms", AsyncMock(return_value=True))
     monkeypatch.setattr(adapter, "_pg_keyword_run", lambda work: asyncio.run(work(conn)))
+    _set_tenant(monkeypatch, "tenant_a")
+    # Cached statistics, so the search is the only statement (tests/unit/test_knowledge_pg_keyword_stats.py
+    # has the call with its statistics queries).
+    stats = adapter._pg_stats.put(("tenant_a", "inst"), 100.0, 10.0, adapter._pg_stats.generation)
+    adapter._pg_stats.remember_df(stats, {"'backup'": 3.0})
 
     adapter._pg_search_lexical([["backup"]], 5)
 
-    assert conn.fetch.await_args.kwargs["timeout"] == _KEYWORD_LEG_BUDGET_S
+    # The limit is what the budget has left: a few milliseconds after it starts.
+    assert _KEYWORD_LEG_BUDGET_S - 1 < conn.fetch.await_args.kwargs["timeout"] <= _KEYWORD_LEG_BUDGET_S
 
 
 # The Postgres keyword query before each candidate's terms were read once (#1118 at e0f899bf);
@@ -1082,39 +1093,24 @@ ORDER BY rank DESC, c.id LIMIT $4
 
 
 @pytest.mark.pgvector
-def test_postgres_keyword_scores_are_unchanged_by_reading_terms_once(make_adapter, monkeypatch):
-    import asyncpg
-
+def test_postgres_keyword_scores_match_the_previous_query(make_adapter, monkeypatch):
+    """On a small collection, every query returns the previous query's chunks with its scores (to a
+    part in 10^4: the words it leaves out add about 1e-6), apart from chunks that match only words
+    in half the chunks or more, which it no longer pads the list with."""
     from cuga.backend.knowledge import lexical
-    from cuga.backend.knowledge.storage.adapter import _TERMS_COLUMN, _pg_tsquery
 
     _set_tenant(monkeypatch, "tenant_a")
     collection = unique_collection("kw_once")
     adapter = make_adapter("pgvector", collection)
     for name, text in _RANKING_DOCS.items():
         _add(adapter, collection, name, text)
-    sql = _HEAD_PG_KEYWORD_SQL.format(t=_TERMS_COLUMN, c=adapter._collection)
-
-    async def head(groups):
-        conn = await asyncpg.connect(_pgvector_dsn())
-        try:
-            rows = await conn.fetch(
-                sql,
-                [_pg_tsquery(g) for g in groups],
-                "tenant_a",
-                "inst",
-                10,
-                " | ".join(f"({_pg_tsquery(g)})" for g in groups),
-            )
-            return [(r["chunk_text"], float(r["rank"])) for r in rows]
-        finally:
-            await conn.close()
 
     for query in _RANKING_QUERIES:
         groups = lexical.query_groups(query)
-        expected = asyncio.run(head(groups))
+        expected = _exact_ranking(adapter, groups, ("tenant_a", "inst"))
         assert expected, query
-        assert [(t, r) for t, _m, r in adapter._pg_search_lexical(groups, 10)] == expected, query
+        got = [(meta, rank) for _text, meta, rank in adapter._pg_search_lexical(groups, 10)]
+        assert _top_k_differences(got, expected, 10) == [], query
 
 
 @pytest.mark.pgvector
@@ -1129,3 +1125,272 @@ def test_postgres_keyword_search_stops_at_its_time_limit(make_adapter, monkeypat
 
     monkeypatch.setattr("cuga.backend.knowledge.engine._KEYWORD_LEG_BUDGET_S", 0.000001)
     assert adapter.search_lexical("backup policy", k=5) == []
+
+
+# --- Postgres keyword search at scale: cached statistics, no scan per query -------------------
+
+
+def _skewed_corpus(adapter, collection: str, *, chunks: int = 480, per_source: int = 40, seed: int = 11):
+    """Store ``chunks`` chunks whose words follow a Zipf curve, as real text does: ``kw000`` is in
+    almost every chunk, ``kw020`` in about a quarter, ``kw250`` in a few. ``ZQX-4417`` is in two
+    chunks of one source and ``QRS-901`` in six chunks of three. Returns the sources."""
+    import random
+
+    rng = random.Random(seed)
+    vocab = [f"kw{i:03d}" for i in range(300)]
+    weights = [1.0 / (i + 1) for i in range(300)]
+    sources = []
+    for s in range(chunks // per_source):
+        source = f"{collection}/s{s:02d}.txt"
+        docs = []
+        for c in range(per_source):
+            words = rng.choices(vocab, weights, k=rng.randint(20, 60))
+            if s == 3 and c < 2:
+                words.append("ZQX-4417")
+            if s in (1, 5, 8) and c < 2:
+                words.append("QRS-901")
+            docs.append(
+                Document(
+                    page_content=" ".join(words),
+                    metadata={"source": source, "filename": f"s{s:02d}.txt", "page": c},
+                )
+            )
+        adapter.add_documents(docs)
+        sources.append(source)
+    return sources
+
+
+def _pg_run(sql: str, *args):
+    import asyncpg
+
+    async def _go():
+        conn = await asyncpg.connect(_pgvector_dsn())
+        try:
+            return await conn.fetch(sql, *args)
+        finally:
+            await conn.close()
+
+    return asyncio.run(_go())
+
+
+def _exact_ranking(
+    adapter, groups, scope: tuple[str, str], *, with_filler: bool = False
+) -> list[tuple[str, float]]:
+    """Every chunk the pre-statistics query ranks for these groups, best first: the reference.
+
+    That query pads a short list with chunks that match only words in half the chunks or more
+    (scores about 1e-6, against 1 or more for a chunk with a rarer word). The new query stops
+    after the chunks that match a rarer word, so the padding is left out unless asked for.
+    """
+    from cuga.backend.knowledge.storage.adapter import _TERMS_COLUMN, _pg_tsquery
+
+    sql = _HEAD_PG_KEYWORD_SQL.format(t=_TERMS_COLUMN, c=adapter._collection)
+    rows = _pg_run(
+        sql,
+        [_pg_tsquery(g) for g in groups],
+        scope[0],
+        scope[1],
+        100_000,
+        " | ".join(f"({_pg_tsquery(g)})" for g in groups),
+    )
+    ranking = [(r["meta_json"], float(r["rank"])) for r in rows]
+    if with_filler or not ranking or ranking[0][1] < 1e-3:  # no rarer word: every chunk is a match
+        return ranking
+    return [(meta, rank) for meta, rank in ranking if rank >= 1e-3]
+
+
+def _top_k_differences(got, reference, k: int) -> list[str]:
+    """Why ``got`` (meta_json, score) is not the reference's top ``k``; empty when it is.
+
+    Chunks tied with the k-th may swap places, and the id that breaks a tie is random per run.
+    Scores agree to a part in 10^4: the new query leaves out words that add about 10^-6.
+    """
+    import math
+
+    near = lambda a, b: math.isclose(a, b, rel_tol=1e-4)  # noqa: E731
+    ref = dict(reference)
+    top = reference[:k]
+    cut = top[-1][1] if top else 0.0
+    problems = []
+    if len(got) != len(top):
+        problems.append(f"returned {len(got)} chunks, the reference's top {k} has {len(top)}")
+    for key, score in got:
+        if key not in ref:
+            problems.append(f"{key} is not in the reference ranking")
+        elif not near(score, ref[key]):
+            problems.append(f"{key} scores {score!r}, the reference {ref[key]!r}")
+        elif ref[key] < cut and not near(ref[key], cut):
+            problems.append(f"{key} ({ref[key]!r}) is below the reference's k-th ({cut!r})")
+    got_keys = {key for key, _ in got}
+    for key, score in top:
+        if key not in got_keys and not near(score, cut):
+            problems.append(f"{key} ({score!r}) is in the reference's top {k} but missing")
+    return problems
+
+
+_SCALE_QUERIES = {
+    "common and rare words": "kw000 kw001 kw250",
+    "mid and rare words": "kw020 kw050 kw277",
+    "mid words": "kw015 kw030 kw060",
+    "common word and identifier": "kw000 ZQX-4417",
+    "identifier": "QRS-901",
+    "identifier and mid word": "QRS-901 kw020",
+    "all common words": "kw000 kw001 kw002",
+    "word not in the corpus": "nonexistentword",
+}
+
+
+@pytest.mark.pgvector
+def test_postgres_keyword_top_k_matches_the_exact_query_on_a_skewed_corpus(make_adapter, monkeypatch):
+    """The cached-statistics query returns the top k of the query that counts the whole scope on
+    every search, with the same scores, for mixed, identifier, all-common and unknown words."""
+    from cuga.backend.knowledge import lexical
+
+    _set_tenant(monkeypatch, "tenant_a")
+    collection = unique_collection("kw_scale")
+    adapter = make_adapter("pgvector", collection)
+    _skewed_corpus(adapter, collection)
+    scope = ("tenant_a", "inst")
+
+    def df(word: str) -> int:
+        sql = f"SELECT count(*) FROM {adapter._collection} WHERE terms_v1 @@ '{word}'::tsquery"
+        return _pg_run(sql)[0][0]
+
+    # The corpus has to exercise what the query skips: words in half the chunks or more.
+    assert df("kw000") >= 240 and df("kw001") >= 240 and df("kw002") >= 240
+    assert 0 < df("kw250") < 48
+
+    failures = []
+    for label, query in _SCALE_QUERIES.items():
+        groups = lexical.query_groups(query)
+        reference = _exact_ranking(adapter, groups, scope)
+        for k in (10, 20):
+            got = [(meta, rank) for _text, meta, rank in adapter._pg_search_lexical(groups, k)]
+            failures += [f"{label!r} k={k}: {p}" for p in _top_k_differences(got, reference, k)]
+    assert not failures, "\n".join(failures)
+
+
+@pytest.mark.pgvector
+def test_postgres_keyword_search_skips_filler_that_only_matches_common_words(make_adapter, monkeypatch):
+    """A chunk that matches only words in half the chunks or more scores about 10^-6, and is no
+    longer returned after the chunks that match the rare word (the exact query pads with them)."""
+    from cuga.backend.knowledge import lexical
+
+    _set_tenant(monkeypatch, "tenant_a")
+    collection = unique_collection("kw_filler")
+    adapter = make_adapter("pgvector", collection)
+    _skewed_corpus(adapter, collection)
+    groups = lexical.query_groups("QRS-901 kw000")
+
+    reference = _exact_ranking(adapter, groups, ("tenant_a", "inst"), with_filler=True)
+    got = adapter._pg_search_lexical(groups, 10)
+
+    identifier_chunks = {
+        r["meta_json"]
+        for r in _pg_run(
+            f"SELECT meta_json FROM {adapter._collection} WHERE chunk_text LIKE '%QRS-901%'",
+        )
+    }
+    assert len(identifier_chunks) == 6
+    assert {meta for _t, meta, _r in got} == identifier_chunks
+    assert len(reference) > 6  # the exact query returns filler after them
+    assert {meta for meta, _ in reference[:6]} == identifier_chunks
+
+
+@pytest.mark.pgvector
+def test_postgres_keyword_search_never_returns_deleted_chunks_while_stats_are_cached(
+    make_adapter, monkeypatch
+):
+    """Candidates come from the live table, so a chunk deleted behind the cache's back (another
+    replica, or the cache's own lifetime) cannot be returned; the stale counts only move scores."""
+    from cuga.backend.knowledge import lexical
+
+    _set_tenant(monkeypatch, "tenant_a")
+    collection = unique_collection("kw_stale")
+    adapter = make_adapter("pgvector", collection)
+    sources = _skewed_corpus(adapter, collection)
+    planted = sources[3]  # holds ZQX-4417 in two chunks
+    groups = lexical.query_groups("ZQX-4417 kw020")
+    key = ("tenant_a", "inst")
+
+    first = adapter._pg_search_lexical(groups, 20)
+    assert planted in {json.loads(meta)["source"] for _t, meta, _r in first}
+    cached = adapter._pg_stats.get(key)
+    assert cached is not None
+
+    # Another process deletes the source: nothing here invalidates the cache.
+    _pg_run(f"DELETE FROM {adapter._collection} WHERE source = $1 RETURNING id", planted)
+    second = adapter._pg_search_lexical(groups, 20)
+
+    assert adapter._pg_stats.get(key) is cached  # still the stats of before the delete
+    assert planted not in {json.loads(meta)["source"] for _t, meta, _r in second}
+    assert second  # the other chunks with kw020 are still found
+
+    # Through the adapter, the delete drops the stats, and the next search counts again.
+    other = sources[4]
+    adapter.delete_by_source(other)
+    assert adapter._pg_stats.get(key) is None
+    third = adapter._pg_search_lexical(groups, 20)
+    assert other not in {json.loads(meta)["source"] for _t, meta, _r in third}
+    assert adapter._pg_stats.get(key).n == 480 - 80
+
+
+@pytest.mark.pgvector
+def test_postgres_keyword_stats_follow_writes_through_the_adapter(make_adapter, monkeypatch):
+    """An upload drops the scope's stats, so the new chunks are counted and found."""
+    from cuga.backend.knowledge import lexical
+
+    _set_tenant(monkeypatch, "tenant_a")
+    collection = unique_collection("kw_write")
+    adapter = make_adapter("pgvector", collection)
+    _skewed_corpus(adapter, collection, chunks=80)
+    key = ("tenant_a", "inst")
+    groups = lexical.query_groups("zebracrossing")
+
+    assert adapter._pg_search_lexical(groups, 10) == []
+    assert adapter._pg_stats.get(key).n == 80
+
+    source = _add(adapter, collection, "new", "The zebracrossing near the school was repainted.")
+
+    assert adapter._pg_stats.get(key) is None
+    hits = adapter._pg_search_lexical(groups, 10)
+    assert [json.loads(meta)["source"] for _t, meta, _r in hits] == [source]
+    assert adapter._pg_stats.get(key).n == 81
+
+    adapter.drop()
+    assert adapter._pg_stats.get(key) is None
+
+
+@pytest.mark.pgvector
+def test_postgres_keyword_stats_are_per_scope(make_adapter, monkeypatch):
+    """Two tenants in one table: each is counted and ranked on its own chunks, and a write by one
+    leaves the other's cached stats alone."""
+    from cuga.backend.knowledge import lexical
+
+    collection = unique_collection("kw_scopes")
+    _set_tenant(monkeypatch, "tenant_a")
+    adapter = make_adapter("pgvector", collection)
+    _skewed_corpus(adapter, collection, chunks=480, seed=11)
+    _set_tenant(monkeypatch, "tenant_b")
+    _skewed_corpus(adapter, collection + "_b", chunks=80, per_source=40, seed=23)
+    groups = lexical.query_groups("kw020 kw250 QRS-901")
+
+    results = {}
+    for tenant in ("tenant_a", "tenant_b"):
+        _set_tenant(monkeypatch, tenant)
+        got = adapter._pg_search_lexical(groups, 10)
+        results[tenant] = got
+        reference = _exact_ranking(adapter, groups, (tenant, "inst"))
+        assert _top_k_differences([(m, r) for _t, m, r in got], reference, 10) == [], tenant
+
+    stats_a = adapter._pg_stats.get(("tenant_a", "inst"))
+    stats_b = adapter._pg_stats.get(("tenant_b", "inst"))
+    assert (stats_a.n, stats_b.n) == (480, 80)
+    assert stats_a.df != stats_b.df  # each scope counted its own chunks
+    for tenant, got in results.items():
+        prefix = f"{collection}/" if tenant == "tenant_a" else f"{collection}_b/"
+        assert got and all(json.loads(m)["source"].startswith(prefix) for _t, m, _r in got), tenant
+
+    _add(adapter, collection, "late", "kw020 arrives for tenant b")
+    assert adapter._pg_stats.get(("tenant_b", "inst")) is None
+    assert adapter._pg_stats.get(("tenant_a", "inst")) is stats_a
