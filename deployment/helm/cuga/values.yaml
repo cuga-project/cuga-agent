@@ -75,4 +75,7 @@ resources:
 persistence:
   dbs:
     enabled: true
+    # Also holds the uploaded knowledge files (DYNACONF_KNOWLEDGE__PERSIST_DIR=/data/dbs/knowledge),
+    # and in local storage mode the knowledge index: about 3 MB per uploaded PDF in a 1,500-PDF run.
+    # Size it for the documents you upload; a larger size applies to new volumes only.
     size: 1Gi
