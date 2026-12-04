@@ -976,15 +976,17 @@ def render_fc_prompt(
     skills_prompt_section: Optional[str] = None,
     agents_prompt_section: Optional[str] = None,
     apps: Optional[list] = None,
+    hybrid: bool = False,
 ) -> str:
-    """System prompt for ``cuga_lite_execution_mode = "function_calling"``.
+    """System prompt for ``cuga_lite_execution_mode = "function_calling"`` (and ``"hybrid"``).
 
     Deliberately short. Tool names, parameters and types travel in the API's
     native ``tools`` parameter (``bind_tools``), which the model was trained to
     read — so, unlike the CodeAct prompt, nothing about the tool catalog is
     rendered as text. The prompt only sets the behavioural contract:
 
-    - the generic preamble (always),
+    - the generic preamble (always); with ``hybrid``, the lines on when to call
+      ``execute_python`` instead of native calls replace the no-code line,
     - the step-discipline line when ``cuga_lite_step_discipline`` is on,
     - opt-in fragments from ``cuga_lite_fc_prompt_fragments`` (``evidence_first``),
     - the app catalogue when ``find_tools`` is bound (it takes an ``app_name``), and
@@ -1002,6 +1004,7 @@ def render_fc_prompt(
             "base_prompt": base_prompt or "",
             "is_autonomous_subtask": bool(is_autonomous_subtask),
             "step_discipline": bool(step_discipline),
+            "hybrid": bool(hybrid),
             "evidence_first": "evidence_first" in frags,
             "apps": format_apps_for_prompt(apps) if apps else [],
             "skills_prompt_section": (skills_prompt_section or "").strip(),

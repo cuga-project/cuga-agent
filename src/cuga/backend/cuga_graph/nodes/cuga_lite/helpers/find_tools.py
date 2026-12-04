@@ -15,6 +15,12 @@ from cuga.config import settings
 from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import EXECUTION_MODE_FUNCTION_CALLING
 from cuga.backend.cuga_graph.nodes.cuga_lite.prompt_utils import PromptUtils
 
+HYBRID_FIND_TOOLS_NOTE = (
+    "Any tool listed here can be called from `execute_python` (`result = await tool_name(arg=...)`), "
+    "including tools that are not among your native tools: if you cannot call one natively, call it there."
+)
+"""Appended to the find_tools result in hybrid mode, where a found tool may not be bound natively."""
+
 _BUNDLED_FIND_TOOLS_FEW_SHOT_JSON = (
     Path(__file__).resolve().parent.parent / "prompts" / "find_tools_few_shot_examples.json"
 )
@@ -58,7 +64,8 @@ def find_tools_compact_enabled(execution_mode: Optional[str]) -> bool:
     True only when ``advanced_features.cuga_lite_find_tools_compact`` is on and the run's resolved execution mode is
     function calling. There the found tools are bound to the model with their full schema, so the result can leave
     the schemas out. In CodeAct nothing is bound and the model writes code from this text alone, so the result stays
-    full whatever the setting says.
+    full whatever the setting says. Hybrid keeps it full too: a found tool the bind cap left out is called from
+    ``execute_python``, which needs its schema.
     """
     features = getattr(settings, "advanced_features", None)
     return (
@@ -74,6 +81,7 @@ async def create_find_tools_tool(
     llm: Optional[Any] = None,
     initial_user_message: Optional[str] = None,
     compact: bool = False,
+    code_hint: bool = False,
 ) -> StructuredTool:
     """Create a find_tools StructuredTool for tool discovery.
 
@@ -84,6 +92,8 @@ async def create_find_tools_tool(
         initial_user_message: First human message in the session; combined with the tool `query` for shortlisting.
         compact: Return the compact result (name, short description, parameter names). Pass
             ``find_tools_compact_enabled(execution_mode)``; the default keeps the full result.
+        code_hint: Append ``HYBRID_FIND_TOOLS_NOTE`` to the result. For hybrid mode, where the bind
+            cap may leave a found tool unbound but ``execute_python`` can still call it.
 
     Returns:
         StructuredTool configured for finding relevant tools
@@ -125,7 +135,7 @@ async def create_find_tools_tool(
             # Query and task context travel separately so a non-LLM strategy can
             # weight them; the LLM strategy re-joins them into the same string
             # `_compose_find_tools_shortlister_query` produces above.
-            return await PromptUtils.find_tools(
+            result = await PromptUtils.find_tools(
                 query=query,
                 all_tools=filtered_tools,
                 all_apps=filtered_apps,
@@ -134,6 +144,9 @@ async def create_find_tools_tool(
                 task_context=initial_user_message,
                 compact=compact,
             )
+            if code_hint and filtered_tools and isinstance(result, str):
+                result = f"{result}\n\n{HYBRID_FIND_TOOLS_NOTE}"
+            return result
         except OutputParserException as e:
             logger.bind(
                 query_len=len(shortlister_query),

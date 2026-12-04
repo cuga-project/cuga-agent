@@ -37,8 +37,9 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.knowledge import (
     _wrap_knowledge_tool,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import (
-    EXECUTION_MODE_FUNCTION_CALLING,
+    EXECUTION_MODE_HYBRID,
     STEP_DISCIPLINE_ONE_TOOL_PER_STEP,
+    is_native_execution_mode,
     resolve_execution_mode,
     resolve_fc_prompt_fragments,
     resolve_step_discipline,
@@ -58,6 +59,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.prompt_utils import (
     render_fc_prompt,
     resolve_cuga_lite_few_shots_enabled,
 )
+from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.execute_python import create_execute_python_tool
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import FC_PENDING_KEY
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.app_auth import call_authenticate_apps
 from cuga.backend.cuga_graph.policy.enactment import PolicyEnactment
@@ -263,6 +265,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 initial_user_message=_first_user_message_text(state.chat_messages),
                 # compact only for a function-calling run: there the found tools are bound with their schema
                 compact=find_tools_compact_enabled(_execution_mode),
+                # a found tool the bind cap left out is still callable from execute_python
+                code_hint=_execution_mode == EXECUTION_MODE_HYBRID,
             )
             tools_for_prompt = [find_tool]
             # Add find_tools to tools context for sandbox execution
@@ -303,7 +307,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             few_shot_examples = []
             logger.debug("MCP few-shots disabled (cuga_lite_enable_few_shots=false)")
         if (
-            _execution_mode == EXECUTION_MODE_FUNCTION_CALLING
+            is_native_execution_mode(_execution_mode)
             and few_shot_examples
             and configurable.get("mcp_few_shot_examples") is None
         ):
@@ -747,6 +751,14 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             lc_bind_tools_meta["_lc_bind_tools_overlay_structured_tools"] = [
                 t for t in (tools_for_prompt or []) if getattr(t, "name", None)
             ]
+            # execute_python is bound but kept out of the tools context, so code
+            # cannot call it, and reserved so the bind cap never drops it. Reset
+            # every turn: the execution mode can change per invoke.
+            lc_bind_tools_meta["_lc_bind_tools_reserved_names"] = []
+            if _execution_mode == EXECUTION_MODE_HYBRID:
+                execute_python_tool = create_execute_python_tool()
+                lc_bind_tools_meta["_lc_bind_tools_overlay_structured_tools"].append(execute_python_tool)
+                lc_bind_tools_meta["_lc_bind_tools_reserved_names"] = [execute_python_tool.name]
             # Function-calling advertises exactly what generated code could call: the
             # executable set (already filtered per sub-task / relevant apps, knowledge
             # tools already popped when out of scope) plus the in-graph overlays.
@@ -773,8 +785,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         # Create prompt dynamically
         dynamic_prompt = adapter._static_prompt
 
-        if _execution_mode == EXECUTION_MODE_FUNCTION_CALLING:
-            # Function-calling mode: the CodeAct prompt is never rendered. Tools
+        if is_native_execution_mode(_execution_mode):
+            # Function-calling and hybrid: the CodeAct prompt is never rendered. Tools
             # travel natively via bind_tools, so this prompt is only the behavioural
             # contract plus the same instructions / special_instructions. A static
             # prompt is ignored here: it is CodeAct-shaped and would tell the model
@@ -798,9 +810,11 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 skills_prompt_section=skills_prompt_section if skills_enabled else "",
                 agents_prompt_section=agents_prompt_section if agents_enabled else "",
                 apps=_find_tools_apps if enable_find_tools else None,
+                hybrid=_execution_mode == EXECUTION_MODE_HYBRID,
             )
             logger.info(
-                "Prepared CugaLite function-calling prompt: step_discipline={} fragments={} prompt_chars={}",
+                "Prepared CugaLite {} prompt: step_discipline={} fragments={} prompt_chars={}",
+                _execution_mode,
                 _one_per_step,
                 _fragments,
                 len(dynamic_prompt),

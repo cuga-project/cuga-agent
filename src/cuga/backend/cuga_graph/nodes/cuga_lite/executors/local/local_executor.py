@@ -56,6 +56,7 @@ class LocalExecutor(BaseExecutor):
         context_locals: dict[str, Any],
         timeout: int = 30,
         raise_on_timeout: bool = False,
+        require_context_usage: bool = True,
     ) -> str:
         """Execute code locally in a restricted environment.
 
@@ -63,6 +64,7 @@ class LocalExecutor(BaseExecutor):
             wrapped_code: Wrapped Python code to execute
             context_locals: Dictionary of variables and tools
             timeout: Execution timeout in seconds
+            require_context_usage: Reject code that uses no tool or variable from ``context_locals``
 
         Returns:
             Execution result string
@@ -94,7 +96,7 @@ class LocalExecutor(BaseExecutor):
 
                 SecurityValidator.assert_safe_globals(restricted_globals)
 
-                if context_locals:
+                if context_locals and require_context_usage:
                     SecurityValidator.validate_context_usage(wrapped_code, context_locals)
 
                 exec_locals = {}
