@@ -559,6 +559,10 @@ class KnowledgeConfig:
 
     # Engine
     max_ingest_workers: int = 2
+    # Files embedded at once with a local model (fastembed, huggingface); each holds about 0.8 GiB
+    # with the default model. 0 sizes it from the container's memory limit (see
+    # KnowledgeEngine._local_embedding_slots); network embedders are not limited by it.
+    max_concurrent_local_embeddings: int = 0
     max_pending_tasks: int = 10
 
     # MCP transport
@@ -749,6 +753,11 @@ class KnowledgeConfig:
             )
         if self.max_ingest_workers < 1:
             raise ValueError(f"max_ingest_workers must be >= 1, got {self.max_ingest_workers}")
+        if self.max_concurrent_local_embeddings < 0:
+            raise ValueError(
+                "max_concurrent_local_embeddings must be >= 0 (0 sizes it from the memory limit), "
+                f"got {self.max_concurrent_local_embeddings}"
+            )
         if self.max_pending_tasks < 1:
             raise ValueError(f"max_pending_tasks must be >= 1, got {self.max_pending_tasks}")
         if self.embedding_provider not in (
@@ -969,6 +978,7 @@ class KnowledgeConfig:
                     merged[target_key] = p_rrk[prof_key]
             for prof_key, target_key in (
                 ("max_ingest_workers", "max_ingest_workers"),
+                ("max_concurrent_local_embeddings", "max_concurrent_local_embeddings"),
                 ("vector_insert_batch_size", "vector_insert_batch_size"),
             ):
                 if prof_key in p_eng:
@@ -1153,6 +1163,12 @@ class KnowledgeConfig:
             max_ingest_workers=int(
                 os.environ.get("CUGA_MAX_INGEST_WORKERS")
                 or profile_engine.get("max_ingest_workers", engine.get("max_ingest_workers", 2))
+            ),
+            max_concurrent_local_embeddings=int(
+                os.environ.get("CUGA_MAX_CONCURRENT_LOCAL_EMBEDDINGS")
+                or profile_engine.get(
+                    "max_concurrent_local_embeddings", engine.get("max_concurrent_local_embeddings", 0)
+                )
             ),
             max_pending_tasks=engine.get("max_pending_tasks", 10),
             embedding_batch_size=_profile_key(

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import copy
 import functools
 import hashlib
@@ -66,6 +67,41 @@ _KEYWORD_LEG_BUDGET_S = 5.0
 _KEYWORD_LEG_THREADS = 4
 _KEYWORD_POOL = ThreadPoolExecutor(max_workers=_KEYWORD_LEG_THREADS, thread_name_prefix="cuga-keyword")
 _KEYWORD_SLOTS = threading.BoundedSemaphore(_KEYWORD_LEG_THREADS)
+
+# Embedding a file with a local model holds the model's working memory in this process. Measured
+# with the default model (multilingual-e5-small, batch 32) in a 2-CPU pod: the pod peaked at
+# 3.8 GiB with 2 files embedding at once and 8.6 GiB with 8, about 0.8 GiB per file on a base of
+# 2.2 GiB. Over a container's memory limit the kernel kills the server. So with a limit, embed only
+# as many files at once as fit, keeping 15% of the limit free.
+_GIB = 1024**3
+_LOCAL_EMBED_BASE_BYTES = int(2.2 * _GIB)
+_LOCAL_EMBED_PER_FILE_BYTES = int(0.8 * _GIB)
+_LOCAL_EMBED_HEADROOM = 0.15
+
+
+def _embedder_is_network(provider: str) -> bool:
+    """The embedder runs outside this process (a hosted or self-hosted embedding service)."""
+    return provider in ("openai", "ollama", "openrouter", "litellm")
+
+
+def _local_embedding_slots(config: KnowledgeConfig) -> tuple[int, str]:
+    """How many files may embed at once with a local model, and why (for the startup log).
+
+    Never more than ``max_ingest_workers``, which bounds every ingest. An explicit
+    ``max_concurrent_local_embeddings`` wins; otherwise the container's memory limit decides, and
+    without a limit (a laptop, a VM, an unlimited container) the ingest workers alone do.
+    """
+    from cuga.backend.utils.memory_limit import memory_limit_bytes
+
+    workers = config.max_ingest_workers
+    if config.max_concurrent_local_embeddings:
+        return min(workers, config.max_concurrent_local_embeddings), "set in the knowledge settings"
+    limit = memory_limit_bytes()
+    if limit is None:
+        return workers, "no container memory limit, so max_ingest_workers"
+    fit = int((limit * (1 - _LOCAL_EMBED_HEADROOM) - _LOCAL_EMBED_BASE_BYTES) // _LOCAL_EMBED_PER_FILE_BYTES)
+    return max(1, min(workers, fit)), f"sized from the container's {limit / _GIB:.1f} GiB memory limit"
+
 
 # Strong-ref set for fire-and-forget reindex worker tasks — the event loop keeps
 # only WEAK refs to create_task() results, so a GC mid-run would drop the finally
@@ -2061,6 +2097,17 @@ class KnowledgeEngine:
         # ponytail: one global semaphore; per-collection parse limits if a single
         # collection ever needs to starve others.
         self._ingest_sem = asyncio.Semaphore(config.max_ingest_workers)
+        # Files embedded at once with a local model, which holds the model's working memory in this
+        # process. None for a network embedder (its memory is not here): _ingest_sem bounds it.
+        self._local_embed_sem: asyncio.Semaphore | None = None
+        if not _embedder_is_network(config.embedding_provider):
+            slots, why = _local_embedding_slots(config)
+            self._local_embed_sem = asyncio.Semaphore(slots)
+            logger.info(
+                f"Knowledge embeds {slots} file(s) at once with the local model ({why}; "
+                "knowledge.engine.max_concurrent_local_embeddings or CUGA_MAX_CONCURRENT_LOCAL_EMBEDDINGS "
+                "sets it)"
+            )
 
         # Active tasks for cancellation
         self._active_tasks: dict[str, asyncio.Event] = {}
@@ -2540,7 +2587,10 @@ class KnowledgeEngine:
         embed = getattr(adapter, "embed_for_insert", None)
         if embed is None:
             return None
-        vectors = await asyncio.to_thread(embed, docs, stage_timings=stage_timings, progress_cb=progress_cb)
+        async with self._local_embed_sem or contextlib.nullcontext():
+            vectors = await asyncio.to_thread(
+                embed, docs, stage_timings=stage_timings, progress_cb=progress_cb
+            )
         return adapter.embeddings, vectors
 
     def _create_vector_adapter(self, collection: str, embeddings: Embeddings):
@@ -2555,12 +2605,7 @@ class KnowledgeEngine:
         # via its prefix scheme) so it belongs in the network bucket — without
         # it, the adapter would serialise embed against a cloud endpoint and
         # hit provider rate-limit WAF responses on large ingests.
-        embedder_is_network = self._config.embedding_provider in (
-            "openai",
-            "ollama",
-            "openrouter",
-            "litellm",
-        )
+        embedder_is_network = _embedder_is_network(self._config.embedding_provider)
         return create_vector_store(
             backend=self._knowledge_vector_backend(),
             collection=collection,

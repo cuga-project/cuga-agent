@@ -317,25 +317,26 @@ def test_embedder_is_network_includes_openrouter() -> None:
 
     The previous form constructed a tuple inside the test and asserted
     against it — vacuous, would pass even if the production code dropped
-    openrouter entirely (CodeRabbit M6). Now grep the actual production
-    source for the live tuple so a narrowing in
-    ``KnowledgeEngine._create_vector_adapter`` fires this test.
+    openrouter entirely (CodeRabbit M6). Now ask the production helper that
+    ``KnowledgeEngine._create_vector_adapter`` uses, so a narrowing fires this test.
     """
     import inspect
 
-    from cuga.backend.knowledge.engine import KnowledgeEngine
+    from cuga.backend.knowledge.engine import KnowledgeEngine, _embedder_is_network
 
     src = inspect.getsource(KnowledgeEngine._create_vector_adapter)
-    assert "embedder_is_network" in src, (
+    assert "_embedder_is_network(" in src, (
         "production code dropped the embedder_is_network flag — concurrent gather is no longer dispatched"
     )
-    assert '"openrouter"' in src, (
-        "openrouter was removed from the network-providers tuple — concurrent embed will fall back to serial"
+    assert _embedder_is_network("openrouter"), (
+        "openrouter was removed from the network providers — concurrent embed will fall back to serial"
     )
-    # And the network-providers tuple still contains the other expected
-    # entries — narrowing the set without intent should fire this test too.
+    # And the network providers still include the other expected entries —
+    # narrowing the set without intent should fire this test too.
     for provider in ("openai", "ollama", "litellm"):
-        assert f'"{provider}"' in src, f"network-providers tuple narrowed: {provider!r} removed"
+        assert _embedder_is_network(provider), f"network providers narrowed: {provider!r} removed"
+    for provider in ("fastembed", "huggingface"):
+        assert not _embedder_is_network(provider), f"{provider!r} runs in this process"
 
 
 # ---- SDK round-trip via CugaAgent(knowledge_config=...) ----
