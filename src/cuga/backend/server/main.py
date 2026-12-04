@@ -1111,6 +1111,15 @@ async def _app_lifespan(app: FastAPI):
 
         knowledge_sources.set_agent_citations_lookup(_agent_citations_lookup)
 
+        # The 7-day sweep drops a conversation's knowledge; clear its session record too (filenames
+        # and overrides, keeping the owner), as a conversation delete does.
+        def _clear_expired_session(collection: str) -> None:
+            provider = getattr(app_state, "knowledge_provider", None)
+            if provider is not None:
+                provider.clear_collection(collection)
+
+        app_state.knowledge_engine.on_session_expired = _clear_expired_session
+
         # Start background maintenance tasks (cleanup, purge, reconcile)
         app_state.knowledge_engine.start_background_tasks()
 

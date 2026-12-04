@@ -23,7 +23,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, fields as dc_fields
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urljoin, urlparse
 
 from pydantic import ConfigDict
@@ -66,6 +66,11 @@ _KEYWORD_LEG_BUDGET_S = 5.0
 _KEYWORD_LEG_THREADS = 4
 _KEYWORD_POOL = ThreadPoolExecutor(max_workers=_KEYWORD_LEG_THREADS, thread_name_prefix="cuga-keyword")
 _KEYWORD_SLOTS = threading.BoundedSemaphore(_KEYWORD_LEG_THREADS)
+
+# Background maintenance (deletes, task purge, the 7-day sweep of conversation knowledge). The
+# first run is a minute after start, not an hour: a pod restarted more often than hourly never swept.
+_FIRST_SWEEP_DELAY_S = 60.0
+_SWEEP_INTERVAL_S = 3600.0
 
 # Strong-ref set for fire-and-forget reindex worker tasks — the event loop keeps
 # only WEAK refs to create_task() results, so a GC mid-run would drop the finally
@@ -2035,6 +2040,9 @@ class KnowledgeEngine:
         # Background tasks
         self._shutdown_event = asyncio.Event()
         self._background_tasks: list[asyncio.Task] = []
+        # Called with a conversation collection's name after the 7-day sweep dropped it. The server
+        # clears that conversation's session record (filenames and overrides) with it.
+        self.on_session_expired: Callable[[str], None] | None = None
 
         self._metadata_ready = False
         self._metadata_init_lock = asyncio.Lock()
@@ -2143,9 +2151,11 @@ class KnowledgeEngine:
         """Start background maintenance tasks. Call after event loop is running."""
 
         async def _maintenance_loop():
+            delay = _FIRST_SWEEP_DELAY_S
             while not self._shutdown_event.is_set():
                 try:
-                    await asyncio.sleep(3600)  # every hour
+                    await asyncio.sleep(delay)
+                    delay = _SWEEP_INTERVAL_S
                     if self._shutdown_event.is_set():
                         break
                     if self._metadata_ready:
@@ -3412,8 +3422,11 @@ class KnowledgeEngine:
             try:
                 created = datetime.fromisoformat(cfg["created_at"])
                 if datetime.now(timezone.utc) - created > timedelta(days=max_age_days):
-                    await self.drop_collection(col_name)
+                    if not await self.drop_collection(col_name):
+                        continue  # its metadata stays, so the next sweep tries again
                     logger.info(f"Cleaned up expired session collection: {col_name}")
+                    if self.on_session_expired is not None:
+                        self.on_session_expired(col_name)
             except Exception as e:
                 logger.debug(f"Could not check age for {col_name}: {e}")
 
@@ -4676,28 +4689,36 @@ class KnowledgeEngine:
 
     # --- Collection lifecycle ---
 
-    async def drop_collection(self, collection: str) -> None:
-        """Drop a collection and all its data."""
+    async def drop_collection(self, collection: str) -> bool:
+        """Drop a collection and all its data. False when its vectors could not be dropped: its
+        metadata is then kept, so the next sweep finds the collection and tries again."""
         await self._ensure_metadata_ready()
         collection = _sanitize_collection(collection)
 
+        dropped = True
         with self._vector_store_lock:
             adapter = self._vector_stores.pop(collection, None)
             self._record_managers.pop(collection, None)
-            if adapter:
-                try:
-                    adapter.drop()
-                except Exception as e:
-                    logger.warning(
-                        f"Could not drop the vectors of {collection}; its table is left behind: {e}"
-                    )
+            try:
+                # Not cached in this process (after a restart, an eviction from the cache, or on
+                # another replica): drop the table by name all the same. Dropping needs no embedder.
+                (adapter or self._create_vector_adapter(collection, None)).drop()
+            except Exception as e:
+                dropped = False
+                logger.warning(
+                    f"Could not drop the vectors of {collection}; its metadata is kept for the next "
+                    f"sweep to try again: {e}"
+                )
 
         files_dir = self._files_dir / collection
         if files_dir.exists():
             shutil.rmtree(files_dir)
 
+        if not dropped:
+            return False
         await self._metadata.delete_collection_metadata(collection)
         logger.info(f"Dropped collection {collection}")
+        return True
 
     async def drop_collection_vectors(self, collection: str) -> None:
         """Drop vectors and metadata but preserve source files for re-indexing."""

@@ -150,6 +150,10 @@ class SessionProvider:
 
     def _aliases(self, thread_id: str) -> list[str]:
         """Every stored thread_id that maps to the same collection as *thread_id*."""
+        return self._threads_for(session_collection_name(thread_id))
+
+    def _threads_for(self, collection: str) -> list[str]:
+        """Every stored thread_id whose session knowledge is *collection*."""
         if self._indexed_count != len(self._sessions):
             # Something wrote ``_sessions`` without going through the methods
             # below; rebuild rather than trust a stale index.
@@ -157,7 +161,13 @@ class SessionProvider:
             self._indexed_count = 0
             for existing_thread in self._sessions:
                 self._index_add(existing_thread)
-        return list(self._threads_by_collection.get(session_collection_name(thread_id), ()))
+        return list(self._threads_by_collection.get(collection, ()))
+
+    def clear_collection(self, collection: str) -> None:
+        """``clear_session`` for the threads of a session collection that the 7-day sweep dropped."""
+        threads = self._threads_for(collection)
+        if threads:
+            self.clear_session(threads[0])  # clears every alias of the collection
 
     # -- session operations --------------------------------------------------
 
