@@ -1187,19 +1187,19 @@ class MCPManager:
         return flattened
 
     @staticmethod
-    def _upstream_auth(config: ServiceConfig | None, tool_name: str) -> str | None:
-        """The personal key header value for this call, only when the called tool is on the
-        Forge server the key is bound to, in this config's gateway instance."""
+    def _upstream_auth(config: ServiceConfig | None, tool_name: str) -> tuple[str, str] | None:
+        """The personal key ``(header name, value)`` for this call, only when the called tool is
+        on the Forge server the key is bound to, in this config's gateway instance."""
         bound = mcp_gateway.CALL_UPSTREAM_AUTH.get()
         gateway = getattr(config, "gateway", None)
         if not bound or not gateway or not gateway.get("instance_id"):
             return None
-        instance_id, server, value = bound
+        instance_id, server, header, value = bound
         if instance_id != str(gateway["instance_id"]):
             return None
         if server != mcp_gateway.forge_server_for_tool(gateway, tool_name):
             return None
-        return value
+        return header, value
 
     def _call_transport(self, server_name: str, tool_name: str):
         """The stored transport, or for a user-mode gateway server a transport for this call
@@ -1207,7 +1207,8 @@ class MCPManager:
 
         ``tool_name`` is the tool name the gateway knows. When the user's personal key is bound
         to that tool's Forge server, the call gets its own transport with the same auth plus
-        ``X-Upstream-Authorization``; other servers of the instance never see the header.
+        the key's header (``X-Upstream-Authorization`` or the server's own header name); other
+        servers of the instance never see the header.
         """
         config = self.schema_urls.get(server_name)
         upstream = self._upstream_auth(config, tool_name)
@@ -1220,7 +1221,7 @@ class MCPManager:
                 raise Exception(f"MCP gateway entry '{server_name}' cannot send a personal key")
             return StreamableHttpTransport(
                 url=stored.url,
-                headers={**stored.headers, mcp_gateway.UPSTREAM_AUTH_HEADER: upstream},
+                headers={**stored.headers, upstream[0]: upstream[1]},
                 auth=stored.auth,
                 verify=stored.verify,
             )
@@ -1231,7 +1232,7 @@ class MCPManager:
         token = bound[1]
         headers = {"Authorization": f"Bearer {token}"}
         if upstream:
-            headers[mcp_gateway.UPSTREAM_AUTH_HEADER] = upstream
+            headers[upstream[0]] = upstream[1]
         return StreamableHttpTransport(
             url=config.url,
             headers=headers,

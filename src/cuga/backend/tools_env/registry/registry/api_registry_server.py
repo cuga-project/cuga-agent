@@ -401,9 +401,9 @@ async def personal_key_decision(
     """Decide a call's personal key from ``personal_key_need`` and the request fields.
 
     Returns ``(KEY_NOT_NEEDED, None)``; ``(KEY_ASK, 401 body)`` when the agent has not said yet
-    or sent a key read for another target; ``(KEY_USE, (instance ID, server, Authorization
-    value))`` for ``CALL_UPSTREAM_AUTH``; or ``(KEY_REQUIRED, tool error)`` when the user has no
-    usable key and there is no usable shared one. A value that an HTTP header cannot carry is
+    or sent a key read for another target; ``(KEY_USE, (instance ID, server, wire header name,
+    header value))`` for ``CALL_UPSTREAM_AUTH``; or ``(KEY_REQUIRED, tool error)`` when the user
+    has no usable key and there is no usable shared one. A value that an HTTP header cannot carry is
     never used, logged or returned.
     """
     if not need:
@@ -415,7 +415,12 @@ async def personal_key_decision(
             return KEY_ASK, mcp_gateway.personal_key_required_body(instance_id, server)
         key = mcp_gateway.valid_header_value(request.personal_key)
         if key:
-            return KEY_USE, (instance_id, server, mcp_gateway.upstream_auth_value(need["header_format"], key))
+            return KEY_USE, (
+                instance_id,
+                server,
+                mcp_gateway.wire_header(need["header_name"]),
+                mcp_gateway.upstream_auth_value(need["header_format"], key),
+            )
         logger.warning(
             f"Gateway instance {instance_id} server '{server}': the user's personal key is not a "
             "valid header value (printable ASCII only); it is not sent"
@@ -433,6 +438,7 @@ async def personal_key_decision(
             return KEY_USE, (
                 instance_id,
                 server,
+                mcp_gateway.wire_header(need["header_name"]),
                 mcp_gateway.upstream_auth_value(need["header_format"], value),
             )
         if shared:

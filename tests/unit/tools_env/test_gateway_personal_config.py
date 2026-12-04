@@ -34,14 +34,27 @@ def test_gateway_block_keeps_server_fields():
     )
     assert block["tools"][0]["server"] == "github"
     assert block["servers"] == [
-        {"name": "github", "credential": "personal", "shared_ref": None, "header_format": "raw"},
+        {
+            "name": "github",
+            "credential": "personal",
+            "shared_ref": None,
+            "header_format": "raw",
+            "header_name": "Authorization",
+        },
         {
             "name": "jira",
             "credential": "personal_or_shared",
             "shared_ref": "jira-shared",
             "header_format": "bearer",
+            "header_name": "Authorization",
         },
-        {"name": "plain", "credential": "gateway", "shared_ref": None, "header_format": "bearer"},
+        {
+            "name": "plain",
+            "credential": "gateway",
+            "shared_ref": None,
+            "header_format": "bearer",
+            "header_name": "Authorization",
+        },
     ]
 
 
@@ -52,7 +65,13 @@ def test_gateway_block_defaults_unknown_values():
         _entry(servers=[{"name": "a", "credential": "weird", "header_format": "odd", "shared_ref": "x"}]),
     )
     assert block["servers"] == [
-        {"name": "a", "credential": "gateway", "shared_ref": None, "header_format": "bearer"}
+        {
+            "name": "a",
+            "credential": "gateway",
+            "shared_ref": None,
+            "header_format": "bearer",
+            "header_name": "Authorization",
+        }
     ]
 
 
@@ -156,6 +175,7 @@ def test_personal_key_need_for_personal_server():
         "credential": "personal_or_shared",
         "shared_ref": "gh-shared",
         "header_format": "raw",
+        "header_name": "Authorization",
     }
 
 
@@ -177,3 +197,57 @@ def test_upstream_auth_value_formats():
 @pytest.mark.unit
 def test_call_upstream_auth_default_is_none():
     assert mcp_gateway.CALL_UPSTREAM_AUTH.get() is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "given, expected",
+    [
+        (None, "Authorization"),
+        ("authorization", "Authorization"),
+        ("AUTHORIZATION", "Authorization"),
+        ("X-API-Key", "X-API-Key"),
+        ("x-api-key", "x-api-key"),
+        ("X-Custom-Token", "X-Custom-Token"),
+    ],
+)
+def test_header_name_is_kept_or_defaults(given, expected):
+    server = {"name": "github", "credential": "personal"}
+    if given is not None:
+        server["header_name"] = given
+    assert mcp_gateway.normalize_servers([server])[0]["header_name"] == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad", ["", "Cookie", "X-Upstream-Authorization", "Bad Header", "a" * 65, 7])
+def test_bad_header_name_sends_no_key(bad):
+    gateway = {
+        "instance_id": INSTANCE,
+        "tools": [{"name": "github-x", "server": "github"}],
+        "servers": [{"name": "github", "credential": "personal", "header_name": bad}],
+    }
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    try:
+        servers = mcp_gateway.normalize_servers(gateway["servers"])
+        need = mcp_gateway.personal_key_need(ServiceConfig(gateway=gateway), "github-x")
+    finally:
+        logger.remove(sink)
+    assert servers[0]["header_name"] is None
+    assert need is None
+    assert "'github'" in "\n".join(logged)
+
+
+@pytest.mark.unit
+def test_valid_header_name():
+    assert mcp_gateway.valid_header_name("X-API-Key") == "X-API-Key"
+    assert mcp_gateway.valid_header_name("Authorization") == "Authorization"
+    assert mcp_gateway.valid_header_name("a" * 64) == "a" * 64
+    for bad in (None, "", "X Key", "X:Key", "X-Key\n", "ACCEPT", "Mcp-Session-Id", "Proxy-Authorization"):
+        assert mcp_gateway.valid_header_name(bad) is None
+
+
+@pytest.mark.unit
+def test_wire_header():
+    assert mcp_gateway.wire_header("Authorization") == "X-Upstream-Authorization"
+    assert mcp_gateway.wire_header("X-API-Key") == "X-API-Key"

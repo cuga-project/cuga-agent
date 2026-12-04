@@ -33,7 +33,9 @@ def allowed_gateway_hosts(monkeypatch):
     monkeypatch.setattr(mcp_gateway, "allowed_hosts", lambda: ["gw.example.com"])
 
 
-def _config(run_as="service", github="personal", jira="personal_or_shared", header_format="bearer"):
+def _config(
+    run_as="service", github="personal", jira="personal_or_shared", header_format="bearer", header_name=None
+):
     config = _create_service_config(
         "team_tools",
         {
@@ -46,7 +48,12 @@ def _config(run_as="service", github="personal", jira="personal_or_shared", head
                     {"name": "plain-ping", "server": "plain"},
                 ],
                 "servers": [
-                    {"name": "github", "credential": github, "header_format": header_format},
+                    {
+                        "name": "github",
+                        "credential": github,
+                        "header_format": header_format,
+                        **({"header_name": header_name} if header_name else {}),
+                    },
                     {"name": "jira", "credential": jira, "shared_ref": "jira-shared"},
                     {"name": "plain", "credential": "gateway"},
                 ],
@@ -154,7 +161,7 @@ async def test_sandbox_flag_does_not_block_the_shared_key(monkeypatch):
     registry = Registry(monkeypatch, _config())
     response = await registry.call(JIRA_FN, personal_key_absent=True, personal_key_sandbox=True)
     assert response == {"ok": True}
-    assert registry.seen == [(INSTANCE, "jira", "Bearer shared")]
+    assert registry.seen == [(INSTANCE, "jira", "X-Upstream-Authorization", "Bearer shared")]
 
 
 @pytest.mark.unit
@@ -172,7 +179,7 @@ async def test_personal_or_shared_uses_shared_ref(monkeypatch):
     response = await registry.call(JIRA_FN, personal_key_absent=True)
     assert response == {"ok": True}
     assert calls == [("jira-shared", "agent-1")]
-    assert registry.seen == [(INSTANCE, "jira", "Bearer shared")]
+    assert registry.seen == [(INSTANCE, "jira", "X-Upstream-Authorization", "Bearer shared")]
     assert mcp_gateway.CALL_UPSTREAM_AUTH.get() is None
 
 
@@ -191,12 +198,22 @@ async def test_personal_or_shared_without_a_shared_value_returns_key_required(mo
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("header_format,expected", [("bearer", f"Bearer {KEY}"), ("raw", KEY)])
-async def test_registry_sets_the_key_for_the_call_only(monkeypatch, header_format, expected):
-    registry = Registry(monkeypatch, _config(header_format=header_format))
+@pytest.mark.parametrize(
+    "header_format,header_name,wire,expected",
+    [
+        ("bearer", None, "X-Upstream-Authorization", f"Bearer {KEY}"),
+        ("raw", None, "X-Upstream-Authorization", KEY),
+        ("raw", "X-API-Key", "X-API-Key", KEY),
+        ("bearer", "X-Custom-Token", "X-Custom-Token", f"Bearer {KEY}"),
+    ],
+)
+async def test_registry_sets_the_key_for_the_call_only(
+    monkeypatch, header_format, header_name, wire, expected
+):
+    registry = Registry(monkeypatch, _config(header_format=header_format, header_name=header_name))
     response = await registry.call(GITHUB_FN, personal_key=KEY, personal_key_target=GITHUB_TARGET)
     assert response == {"ok": True}
-    assert registry.seen == [(INSTANCE, "github", expected)]
+    assert registry.seen == [(INSTANCE, "github", wire, expected)]
     assert mcp_gateway.CALL_UPSTREAM_AUTH.get() is None
 
 
@@ -240,7 +257,7 @@ async def test_a_personal_key_is_stripped(monkeypatch):
     registry = Registry(monkeypatch, _config())
     response = await registry.call(GITHUB_FN, personal_key=f"  {KEY}\n", personal_key_target=GITHUB_TARGET)
     assert response == {"ok": True}
-    assert registry.seen == [(INSTANCE, "github", f"Bearer {KEY}")]
+    assert registry.seen == [(INSTANCE, "github", "X-Upstream-Authorization", f"Bearer {KEY}")]
 
 
 @pytest.mark.unit
@@ -270,7 +287,7 @@ async def test_a_shared_value_is_stripped(monkeypatch):
     monkeypatch.setattr(secrets, "resolve_secret", lambda ref, *, agent_id=None: "shared-secret\n")
     registry = Registry(monkeypatch, _config())
     assert await registry.call(JIRA_FN, personal_key_absent=True) == {"ok": True}
-    assert registry.seen == [(INSTANCE, "jira", "Bearer shared-secret")]
+    assert registry.seen == [(INSTANCE, "jira", "X-Upstream-Authorization", "Bearer shared-secret")]
 
 
 @pytest.mark.unit
@@ -365,7 +382,7 @@ def _with(var, value, fn):
 @pytest.mark.unit
 def test_header_only_for_bound_server():
     mgr, stored = _manager()
-    bound = (INSTANCE, "github", "Bearer k")
+    bound = (INSTANCE, "github", "X-Upstream-Authorization", "Bearer k")
     jira = _with(
         mcp_gateway.CALL_UPSTREAM_AUTH, bound, lambda: mgr._call_transport("team_tools", "jira-search")
     )
@@ -386,7 +403,7 @@ def test_header_only_for_bound_server():
 @pytest.mark.unit
 def test_user_mode_header_only_for_bound_server():
     mgr, _stored = _manager(run_as="user")
-    bound = (INSTANCE, "github", "Bearer k")
+    bound = (INSTANCE, "github", "X-Upstream-Authorization", "Bearer k")
 
     def call(tool):
         return _with(mcp_gateway.CALL_UPSTREAM_AUTH, bound, lambda: mgr._call_transport("team_tools", tool))
@@ -395,6 +412,33 @@ def test_user_mode_header_only_for_bound_server():
     assert github.headers == {"Authorization": "Bearer tok", "X-Upstream-Authorization": "Bearer k"}
     jira = _with(mcp_gateway.CALL_USER_TOKEN, (INSTANCE, "tok"), lambda: call("jira-search"))
     assert jira.headers == {"Authorization": "Bearer tok"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("run_as", ["service", "user"])
+def test_custom_header_only_for_bound_server(run_as):
+    mgr, stored = _manager(run_as=run_as)
+    bound = (INSTANCE, "github", "X-API-Key", "k")
+
+    def call(tool):
+        def run():
+            return _with(
+                mcp_gateway.CALL_UPSTREAM_AUTH, bound, lambda: mgr._call_transport("team_tools", tool)
+            )
+
+        return _with(mcp_gateway.CALL_USER_TOKEN, (INSTANCE, "tok"), run)
+
+    jira = call("jira-search")
+    assert "X-API-Key" not in jira.headers
+    github = call("github-create_issue")
+    assert github.headers["X-API-Key"] == "k"
+    assert "X-Upstream-Authorization" not in github.headers
+    if run_as == "service":
+        assert jira is stored
+        assert "X-API-Key" not in stored.headers
+        assert github.auth is stored.auth
+    else:
+        assert github.headers == {"Authorization": "Bearer tok", "X-API-Key": "k"}
 
 
 ENTERPRISE_FN = "team_tools_github_enterprise_create_issue"
@@ -449,7 +493,7 @@ async def test_key_is_not_sent_to_another_server_with_the_same_name_prefix(monke
     mgr = MCPManager({"team_tools": config})
     stored = StreamableHttpTransport(url=config.url, auth=mcp_gateway._Bearer("svc"), verify=True)
     mgr.mcp_transports["team_tools"] = stored
-    bound = (INSTANCE, "github", "Bearer k")
+    bound = (INSTANCE, "github", "X-Upstream-Authorization", "Bearer k")
     transport = _with(
         mcp_gateway.CALL_UPSTREAM_AUTH,
         bound,
@@ -463,7 +507,7 @@ async def test_key_is_not_sent_to_another_server_with_the_same_name_prefix(monke
 def test_transport_unchanged_without_binding():
     mgr, stored = _manager()
     assert mgr._call_transport("team_tools", "github-create_issue") is stored
-    other = (OTHER_INSTANCE, "github", "Bearer k")
+    other = (OTHER_INSTANCE, "github", "X-Upstream-Authorization", "Bearer k")
     assert (
         _with(
             mcp_gateway.CALL_UPSTREAM_AUTH,
