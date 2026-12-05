@@ -408,6 +408,9 @@ def final_answer(state: Any) -> Any:
     return state
 
 
+_PAUSED_STATUS = "paused: the tool started a user interaction; its result comes when the host resumes"
+
+
 def record_tool_call(
     tool_name: str,
     arguments: Any,
@@ -417,11 +420,13 @@ def record_tool_call(
     duration_ms: Optional[float] = None,
     error: Optional[str] = None,
     langchain_tool: bool = False,
+    paused: bool = False,
 ) -> None:
     """One ``tool`` observation for a finished tool call, timed from ``duration_ms`` back to now.
 
     ``langchain_tool`` means a caller-provided Langfuse handler received this tool's
     callbacks. That handler owns the observation; the SDK's silent handler does not.
+    ``paused``: the call paused the run for a user interaction, so it has no result yet.
     """
     if not enabled() or langchain_tool:
         return
@@ -444,9 +449,10 @@ def record_tool_call(
             metadata={
                 "app": app_name,
                 "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
+                **({"paused": True} if paused else {}),
             },
             level="ERROR" if error is not None else None,
-            status_message=_cut(error) if error is not None else None,
+            status_message=_cut(error) if error is not None else (_PAUSED_STATUS if paused else None),
         )
         _backdate(obs, duration_ms)
         obs.end()

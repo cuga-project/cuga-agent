@@ -391,16 +391,24 @@ def wrap_tools_with_hooks(
             if not record:
                 return
             from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import ToolCallTracker
+            from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import (
+                UserInteraction,
+                starts_user_interactions,
+            )
 
+            # A marked tool that returns UserInteraction pauses the run: the prepare node's wrapper, outside
+            # this one, raises the pause. The call has not finished, so it is recorded as paused, not as a success.
+            paused = error is None and isinstance(result, UserInteraction) and starts_user_interactions(tool)
             ToolCallTracker.record_call(
                 tool_name=tool.name,
                 arguments=args,
-                result=result,
+                result=None if paused else result,
                 app_name=(tool.metadata or {}).get("app_name"),
                 operation_id=tool.name,
                 duration_ms=(time.time() - started) * 1000,
                 error=error,
                 param_names=order,
+                paused=paused,
             )
 
         def _failed(args: Dict[str, Any], exc: BaseException) -> str:

@@ -94,7 +94,8 @@ def _record_weak_schema_shapes(adapter: Any, tool_calls: list) -> None:
     observed = getattr(adapter, "_observed_tool_shapes", {})
     for call in tool_calls:
         name = call.get("name")
-        if name not in weak_schema_tool_names or name in observed or call.get("error"):
+        # A failed call has no output shape, and neither has a paused one (it has not returned yet).
+        if name not in weak_schema_tool_names or name in observed or call.get("error") or call.get("paused"):
             continue
         observed[name] = _describe_observed_shape(call.get("result"))
 
