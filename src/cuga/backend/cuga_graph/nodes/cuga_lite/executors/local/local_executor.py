@@ -93,20 +93,21 @@ class LocalExecutor(BaseExecutor):
 
                 saved_locals = {}
                 saved_output = ""
+                paused_line = None
                 if has_pause_tool(safe_locals):
 
                     def capture_pause():
-                        nonlocal saved_locals, saved_output
+                        nonlocal saved_locals, saved_output, paused_line
                         frame = sys._getframe(1)
                         while frame is not None and frame.f_code.co_name != "_async_main":
                             frame = frame.f_back
                         # A concurrent call can run in its own task. In that case
                         # the parent code frame is suspended at the await.
-                        saved_locals = (
-                            dict(frame.f_locals)
-                            if frame is not None
-                            else self._locals_from_coro(task.get_coro(), "_async_main")
-                        )
+                        if frame is None:
+                            frame = self._frame_from_coro(task.get_coro(), "_async_main")
+                        if frame is not None:
+                            saved_locals = dict(frame.f_locals)
+                            paused_line = frame.f_lineno
                         saved_output = stdout_buf.getvalue()
 
                     gate = PauseGate(capture_pause)
@@ -154,6 +155,7 @@ class LocalExecutor(BaseExecutor):
                             {k: v for k, v in saved_locals.items() if not k.startswith("__")}
                         )
                         gate.pause.output = saved_output
+                        gate.pause.code, gate.pause.line = wrapped_code, paused_line
                         raise gate.pause.with_traceback(None)
                 except asyncio.CancelledError:
                     task.cancel()
@@ -281,17 +283,25 @@ class LocalExecutor(BaseExecutor):
         afterwards the frame is cleared and recovery returns nothing. Walks
         ``cr_await`` so a thin wrapper around ``_async_main`` still works.
         """
+        frame = LocalExecutor._frame_from_coro(coro, func_name)
+        if frame is None:
+            return {}
+        return {k: v for k, v in frame.f_locals.items() if not k.startswith("__")}
+
+    @staticmethod
+    def _frame_from_coro(coro: Any, func_name: str) -> Any:
+        """The still-suspended frame of ``func_name`` in a coroutine chain, or None (see ``_locals_from_coro``)."""
         seen: set[int] = set()
         while coro is not None and id(coro) not in seen:
             seen.add(id(coro))
             frame = getattr(coro, "cr_frame", None)
             while frame is not None:
                 if frame.f_code.co_name == func_name:
-                    return {k: v for k, v in frame.f_locals.items() if not k.startswith("__")}
+                    return frame
                 frame = frame.f_back
             nxt = getattr(coro, "cr_await", None)
             coro = nxt if asyncio.iscoroutine(nxt) else None
-        return {}
+        return None
 
     def format_error(
         self,

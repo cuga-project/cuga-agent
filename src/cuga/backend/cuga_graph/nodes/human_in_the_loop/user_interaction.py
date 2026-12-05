@@ -217,18 +217,26 @@ def call_text(tool_name: str, arguments: Mapping[str, Any]) -> str:
     return f"{tool_name}({args})"
 
 
-def assigned_variable(code: Optional[str], tool_name: str) -> Optional[str]:
-    """The variable a CodeAct block assigns the call's result to (``x = await tool(...)``), if any."""
+def assigned_variable(code: Optional[str], tool_name: str, line: Optional[int] = None) -> Optional[str]:
+    """The variable a CodeAct block assigns the paused call's result to (``x = await tool(...)``), if any.
+
+    ``line``: the line of ``code`` where the block was at the pause, when the executor knows it. Only the
+    assignment on that line counts. Without it, every assignment of the tool's result counts, and they must
+    all use the same name: when two names are possible, it is not known which call paused, so there is none.
+    """
     try:
         tree = ast.parse(code or "")
     except SyntaxError:
         return None
+    names = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             target, value = node.targets[0], node.value
         elif isinstance(node, ast.AnnAssign) and node.value is not None:
             target, value = node.target, node.value
         else:
+            continue
+        if line is not None and not node.lineno <= line <= (node.end_lineno or node.lineno):
             continue
         if isinstance(value, ast.Await):
             value = value.value
@@ -238,8 +246,8 @@ def assigned_variable(code: Optional[str], tool_name: str) -> Optional[str]:
             and isinstance(value.func, ast.Name)
             and value.func.id == tool_name
         ):
-            return target.id
-    return None
+            names.add(target.id)
+    return names.pop() if len(names) == 1 else None
 
 
 def interaction_action(

@@ -17,6 +17,9 @@ class BlockPause(BaseException):
     output: str = ""
     new_vars: Optional[dict] = None
     locals_recovered: bool = True
+    # Where the block's code was at the pause, when the executor can tell: the executed code and a line of it.
+    code: Optional[str] = None
+    line: Optional[int] = None
 
 
 class BaseExecutor(ABC):

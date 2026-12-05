@@ -170,12 +170,19 @@ def _user_interaction_pause_command(
 
     # Function calling: the first planned call without an outcome is the one that paused.
     paused = next((e for e in fc_plan or [] if e.get("var") and e["id"] not in fc_outcomes), None)
+    if paused:
+        variable = paused["var"]
+    elif pause.code is not None and pause.line is not None:
+        # CodeAct, the executor knows where the block was at the pause: the assignment of that call.
+        variable = assigned_variable(pause.code, pause.tool_name, line=pause.line)
+    else:
+        variable = assigned_variable(state.script, pause.tool_name)
     hitl_action, pending = interaction_action(
         pause.request,
         tool_name=pause.tool_name,
         arguments=pause.arguments,
         tool_call_id=paused["id"] if paused else None,
-        variable=paused["var"] if paused else assigned_variable(state.script, pause.tool_name),
+        variable=variable,
         return_to=adapter.sender_name,
     )
     logger.info(
