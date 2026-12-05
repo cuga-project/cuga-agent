@@ -423,12 +423,15 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             if isinstance(_provider, DirectLangChainToolsProvider)
             else set()
         )
-        # SDK tools whose author marked them with metadata={"user_interaction": True} (#1254).
-        _interaction_tool_names = (
-            {t.name for t in _provider.tools if starts_user_interactions(t)}
-            if isinstance(_provider, DirectLangChainToolsProvider)
-            else set()
-        )
+        # SDK tools, and the ones whose author marked them with metadata={"user_interaction": True} (#1254).
+        # Found under the hooks layer too: CugaAgent(tool_provider=..., hooks=...) wraps the provider in
+        # one, which hides it from the recording check above (the hooks wrapper records those calls).
+        from cuga.backend.hooks.registry import base_tool_provider
+
+        _sdk_provider = base_tool_provider(adapter._base_tool_provider)
+        _sdk_tools = _sdk_provider.tools if isinstance(_sdk_provider, DirectLangChainToolsProvider) else []
+        _sdk_tool_names = {t.name for t in _sdk_tools}
+        _interaction_tool_names = {t.name for t in _sdk_tools if starts_user_interactions(t)}
 
         for tool in tools_for_execution:
             # Extract tool function - StructuredTool may use .func, .coroutine, or ._run
@@ -458,7 +461,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                     getattr(tool, "args_schema", None),
                     enable=_warn_args,
                 )
-                if tool.name in _direct_tool_names:
+                if tool.name in _sdk_tool_names:
                     # Only marked SDK tools can pause the run for a user interaction (#1254); an
                     # unmarked one that returns UserInteraction gets an error that names the mark.
                     tool_func = pause_on_user_interaction(
