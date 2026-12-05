@@ -16,6 +16,8 @@ class BlockPause(BaseException):
 
     output: str = ""
     new_vars: Optional[dict] = None
+    # False when the kept variables may differ from their values at the pause: the executor could
+    # not read them, or the block's code caught the pause and ran on.
     locals_recovered: bool = True
     # Where the block's code was at the pause, when the executor can tell: the executed code and a line of it.
     code: Optional[str] = None

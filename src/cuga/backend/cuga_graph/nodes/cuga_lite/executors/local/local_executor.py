@@ -93,11 +93,12 @@ class LocalExecutor(BaseExecutor):
 
                 saved_locals = {}
                 saved_output = ""
+                paused_frame = None
                 paused_line = None
                 if has_pause_tool(safe_locals):
 
                     def capture_pause():
-                        nonlocal saved_locals, saved_output, paused_line
+                        nonlocal saved_locals, saved_output, paused_frame, paused_line
                         frame = sys._getframe(1)
                         while frame is not None and frame.f_code.co_name != "_async_main":
                             frame = frame.f_back
@@ -107,7 +108,7 @@ class LocalExecutor(BaseExecutor):
                             frame = self._frame_from_coro(task.get_coro(), "_async_main")
                         if frame is not None:
                             saved_locals = dict(frame.f_locals)
-                            paused_line = frame.f_lineno
+                            paused_frame, paused_line = frame, frame.f_lineno
                         saved_output = stdout_buf.getvalue()
 
                     gate = PauseGate(capture_pause)
@@ -149,6 +150,15 @@ class LocalExecutor(BaseExecutor):
                         watched, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
                     )
                     if gate and gate.pause is not None:
+                        # The block stopped at the pause when the pause ended its code, or when its
+                        # code still waits where it was at the pause. Otherwise the code caught the
+                        # pause and ran on, and may have changed the saved variables in place.
+                        if paused_frame is None:
+                            stopped = False  # no variables were saved
+                        elif task.done():
+                            stopped = not task.cancelled() and isinstance(task.exception(), BlockPause)
+                        else:
+                            stopped = paused_frame.f_lineno == paused_line
                         task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
                         context_locals.update(
@@ -156,6 +166,8 @@ class LocalExecutor(BaseExecutor):
                         )
                         gate.pause.output = saved_output
                         gate.pause.code, gate.pause.line = wrapped_code, paused_line
+                        if not stopped:
+                            gate.pause.locals_recovered = False
                         raise gate.pause.with_traceback(None)
                 except asyncio.CancelledError:
                     task.cancel()

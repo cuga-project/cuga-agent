@@ -295,7 +295,8 @@ def pause_note(pending: PendingInteraction, call: str, output: str, *, locals_re
         + (
             "Variables computed before the pause were preserved. "
             if locals_recovered
-            else "The sandbox could not recover the block's local variables. "
+            else "The sandbox could not keep the block's variables as they were at the pause; check a variable "
+            "from this block before you use it. "
         )
         + "The tool's result comes in the next message, after the user finishes."
     )

@@ -1124,10 +1124,13 @@ import asyncio
                         outcome = block_runner.parse_outcome(raw)
                         # Keep the locals whenever the kernel reported them: status "pause", or
                         # "ok" (or another status with locals) when the block's code caught the stop.
-                        pause.locals_recovered = bool(outcome) and "locals" in outcome
-                        if pause.locals_recovered:
+                        kept = bool(outcome) and "locals" in outcome
+                        if kept:
                             pause.new_vars = outcome.get("locals") or {}
                             pause.output = outcome.get("stdout") or ""
+                        # They are the values at the pause only when the stop ended the block. When the
+                        # code caught it, they are the values at the end of the block.
+                        pause.locals_recovered = kept and outcome.get("status") == "pause"
                         raise
                 elapsed = int((time.monotonic() - t0) * 1000)
 

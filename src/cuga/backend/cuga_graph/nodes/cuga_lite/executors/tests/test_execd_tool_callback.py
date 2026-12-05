@@ -477,21 +477,23 @@ def test_a_tool_description_cannot_break_the_stub_code(doc):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "report_state, block_code, stdout",
+    "report_state, block_code, stdout, recovered",
     [
-        (True, "rows = ['draft']\nprint('prepared')\nawait request_input()", "prepared\n"),
-        (False, "rows = ['draft']\nprint('prepared')\nawait request_input()", ""),
+        (True, "rows = ['draft']\nprint('prepared')\nawait request_input()", "prepared\n", True),
+        (False, "rows = ['draft']\nprint('prepared')\nawait request_input()", "", False),
         # The block's code catches the stop: the kernel ends with status "ok" and still reports its locals.
+        # They are the values at the end of the block, not at the pause, so they are kept but not "recovered".
         (
             True,
             "rows = ['draft']\nprint('prepared')\ntry:\n    await request_input()\nexcept:\n    print('caught')",
             "prepared\ncaught\n",
+            False,
         ),
     ],
     ids=["stopped", "no-report", "caught"],
 )
 async def test_execd_forwards_pause_with_available_kernel_state(
-    cuga_server, monkeypatch, report_state, block_code, stdout
+    cuga_server, monkeypatch, report_state, block_code, stdout, recovered
 ):
     import ast
     import contextlib
@@ -534,6 +536,6 @@ async def test_execd_forwards_pause_with_available_kernel_state(
         )
     assert calls == ["requested"]
     assert stopped.value is pause
-    assert pause.locals_recovered is report_state
+    assert pause.locals_recovered is recovered
     assert pause.new_vars == ({"rows": ["draft"]} if report_state else None)
     assert pause.output == stdout
