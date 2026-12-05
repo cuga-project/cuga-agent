@@ -2904,11 +2904,26 @@ class CugaAgent:
             if parsed is None:
                 raise InteractionResumeError("action_response does not carry a valid InteractionResume")
             check_resume(await self.get_pending_interaction(thread_id), parsed)  # read errors propagate
-        elif action_response is not None or (message is not None and check_message):
+        elif action_response is not None:
             pending = await self._read_pending_interaction(thread_id)
             if pending is not None:
                 raise InteractionPendingError(pending)
+        elif message is not None and check_message:
+            await self._refuse_message_while_pending(thread_id)
         return action_response
+
+    async def _refuse_message_while_pending(self, thread_id: Optional[str]) -> None:
+        """Raise ``InteractionPendingError`` when ``thread_id`` waits for a user interaction.
+
+        Strict, as ``invoke()`` reads the state before a new turn: a state that cannot be read stops the new
+        message too, so that it cannot reach a thread that waits for an interaction.
+        """
+        try:
+            pending = await self.get_pending_interaction(thread_id)
+        except Exception as exc:
+            raise RuntimeError("Could not read conversation state. Please retry.") from exc
+        if pending is not None:
+            raise InteractionPendingError(pending)
 
     async def _read_pending_interaction(self, thread_id: Optional[str]) -> Optional[PendingInteraction]:
         """``get_pending_interaction``, or None when the state cannot be read (the run reports that itself)."""
@@ -3048,6 +3063,9 @@ class CugaAgent:
             )
             return result, before
 
+        if isinstance(message, str):
+            # Before a hook can answer the message: a thread that waits for a user interaction refuses it.
+            await self._refuse_message_while_pending(thread_id)
         with reg.run(thread_id):
             if isinstance(message, str):
                 if not reg.thread_started(thread_id):

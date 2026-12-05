@@ -96,6 +96,8 @@ class TestSDKHitlResume:
             yield ("", {"node": {}})
 
         mock_graph.astream = fake_astream
+        # A new message reads the thread state first: here an empty thread, with no pending user interaction.
+        mock_graph.aget_state = AsyncMock(return_value=SimpleNamespace(next=(), values={}))
         agent._compiled_graph = mock_graph
 
         with (

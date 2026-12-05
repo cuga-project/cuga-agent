@@ -194,6 +194,7 @@ async def test_close_cascades_through_actual_untraced_stream(monkeypatch, traces
     agent._in_hooks_run = MethodType(sdk.CugaAgent._in_hooks_run, agent)
     for name in (
         "_check_interaction",
+        "_refuse_message_while_pending",
         "_read_pending_interaction",
         "get_pending_interaction",
         "_pending_interaction_update",
