@@ -537,6 +537,30 @@ async def test_a_paused_call_is_recorded_as_paused_and_teaches_no_output_shape(s
     assert "review_table" not in _observed_shapes(_text(model.seen[1][0]))
 
 
+@pytest.mark.asyncio
+async def test_a_marked_tool_that_records_itself_teaches_no_output_shape_when_it_pauses():
+    """Review Q12: a recorder inside the pause wrapper (@tracked_tool) sees the request as a normal return."""
+    from cuga import tracked_tool
+
+    @tool
+    @tracked_tool
+    async def open_editor(owner: str):
+        """Open the table editor; this tool records its own calls."""
+        return UserInteraction(kind="table_designer", data={"draft_id": f"draft-{owner}"})
+
+    open_editor.metadata = {"user_interaction": True}
+    model = _ScriptedModel([_code("edited = await open_editor(owner='ana')"), AIMessage(content="ok")])
+    agent = _agent(model, tools=[open_editor, publish])
+    pending = (await agent.invoke("review my table", thread_id="t-self-recording")).pending_interaction
+
+    await agent.invoke(
+        None,
+        thread_id="t-self-recording",
+        resume=InteractionResume(id=pending.id, status="resolved", result={"rows": []}),
+    )
+    assert "open_editor" not in _observed_shapes(_text(model.seen[1][0]))
+
+
 def _review_then_publish(messages):
     """Pause in the first turn; after the resume, publish once, then answer."""
     texts = [str(_text(m)) for m in messages]

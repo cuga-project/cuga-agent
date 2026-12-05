@@ -159,7 +159,9 @@ def _user_interaction_pause_command(
 
     execution_tool_calls = ToolCallTracker.stop_tracking()
     require_interaction_host()
-    _record_weak_schema_shapes(adapter, execution_tool_calls)
+    # The paused call has no output yet. A recorder inside the pause wrapper (a tool that records itself,
+    # @tracked_tool) saw its UserInteraction as a normal return, so this block teaches no shape for that tool.
+    _record_weak_schema_shapes(adapter, [c for c in execution_tool_calls if c.get("name") != pause.tool_name])
     accumulated_tool_calls = (state.tool_calls or []) + (execution_tool_calls if track_tool_calls else [])
     new_vars = pause.new_vars or {}
     for name, value in new_vars.items():
