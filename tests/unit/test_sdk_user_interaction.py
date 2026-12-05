@@ -463,3 +463,277 @@ async def test_agent_code_cannot_absorb_the_pause_of_a_marked_tool(body):
 
     assert result.pending_interaction is not None and result.pending_interaction.tool_name == "review_table"
     assert RAN == [("review_table", "ana")], "no tool call ran after the pause"
+
+
+# Regression tests for the decision review of PR #1256 (one per fixed finding).
+
+
+def _sdk_agent(model, **kwargs) -> CugaAgent:
+    return CugaAgent(
+        model=model, auto_load_policies=False, filesystem_sync=False, enable_knowledge=False, **kwargs
+    )
+
+
+def _provider(*tools):
+    from cuga.backend.cuga_graph.nodes.cuga_lite.providers.langchain import DirectLangChainToolsProvider
+
+    return DirectLangChainToolsProvider(tools=list(tools), app_name="runtime_tools")
+
+
+def _observed_shapes(system_prompt: str) -> str:
+    """The "Observed tool output shapes" section of a system prompt, or ""."""
+    start = system_prompt.find("Observed tool output shapes")
+    if start < 0:
+        return ""
+    end = system_prompt.find("\n## ", start)
+    return system_prompt[start : end if end >= 0 else None]
+
+
+@pytest.mark.asyncio
+async def test_a_marked_tool_pauses_with_a_tool_provider_and_hooks():
+    """The hooks layer around a caller's tool_provider must not hide the mark (review Q3)."""
+    from cuga.backend.hooks import AgentHooks
+
+    model = _ScriptedModel([_code("edited = await review_table(owner='ana')"), AIMessage(content="Saved.")])
+    agent = _sdk_agent(model, tool_provider=_provider(review_table, publish), hooks=[AgentHooks()])
+
+    paused = await agent.invoke("review my table", thread_id="t-provider-hooks", track_tool_calls=True)
+
+    assert paused.pending_interaction is not None and paused.pending_interaction.tool_name == "review_table"
+    assert [c["name"] for c in paused.tool_calls] == ["review_table"], "the call is recorded once"
+    resumed = await agent.invoke(
+        None,
+        thread_id="t-provider-hooks",
+        resume=InteractionResume(id=paused.pending_interaction.id, status="resolved", result={"ok": 1}),
+    )
+    assert resumed.answer == "Saved." and resumed.variables["edited"] == {"ok": 1}
+    assert RAN == [("review_table", "ana")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup", ["tools", "tools+hooks", "provider+hooks"])
+async def test_a_paused_call_is_recorded_as_paused_and_teaches_no_output_shape(setup):
+    """Review Q12: the recorder must not record a paused call as a success that returned None."""
+    from cuga.backend.hooks import AgentHooks
+
+    model = _ScriptedModel([_code("edited = await review_table(owner='ana')"), AIMessage(content="ok")])
+    if setup == "provider+hooks":
+        agent = _sdk_agent(model, tool_provider=_provider(review_table, publish), hooks=[AgentHooks()])
+    else:
+        agent = _agent(
+            model, tools=[review_table, publish], hooks=[AgentHooks()] if setup == "tools+hooks" else None
+        )
+
+    paused = await agent.invoke("review my table", thread_id="t-record", track_tool_calls=True)
+
+    (call,) = paused.tool_calls
+    assert call["name"] == "review_table" and call["paused"] is True
+    assert call["succeeded"] is False and call["result"] is None and call["error"] is None
+    await agent.invoke(
+        None,
+        thread_id="t-record",
+        resume=InteractionResume(id=paused.pending_interaction.id, status="resolved", result={"rows": []}),
+    )
+    assert "review_table" not in _observed_shapes(_text(model.seen[1][0]))
+
+
+def _review_then_publish(messages):
+    """Pause in the first turn; after the resume, publish once, then answer."""
+    texts = [str(_text(m)) for m in messages]
+    if any("PUBLISHED" in t for t in texts):
+        return AIMessage(content="Published.")
+    if any("Result of `review_table" in t for t in texts):
+        return _code("print('PUBLISHED', await publish(owner='ana'))")
+    return _code("edited = await review_table(owner='ana')")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["invoke", "stream"])
+async def test_two_resumes_at_the_same_time_run_the_rest_of_the_task_once(second):
+    """Review Q10: a second resume that starts while the first one runs is refused and changes nothing."""
+    agent = _agent(_ScriptedModel(route=_review_then_publish))
+    pending = (await agent.invoke("review and publish", thread_id="t-twice")).pending_interaction
+    resume = InteractionResume(id=pending.id, status="resolved", result={"rows": [1]})
+
+    async def resume_by_stream():
+        return [update async for update in agent.stream(None, thread_id="t-twice", resume=resume)]
+
+    outcomes = await asyncio.gather(
+        agent.invoke(None, thread_id="t-twice", resume=resume),
+        agent.invoke(None, thread_id="t-twice", resume=resume) if second == "invoke" else resume_by_stream(),
+        return_exceptions=True,
+    )
+
+    refused = [o for o in outcomes if isinstance(o, BaseException)]
+    assert len(refused) == 1 and isinstance(refused[0], InteractionResumeError), outcomes
+    assert "is running" in str(refused[0])
+    assert RAN.count(("publish", "ana")) == 1, "the tool after the interaction ran once"
+    with pytest.raises(InteractionResumeError, match="already resumed"):
+        await agent.invoke(None, thread_id="t-twice", resume=resume)
+
+
+def test_the_resume_claim_holds_across_threads():
+    """The claim behind Q10 uses a thread lock, so a resume from another thread's event loop is refused too."""
+    import threading
+    from types import SimpleNamespace
+
+    from cuga.sdk import _interaction_resume_claim
+
+    agent, resume = SimpleNamespace(), InteractionResume(id="ui_1", status="cancelled")
+    held, release = threading.Event(), threading.Event()
+
+    async def hold():
+        with _interaction_resume_claim(agent, "t", None, resume):
+            held.set()
+            await asyncio.to_thread(release.wait, 5)
+
+    async def claim():
+        with _interaction_resume_claim(agent, "t", None, resume):
+            return "claimed"
+
+    holder = threading.Thread(target=asyncio.run, args=(hold(),))
+    holder.start()
+    try:
+        assert held.wait(5)
+        with pytest.raises(InteractionResumeError, match="is running"):
+            asyncio.run(claim())
+        assert asyncio.run(_claim_other_thread(agent)) == "claimed", "another thread id is not affected"
+    finally:
+        release.set()
+        holder.join(5)
+    assert asyncio.run(claim()) == "claimed", "the claim is released when the first resume ends"
+
+
+async def _claim_other_thread(agent):
+    from cuga.sdk import _interaction_resume_claim
+
+    with _interaction_resume_claim(agent, "other", None, InteractionResume(id="ui_2", status="cancelled")):
+        return "claimed"
+
+
+@pytest.mark.asyncio
+async def test_stream_refuses_a_new_message_when_the_thread_state_cannot_be_read(monkeypatch):
+    """Review Q7: the check before a new message in stream() is strict, as in invoke()."""
+    model = _ScriptedModel([_code("edited = await review_table(owner='ana')"), AIMessage(content="answered")])
+    agent = _agent(model)
+    pending = (await agent.invoke("review my table", thread_id="t-unreadable")).pending_interaction
+    real = CugaAgent.get_pending_interaction
+    failures: list = []
+
+    async def fails_once(self, thread_id):
+        if not failures:
+            failures.append(thread_id)
+            raise ConnectionError("checkpoint store is not reachable")
+        return await real(self, thread_id)
+
+    monkeypatch.setattr(CugaAgent, "get_pending_interaction", fails_once)
+
+    with pytest.raises(RuntimeError, match="Could not read conversation state"):
+        async for _ in agent.stream("something else", thread_id="t-unreadable"):
+            pass
+
+    assert failures == ["t-unreadable"] and len(model.seen) == 1, "the new message did not run"
+    assert await real(agent, "t-unreadable") == pending
+
+
+@pytest.mark.asyncio
+async def test_a_hook_cannot_answer_a_new_message_while_an_interaction_waits():
+    """Review Q7: the pending check runs before an on_user_message hook can answer."""
+    from cuga.backend.hooks import AgentHooks, HookResult
+
+    seen: list = []
+
+    class AnswersOtherMessages(AgentHooks):
+        def on_user_message(self, message, thread_id):
+            seen.append(message)
+            return HookResult(answer="answered by a hook") if message == "something else" else None
+
+    model = _ScriptedModel([_code("edited = await review_table(owner='ana')")])
+    agent = _agent(model, hooks=[AnswersOtherMessages()])
+    pending = (await agent.invoke("review my table", thread_id="t-hook-answer")).pending_interaction
+
+    with pytest.raises(InteractionPendingError):
+        await agent.invoke("something else", thread_id="t-hook-answer")
+
+    assert seen == ["review my table"], "the hook did not see the refused message"
+    assert await agent.get_pending_interaction("t-hook-answer") == pending
+
+
+@tool
+async def edit_draft(mode: str):
+    """Read the draft (mode='read'), or open the draft editor for the user (mode='ui')."""
+    RAN.append(("edit_draft", mode))
+    if mode == "ui":
+        return UserInteraction(kind="draft_editor", data={"draft_id": "d1"})
+    return {"draft": "as read"}
+
+
+edit_draft.metadata = {"user_interaction": True}
+
+
+@pytest.mark.asyncio
+async def test_the_result_goes_to_the_variable_of_the_call_that_paused():
+    """Review Q11: a block that calls the same marked tool twice, and only the second call pauses."""
+    model = _ScriptedModel(
+        [
+            _code("current = await edit_draft(mode='read')\nedited = await edit_draft(mode='ui')"),
+            _code("print(current, edited)"),
+            AIMessage(content="done"),
+        ]
+    )
+    agent = _agent(model, tools=[edit_draft, publish])
+    pending = (await agent.invoke("edit the draft", thread_id="t-two-calls")).pending_interaction
+
+    resumed = await agent.invoke(
+        None,
+        thread_id="t-two-calls",
+        resume=InteractionResume(id=pending.id, status="resolved", result={"draft": "edited"}),
+    )
+
+    assert resumed.variables["current"] == {"draft": "as read"}, "the earlier call keeps its result"
+    assert resumed.variables["edited"] == {"draft": "edited"}
+    assert "`edited`" in _text(model.seen[1][-1])
+
+
+def test_assigned_variable_does_not_guess_between_two_names():
+    from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import assigned_variable
+
+    two_names = "current = await edit_draft(mode='read')\nedited = await edit_draft(mode='ui')"
+    assert assigned_variable(two_names, "edit_draft") is None, "without the pause line, not known"
+    assert assigned_variable(two_names, "edit_draft", line=2) == "edited"
+    assert assigned_variable(two_names, "edit_draft", line=1) == "current"
+    assert (
+        assigned_variable("x = await edit_draft(mode='a')\nx = await edit_draft(mode='b')", "edit_draft")
+        == "x"
+    )
+    assert assigned_variable("x = await edit_draft(mode='ui')\nprint(x)", "edit_draft") == "x"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body, kept",
+    [
+        ("rows = ['draft']\nedited = await review_table(owner='ana')", True),
+        ("rows = ['draft']\nres = await asyncio.gather(review_table(owner='ana'))", True),
+        (
+            "rows = ['draft']\ntry:\n    edited = await review_table(owner='ana')\nexcept:\n    pass\nrows.clear()",
+            False,
+        ),
+        (
+            "rows = ['draft']\nres = await asyncio.gather(review_table(owner='ana'), return_exceptions=True)\nrows.clear()",
+            False,
+        ),
+    ],
+    ids=["stopped", "stopped-in-gather", "caught-then-changed", "absorbed-by-gather"],
+)
+async def test_the_pause_note_tells_whether_the_variables_are_as_they_were_at_the_pause(body, kept):
+    """Review Q4: when the block's code caught the pause and ran on, the note must not claim the values were kept."""
+    model = _ScriptedModel([_code(body), AIMessage(content="ok")])
+    agent = _agent(model)
+    pending = (await agent.invoke("review my table", thread_id="t-note")).pending_interaction
+
+    await agent.invoke(None, thread_id="t-note", resume=InteractionResume(id=pending.id, status="cancelled"))
+
+    note = next(str(_text(m)) for m in model.seen[1] if "Execution paused at" in str(_text(m)))
+    assert ("Variables computed before the pause were preserved" in note) is kept
+    assert ("could not keep the block's variables as they were at the pause" in note) is not kept
