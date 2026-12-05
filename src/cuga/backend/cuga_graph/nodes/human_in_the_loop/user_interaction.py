@@ -205,7 +205,8 @@ class InteractionPendingError(RuntimeError):
 
 
 class InteractionResumeError(ValueError):
-    """A resume was refused (repeated, stale, unknown, or 'resolved' after expiry). Nothing was changed."""
+    """A resume was refused (repeated, stale, unknown, 'resolved' after expiry, or sent while another resume
+    of the same thread runs). Nothing was changed."""
 
 
 def call_text(tool_name: str, arguments: Mapping[str, Any]) -> str:

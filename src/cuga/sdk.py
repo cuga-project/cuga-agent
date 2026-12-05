@@ -68,12 +68,14 @@ Tool Approval Example (with HITL):
     ```
 """
 
-from typing import Callable, List, Optional, Dict, Any, Union, TYPE_CHECKING, Tuple
+from typing import Callable, Iterator, List, Optional, Dict, Any, Union, TYPE_CHECKING, Tuple
 import asyncio
 import json
 import sys
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 from langchain_core.tools import BaseTool
@@ -119,6 +121,62 @@ _llm_manager_instance = None
 # Stream driver tasks whose cleanup outlived the grace period. The event loop holds only weak
 # references to tasks, so this set keeps each one alive until it finishes (see CugaAgent.stream).
 _DETACHED_STREAM_DRIVERS: set = set()
+
+# Guards each agent's ``_interaction_resume_claims`` (thread id -> task). Never held across an await.
+_RESUME_CLAIMS_LOCK = threading.Lock()
+
+
+@contextmanager
+def _interaction_resume_claim(
+    agent: Any, thread_id: Optional[str], action_response: Optional[Any], resume: Optional[InteractionResume]
+) -> Iterator[None]:
+    """Let one resume of a thread's user interaction run at a time, from its check to the end of its run.
+
+    The single-use check reads the checkpoint, and the run consumes the interaction later. Two resumes of the
+    same interaction that start together would both pass the check, and the tool calls after the interaction
+    would run twice. While one resume of a thread runs, another resume of that thread is refused with
+    ``InteractionResumeError`` before it reads or changes anything. The claim holds within this process: one
+    process must serve the resumes of a thread. ``invoke()`` called again inside the hooks run of the same
+    resume (the same asyncio task) already holds the claim. Other messages and responses are not affected.
+    """
+    from cuga.backend.cuga_graph.utils.nodes_names import ActionIds
+
+    resumes = resume is not None or getattr(action_response, "action_id", None) == ActionIds.USER_INTERACTION
+    if not thread_id or not resumes:
+        yield
+        return
+    owner = asyncio.current_task() or object()
+    with _RESUME_CLAIMS_LOCK:
+        claims = agent.__dict__.setdefault("_interaction_resume_claims", {})
+        if thread_id in claims and claims[thread_id] is not owner:
+            raise InteractionResumeError(
+                f"Another resume of the user interaction on thread {thread_id} is running. "
+                "An interaction can be resumed once; this resume changed nothing."
+            )
+        claimed = thread_id not in claims
+        claims[thread_id] = owner
+    try:
+        yield
+    finally:
+        if claimed:
+            with _RESUME_CLAIMS_LOCK:
+                claims.pop(thread_id, None)
+
+
+async def _holding_resume_claim(
+    agent: Any,
+    thread_id: Optional[str],
+    action_response: Optional[Any],
+    resume: Optional[InteractionResume],
+    updates: Any,
+):
+    """``updates`` of one ``stream()``, read while the stream holds the thread's resume claim (see above)."""
+    from contextlib import aclosing
+
+    with _interaction_resume_claim(agent, thread_id, action_response, resume):
+        async with aclosing(updates) as inner:
+            async for update in inner:
+                yield update
 
 
 def _get_llm_manager():
@@ -3140,33 +3198,35 @@ class CugaAgent:
         # One Langfuse trace per call when advanced_features.langfuse_tracing is on (see observability/langfuse_sdk.py).
         from cuga.backend.observability.langfuse_sdk import run_trace
 
-        # A new message is checked in _invoke_untraced, from the thread state it reads anyway.
-        await self._check_interaction(message, thread_id, action_response, resume, check_message=False)
-        config = self._trace_run_config(config)
-        thread_id = self._trace_thread_id(message, thread_id, action_response, config)
-        async with run_trace(
-            "cuga.invoke", message, thread_id, config, default_callbacks=getattr(self, "_callbacks", None)
-        ) as trace:
-            result = await self._invoke_untraced(
-                message,
-                thread_id=thread_id,
-                config=config,
-                action_response=action_response,
-                resume=resume,
-                user_context=user_context,
-                track_tool_calls=track_tool_calls,
-                variables=variables,
-                shortlister=shortlister,
-                execution_mode=execution_mode,
-                step_discipline=step_discipline,
-            )
-            result.pending_interaction = await self._read_pending_interaction(result.thread_id)
-            trace.end(
-                result.answer,
-                error=result.error,
-                metadata={"thread_id": result.thread_id, "tool_calls": len(result.tool_calls or [])},
-            )
-            return result
+        # A resume holds the thread's resume claim from its check to the end of its run.
+        with _interaction_resume_claim(self, thread_id, action_response, resume):
+            # A new message is checked in _invoke_untraced, from the thread state it reads anyway.
+            await self._check_interaction(message, thread_id, action_response, resume, check_message=False)
+            config = self._trace_run_config(config)
+            thread_id = self._trace_thread_id(message, thread_id, action_response, config)
+            async with run_trace(
+                "cuga.invoke", message, thread_id, config, default_callbacks=getattr(self, "_callbacks", None)
+            ) as trace:
+                result = await self._invoke_untraced(
+                    message,
+                    thread_id=thread_id,
+                    config=config,
+                    action_response=action_response,
+                    resume=resume,
+                    user_context=user_context,
+                    track_tool_calls=track_tool_calls,
+                    variables=variables,
+                    shortlister=shortlister,
+                    execution_mode=execution_mode,
+                    step_discipline=step_discipline,
+                )
+                result.pending_interaction = await self._read_pending_interaction(result.thread_id)
+                trace.end(
+                    result.answer,
+                    error=result.error,
+                    metadata={"thread_id": result.thread_id, "tool_calls": len(result.tool_calls or [])},
+                )
+                return result
 
     async def _invoke_untraced(
         self,
@@ -3762,15 +3822,22 @@ class CugaAgent:
         thread_id = self._trace_thread_id(message, thread_id, action_response, config)
 
         def source():
-            return self._stream_untraced(
-                message,
-                thread_id=thread_id,
-                config=config,
-                action_response=action_response,
-                shortlister=shortlister,
-                execution_mode=execution_mode,
-                step_discipline=step_discipline,
-                resume=resume,
+            # A resume holds the thread's resume claim from its check to the end of the stream.
+            return _holding_resume_claim(
+                self,
+                thread_id,
+                action_response,
+                resume,
+                self._stream_untraced(
+                    message,
+                    thread_id=thread_id,
+                    config=config,
+                    action_response=action_response,
+                    shortlister=shortlister,
+                    execution_mode=execution_mode,
+                    step_discipline=step_discipline,
+                    resume=resume,
+                ),
             )
 
         if not enabled() or caller_has_trace(config, getattr(self, "_callbacks", None)):
