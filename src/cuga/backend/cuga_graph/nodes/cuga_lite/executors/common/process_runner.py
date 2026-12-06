@@ -13,17 +13,18 @@ import sys
 from typing import Optional, Sequence, Union
 
 
-def _signal_process_group(proc: asyncio.subprocess.Process, sig: int) -> None:
-    """Send ``sig`` to ``proc``'s process group (best-effort)."""
+def _signal_process_group(proc: asyncio.subprocess.Process, *, force: bool = False) -> None:
+    """Request termination or a forced kill using the platform's process API."""
     if sys.platform == "win32":
         try:
-            if sig == signal.SIGTERM:
-                proc.terminate()
-            else:
+            if force:
                 proc.kill()
+            else:
+                proc.terminate()
         except (ProcessLookupError, OSError):
             pass
         return
+    sig = signal.SIGKILL if force else signal.SIGTERM
     try:
         os.killpg(proc.pid, sig)
     except ProcessLookupError:
@@ -39,36 +40,40 @@ async def terminate_process_group(
     proc: asyncio.subprocess.Process,
     *,
     kill_grace_s: float = 1.0,
-    reader_task: Optional[asyncio.Task] = None,
 ) -> None:
     """Stop ``proc`` and its entire process group: SIGTERM, wait grace, then SIGKILL.
 
     Always signals the process group even if the leader shell has already exited,
-    because backgrounded child processes may still be alive and holding stdout open.
+    because backgrounded child processes can outlive the leader.
     """
-    _signal_process_group(proc, signal.SIGTERM)
+    _signal_process_group(proc)
     grace = max(0.0, float(kill_grace_s))
 
-    async def _wait_exit() -> None:
+    async def _wait_for_group_exit() -> None:
         await proc.wait()
-        if reader_task is not None and not reader_task.done():
-            await asyncio.wait({reader_task})
+        if sys.platform == "win32":
+            return
+        # The leader and its output can both be gone while another group member runs.
+        while True:
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                pass
+            await asyncio.sleep(0.05)
 
-    needs_kill = False
-    if grace > 0.0:
-        try:
-            await asyncio.wait_for(_wait_exit(), timeout=grace)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
-            needs_kill = True
-    else:
-        needs_kill = proc.returncode is None or (reader_task is not None and not reader_task.done())
-
-    if needs_kill:
-        _signal_process_group(proc, signal.SIGKILL)
+    try:
+        await asyncio.wait_for(_wait_for_group_exit(), timeout=grace)
+    except asyncio.TimeoutError:
+        _signal_process_group(proc, force=True)
         try:
             await asyncio.wait_for(proc.wait(), timeout=2.0)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        except asyncio.TimeoutError:
             pass
+    except asyncio.CancelledError:
+        _signal_process_group(proc, force=True)
+        raise
 
 
 async def run_subprocess_merged(
@@ -85,8 +90,8 @@ async def run_subprocess_merged(
     Returns ``(output_text, returncode, timed_out)``.
 
     - Partial output written before a timeout is preserved and returned.
-    - On timeout or ``asyncio.CancelledError``, the entire process group receives
-      ``SIGTERM``, waits ``kill_grace_s`` seconds, and then receives ``SIGKILL``.
+    - On timeout or ``asyncio.CancelledError``, the process group is stopped on
+      POSIX. On Windows, the child is stopped through the subprocess API.
     """
     spawn_kwargs: dict = {
         "cwd": cwd,
@@ -125,33 +130,23 @@ async def run_subprocess_merged(
     reader = asyncio.create_task(_read_output())
 
     async def _run_to_completion() -> None:
-        await reader
+        await asyncio.shield(reader)
         await proc.wait()
 
     try:
         await asyncio.wait_for(_run_to_completion(), timeout=timeout)
-    except asyncio.TimeoutError:
-        await terminate_process_group(proc, kill_grace_s=kill_grace_s, reader_task=reader)
-        if not reader.done():
-            try:
-                await asyncio.wait_for(reader, timeout=0.5)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        try:
+            await terminate_process_group(proc, kill_grace_s=kill_grace_s)
+            await asyncio.wait({reader}, timeout=0.5)
+        finally:
+            if not reader.done():
                 reader.cancel()
-                try:
-                    await reader
-                except BaseException:
-                    pass
+            await asyncio.gather(reader, return_exceptions=True)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         partial = b"".join(chunks).decode("utf-8", errors="replace")
         return partial, -1, True
-    except asyncio.CancelledError:
-        await terminate_process_group(proc, kill_grace_s=kill_grace_s, reader_task=reader)
-        if not reader.done():
-            reader.cancel()
-            try:
-                await reader
-            except BaseException:
-                pass
-        raise
 
     output = b"".join(chunks).decode("utf-8", errors="replace")
     return output, proc.returncode or 0, False
