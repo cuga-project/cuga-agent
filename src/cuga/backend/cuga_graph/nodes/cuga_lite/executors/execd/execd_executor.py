@@ -33,6 +33,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import math
 import re
 import time
 import uuid
@@ -664,15 +665,18 @@ del _cuga_bootstrap
             )
 
     @classmethod
-    async def _run_remote(cls, code: str, thread_id: Optional[str]) -> str:
+    async def _run_remote(
+        cls, code: str, thread_id: Optional[str], *, block_timeout: Optional[int] = None
+    ) -> str:
         """Resolve the thread's context and execute code in it."""
         context_id = await cls._context_for_thread(thread_id)
+        timeout_override = {"block_timeout": block_timeout} if block_timeout is not None else {}
         try:
-            return await cls._execute(context_id, code)
+            return await cls._execute(context_id, code, **timeout_override)
         except _KernelGone as exc:
             logger.warning(f"[execd:ctx] Kernel gone for thread={thread_id} ({exc}); creating a new context")
             cls._forget_thread(thread_id)
-            return await cls._execute(await cls._context_for_thread(thread_id), code)
+            return await cls._execute(await cls._context_for_thread(thread_id), code, **timeout_override)
 
     @classmethod
     def has_context(cls, thread_id: Optional[str]) -> bool:
@@ -703,7 +707,7 @@ del _cuga_bootstrap
         response.raise_for_status()
 
     @classmethod
-    async def _execute(cls, context_id: str, code: str) -> str:
+    async def _execute(cls, context_id: str, code: str, *, block_timeout: Optional[int] = None) -> str:
         """Send code to one execd context and return the combined output.
 
         The response is a newline-delimited JSON stream of typed events:
@@ -713,7 +717,7 @@ del _cuga_bootstrap
         """
         # The in-sandbox asyncio.wait_for already bounds the agent's own code;
         # allow headroom on the wire so a clean timeout beats a torn stream.
-        timeout = float(_block_timeout()) + 30.0
+        timeout = float(block_timeout if block_timeout is not None else _block_timeout()) + 30.0
         # Truncate for readability in logs — full code at DEBUG level only
         code_preview = code[:120].replace("\n", "↵") + ("…" if len(code) > 120 else "")
         logger.info(
@@ -1015,6 +1019,8 @@ del _cuga_bootstrap
         state: AgentState,
         thread_id: Optional[str] = None,
         apps_list: Optional[List[str]] = None,
+        *,
+        execution_timeout: Optional[float] = None,
     ) -> tuple[str, dict[str, Any]]:
         if context_locals is None:
             context_locals = {}
@@ -1066,10 +1072,9 @@ del _cuga_bootstrap
                 else ""
             )
 
-            # int() cast: the value is substituted into a code template. A
-            # non-int would inject syntactically broken Python and surface as a
-            # NameError inside the sandbox instead of failing here.
-            sandbox_timeout = _block_timeout()
+            # The runner uses whole seconds. Round up so fractional sub-agent
+            # deadlines retain their complete result-propagation allowance.
+            sandbox_timeout = _block_timeout() if execution_timeout is None else math.ceil(execution_timeout)
             tool_timeout = float(getattr(settings.advanced_features, "tool_call_timeout", 30) or 30)
 
             async with tool_callback.registered_block(remote, thread_id, sandbox_timeout) as block:
@@ -1111,8 +1116,9 @@ import asyncio
                 )
 
                 t0 = time.monotonic()
+                timeout_override = {"block_timeout": sandbox_timeout} if execution_timeout is not None else {}
                 try:
-                    raw = await self._run_remote(complete_code, thread_id)
+                    raw = await self._run_remote(complete_code, thread_id, **timeout_override)
                 finally:
                     # A tool paused the turn (e.g. ACP permission): the block ended
                     # in the sandbox, and the pause continues to the graph from here,
