@@ -205,12 +205,12 @@ def build_combined_content_and_reasoning(visible: str, reasoning: str) -> str:
     return combined
 
 
-def normalize_assistant_text(content: Any) -> str:
-    """Turn model `content` (str, content blocks list, etc.) into a single plain string."""
+def normalize_assistant_text(content: Any, *, strip_outer: bool = True) -> str:
+    """Extract plain text from model content, optionally retaining boundary whitespace."""
     if content is None:
         return ""
     if isinstance(content, str):
-        return content.strip()
+        return content.strip() if strip_outer else content
     if isinstance(content, list):
         parts: list[str] = []
         for block in content:
@@ -223,11 +223,13 @@ def normalize_assistant_text(content: Any) -> str:
                 elif isinstance(block.get("content"), str):
                     parts.append(block["content"])
                 elif t is not None:
-                    parts.append(normalize_assistant_text(t))
+                    parts.append(normalize_assistant_text(t, strip_outer=strip_outer))
             else:
                 parts.append(str(block))
-        return "\n".join(p for p in parts if p).strip()
-    return str(content).strip()
+        separator = "\n" if strip_outer else ""
+        content = separator.join(p for p in parts if p)
+    text = str(content)
+    return text.strip() if strip_outer else text
 
 
 def parse_auto_continue_json(raw: str) -> Optional[bool]:
