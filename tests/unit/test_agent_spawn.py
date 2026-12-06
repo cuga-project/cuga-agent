@@ -343,6 +343,104 @@ def test_nested_spawn_shares_immediate_parents_workspace(parent_shared):
     assert parent._parent_thread_id() == parent_id
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("middle_shares_root", [False, True])
+@pytest.mark.parametrize(
+    ("execution_mode_override", "expected_execution_mode"),
+    [(None, "function_calling"), ("codeact", "codeact")],
+)
+async def test_nested_spawn_inherits_execution_mode_and_rebinds_filesystem(
+    monkeypatch, middle_shares_root, execution_mode_override, expected_execution_mode
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from langchain_core.messages import HumanMessage
+
+    from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime
+    from cuga.backend.cuga_graph.nodes.cuga_lite import model_runtime_profile
+    from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.graph_adapter import AgentGraphAdapter
+    from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import CugaLiteState
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.filesystem import HostWorkspaceBackend
+    from cuga.backend.cuga_graph.nodes.cuga_lite.providers.langchain import DirectLangChainToolsProvider
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "enabled", True)
+    monkeypatch.setattr(settings.agent_spawn, "max_spawn_depth", 2)
+    monkeypatch.setattr(settings.policy, "enabled", False)
+    monkeypatch.setattr(settings.advanced_features, "enable_filesystem_tools", False)
+    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", False)
+    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "local")
+    monkeypatch.setattr(settings.advanced_features, "cuga_lite_execution_mode", "codeact")
+    monkeypatch.setattr("cuga.backend.evolve.memory.memory_enabled", AsyncMock(return_value=False))
+
+    def runtime_defaults_for_model(name):
+        if name == "profiled-lead":
+            return {"cuga_lite_execution_mode": "function_calling"}
+        return {}
+
+    monkeypatch.setattr(model_runtime_profile, "runtime_defaults_for_model", runtime_defaults_for_model)
+
+    async def read_workspace(backend, path, *, operation):
+        return backend.thread_id
+
+    async def prepare(tools, task, thread_id, config, model_name):
+        adapter = AgentGraphAdapter(
+            tracker=None,
+            base_callbacks=[],
+            task_todos_ref=[],
+            tools_context_ref=None,
+            base_tool_provider=DirectLangChainToolsProvider(tools=tools),
+            model=SimpleNamespace(model_name=model_name),
+            static_prompt="Test workspace binding.",
+        )
+        await adapter.build_prepare_node({})(
+            CugaLiteState(thread_id=thread_id, chat_messages=[HumanMessage(content=task)]),
+            config={"configurable": {**config["configurable"], "thread_id": thread_id}},
+        )
+        return adapter._tools_context
+
+    observed = {}
+
+    async def run_child(runtime, tools, task, thread_id, config, spawn_id=""):
+        child_tools = await prepare(tools, task, thread_id, config, model_name="child-model")
+        workspace = await child_tools["read_file"](path="probe.txt")
+        observed[task] = (thread_id, workspace, config["configurable"].get("cuga_lite_execution_mode"))
+        if task == "middle":
+            return await child_tools["spawn_agent"](task="grandchild", mode="sync", share_workspace=True)
+        return workspace
+
+    monkeypatch.setattr(HostWorkspaceBackend, "read_text", read_workspace)
+    monkeypatch.setattr(SpawnAgentRuntime, "_build_agent", lambda runtime, tools: tools)
+    monkeypatch.setattr(SpawnAgentRuntime, "_run_stream", run_child)
+    root_tools = await prepare(
+        [],
+        "root",
+        "root-conversation",
+        {
+            "configurable": {
+                "workspace_thread_id": "root-workspace",
+                "enable_filesystem_tools": True,
+                "cuga_lite_execution_mode": execution_mode_override,
+            }
+        },
+        model_name="profiled-lead",
+    )
+
+    assert await root_tools["read_file"](path="probe.txt") == "root-workspace"
+    result = await root_tools["spawn_agent"](task="middle", mode="sync", share_workspace=middle_shares_root)
+
+    middle_id, middle_workspace, middle_execution_mode = observed["middle"]
+    grandchild_id, grandchild_workspace, grandchild_execution_mode = observed["grandchild"]
+    assert middle_id.startswith("sub_cuga_")
+    assert grandchild_id.startswith("sub_cuga_")
+    assert middle_id != grandchild_id
+    expected_workspace = "root-workspace" if middle_shares_root else middle_id
+    assert middle_workspace == grandchild_workspace == result == expected_workspace
+    assert middle_execution_mode == grandchild_execution_mode == expected_execution_mode
+
+
 @pytest.mark.asyncio
 async def test_execute_share_workspace_sets_workspace_thread_id_in_config(monkeypatch):
     from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime
@@ -403,14 +501,31 @@ async def test_prepared_prompt_reflects_spawn_tool_defaults(
 
     from langchain_core.messages import HumanMessage
 
+    from cuga.backend import agent_spawn
     from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import CugaLiteState, create_cuga_lite_graph
     from cuga.config import settings
 
     monkeypatch.setattr(settings.agent_spawn, "enabled", True)
     monkeypatch.setattr(settings.agent_spawn, "default_mode", spawn_mode)
     monkeypatch.setattr(settings.agent_spawn, "default_share_workspace", share_workspace)
+    monkeypatch.setattr(settings.agent_spawn, "max_task_chars", 20)
     monkeypatch.setattr(settings.policy, "enabled", False)
     monkeypatch.setattr("cuga.backend.evolve.memory.memory_enabled", AsyncMock(return_value=False))
+
+    create_spawn_tools = agent_spawn.create_spawn_tools
+    created_tools = []
+
+    def create_tools_and_update_settings(spawn_futures, parent_config, parent_structured_tools, *, options):
+        created_tools.extend(
+            create_spawn_tools(spawn_futures, parent_config, parent_structured_tools, options=options)
+        )
+        # Settings reload after tools are built must not alter their prepared prompt.
+        settings.agent_spawn.default_mode = "async" if spawn_mode == "sync" else "sync"
+        settings.agent_spawn.default_share_workspace = not share_workspace
+        settings.agent_spawn.max_task_chars = 1
+        return created_tools
+
+    monkeypatch.setattr(agent_spawn, "create_spawn_tools", create_tools_and_update_settings)
     provider = MagicMock()
     provider.get_all_tools = AsyncMock(return_value=[])
     provider.get_apps = AsyncMock(return_value=[])
@@ -424,6 +539,12 @@ async def test_prepared_prompt_reflects_spawn_tool_defaults(
     )
 
     prompt = result["prepared_prompt"]
+    spawn_tool = next(tool for tool in created_tools if tool.name == "spawn_agent")
+    properties = spawn_tool.args_schema.model_json_schema()["properties"]
+    assert properties["mode"]["default"] == spawn_mode
+    assert properties["share_workspace"]["default"] is share_workspace
+    assert properties["task"]["maxLength"] == 20
+    assert "agent_spawn.max_task_chars (20)" in await spawn_tool.coroutine(task="x" * 21)
     assert f"The default is `mode='{spawn_mode}'`." in prompt
     assert f"The default is `share_workspace={share_workspace}`." in prompt
     assert "It waits and returns the subagent's result." in prompt
