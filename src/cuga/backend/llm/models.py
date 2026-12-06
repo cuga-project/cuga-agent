@@ -119,29 +119,42 @@ def _get_reasoning_chat_litellm():
                     return self.resilience_config
                 return load_resilience_config()
 
-            def _strip_dropped_params(self, params: Dict[str, Any]) -> Dict[str, Any]:
+            def _strip_dropped_params(self, params: Dict[str, Any]) -> None:
                 if not self.dropped_params:
-                    return params
+                    return
                 for key in self.dropped_params:
                     params.pop(key, None)
+                extra_body = params.get("extra_body")
+                if isinstance(extra_body, Mapping):
+                    params["extra_body"] = {
+                        key: value for key, value in extra_body.items() if key not in self.dropped_params
+                    }
+
+            def _completion_params(self, params: Dict[str, Any]) -> Dict[str, Any]:
+                self._strip_dropped_params(params)
+                if params.get("custom_llm_provider") == "openai" and params.get("api_base"):
+                    # The OpenAI-compatible LiteLLM route filters Anthropic's top-level
+                    # thinking parameter. Send it as a gateway-specific body field.
+                    thinking = params.pop("thinking", None)
+                    if thinking is not None and "extra_body" not in self.dropped_params:
+                        extra_body = dict(params.get("extra_body") or {})
+                        extra_body.setdefault("thinking", thinking)
+                        params["extra_body"] = extra_body
+                params.setdefault("num_retries", 0)
                 return params
 
             def completion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
-                call_kwargs = self._strip_dropped_params(dict(kwargs))
-                call_kwargs.setdefault("num_retries", 0)
                 return execute_with_retry_sync(
                     self.client.completion,
                     config=self._resolved_resilience_config(),
-                    kwargs=call_kwargs,
+                    kwargs=self._completion_params(kwargs),
                 )
 
             async def acompletion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
-                call_kwargs = self._strip_dropped_params(dict(kwargs))
-                call_kwargs.setdefault("num_retries", 0)
                 return await execute_with_retry_async(
                     self.client.acompletion,
                     config=self._resolved_resilience_config(),
-                    kwargs=call_kwargs,
+                    kwargs=self._completion_params(kwargs),
                 )
 
             def _create_message_dicts(
@@ -763,10 +776,10 @@ class LLMManager:
             d['resolved_api_version'] = self._get_api_version(model_settings, platform)
             d['resolved_base_url'] = self._get_base_url(model_settings, platform)
             d['resolved_http_timeout'] = self._get_http_timeout(model_settings)
-            from cuga.backend.llm.request_params import get_dropped_request_params, load_thinking_config
-
-            d['resolved_dropped_params'] = list(get_dropped_request_params(platform, resolved_model_name))
             if platform == 'litellm':
+                from cuga.backend.llm.request_params import get_dropped_request_params, load_thinking_config
+
+                d['resolved_dropped_params'] = list(get_dropped_request_params(platform, resolved_model_name))
                 thinking_cfg = load_thinking_config()
                 d['resolved_thinking'] = {
                     'enabled': thinking_cfg.enabled,
@@ -1684,6 +1697,8 @@ class LLMManager:
                     keys=("stop",),
                 )
             if thinking_kwargs:
+                if "thinking" in thinking_kwargs:
+                    litellm_params.pop("thinking", None)
                 merged_model_kwargs = dict(litellm_params.get("model_kwargs") or {})
                 merged_model_kwargs.update(thinking_kwargs)
                 litellm_params["model_kwargs"] = merged_model_kwargs
