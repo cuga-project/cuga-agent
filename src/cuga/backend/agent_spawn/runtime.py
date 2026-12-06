@@ -227,6 +227,7 @@ class SpawnAgentRuntime:
         for key in (
             "skills_enabled",
             "skills_folder",
+            "enable_filesystem_tools",
             "knowledge_agent_id",
             "knowledge_user_id",
             "cuga_lite_execution_mode",
