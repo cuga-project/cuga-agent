@@ -30,7 +30,7 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
     enforce_step_limit,
 )
 from cuga.backend.cuga_graph.utils.harmony import contains_harmony_tokens, strip_harmony_tokens
-from cuga.backend.cuga_graph.utils.surrogates import cap_tool_call_nesting, repair_message
+from cuga.backend.cuga_graph.utils.surrogates import cap_tool_call_nesting, repair_message, repair_surrogates
 from cuga.backend.llm.finish_reason import extract_finish_reason, is_length_finish_reason
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     FC_PENDING_KEY,
@@ -41,6 +41,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.prepare_node import create_
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.response_utils import (
     clean_empty_response_retry_meta,
     extract_code_from_response_tool_calls,
+    replay_tool_call_updates,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.sandbox_node import create_sandbox_node
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.bind_tools import (
@@ -108,7 +109,7 @@ FC_TRUNCATED_TOOL_CALL_REPLY = (
 )
 FC_TRUNCATED_CONTINUE_PROMPT = (
     "Your previous reply was cut off at the output token limit. "
-    "Continue directly from where you stopped without repeating earlier text."
+    "Continue directly from where you stopped without repeating earlier text. Respond with text only."
 )
 FC_TRUNCATED_TEXT_ERROR = (
     "The model's reply was cut off at the output token limit and remained incomplete "
@@ -147,10 +148,15 @@ def _unanswered_call_replies(calls: List[Any], invalid: List[Any], reason: str) 
     when the run ends here (step limit, spent budget).
     """
     out: List[ToolMessage] = []
-    for index, call in enumerate(list(calls or []) + list(invalid or [])):
-        call_id = (str(call.get("id") or "") if isinstance(call, dict) else "") or f"call_{index}"
-        name = (call.get("name") if isinstance(call, dict) else None) or "unknown"
-        out.append(ToolMessage(content=reason, tool_call_id=call_id, name=str(name), status="error"))
+    for prefix, group in (("call", calls), ("invalid", invalid)):
+        for index, call in enumerate(group):
+            call_id = str(call.get("id") or "") if isinstance(call, dict) else ""
+            name = str(call.get("name") or "unknown") if isinstance(call, dict) else "unknown"
+            out.append(
+                ToolMessage(
+                    content=reason, tool_call_id=call_id or f"{prefix}_{index}", name=name, status="error"
+                )
+            )
     return out
 
 
@@ -191,24 +197,24 @@ def _normalize_history_for_replay(messages: List[Any]) -> List[BaseMessage]:
     for m in messages or []:
         if isinstance(m, ToolMessage):
             if m.tool_call_id in pending:
-                pending.pop(m.tool_call_id, None)
-                out.append(m)
+                name = pending.pop(m.tool_call_id)
+                out.append(m.model_copy(update={"name": name}) if m.name != name else m)
             else:
                 close_pending()
                 out.append(HumanMessage(content=_tool_result_as_text(m.name, _message_text(m))))
             continue
         close_pending()
         if isinstance(m, AIMessage):
-            ak = m.additional_kwargs or {}
-            update: Dict[str, Any] = {}
+            update = replay_tool_call_updates(m)
+            ak = update.get("additional_kwargs", m.additional_kwargs)
             if any(k in ak for k in _REASONING_KEYS):
                 update["additional_kwargs"] = {k: v for k, v in ak.items() if k not in _REASONING_KEYS}
             if isinstance(m.content, str) and "<|" in m.content:
                 update["content"] = strip_harmony_tokens(m.content)
             msg = m.model_copy(update=update) if update else m
             if msg.tool_calls:
-                for i, c in enumerate(msg.tool_calls):
-                    pending[str(c.get("id") or f"call_{i}")] = str(c.get("name") or "")
+                for call in msg.tool_calls:
+                    pending[str(call["id"])] = str(call.get("name") or "")
                 out.append(msg)
             elif _message_text(msg).strip():
                 out.append(msg)
@@ -677,7 +683,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
 
         # Cap deeply nested tool-call arguments (> 64 levels) before reply repair
         # runs so recursive repair and checkpoint serialization cannot overflow (#1225).
-        response = cap_tool_call_nesting(response)
+        response, capped_argument_indexes = cap_tool_call_nesting(response)
         # Same reply repair as call_model's CodeAct path (content, reasoning and
         # tool-call arguments), before the reply is kept verbatim (#963).
         response = repair_message(response)
@@ -770,6 +776,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 invalid_tool_calls,
                 tools,
                 one_per_step=one_per_step,
+                capped_argument_indexes=capped_argument_indexes,
                 # A provider-safe alias is what the model was shown; the block, and so
                 # the approval scan and VERIFY, call the real tool. The reply keeps the alias.
                 resolve_name=lambda issued: resolve_tool_names(issued, tools),
@@ -825,11 +832,12 @@ class AgentGraphAdapter(CoreGraphAdapter):
 
         if truncated:
             # Cut-off text reply: continue up to MAX_TRUNCATED_CONTINUATIONS times and join
-            # the parts. Preserve raw boundary whitespace when chunks are plain strings so
-            # joined text does not lose spaces between tokens (#1225).
-            raw_first = getattr(response, "content", "")
-            first_part = strip_harmony_tokens(raw_first) if isinstance(raw_first, str) else content
+            # the parts, retaining whitespace at the boundary of each chunk (#1225).
+            first_part = strip_harmony_tokens(normalize_assistant_text(response.content, strip_outer=False))
             parts: List[str] = [first_part]
+            # Keep the original tool schemas when replay includes tool results.
+            # The continuation prompt and reply check limit recovery to text.
+            continuation_model = bound if any(isinstance(m, ToolMessage) for m in msgs) else active_model
             still_truncated = True
             for attempt in range(1, MAX_TRUNCATED_CONTINUATIONS + 1):
                 logger.warning(
@@ -842,18 +850,16 @@ class AgentGraphAdapter(CoreGraphAdapter):
                     AIMessage(content="".join(parts)),
                     HumanMessage(content=FC_TRUNCATED_CONTINUE_PROMPT),
                 ]
-                cont_resp, _ = await self._invoke_fc_model(bound, cont_msgs, invoke_config)
+                cont_resp, _ = await self._invoke_fc_model(continuation_model, cont_msgs, invoke_config)
                 if cont_resp is None:
                     break
-                cont_resp = repair_message(cap_tool_call_nesting(cont_resp))
-                raw_cont = getattr(cont_resp, "content", "")
-                cont_text = (
-                    strip_harmony_tokens(raw_cont)
-                    if isinstance(raw_cont, str)
-                    else strip_harmony_tokens(normalize_assistant_text(raw_cont) or "")
-                )
-                if cont_text:
-                    parts.append(cont_text)
+                if getattr(cont_resp, "tool_calls", None) or getattr(cont_resp, "invalid_tool_calls", None):
+                    continue
+                cont_text = normalize_assistant_text(getattr(cont_resp, "content", ""), strip_outer=False)
+                cont_text = strip_harmony_tokens(repair_surrogates(cont_text))
+                if not cont_text.strip():
+                    continue
+                parts.append(cont_text)
                 finish_reason = extract_finish_reason(cont_resp)
                 still_truncated = is_length_finish_reason(finish_reason)
                 if not still_truncated:
