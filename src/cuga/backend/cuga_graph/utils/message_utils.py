@@ -16,6 +16,9 @@ from langchain_core.messages import (
 from loguru import logger
 
 
+ACTIVE_USER_REQUEST = "cuga_active_user_request"
+
+
 def convert_to_proper_message_type(message: BaseMessage) -> BaseMessage:
     """
     Convert a generic BaseMessage to a proper message subclass.
