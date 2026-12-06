@@ -289,12 +289,18 @@ class CodeExecutor:
         try:
             if mode in ('e2b', 'execd'):
                 executor = cls._get_e2b_executor() if mode == 'e2b' else cls._get_execd_executor()
+                timeout_override = (
+                    {"execution_timeout": execution_timeout}
+                    if mode == 'execd' and execution_timeout is not None
+                    else {}
+                )
                 result, parsed_locals = await executor.execute_for_cuga_lite(
                     wrapped_code=wrapped_code,
                     context_locals=_locals,
                     state=state,
                     thread_id=thread_id,
                     apps_list=apps_list,
+                    **timeout_override,
                 )
                 _locals.update(parsed_locals)
             else:
