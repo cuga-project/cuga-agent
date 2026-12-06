@@ -46,13 +46,13 @@ from cuga.backend.cuga_graph.state.agent_state import AgentState, VariablesManag
 from cuga.config import get_tenant_id, settings
 from ..common.benchmark_mode import is_relaxed_execution
 from ..common.run_output import (
-    format_run_command_output,
     get_run_command_settings,
     resolve_run_command_timeout,
 )
 from ..base_executor import RemoteExecutor
 from ...tracking.tracker import counted_tool_call
 from . import block_runner, connection, tool_callback
+from .command_output import CommandOutput
 from .kernel_templates import (
     CHARGE_NAME,
     charged_tools_code,
@@ -814,6 +814,18 @@ del _cuga_bootstrap
         *,
         timeout: Optional[float] = None,
     ) -> tuple[str, str, bool]:
+        result = await cls._run_shell_command_result(command, thread_id, extra_env, timeout=timeout)
+        return result.as_split_output()
+
+    @classmethod
+    async def _run_shell_command_result(
+        cls,
+        command: str,
+        thread_id: Optional[str],
+        extra_env: Optional[dict[str, str]] = None,
+        *,
+        timeout: Optional[float] = None,
+    ) -> CommandOutput:
         try:
             return await cls._run_shell_command_once(command, thread_id, extra_env, timeout=timeout)
         except _KernelGone as exc:
@@ -829,7 +841,7 @@ del _cuga_bootstrap
         extra_env: Optional[dict[str, str]] = None,
         *,
         timeout: Optional[float] = None,
-    ) -> tuple[str, str, bool]:
+    ) -> CommandOutput:
         """Run one shell command in the thread's workspace via ``POST /command``.
 
         Resolving the code context first is what makes the shell and the agent's
@@ -901,20 +913,17 @@ del _cuga_bootstrap
         async with cls._client(timeout_s + 30.0, routing_id) as client:
             async with client.stream("POST", f"{cls._base_url()}/command", json=payload) as response:
                 await cls._raise_for_status(response)
-                _combined, out, err, failure = await cls._consume_stream(response)
+                combined, out, err, failure = await cls._consume_stream(response)
 
         elapsed = int((time.monotonic() - t0) * 1000)
         # Joined with newlines, unlike /code: a command emits one event per
         # output line with the terminator stripped, while a kernel sends its
         # text with the newlines already in it. Concatenating command events
         # would run every line of output together.
-        stdout = "\n".join(out)
-        stderr = "\n".join(err)
-        if failure:
-            detail = failure.get("evalue") or failure.get("ename") or "command failed"
-            stderr = f"{stderr}\n[exit] {detail}".strip()
+        result = CommandOutput("\n".join(combined), "\n".join(out), "\n".join(err), failure)
+        stdout, stderr, failed = result.as_split_output()
 
-        status = "✗" if failure else "✓"
+        status = "✗" if failed else "✓"
         if is_fs_op:
             logger.info(
                 f"[execd:fs] {status}{op_hint} "
@@ -930,7 +939,7 @@ del _cuga_bootstrap
             if stderr:
                 logger.debug(f"[execd:shell] stderr thread={thread_id}: {stderr[:300]}")
 
-        return stdout, stderr, bool(failure)
+        return result
 
     @classmethod
     def _confine_to_thread_workspace(cls, command: str, thread_id: Optional[str]) -> str:
@@ -944,10 +953,8 @@ del _cuga_bootstrap
             try:
                 normalized = self._confine_to_thread_workspace(cmd, thread_id)
                 eff_timeout = resolve_run_command_timeout(timeout)
-                stdout, stderr, failed = await self._run_shell_command(
-                    normalized, thread_id, timeout=eff_timeout
-                )
-                return format_run_command_output(stdout, stderr, failed=failed, cmd=cmd)
+                result = await self._run_shell_command_result(normalized, thread_id, timeout=eff_timeout)
+                return result.format(cmd, eff_timeout)
             except Exception as exc:
                 return f"[run_command error] {exc}"
 
