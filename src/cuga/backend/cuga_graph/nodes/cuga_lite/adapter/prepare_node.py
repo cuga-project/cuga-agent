@@ -503,28 +503,34 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
 
         # ── agent_spawn: tool injection ────────────────────────────────────────────
         # Inject spawn_agent + get_agent_result when nesting is still allowed.
-        # Done AFTER all tools are registered so children always inherit the parent set.
         _agent_spawn_enabled = getattr(settings.agent_spawn, "enabled", False)
         _max_spawn_depth = getattr(settings.agent_spawn, "max_spawn_depth", 2)
         if _agent_spawn_enabled and _spawn_depth_now < _max_spawn_depth:
             from cuga.backend.agent_spawn import (
                 create_spawn_tools,
                 format_available_agents_block,
+                resolve_spawn_agent_options,
                 thread_spawn_futures,
             )
 
-            _parent_structured_tools_for_subagent = (
-                list(tools_for_execution) + _skill_callable_tools + list(_runtime_bundle.prompt_tools)
-            )
+            # The child rebuilds filesystem and shell tools for its resolved workspace.
+            _parent_structured_tools_for_subagent = list(tools_for_execution) + _skill_callable_tools
 
             _spawn_thread_id = logical_thread_id(
-                (config or {}).get("configurable", {}),
+                configurable,
                 getattr(state, "thread_id", None) or adapter._thread_id or "",
             )
+            # The child may use a different model profile. Carry the lead's resolved mode.
+            _parent_config_for_subagent = {
+                **(config or {}),
+                "configurable": {**configurable, "cuga_lite_execution_mode": _execution_mode},
+            }
+            _spawn_options = resolve_spawn_agent_options()
             agent_spawn_tools = create_spawn_tools(
                 spawn_futures=thread_spawn_futures(_spawn_thread_id),
-                parent_config=config,
+                parent_config=_parent_config_for_subagent,
                 parent_structured_tools=_parent_structured_tools_for_subagent,
+                options=_spawn_options,
             )
             tools_for_prompt.extend(agent_spawn_tools)
             for _st in agent_spawn_tools:
@@ -533,7 +539,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                     adapter._tools_context[_st.name] = make_tool_awaitable(_stfn)
 
             agents_prompt_section = format_available_agents_block(
-                function_calling=_execution_mode == EXECUTION_MODE_FUNCTION_CALLING
+                function_calling=_execution_mode == EXECUTION_MODE_FUNCTION_CALLING,
+                options=_spawn_options,
             )
             agents_enabled = True
             logger.info(
