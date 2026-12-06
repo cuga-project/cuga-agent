@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_openai.chat_models.base import _convert_message_to_dict
 from langgraph.graph import END
 
 from cuga.backend.agent_spawn.runtime import _spawn_depth
@@ -16,6 +17,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.graph_adapter import (
     FC_TRUNCATED_TEXT_ERROR,
     FC_TRUNCATED_TOOL_CALL_REPLY,
     AgentGraphAdapter,
+    _normalize_history_for_replay,
 )
 from cuga.backend.cuga_graph.utils.surrogates import (
     DEEP_NESTING_PLACEHOLDER,
@@ -73,12 +75,14 @@ def _state(messages=None, step_count: int = 0):
     )
 
 
-async def _turn(adapter: AgentGraphAdapter, model: _SequenceModel, state: Any):
+async def _turn(
+    adapter: AgentGraphAdapter, model: _SequenceModel, state: Any, *, active_model: Any = _UNBOUND
+):
     return await adapter.execute_call_model_fc(
         state=state,
         config=None,
         configurable=_FC,
-        active_model=_UNBOUND,
+        active_model=active_model,
         bound=model,
         invoke_config={},
         system_content="SYS",
@@ -111,46 +115,68 @@ def test_finish_reason_extraction_across_providers(metadata, expected_reason, ex
 @pytest.mark.unit
 async def test_cutoff_text_reply_continues_and_joins_parts():
     """A cut-off text reply is continued up to 3 times and joined cleanly when it finishes."""
-    model = _SequenceModel(
+    model = _SequenceModel([AIMessage(content="Part 1. ", response_metadata={"finish_reason": "length"})])
+    unbound = _SequenceModel(
         [
-            AIMessage(content="Part 1. ", response_metadata={"finish_reason": "length"}),
             AIMessage(content="Part 2. ", response_metadata={"finish_reason": "length"}),
             AIMessage(content="Part 3.", response_metadata={"finish_reason": "stop"}),
         ]
     )
-    cmd = await _turn(_adapter(), model, _state())
+    cmd = await _turn(_adapter(), model, _state(), active_model=unbound)
 
     assert cmd.goto == END
     assert cmd.update["final_answer"] == "Part 1. Part 2. Part 3."
     assert "error" not in cmd.update
-    assert len(model.calls) == 3
+    assert len(model.calls) == 1
+    assert len(unbound.calls) == 2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("initial", "continuation", "expected"),
+    [
+        ("Hello", [{"type": "text", "text": " world"}], "Hello world"),
+        ([{"type": "text", "text": "Hello "}], "world", "Hello world"),
+        ("Hello", [{"type": "text", "text": " "}, {"type": "text", "text": "world"}], "Hello world"),
+        (
+            [{"type": "text", "text": "First paragraph"}],
+            [{"type": "text", "text": "\n\nSecond paragraph"}],
+            "First paragraph\n\nSecond paragraph",
+        ),
+    ],
+)
+async def test_structured_text_continuation_preserves_chunk_boundaries(initial, continuation, expected):
+    model = _SequenceModel([AIMessage(content=initial, response_metadata={"finish_reason": "length"})])
+    unbound = _SequenceModel([AIMessage(content=continuation, response_metadata={"finish_reason": "stop"})])
+
+    cmd = await _turn(_adapter(), model, _state(), active_model=unbound)
+
+    assert cmd.goto == END
+    assert cmd.update["final_answer"] == expected
 
 
 @pytest.mark.unit
 async def test_cutoff_text_reply_fails_lead_agent_after_3_continuations():
     """If a lead agent's reply is still cut off after 3 continuations, fail the turn with a clear error."""
-    model = _SequenceModel(
-        [
-            AIMessage(content="chunk 0 ", response_metadata={"finish_reason": "length"}),
-            AIMessage(content="chunk 1 ", response_metadata={"finish_reason": "length"}),
-            AIMessage(content="chunk 2 ", response_metadata={"finish_reason": "length"}),
-            AIMessage(content="chunk 3 ", response_metadata={"finish_reason": "length"}),
-        ]
+    model = _SequenceModel([AIMessage(content="chunk 0 ", response_metadata={"finish_reason": "length"})])
+    unbound = _SequenceModel(
+        [AIMessage(content=f"chunk {i} ", response_metadata={"finish_reason": "length"}) for i in range(1, 4)]
     )
-    cmd = await _turn(_adapter(), model, _state())
+    cmd = await _turn(_adapter(), model, _state(), active_model=unbound)
 
     assert cmd.goto == END
     assert cmd.update["error"] == FC_TRUNCATED_TEXT_ERROR
     assert cmd.update["final_answer"] == FC_TRUNCATED_TEXT_ERROR
-    assert len(model.calls) == 4  # initial + 3 continuations
+    assert len(model.calls) == 1
+    assert len(unbound.calls) == 3
 
 
 @pytest.mark.unit
 async def test_cutoff_text_reply_marks_subagent_instead_of_failing():
     """Inside a sub-agent, a still-cut-off reply is marked and returned instead of failing."""
-    model = _SequenceModel(
+    model = _SequenceModel([AIMessage(content="Part A ", response_metadata={"stop_reason": "max_tokens"})])
+    unbound = _SequenceModel(
         [
-            AIMessage(content="Part A ", response_metadata={"stop_reason": "max_tokens"}),
             AIMessage(content="Part B ", response_metadata={"stop_reason": "max_tokens"}),
             AIMessage(content="Part C ", response_metadata={"stop_reason": "max_tokens"}),
             AIMessage(content="Part D", response_metadata={"stop_reason": "max_tokens"}),
@@ -158,7 +184,7 @@ async def test_cutoff_text_reply_marks_subagent_instead_of_failing():
     )
     token = _spawn_depth.set(1)
     try:
-        cmd = await _turn(_adapter(), model, _state())
+        cmd = await _turn(_adapter(), model, _state(), active_model=unbound)
     finally:
         _spawn_depth.reset(token)
 
@@ -166,7 +192,45 @@ async def test_cutoff_text_reply_marks_subagent_instead_of_failing():
     assert "error" not in cmd.update
     assert cmd.update["final_answer"].startswith("Part A Part B Part C Part D")
     assert cmd.update["final_answer"].endswith(FC_SUBAGENT_TRUNCATED_MARKER)
-    assert len(model.calls) == 4
+    assert len(model.calls) == 1
+    assert len(unbound.calls) == 3
+
+
+@pytest.mark.unit
+async def test_text_continuation_preserves_bound_provider_transcript_with_tool_history():
+    history = [
+        HumanMessage(content="Read the result"),
+        AIMessage(content="", tool_calls=[{"id": "done", "name": "write_doc", "args": {}}]),
+        ToolMessage(content="tool evidence", tool_call_id="done", name="write_doc"),
+    ]
+    bound = _SequenceModel(
+        [
+            AIMessage(content="First part. ", response_metadata={"finish_reason": "length"}),
+            AIMessage(content="Second part.", response_metadata={"finish_reason": "stop"}),
+        ]
+    )
+    cmd = await _turn(_adapter(), bound, _state(history))
+
+    assert cmd.update["final_answer"] == "First part. Second part."
+    assert any(isinstance(msg, ToolMessage) for msg in bound.calls[1])
+
+
+@pytest.mark.unit
+async def test_text_continuation_requires_text_without_tool_calls():
+    initial = AIMessage(content="First part.", response_metadata={"finish_reason": "length"})
+    tool_only = AIMessage(
+        content="",
+        tool_calls=[{"name": "write_doc", "args": {"content": "remaining"}, "id": "tool_1"}],
+        response_metadata={"finish_reason": "tool_calls"},
+    )
+    blank = AIMessage(content="  ", response_metadata={"finish_reason": "stop"})
+    unbound = _SequenceModel([tool_only, blank, blank])
+    cmd = await _turn(_adapter(), _SequenceModel([initial]), _state(), active_model=unbound)
+
+    assert cmd.goto == END
+    assert cmd.update["error"] == FC_TRUNCATED_TEXT_ERROR
+    assert len(unbound.calls) == 3
+    assert all(not msg.tool_calls for msgs in unbound.calls for msg in msgs if isinstance(msg, AIMessage))
 
 
 @pytest.mark.unit
@@ -200,6 +264,52 @@ async def test_cutoff_tool_call_is_refused_without_execution():
         assert "split" in reply.content.lower()
         assert "output token limit" in reply.content.lower()
 
+    replay = [_convert_message_to_dict(msg) for msg in _normalize_history_for_replay(msgs)]
+    assistant = next(msg for msg in replay if msg["role"] == "assistant")
+    assert [call["id"] for call in assistant["tool_calls"]] == ["call_1", "call_2"]
+    assert assistant["tool_calls"][1]["function"]["arguments"] == "{}"
+    assert [msg["tool_call_id"] for msg in replay if msg["role"] == "tool"] == ["call_1", "call_2"]
+    assert resp.invalid_tool_calls[0]["args"] == '{"content": "unterminated'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("has_invalid_arguments", [False, True])
+async def test_cutoff_tool_call_replay_sanitizes_names_and_retains_ids(has_invalid_arguments):
+    bad_calls = (
+        [
+            {"name": "invalid name", "args": '{"incomplete":', "id": "invalid_args"},
+        ]
+        if has_invalid_arguments
+        else []
+    )
+    message = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "", "args": {}, "id": "empty_name"},
+            {"name": "invalid name", "args": {}, "id": "malformed_name"},
+            {"name": "write_doc", "args": {}, "id": "valid_name"},
+        ],
+        invalid_tool_calls=bad_calls,
+        response_metadata={"finish_reason": "length"},
+    )
+    cmd = await _turn(_adapter(), _SequenceModel([message]), _state())
+    assert cmd.goto == "call_model"
+    assert cmd.update["script"] is None
+
+    messages = _normalize_history_for_replay(cmd.update["chat_messages"])
+    replay = [_convert_message_to_dict(msg) for msg in messages]
+    assistant = next(msg for msg in replay if msg["role"] == "assistant")
+    outgoing = [(call["id"], call["function"]["name"]) for call in assistant["tool_calls"]]
+    expected = [("empty_name", "unknown"), ("malformed_name", "unknown"), ("valid_name", "write_doc")]
+    if has_invalid_arguments:
+        expected.append(("invalid_args", "unknown"))
+    assert outgoing == expected
+    assert [(msg.tool_call_id, msg.name) for msg in messages if isinstance(msg, ToolMessage)] == expected
+    assert [msg["tool_call_id"] for msg in replay if msg["role"] == "tool"] == [
+        call_id for call_id, _ in expected
+    ]
+    assert [call["name"] for call in message.tool_calls] == ["", "invalid name", "write_doc"]
+
 
 def _make_nested_dict(depth: int, leaf: Any = "ok") -> dict:
     """Build a dict nested *depth* levels deep iteratively (no recursion)."""
@@ -225,15 +335,18 @@ def test_cap_tool_call_nesting_preserves_shallow_and_truncates_deep_without_recu
         content="",
         tool_calls=[{"name": "write_doc", "args": _make_nested_dict(10), "id": "c_shallow"}],
     )
-    assert cap_tool_call_nesting(shallow_msg) is shallow_msg
+    shallow, shallow_indexes = cap_tool_call_nesting(shallow_msg)
+    assert shallow is shallow_msg
+    assert not shallow_indexes
 
     # 2000 levels exceeds Python's default recursion limit (1000)
     deep_msg = AIMessage(
         content="caf\ud800",
         tool_calls=[{"name": "write_doc", "args": _make_nested_dict(2000), "id": "c_deep"}],
     )
-    capped = cap_tool_call_nesting(deep_msg)
+    capped, capped_indexes = cap_tool_call_nesting(deep_msg)
     assert capped is not deep_msg
+    assert capped_indexes == {0}
     capped_args = capped.tool_calls[0]["args"]
     assert _measure_depth(capped_args) == MAX_TOOL_ARG_DEPTH
 
@@ -249,8 +362,8 @@ def test_cap_tool_call_nesting_preserves_shallow_and_truncates_deep_without_recu
 
 
 @pytest.mark.unit
-async def test_fc_turn_handles_deeply_nested_tool_call_without_recursion_error():
-    """An FC turn with 1500-level nested tool-call arguments does not crash reply repair."""
+async def test_fc_turn_rejects_deeply_nested_tool_call_without_recursion_error():
+    """A capped call receives a ToolMessage and never produces an executable script."""
     resp = AIMessage(
         content="",
         tool_calls=[{"name": "write_doc", "args": {"content": _make_nested_dict(1500)}, "id": "c_nest"}],
@@ -259,7 +372,29 @@ async def test_fc_turn_handles_deeply_nested_tool_call_without_recursion_error()
     model = _SequenceModel([resp])
     cmd = await _turn(_adapter(), model, _state())
 
-    assert cmd.goto == "sandbox"
-    persisted_ai = cmd.update["chat_messages"][-1]
+    assert cmd.goto == "call_model"
+    assert cmd.update["script"] is None
+    persisted_ai, reply = cmd.update["chat_messages"][-2:]
     assert isinstance(persisted_ai, AIMessage)
     assert _measure_depth(persisted_ai.tool_calls[0]["args"]["content"]) <= MAX_TOOL_ARG_DEPTH
+    assert reply.tool_call_id == "c_nest"
+    assert reply.status == "error"
+    assert "shallower arguments" in reply.content
+
+
+@pytest.mark.unit
+async def test_capped_call_cannot_enter_script_alongside_valid_call():
+    resp = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "write_doc", "args": {"content": _make_nested_dict(100)}, "id": "capped"},
+            {"name": "write_doc", "args": {"content": "safe argument"}, "id": "safe"},
+        ],
+    )
+    cmd = await _turn(_adapter(), _SequenceModel([resp]), _state())
+    assert cmd.goto == "sandbox"
+    assert "safe argument" in cmd.update["script"]
+    assert DEEP_NESTING_PLACEHOLDER not in cmd.update["script"]
+    capped, valid = cmd.update["cuga_lite_metadata"]["fc_pending"]
+    assert capped["id"] == "capped" and capped["reply"]["status"] == "error"
+    assert valid["id"] == "safe" and valid["var"]
