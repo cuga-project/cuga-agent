@@ -38,9 +38,11 @@ import json
 import keyword
 import math
 import re
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 
 from langchain_core.messages import ToolMessage
+
+from cuga.backend.cuga_graph.utils.surrogates import MAX_TOOL_ARG_DEPTH
 
 FC_PENDING_KEY = "fc_pending"
 """Metadata key: the turn's call plan while the sandbox runs the block; cleared on every sandbox exit."""
@@ -193,6 +195,7 @@ def plan_tool_calls(
     *,
     one_per_step: bool,
     resolve_name: Optional[Callable[[str], str]] = None,
+    capped_argument_indexes: Collection[int] = (),
 ) -> Tuple[Optional[str], List[Dict[str, Any]]]:
     """Translate one turn's calls into ``(block, plan)``.
 
@@ -221,6 +224,12 @@ def plan_tool_calls(
         }
         plan.append(entry)
 
+        if index in capped_argument_indexes:
+            entry["reply"] = _pre_decided(
+                f"Not executed: tool arguments exceeded {MAX_TOOL_ARG_DEPTH} levels of nesting. "
+                "Re-issue the call with shallower arguments."
+            )
+            continue
         if not name:
             entry["reply"] = _pre_decided("Tool call carried no tool name.")
             continue
