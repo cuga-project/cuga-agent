@@ -113,7 +113,9 @@ def test_strict_without_a_checker_is_rejected_when_the_agent_is_built():
 
     with pytest.raises(ValueError, match="citation_strict needs citation_check"):
         CugaAgent(citation_strict=True)
-    CugaAgent(citation_check="nli", citation_strict=True)
+    CugaAgent(citation_check="llm", citation_strict=True)
+    with pytest.raises(ValueError, match="citation_check must be one of 'off', 'reused', 'llm'"):
+        CugaAgent(citation_check="nli")
 
 
 def test_strict_from_the_settings_is_checked_against_the_agent_s_checker(monkeypatch):
@@ -272,6 +274,55 @@ def _in_run(agent, read):
     return asyncio.run(graph.compile().ainvoke({"out": None}, config=run_config))["out"]
 
 
+@pytest.mark.parametrize("citation_strict, expected", [(True, ("Issued to Globex .", [])), (False, None)])
+def test_empty_answer_fallback_uses_the_agents_own_citation_settings(monkeypatch, citation_strict, expected):
+    """The fallback runs after the graph run ended, so it must read this agent's settings the way
+    the run did. A strict agent (citation_check="llm") strips a contradicted citation; without
+    strict the answer keeps it with its verdict. No module-level lookup is set here: the agent's
+    own config is the only place the settings are."""
+    import json
+
+    from cuga.backend.cuga_graph.nodes.answer import final_answer
+
+    agent = _agent_with_knowledge(monkeypatch, citation_check="llm", citation_strict=citation_strict)
+    agent._model = SimpleNamespace(name="agent's model")
+
+    async def _noop_initialized():
+        return None
+
+    async def _contradicted(prompt: str) -> str:
+        return json.dumps({"1": "contradicted"})
+
+    monkeypatch.setattr(agent, "_ensure_initialized", _noop_initialized)
+    monkeypatch.setattr(final_answer, "_citation_check_llm", lambda: SimpleNamespace(generate=_contradicted))
+    thread_id = f"sdk-fallback-own-settings-{citation_strict}"
+    chunk = SimpleNamespace(
+        text="Invoice INV-9 was issued to Contoso.",
+        filename="inv.txt",
+        page=1,
+        scope="agent",
+        score=0.9,
+        section_path="",
+    )
+    agent._compiled_graph = _StubGraph(
+        {
+            "final_answer": "",
+            "chat_messages": [AIMessage(content="Issued to Globex [s1].")],
+            "variables_storage": {},
+            "tool_calls": [],
+        },
+        on_ainvoke=lambda: get_ledger(thread_id).register(chunk, query="q"),
+    )
+
+    result = asyncio.run(agent.invoke("question", thread_id=thread_id))
+
+    if expected is not None:
+        assert (result.answer, result.sources) == expected
+    else:
+        assert result.answer == "Issued to Globex [1]."
+        assert [(s["filename"], s["support"]) for s in result.sources] == [("inv.txt", "contradicted")]
+
+
 def _citation_settings():
     from cuga.backend.knowledge import sources
 
@@ -288,10 +339,10 @@ def test_citation_params_apply_to_the_agent_s_own_runs(monkeypatch):
     this agent's runs, and the "llm" checker uses this agent's model."""
     from cuga.backend.cuga_graph.nodes.answer import final_answer
 
-    agent = _agent_with_knowledge(monkeypatch, citation_check="nli", citation_strict=True)
+    agent = _agent_with_knowledge(monkeypatch, citation_check="llm", citation_strict=True)
     agent._model = SimpleNamespace(name="agent's model")
 
-    assert _in_run(agent, _citation_settings) == (True, "nli", True, True)
+    assert _in_run(agent, _citation_settings) == (True, "llm", True, True)
     assert _in_run(agent, lambda: final_answer._citation_check_llm()._model) is agent._model
 
 

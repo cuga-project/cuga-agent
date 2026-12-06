@@ -142,7 +142,7 @@ class InvokeResult(BaseModel):
         "citations are enabled and the answer cites retrieved chunks. "
         "section_path and score are optional (omitted when absent); support "
         "(supported | contradicted | not_stated) is present when the citation check judged the "
-        "source: every cited source with knowledge.citation_check 'llm' or 'nli', and citations reused "
+        "source: every cited source with knowledge.citation_check 'llm', and citations reused "
         "from an earlier turn with 'reused' (the default); support_quote holds the passage the verdict rests on. Stream "
         "consumers: the FinalAnswerAgent node update carries both final_answer "
         "and sources.",
@@ -2058,10 +2058,10 @@ class CugaAgent:
             citation_check: Keyword-only. None = follow knowledge settings (default "reused"). How
                 citations are checked against their sources: "off" (never; citations reused from
                 an earlier turn are removed), "reused" (only those, with the agent's model),
-                "llm" (every citation, with the agent's model) or "nli" (every citation, with a
-                local model). Applies to this agent's runs only.
+                or "llm" (every citation, with the agent's model). Applies to this agent's runs
+                only.
             citation_strict: Keyword-only. None = follow knowledge settings; True shows only
-                citations the check found supported (needs citation_check "llm" or "nli").
+                citations the check found supported (needs citation_check "llm").
             checkpointer: Keyword-only LangGraph saver for the compiled graph. None = a fresh
                 `MemorySaver` (unchanged behavior). Must be async-capable; a sync-only saver
                 (e.g. `SqliteSaver`) raises `TypeError` on first compile.
@@ -3509,10 +3509,18 @@ class CugaAgent:
                 from cuga.backend.cuga_graph.nodes.answer.final_answer import FinalAnswerNode
 
                 # The same steps as FinalAnswerNode: the citation check, then resolution (strip
-                # mode when citations are off for this thread).
+                # mode when citations are off for this thread). The graph run is over, so the
+                # run's config is no longer current. Set it again: this agent's citation settings
+                # and its model come from it (run_knowledge_config, _citation_check_llm).
+                from langchain_core.runnables.config import var_child_runnable_config
+
                 fallback = SimpleNamespace(final_answer=final_answer, thread_id=thread_id, sources=[])
-                verdicts = await FinalAnswerNode.check_citation_support(fallback)
-                FinalAnswerNode.apply_citation_resolution(fallback, verdicts)
+                config_token = var_child_runnable_config.set(run_config)
+                try:
+                    verdicts = await FinalAnswerNode.check_citation_support(fallback)
+                    FinalAnswerNode.apply_citation_resolution(fallback, verdicts)
+                finally:
+                    var_child_runnable_config.reset(config_token)
                 final_answer, fallback_sources = fallback.final_answer, fallback.sources
             else:
                 fallback_sources = []
