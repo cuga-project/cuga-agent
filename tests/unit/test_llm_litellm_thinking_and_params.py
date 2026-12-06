@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -84,8 +87,8 @@ class TestRequestParamsDropLists:
         }
         validate_llm_request_params(fake_settings)
 
-    @pytest.mark.parametrize("bad_profile", ["litelm", "open_ai", "claude", "unknown-provider"])
-    def test_misspelled_profile_fails_startup_validation(self, bad_profile: str) -> None:
+    @pytest.mark.parametrize("bad_profile", ["litelm", "open_ai", "claude", "unknown-provider", "openai"])
+    def test_unsupported_profile_fails_startup_validation(self, bad_profile: str) -> None:
         fake_settings = {
             "llm": {
                 "request_params": {
@@ -141,10 +144,137 @@ class TestRequestParamsDropLists:
             "top_p",
         )
         assert get_dropped_request_params("litellm", "other-model", fake_settings) == ("presence_penalty",)
+        assert get_dropped_request_params("openai", "other-model", fake_settings) == ()
 
 
 @pytest.mark.unit
 class TestReasoningChatLiteLLMThinkingAndCache:
+    @pytest.mark.parametrize(
+        ("model_extra", "drop_thinking", "expected_limit", "expected_thinking"),
+        [
+            pytest.param({}, False, 12000, {"type": "enabled", "budget_tokens": 8000}, id="default"),
+            pytest.param({}, True, 12000, None, id="dropped"),
+            pytest.param(
+                {"thinking": {"type": "enabled", "budget_tokens": 20000}},
+                False,
+                24000,
+                {"type": "enabled", "budget_tokens": 20000},
+                id="larger-model-budget",
+            ),
+            pytest.param(
+                {"model_kwargs": {"thinking": {"type": "enabled", "budget_tokens": 2000}}},
+                False,
+                6000,
+                {"type": "enabled", "budget_tokens": 2000},
+                id="smaller-model-budget",
+            ),
+            pytest.param(
+                {"thinking": {"type": "disabled"}}, False, 4000, {"type": "disabled"}, id="disabled"
+            ),
+        ],
+    )
+    def test_gateway_serializes_thinking_and_signed_tool_history(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        model_extra: dict,
+        drop_thinking: bool,
+        expected_limit: int,
+        expected_thinking: dict | None,
+    ) -> None:
+        signed_block = {"type": "thinking", "thinking": "Call the tool.", "signature": "test-signature"}
+        tool_call = {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "get_weather", "arguments": "{}"},
+        }
+        requests = []
+
+        class GatewayHandler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                turn1 = len(requests) == 1
+                message = {"role": "assistant", "content": "It is sunny."}
+                if turn1:
+                    message.update(content="", thinking_blocks=[signed_block], tool_calls=[tool_call])
+                body = json.dumps(
+                    {
+                        "id": "test-completion",
+                        "object": "chat.completion",
+                        "created": 1,
+                        "model": "my-claude-alias",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": message,
+                                "finish_reason": "tool_calls" if turn1 else "stop",
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        drops = ("top_p", "thinking") if drop_thinking else ("top_p",)
+        monkeypatch.setattr(
+            "cuga.backend.llm.request_params.load_thinking_config",
+            lambda: ThinkingConfig(enabled=True, budget_tokens=8000),
+        )
+        monkeypatch.setattr("cuga.backend.llm.request_params.get_dropped_request_params", lambda *_: drops)
+        manager = LLMManager()
+        with ThreadingHTTPServer(("127.0.0.1", 0), GatewayHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                model_settings = {
+                    "platform": "litellm",
+                    "model": "my-claude-alias",
+                    "url": f"http://127.0.0.1:{server.server_port}",
+                    "api_key": "test-key",  # pragma: allowlist secret
+                    "max_tokens": 4000,
+                    "temperature": 0.4,
+                    "timeout": 5,
+                    "extra_params": model_extra,
+                }
+                model = manager.get_model(model_settings)
+                messages = [HumanMessage(content="What is the weather?")]
+                extra_body = {"top_p": 0.5}
+                if drop_thinking:
+                    extra_body["thinking"] = {"type": "enabled", "budget_tokens": 8000}
+                reply = model.invoke(messages, extra_body=extra_body)
+                assert reply.additional_kwargs["thinking_blocks"] == [signed_block]
+                followup = [*messages, reply, ToolMessage(content="Sunny", tool_call_id="call_1")]
+                reused_model = manager.get_model(model_settings)
+                assert reused_model is model
+                assert (
+                    asyncio.run(reused_model.ainvoke(followup, extra_body=extra_body)).content
+                    == "It is sunny."
+                )
+            finally:
+                server.shutdown()
+                thread.join()
+                manager.clear_models()
+
+        assert len(requests) == 2
+        for request in requests:
+            assert request["max_tokens"] == expected_limit
+            if expected_thinking == {"type": "disabled"}:
+                assert request["temperature"] == 0.4
+            else:
+                assert "temperature" not in request
+            assert "top_p" not in request
+            if drop_thinking:
+                assert "thinking" not in request
+            else:
+                assert request["thinking"] == expected_thinking
+        assert requests[1]["messages"][1]["thinking_blocks"] == [signed_block]
+
     def test_thinking_blocks_preserved_and_sent_back_on_next_turn(self) -> None:
         cls = _get_reasoning_chat_litellm()
         assert cls is not None
@@ -292,7 +422,7 @@ class TestReasoningChatLiteLLMThinkingAndCache:
                         "max_tokens": 4000,
                         "temperature": 0.2,
                         "top_p": 0.9,
-                        "api_key": "test-key",
+                        "api_key": "test-key",  # pragma: allowlist secret
                         "url": "http://localhost:4000",
                     }
                 )
