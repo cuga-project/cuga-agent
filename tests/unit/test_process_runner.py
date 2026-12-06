@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
+import signal
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.process_runner import (
     run_subprocess_merged,
 )
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common import process_runner
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.kernel_templates import (
     shell_tool_code,
 )
@@ -124,6 +128,68 @@ async def test_sigterm_ignored_escalates_to_sigkill(tmp_path: Path) -> None:
     while _pid_alive(child_pid) and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
     assert not _pid_alive(child_pid)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.parametrize("cancel", [False, True], ids=["timeout", "cancellation"])
+@pytest.mark.asyncio
+async def test_cleanup_escalates_after_leader_and_output_exit(tmp_path: Path, cancel: bool) -> None:
+    child = """
+from pathlib import Path
+import signal
+import time
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path('ready').touch()
+for _ in range(400):
+    if Path('release').exists():
+        Path('child-survived').touch()
+        break
+    time.sleep(0.01)
+"""
+    cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} >/dev/null 2>&1 & wait"
+    task = asyncio.create_task(
+        run_subprocess_merged(cmd, shell=True, cwd=str(tmp_path), timeout=2.0, kill_grace_s=0.1)
+    )
+    release = tmp_path / "release"
+    try:
+        async with asyncio.timeout(1.5):
+            while not (tmp_path / "ready").exists():
+                await asyncio.sleep(0.01)
+
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert (await task)[2] is True
+
+        release.touch()
+        await asyncio.sleep(0.2)
+        assert not (tmp_path / "child-survived").exists()
+    finally:
+        release.touch()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_windows_escalation_uses_subprocess_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    exited = asyncio.Event()
+
+    def kill() -> None:
+        calls.append("kill")
+        exited.set()
+
+    proc = SimpleNamespace(terminate=lambda: calls.append("terminate"), kill=kill, wait=exited.wait)
+    monkeypatch.setattr(process_runner, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(process_runner, "signal", SimpleNamespace(SIGTERM=signal.SIGTERM))
+
+    await process_runner.terminate_process_group(proc, kill_grace_s=0.01)
+
+    assert calls == ["terminate", "kill"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
