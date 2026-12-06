@@ -47,7 +47,7 @@ class HumanInTheLoopHandler:
         self._action_handlers[action_id] = handler
 
 
-# A slow checker (a hung model call, the NLI model's first download) never holds up the answer.
+# A slow checker (a hung model call) never holds up the answer.
 _CITATION_CHECK_TIMEOUT_S = 30.0
 # The run's configurable key for an SDK agent's model=, which the ``llm`` checker uses.
 CITATION_CHECK_MODEL_KEY = "citation_check_model"

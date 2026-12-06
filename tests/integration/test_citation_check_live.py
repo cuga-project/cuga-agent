@@ -1,6 +1,5 @@
-"""Both citation checkers against real models on labeled claims, including Chinese and Hindi
-sources. Live: the ``llm`` checker calls the configured agent model, and ``nli`` downloads the
-NLI model (~1 GB) on first use."""
+"""The ``llm`` citation checker against the configured agent model on labeled claims, including
+Chinese and Hindi sources. Live: it calls the model."""
 
 import asyncio
 import re
@@ -37,12 +36,9 @@ CASES = [
 ]
 
 
-@pytest.mark.parametrize("checker", ["llm", "nli"])
-def test_long_sources_support_only_what_they_state(checker):
-    """A fact past the NLI model's 512 tokens is still seen, and the same long text without the
-    fact supports nothing (whole-text NLI called the boilerplate alone "supported")."""
-    if checker == "nli":
-        pytest.importorskip("transformers")
+def test_long_sources_support_only_what_they_state():
+    """A fact deep in a long source is still seen, and the same long text without the fact
+    supports nothing."""
     from cuga.backend.knowledge_llm_bridge import CugaChatGenerator
 
     filler = " ".join(
@@ -51,9 +47,10 @@ def test_long_sources_support_only_what_they_state(checker):
     )
     sources = {"s1": filler + " The QX-7741 pump warranty lasts 36 months from installation.", "s2": filler}
     claim = "The QX-7741 pump warranty lasts 36 months"
-    generate = CugaChatGenerator().generate if checker == "llm" else None
     verdicts = asyncio.run(
-        check_citations(f"{claim} [s1]. {claim} [s2].", sources.get, checker, generate=generate)
+        check_citations(
+            f"{claim} [s1]. {claim} [s2].", sources.get, "llm", generate=CugaChatGenerator().generate
+        )
     )
     assert verdicts["s1"] == SUPPORTED
     assert verdicts["s2"] != SUPPORTED
@@ -83,24 +80,16 @@ def test_llm_checker_separates_supported_from_contradicted():
     _assert_separates(_verdicts("llm", CugaChatGenerator().generate))
 
 
-def test_nli_checker_separates_supported_from_contradicted():
-    pytest.importorskip("transformers")
-    _assert_separates(_verdicts("nli"))
-
-
-@pytest.mark.parametrize("checker", ["llm", "nli"])
-def test_supported_verdicts_quote_their_source(checker):
+def test_supported_verdicts_quote_their_source():
     """The quote is a passage of the cited source itself, in its own language (Chinese, Hindi)."""
-    if checker == "nli":
-        pytest.importorskip("transformers")
     from cuga.backend.knowledge_llm_bridge import CugaChatGenerator
 
-    generate = CugaChatGenerator().generate if checker == "llm" else None
+    generate = CugaChatGenerator().generate
     supported = [claim for claim, want in CASES if want == SUPPORTED]
     quoted = 0
     for claim in supported:
         cid = re.search(r"\[(s\d+)\]", claim).group(1)
-        verdicts = asyncio.run(check_citations(claim, SOURCES.get, checker, generate=generate))
+        verdicts = asyncio.run(check_citations(claim, SOURCES.get, "llm", generate=generate))
         if verdicts.get(cid) == SUPPORTED:
             quote = verdicts.quotes.get(cid, "")
             assert quote in SOURCES[cid], (claim, quote)
@@ -108,13 +97,10 @@ def test_supported_verdicts_quote_their_source(checker):
     assert quoted >= len(supported) - 1
 
 
-@pytest.mark.parametrize("checker", ["llm", "nli"])
 @pytest.mark.parametrize("case", ["follow-up", "strict"])
-def test_a_supported_citation_is_kept_and_a_misattributed_one_stripped(case, checker, monkeypatch):
+def test_a_supported_citation_is_kept_and_a_misattributed_one_stripped(case, monkeypatch):
     """follow-up: both citations come from the previous turn. strict: both from this turn, with
     citation_strict on, so the misattributed one is stripped even though it was retrieved now."""
-    if checker == "nli":
-        pytest.importorskip("transformers")
     _reset_all_ledgers_for_tests()
     ledger = get_ledger("t-live")
     ledger.begin_turn()
@@ -128,7 +114,7 @@ def test_a_supported_citation_is_kept_and_a_misattributed_one_stripped(case, che
     if case == "follow-up":
         ledger.begin_turn()  # the follow-up answers without searching again
     monkeypatch.setattr(sources, "_agent_flag_lookup", lambda: True)
-    sources.set_agent_citation_check_lookup(lambda: checker)
+    sources.set_agent_citation_check_lookup(lambda: "llm")
     sources.set_agent_citation_strict_lookup(lambda: case == "strict")
     state = SimpleNamespace(
         final_answer="INV-2026-0009 was issued to Contoso [s1]. Passwords are rotated every 90 days [s2].",

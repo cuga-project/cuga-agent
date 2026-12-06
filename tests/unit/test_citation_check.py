@@ -58,37 +58,6 @@ def test_claims_are_the_sentences_markers_belong_to(text, expected):
     assert claims_by_marker(text) == expected
 
 
-def test_long_sources_are_judged_in_whole_sentence_windows(monkeypatch):
-    from cuga.backend.knowledge import citation_check
-
-    monkeypatch.setattr(citation_check, "_NLI_WINDOW_TOKENS", 4)
-    words = lambda text: len(text.split())  # noqa: E731
-    assert citation_check._windows("a b. c d e. f.", words) == [["a b."], ["c d e.", "f."]]
-    assert citation_check._windows("一二三。四五。", len) == [["一二三。"], ["四五。"]]
-
-
-def test_nli_support_needs_a_passage_that_entails_on_its_own(monkeypatch):
-    """The real model reports entailment from long boilerplate; a supported verdict must be backed
-    by one or two sentences that entail the claim by themselves, the shorter when both do."""
-    from cuga.backend.knowledge import citation_check as cc
-
-    def probs(passage: str) -> list[float]:
-        if "36 months" in passage:  # longer passages score a little higher, as the real model does
-            strength = 0.6 + 0.01 * len(passage.split())
-            return [strength, 1 - strength, 0.0]
-        return [0.9, 0.05, 0.05] if len(passage.split()) > 8 else [0.05, 0.9, 0.05]
-
-    to_verdict = {0: cc.SUPPORTED, 1: cc.NOT_STATED, 2: cc.CONTRADICTED}
-    monkeypatch.setattr(cc, "_nli_model", lambda: (SimpleNamespace(tokenize=str.split), None, to_verdict))
-    monkeypatch.setattr(cc, "_nli_probs", lambda pairs: [probs(p) for _, p in pairs])
-    boiler = "Section one covers inspections. Section two covers gloves. Section three covers lights."
-    claim = "The warranty lasts 36 months."
-    assert cc._nli_judgements([(claim, boiler), (claim, f"{boiler} The warranty lasts 36 months.")]) == [
-        (cc.NOT_STATED, ""),
-        (cc.SUPPORTED, "The warranty lasts 36 months."),
-    ]
-
-
 def _fake_llm(labels: dict[int, str], seen: list | None = None):
     async def generate(prompt: str) -> str:
         if seen is not None:
@@ -159,48 +128,6 @@ def test_each_source_is_sent_once_between_markers():
     assert f"<<<SOURCE S1\n{CHUNKS['s1']}\nSOURCE>>>" in seen[0]
 
 
-def test_a_failed_nli_load_is_not_retried_on_every_answer(monkeypatch):
-    import transformers
-
-    from cuga.backend.knowledge import citation_check
-
-    calls = []
-
-    def offline(*args, **kwargs):
-        calls.append(args)
-        raise OSError("no network")
-
-    monkeypatch.setattr(citation_check, "_nli", None)
-    monkeypatch.setattr(citation_check, "_nli_failed_at", 0.0)
-    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", offline)
-    for _ in range(3):
-        assert asyncio.run(check_citations("A [s1].", CHUNKS.get, "nli")) == {}
-    assert len(calls) == 1
-
-
-def test_the_nli_model_loads_at_its_pinned_revision(monkeypatch):
-    """An upstream change to the model repository must not change the verdicts."""
-    import transformers
-
-    from cuga.backend.knowledge import citation_check
-
-    revisions = []
-
-    def record(name, **kwargs):
-        revisions.append((name, kwargs.get("revision")))
-        if len(revisions) == 1:
-            return object()  # the tokenizer
-        raise OSError("stop before loading the weights")
-
-    monkeypatch.setattr(citation_check, "_nli", None)
-    monkeypatch.setattr(citation_check, "_nli_failed_at", 0.0)
-    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", record)
-    monkeypatch.setattr(transformers.AutoModelForSequenceClassification, "from_pretrained", record)
-    assert asyncio.run(check_citations("A [s1].", CHUNKS.get, "nli")) == {}
-    assert revisions == [(citation_check.NLI_MODEL, citation_check.NLI_MODEL_REVISION)] * 2
-    assert len(citation_check.NLI_MODEL_REVISION) == 40
-
-
 def test_quotes_are_the_exact_source_passages_the_verdicts_rest_on():
     chunks = {"s1": "Invoice INV-9 was issued to\nContoso. It covers backups.", "s2": "The total is $4,200."}
     reply = {
@@ -258,21 +185,6 @@ def test_a_source_cannot_close_its_own_quoted_block():
         )
     for marker in ("SOURCE>>>", "<<<SOURCE"):
         assert prompts[1].count(marker) == prompts[0].count(marker), marker
-
-
-def test_the_nli_tokenizer_is_only_used_under_its_lock(monkeypatch):
-    """The fast tokenizer is not safe across threads; counting tokens for the windows took it
-    without the lock that inference holds, so parallel checks could fail with "Already borrowed"."""
-    from cuga.backend.knowledge import citation_check
-
-    class _Tokenizer:
-        def tokenize(self, text):
-            assert citation_check._nli_infer_lock.locked(), "tokenized without the lock"
-            return text.split()
-
-    monkeypatch.setattr(citation_check, "_nli_model", lambda: (_Tokenizer(), None, {0: "supported"}))
-    monkeypatch.setattr(citation_check, "_nli_probs", lambda pairs: [[1.0] for _ in pairs])
-    citation_check._nli_judgements([("Backups run daily", "Backups run daily.")])
 
 
 def test_off_or_nothing_cited_returns_no_verdicts():
@@ -448,7 +360,15 @@ def test_strict_needs_a_checker():
 
     with pytest.raises(ValueError, match="citation_strict needs citation_check"):
         KnowledgeConfig(citation_strict=True).validate()
-    KnowledgeConfig(citation_check="nli", citation_strict=True).validate()
+    KnowledgeConfig(citation_check="llm", citation_strict=True).validate()
+
+
+def test_the_nli_checker_is_no_longer_a_mode():
+    """The local NLI model was trained in part on CC BY-NC data, so it is not offered."""
+    from cuga.backend.knowledge.config import KnowledgeConfig
+
+    with pytest.raises(ValueError, match="citation_check must be one of 'off', 'reused', 'llm'"):
+        KnowledgeConfig(citation_check="nli").validate()
 
 
 def test_the_supporting_passage_rides_on_its_source(thread, monkeypatch):
@@ -538,30 +458,6 @@ def test_a_failing_checker_never_blocks_the_answer(thread, monkeypatch):
 
     assert state.final_answer == "Issued to Contoso [1]."
     assert state.sources and "support" not in state.sources[0]
-
-
-@pytest.mark.parametrize(
-    ("claim", "stripped"),
-    [
-        ("The Chinese document states that backups run daily", "backups run daily"),
-        ("According to the policy, passwords expire after 90 days", "passwords expire after 90 days"),
-        ("This invoice shows a total of $4,200", "a total of $4,200"),
-        (
-            "Under the meeting room rules, the large room is booked for two hours",
-            "the large room is booked for two hours",
-        ),
-        ("Per the travel policy, hotels are capped at 220 dollars", "hotels are capped at 220 dollars"),
-        ("In 2024, revenue grew", "In 2024, revenue grew"),
-        ("Per month, employees accrue 2 days of leave", "Per month, employees accrue 2 days of leave"),
-        ("Under 5 users, the plan is free", "Under 5 users, the plan is free"),
-        ("Based on usage, fees are $10", "Based on usage, fees are $10"),
-        ("Backups run daily", "Backups run daily"),
-    ],
-)
-def test_attribution_framing_is_removed_before_the_nli_check(claim, stripped):
-    from cuga.backend.knowledge.citation_check import _ATTRIBUTION
-
-    assert _ATTRIBUTION.sub("", claim) == stripped
 
 
 def test_the_llm_checker_answers_with_the_model_this_run_uses(monkeypatch):

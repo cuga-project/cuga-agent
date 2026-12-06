@@ -8,12 +8,10 @@ citations_enabled = true  # numbered [1] source citations in answers (UI toggle:
 #   "off"    no check and no extra call; citations reused from an earlier answer are removed.
 #   "reused" only citations reused from an earlier answer, with the agent's model: each is kept
 #            when supported. Answers citing only this turn's sources make no extra call.
-#   "llm"    every citation, with the agent's model: one extra call per cited answer. Use it for
-#            answers that are not in English.
-#   "nli"    every citation, with a local multilingual NLI model (~1 GB download on first use, no
-#            API calls).
+#   "llm"    every citation, with the agent's model: one extra call per cited answer. Works for
+#            answers and sources in any language.
 citation_check = "reused"
-# Show only citations the check found supported (needs citation_check "llm" or "nli"). If the
+# Show only citations the check found supported (needs citation_check "llm"). If the
 # check fails, the answer is delivered without citations.
 citation_strict = false
 # When an answer cites sources that no search returned, send the model back once to search first.

@@ -497,7 +497,7 @@ def list_profiles() -> dict[str, dict[str, Any]]:
     return profiles
 
 
-CITATION_CHECK_MODES = ("off", "reused", "llm", "nli")
+CITATION_CHECK_MODES = ("off", "reused", "llm")
 
 
 def validate_citation_settings(citations_enabled: Any, citation_check: Any, citation_strict: Any) -> None:
@@ -515,8 +515,8 @@ def validate_citation_settings(citations_enabled: Any, citation_check: Any, cita
         )
     if not isinstance(citation_strict, bool):
         raise ValueError(f"citation_strict must be a boolean, got {type(citation_strict).__name__}")
-    if citation_strict and citation_check not in ("llm", "nli"):
-        raise ValueError("citation_strict needs citation_check 'llm' or 'nli'")
+    if citation_strict and citation_check != "llm":
+        raise ValueError("citation_strict needs citation_check 'llm'")
 
 
 @dataclass
@@ -534,12 +534,11 @@ class KnowledgeConfig:
     # Check citations against the sources they cite (citation_check.py), one of
     # CITATION_CHECK_MODES: "off" (no check, no extra call; citations reused from an earlier turn
     # are removed), "reused" (only those reused citations, with the agent's model; a supported one
-    # is kept), "llm" (every citation, with the agent's model) or "nli" (every citation, with a
-    # local multilingual NLI model). Search-only, excluded from vector_config_hash like
-    # citations_enabled.
+    # is kept) or "llm" (every citation, with the agent's model). Search-only, excluded from
+    # vector_config_hash like citations_enabled.
     citation_check: str = "reused"
     # Show only the citations the check found supported, instead of every citation with its
-    # verdict. Needs citation_check "llm" or "nli". If the check fails, citations are withheld.
+    # verdict. Needs citation_check "llm". If the check fails, citations are withheld.
     citation_strict: bool = False
     # When an answer cites sources that no search returned, send the model back once to search
     # before answering (#1124). Search-only, like citations_enabled.

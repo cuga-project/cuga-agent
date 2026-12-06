@@ -525,7 +525,7 @@ def set_agent_citation_check_lookup(fn: Callable[[], str] | None) -> None:
 
 
 def effective_citation_check() -> str:
-    """The citation check mode for this run: "off", "reused", "llm" or "nli".
+    """The citation check mode for this run: "off", "reused" or "llm".
 
     This run's agent config first, then the server's lookup; "reused", the default, when neither
     is there."""
