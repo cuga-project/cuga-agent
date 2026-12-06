@@ -20,15 +20,18 @@ from cuga.backend.cuga_graph.utils.token_counter import (
     ensure_model_context_profile,
     resolve_model_identifier,
 )
-from cuga.backend.cuga_graph.utils.message_utils import convert_to_proper_message_type
+from cuga.backend.cuga_graph.utils.message_utils import (
+    ACTIVE_USER_REQUEST,
+    convert_to_proper_message_type,
+)
 from cuga.backend.llm.finish_reason import extract_finish_reason, is_length_finish_reason
 
 PRESERVED_TOOL_NAMES = frozenset({"load_skill", "get_agent_result"})
 DEFAULT_PRESERVED_RESULTS_MAX_CHARS = 24000
+_MAX_SUMMARY_MESSAGE_CHARS = 100000
 
 SUMMARY_REFERENCE_HEADER = (
-    "[Reference summary of earlier conversation — background context only; "
-    "follow the original user task above.]"
+    "[Reference summary of earlier conversation — background context only; follow the current user request.]"
 )
 _LANGCHAIN_SUMMARY_PREFIX = "Here is a summary of the conversation to date:"
 _PLACEHOLDER_SUMMARIES = frozenset(
@@ -38,6 +41,9 @@ _PLACEHOLDER_SUMMARIES = frozenset(
     }
 )
 _REFETCH_NOTE_PREFIX = "[Earlier "
+_AGENT_RESULT_EXCERPT_PREFIX = "[Earlier get_agent_result output was shortened during summarization"
+_AGENT_RESULT_EXCERPT_MAX_CHARS = 256
+_AGENT_RESULT_EXCERPT_TOTAL_CHARS = 2048
 
 # Per-async-task slot populated by _SummaryResponseRecorder when the underlying
 # LangChain SummarizationMiddleware invokes its summary model.
@@ -103,17 +109,6 @@ def _build_refetch_note(tool_name: str, args: Any) -> str:
         return (
             f"{_REFETCH_NOTE_PREFIX}load_skill result omitted to fit context cap. "
             "Call load_skill again with the same arguments if you still need it.]"
-        )
-    if tool_name == "get_agent_result":
-        task_id = arg_map.get("task_id") or arg_map.get("agent_id")
-        if task_id:
-            return (
-                f"{_REFETCH_NOTE_PREFIX}get_agent_result({task_id!r}) result omitted to fit context cap. "
-                "Call get_agent_result again if you still need it.]"
-            )
-        return (
-            f"{_REFETCH_NOTE_PREFIX}get_agent_result result omitted to fit context cap. "
-            "Call get_agent_result again with the same task_id if you still need it.]"
         )
     return (
         f"{_REFETCH_NOTE_PREFIX}{tool_name} result omitted to fit context cap. "
@@ -418,6 +413,7 @@ class ContextSummarizer:
             "token_count": self.token_counter.count_message_tokens(messages),
         }
 
+        request_index = self._active_request_index(messages)
         try:
             typed_messages = self._convert_messages_to_typed(messages)
             finish_token = _last_summary_finish_reason.set(None)
@@ -431,9 +427,16 @@ class ContextSummarizer:
                 return messages, {"skipped": "middleware decided not to summarize"}
 
             raw_new_messages = self._extract_new_messages(result, messages, keep_n)
+            active_request = None
+            if request_index is not None:
+                request = convert_to_proper_message_type(messages[request_index])
+                if isinstance(request.content, str) and len(request.content) > _MAX_SUMMARY_MESSAGE_CHARS:
+                    request = typed_messages[request_index]
+                active_request = (request_index, request)
             new_messages, post_meta = self._assemble_summarized_messages(
                 typed_messages=typed_messages,
                 raw_new_messages=raw_new_messages,
+                active_request=active_request,
                 summary_finish_reason=summary_finish_reason,
                 keep_n=keep_n,
             )
@@ -447,7 +450,10 @@ class ContextSummarizer:
             # partial results) — signal it loudly with counts, and return metrics rich
             # enough for the tracker/eval analysis to find affected tasks (issue #563).
             # keep_n <= 0 must keep nothing: messages[-0:] would return the WHOLE list.
-            kept_messages = messages[-keep_n:] if keep_n > 0 else []
+            keep_start = max(0, len(messages) - keep_n)
+            kept_messages = messages[keep_start:]
+            if request_index is not None and request_index < keep_start:
+                kept_messages = [messages[request_index], *kept_messages]
             dropped = len(messages) - len(kept_messages)
             logger.exception(f"Failed to summarize messages: {e}")
             logger.error(
@@ -457,7 +463,7 @@ class ContextSummarizer:
             )
             return kept_messages, {
                 "error": str(e),
-                "fallback": "kept recent messages only",
+                "fallback": "kept recent messages and the active user request",
                 "hard_truncation": True,
                 "messages_dropped": dropped,
                 "messages_kept": len(kept_messages),
@@ -480,10 +486,11 @@ class ContextSummarizer:
             content = str(content)
 
         # Enforce maximum length (100k characters to prevent memory issues)
-        max_length = 100000
-        if len(content) > max_length:
-            logger.warning(f"Message content exceeds max length ({len(content)} > {max_length}), truncating")
-            content = content[:max_length]
+        if len(content) > _MAX_SUMMARY_MESSAGE_CHARS:
+            logger.warning(
+                f"Message content exceeds max length ({len(content)} > {_MAX_SUMMARY_MESSAGE_CHARS}), truncating"
+            )
+            content = content[:_MAX_SUMMARY_MESSAGE_CHARS]
 
         # Basic validation - preserve exact empty strings (e.g., for tool calls),
         # but replace whitespace-only or None-like content with placeholder
@@ -613,15 +620,17 @@ class ContextSummarizer:
         *,
         typed_messages: List[BaseMessage],
         raw_new_messages: List[BaseMessage],
+        active_request: Optional[Tuple[int, BaseMessage]],
         summary_finish_reason: Optional[str],
         keep_n: int,
     ) -> Tuple[List[BaseMessage], Dict[str, Any]]:
         """Rebuild the post-summarization transcript with verbatim anchors and validated summary.
 
         Preserves from the summarized prefix:
-        - The first non-summary user message (the original task), verbatim.
+        - The active user request, verbatim.
         - Every ``load_skill`` and ``get_agent_result`` call/result pair, capped by
-          ``preserved_results_max_chars`` (oldest evicted results become short re-fetch notes).
+          ``preserved_results_max_chars``. Older results become a skill re-fetch note
+          or a bounded excerpt of the consumed sub-agent result.
 
         Discards the generated summary when it is empty, a placeholder, or cut off
         (``finish_reason`` indicates the output token limit was hit). Valid summaries
@@ -645,13 +654,20 @@ class ContextSummarizer:
                 discard_reason,
             )
 
-        first_user_msg = self._extract_first_user_message(prefix_messages)
+        request_from_prefix = None
+        if active_request is not None:
+            request_index, request_message = active_request
+            if request_index < prefix_end:
+                request_from_prefix = request_message
+            else:
+                recent_messages[request_index - prefix_end] = request_message
+
         max_chars = _resolve_preserved_results_max_chars(self.config)
         preserved_tool_msgs = self._extract_preserved_tool_messages(prefix_messages, max_chars=max_chars)
 
         assembled: List[BaseMessage] = []
-        if first_user_msg is not None:
-            assembled.append(first_user_msg)
+        if request_from_prefix is not None:
+            assembled.append(request_from_prefix)
         if reframed_summary is not None:
             assembled.append(reframed_summary)
         assembled.extend(preserved_tool_msgs)
@@ -662,7 +678,8 @@ class ContextSummarizer:
 
         post_meta: Dict[str, Any] = {
             "summary_discarded": bool(discard_reason),
-            "preserved_verbatim_count": (1 if first_user_msg is not None else 0) + len(preserved_tool_msgs),
+            "preserved_verbatim_count": (1 if request_from_prefix is not None else 0)
+            + len(preserved_tool_msgs),
         }
         if discard_reason:
             post_meta["summary_discard_reason"] = discard_reason
@@ -700,13 +717,24 @@ class ContextSummarizer:
         return reframed, None
 
     @classmethod
-    def _extract_first_user_message(cls, prefix_messages: List[BaseMessage]) -> Optional[HumanMessage]:
-        """Return the first non-summary, non-empty HumanMessage from the summarized prefix."""
-        for msg in prefix_messages:
-            if isinstance(msg, HumanMessage) and not cls._is_summary_message(msg):
-                if str(msg.content).strip():
-                    return msg
-        return None
+    def _active_request_index(cls, messages: List[BaseMessage]) -> Optional[int]:
+        """Find the task boundary, with a fallback for older unmarked message histories."""
+        from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
+            EMPTY_RESPONSE_CORRECTION,
+            EXECUTION_OUTPUT_PREFIX,
+        )
+
+        fallback = None
+        for i in range(len(messages) - 1, -1, -1):
+            msg = messages[i]
+            if msg.type not in {"human", "HumanMessage", "user"} or not str(msg.content).strip():
+                continue
+            if msg.additional_kwargs.get(ACTIVE_USER_REQUEST):
+                return i
+            if fallback is None and not cls._is_summary_message(msg):
+                if not str(msg.content).startswith((EMPTY_RESPONSE_CORRECTION, EXECUTION_OUTPUT_PREFIX)):
+                    fallback = i
+        return fallback
 
     @staticmethod
     def _extract_preserved_tool_messages(
@@ -717,7 +745,8 @@ class ContextSummarizer:
         Only keeps calls that have a matching ``ToolMessage`` in *prefix_messages*, and
         filters mixed ``AIMessage.tool_calls`` down to the kept calls so every ``tool_call_id``
         remains paired. Enforces *max_chars* across kept tool results from newest to oldest,
-        replacing older results with a short re-fetch note when over the cap.
+        storing a bounded excerpt for consumed agent results and a re-fetch note
+        for skills when over the cap.
         """
         tool_msgs_by_id: Dict[str, ToolMessage] = {}
         for msg in prefix_messages:
@@ -748,21 +777,42 @@ class ContextSummarizer:
         if not groups:
             return []
 
-        # Walk tool results from newest to oldest, keeping verbatim while within max_chars
-        # and replacing older overflow results with a short re-fetch note.
+        # Keep the newest results verbatim, then reserve a separate bounded
+        # excerpt budget for results that cannot be retrieved again.
         used_chars = 0
+        excerpt_chars = _AGENT_RESULT_EXCERPT_TOTAL_CHARS
         updated_tool_msgs: Dict[str, ToolMessage] = {}
         for _, pairs in reversed(groups):
             for call, tmsg in reversed(pairs):
                 content_str = str(tmsg.content or "")
-                if content_str.startswith(_REFETCH_NOTE_PREFIX):
-                    updated_tool_msgs[tmsg.tool_call_id] = tmsg
-                    continue
-                if used_chars + len(content_str) <= max_chars:
-                    used_chars += len(content_str)
+                tool_name = str(call.get("name") or tmsg.name or "")
+                if tool_name == "get_agent_result":
+                    if content_str.startswith(_AGENT_RESULT_EXCERPT_PREFIX):
+                        _, _, excerpt = content_str.partition("\n")
+                        excerpt = excerpt[:excerpt_chars]
+                    elif content_str.startswith("[Earlier get_agent_result"):
+                        # Older checkpoints may already contain a re-fetch note
+                        # for an output that was discarded by a prior summary.
+                        excerpt = ""
+                    elif used_chars + len(content_str) <= max_chars:
+                        used_chars += len(content_str)
+                        updated_tool_msgs[tmsg.tool_call_id] = tmsg
+                        continue
+                    else:
+                        excerpt = content_str[: min(_AGENT_RESULT_EXCERPT_MAX_CHARS, excerpt_chars)]
+                    excerpt_chars -= len(excerpt)
+                    note = f"{_AGENT_RESULT_EXCERPT_PREFIX}; the result was already collected.]"
+                    if excerpt:
+                        note = f"{note}\n{excerpt}"
+                    updated_tool_msgs[tmsg.tool_call_id] = tmsg.model_copy(update={"content": note})
+                elif (
+                    content_str.startswith(_REFETCH_NOTE_PREFIX) or used_chars + len(content_str) <= max_chars
+                ):
+                    if not content_str.startswith(_REFETCH_NOTE_PREFIX):
+                        used_chars += len(content_str)
                     updated_tool_msgs[tmsg.tool_call_id] = tmsg
                 else:
-                    note = _build_refetch_note(str(call.get("name") or tmsg.name or ""), call.get("args"))
+                    note = _build_refetch_note(tool_name, call.get("args"))
                     updated_tool_msgs[tmsg.tool_call_id] = tmsg.model_copy(update={"content": note})
 
         out: List[BaseMessage] = []
