@@ -532,7 +532,9 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 if _stfn:
                     adapter._tools_context[_st.name] = make_tool_awaitable(_stfn)
 
-            agents_prompt_section = format_available_agents_block()
+            agents_prompt_section = format_available_agents_block(
+                function_calling=_execution_mode == EXECUTION_MODE_FUNCTION_CALLING
+            )
             agents_enabled = True
             logger.info(
                 f"agent_spawn: injected spawn_agent + get_agent_result "
