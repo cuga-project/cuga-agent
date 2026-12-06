@@ -6,8 +6,11 @@ time stays flat (see ``docs/contributing/lazy-imports.md``).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional
+
+from cuga.backend.cuga_graph.utils.tool_result_text import is_rendered_tool_result
 
 MAX_CACHE_BREAKPOINTS = 4
 
@@ -15,23 +18,32 @@ _THINKING_BLOCK_TYPES = frozenset({"thinking", "redacted_thinking"})
 _TOOL_RESULT_BLOCK_TYPES = frozenset({"tool_result"})
 
 
-def supports_litellm_prompt_caching(model_name: Optional[str]) -> bool:
-    """Return True for model names known to support LiteLLM cache breakpoints.
+_CLAUDE_ID = re.compile(r"claude-(?:(?:haiku|sonnet|opus|fable|mythos)-\d|[3-9](?:[-.]|$))")
+_BEDROCK_REGION = re.compile(r"^(?:[a-z]{2,4}|global)\.(?=anthropic\.|amazon\.)")
+_BEDROCK_NOVA_ID = re.compile(r"amazon\.nova-(?:micro|lite|pro|2-lite)-v1:0$")
 
-    Anthropic Claude and Bedrock Claude/Nova routes support
-    ``cache_control_injection_points``. Restricting injection to known models
-    prevents sending extra cache fields to strict OpenAI-compatible servers.
-    """
-    if not model_name or not isinstance(model_name, str):
-        return False
-    normalized = model_name.strip().lower()
-    if not normalized:
-        return False
-    if "claude" in normalized:
-        return True
-    if "amazon.nova" in normalized or ("bedrock" in normalized and "nova" in normalized):
-        return True
-    return False
+
+def litellm_prompt_caching_capabilities(model_name: str | None) -> tuple[str, bool] | None:
+    """Return the native LiteLLM provider and whether tools can carry a breakpoint."""
+    if not isinstance(model_name, str):
+        return None
+    name = model_name.strip().lower()
+    bedrock_id = name.removeprefix("bedrock/")
+    if name != bedrock_id:
+        bedrock_id = bedrock_id.removeprefix("converse/")
+    bedrock_id = _BEDROCK_REGION.sub("", bedrock_id)
+    if bedrock_id.startswith("anthropic.") and _CLAUDE_ID.match(bedrock_id.removeprefix("anthropic.")):
+        return "bedrock", True
+    if _BEDROCK_NOVA_ID.fullmatch(bedrock_id):
+        # Nova accepts explicit cache points on system and messages only.
+        return "bedrock", False
+    if _CLAUDE_ID.match(name.removeprefix("anthropic/")):
+        return "anthropic", True
+    return None
+
+
+def supports_litellm_prompt_caching(model_name: str | None) -> bool:
+    return litellm_prompt_caching_capabilities(model_name) is not None
 
 
 def _has_non_empty_content(content: Any) -> bool:
@@ -55,7 +67,7 @@ def _is_cacheable_history_message(message: Mapping[str, Any]) -> bool:
 
     content = message.get("content")
     if isinstance(content, str):
-        return bool(content.strip())
+        return bool(content.strip()) and (role != "user" or not is_rendered_tool_result(content))
 
     if isinstance(content, list):
         if not content:
