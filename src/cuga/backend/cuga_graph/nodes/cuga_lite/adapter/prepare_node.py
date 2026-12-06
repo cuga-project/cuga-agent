@@ -10,6 +10,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from loguru import logger
 
+from cuga.backend.cuga_graph.utils.message_utils import ACTIVE_USER_REQUEST
 from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id, workspace_thread_id
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.code_extraction import make_tool_awaitable
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.arg_warning import make_arg_warning_callable
@@ -868,6 +869,13 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             "reflection_skills_prompt_section": skills_prompt_section,
             "mcp_few_shot_messages": few_shot_examples,
         }
+        if state.chat_messages and not _turn_metadata.get("user_approved"):
+            request = state.chat_messages[-1]
+            if request.type == "human":
+                marked_request = request.model_copy(
+                    update={"additional_kwargs": {**request.additional_kwargs, ACTIVE_USER_REQUEST: True}}
+                )
+                update_payload[adapter.messages_key] = [*state.chat_messages[:-1], marked_request]
         if is_fresh_conversation:
             # Carry the task_todos reset through LangGraph state so the
             # state.task_todos fallback path in prepare_system_content sees an
