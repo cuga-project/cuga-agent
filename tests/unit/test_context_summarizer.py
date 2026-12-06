@@ -260,20 +260,17 @@ class TestSummarizeMessages:
 
                 result_messages, metrics = await summarizer.summarize_messages(sample_messages)
 
-                # Should have preserved first user message + reference summary + last 10 messages = 12 total
-                assert len(result_messages) == 12
-
-                # First message should be the preserved original task, second should be the summary
+                # The current request is already among the ten recent messages.
+                assert len(result_messages) == 11
                 assert isinstance(result_messages[0], HumanMessage)
-                assert result_messages[0].content == "User message 0"
-                assert isinstance(result_messages[1], HumanMessage)
-                assert "Summary" in result_messages[1].content or "summary" in result_messages[1].content
+                assert "summary" in result_messages[0].content.lower()
+                assert result_messages[-2] == sample_messages[-2]
 
                 # Check metrics
                 assert 'before' in metrics
                 assert 'after' in metrics
                 assert metrics['before']['message_count'] == 30
-                assert metrics['after']['message_count'] == 12
+                assert metrics['after']['message_count'] == 11
                 assert metrics['messages_summarized'] == 20
                 assert metrics['messages_kept'] == 10
                 assert 'tokens_saved' in metrics
@@ -313,8 +310,8 @@ class TestSummarizeMessages:
 
                 result_messages, metrics = await summarizer.summarize_messages(sample_messages)
 
-                # Verify summarization occurred (first user msg + summary + last 10)
-                assert len(result_messages) == 12
+                # The summary precedes the ten recent messages.
+                assert len(result_messages) == 11
                 assert 'before' in metrics
 
     async def test_summarize_with_tracker(self, mock_model, mock_settings, mock_middleware, sample_messages):
@@ -331,8 +328,8 @@ class TestSummarizeMessages:
 
                 result_messages, metrics = await summarizer.summarize_messages(sample_messages)
 
-                # Verify summarization completed (first user msg + summary + last 10)
-                assert len(result_messages) == 12
+                # The summary precedes the ten recent messages.
+                assert len(result_messages) == 11
                 assert 'tokens_saved' in metrics
 
 
@@ -405,8 +402,8 @@ class TestEdgeCases:
 
                 result_messages, metrics = await summarizer.summarize_messages(sample_messages)
 
-                # Should create summary message (first user msg + summary + last 10)
-                assert len(result_messages) == 12
+                # The summary precedes the ten recent messages.
+                assert len(result_messages) == 11
                 assert 'before' in metrics
 
 
