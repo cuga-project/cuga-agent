@@ -680,6 +680,70 @@ async def test_execd_sends_filesystem_tools_inline_and_everything_else_as_callba
 
 
 @pytest.mark.unit
+async def test_execd_workspace_tools_use_shared_workspace_via_callback(monkeypatch, mock_state):
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.tools.runtime_tools import (
+        RuntimeBackends,
+        build_runtime_tools,
+    )
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import tool_callback
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.filesystem_backend import (
+        ExecdFilesystemBackend,
+    )
+
+    workspace_id = "sub_cuga_middle"
+    conversation_id = "sub_cuga_grandchild"
+    requests = []
+    callback_credentials = {}
+    results = {}
+    stub_code = tool_callback.stub_code
+
+    def record_stub_code(namespace, *, url, block_id, token, timeout):
+        callback_credentials.update(block=block_id, token=token)
+        return stub_code(namespace, url=url, block_id=block_id, token=token, timeout=timeout)
+
+    async def fake_run_remote(code, thread_id):
+        requests.append((code, thread_id))
+        for name, arg in (("read_file", "probe.txt"), ("run_command", "pwd")):
+            results[name] = await tool_callback.handle_call(
+                {**callback_credentials, "name": name, "args": [arg]}
+            )
+        return ""
+
+    async def fake_read_text(backend, path, *, operation):
+        return f"filesystem workspace: {backend.thread_id}"
+
+    async def fake_run_shell_command(command, thread_id):
+        return f"shell workspace: {thread_id}", "", False
+
+    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd")
+    monkeypatch.setattr(tool_callback, "callback_url", lambda: "http://cuga.test:7860")
+    monkeypatch.setattr(tool_callback, "stub_code", record_stub_code)
+    monkeypatch.setattr(ExecdExecutor, "_run_remote", staticmethod(fake_run_remote))
+    monkeypatch.setattr(ExecdExecutor, "_run_shell_command", staticmethod(fake_run_shell_command))
+    monkeypatch.setattr(ExecdFilesystemBackend, "read_text", fake_read_text)
+    tools = build_runtime_tools(thread_id=workspace_id, backends=RuntimeBackends("sandbox_execd", "execd"))
+
+    await CodeExecutor.eval_with_tools_async(
+        code="print(await read_file('probe.txt'))\nprint(await run_command('pwd'))",
+        _locals=tools.execution_callables,
+        state=mock_state,
+        thread_id=conversation_id,
+        mode="execd",
+    )
+
+    [(code, thread_id)] = requests
+    assert thread_id == conversation_id
+    assert "_cuga_cb_acall('read_file'" in code
+    assert "_cuga_cb_acall('run_command'" in code
+    assert "_CUGA_SH_ROOT" not in code
+    assert results["read_file"] == (200, {"ok": True, "result": f"filesystem workspace: {workspace_id}"})
+    shell_status, shell_payload = results["run_command"]
+    assert shell_status == 200
+    assert shell_payload["ok"]
+    assert f"shell workspace: {workspace_id}" in shell_payload["result"]
+
+
+@pytest.mark.unit
 async def test_execd_keeps_a_tool_that_is_only_named_run_command(monkeypatch):
     """An MCP/SDK tool called run_command is that tool, not the sandbox shell (review item 36)."""
     from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import tool_callback
