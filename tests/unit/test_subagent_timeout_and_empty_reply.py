@@ -13,6 +13,9 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.sandbox_node import (
     is_subagent_only_block,
     resolve_sandbox_block_timeout,
 )
+from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import CugaLiteState
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor import CodeExecutor
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import ExecdExecutor, tool_callback
 from cuga.config import settings
 
 pytestmark = pytest.mark.unit
@@ -111,16 +114,71 @@ def test_resolve_sandbox_block_timeout_uses_collect_timeout_only_for_subagent_bl
 
     timeout, is_sub = resolve_sandbox_block_timeout([{"target": "spawn_agent", "var": "tool_result_1"}], None)
     assert is_sub is True
-    assert timeout == 120.0
+    assert timeout == 121.0
 
     timeout_codeact, is_sub_codeact = resolve_sandbox_block_timeout(
         None, 'res = await spawn_agent(task="hello")\nprint(res)'
     )
     assert is_sub_codeact is True
-    assert timeout_codeact == 120.0
+    assert timeout_codeact == 121.0
 
     timeout_mixed, is_sub_mixed = resolve_sandbox_block_timeout(
         None, 'a = await other_tool()\nb = await spawn_agent(task=a)'
     )
     assert is_sub_mixed is False
     assert timeout_mixed == 30.0
+
+
+@pytest.mark.unit
+async def test_spawn_timeout_reaches_the_block_before_outer_deadline(monkeypatch):
+    monkeypatch.setattr(settings.agent_spawn, "collect_block_timeout", 0.01)
+
+    async def slow_child(self, task, *, share_workspace=False):
+        await asyncio.sleep(2)
+
+    monkeypatch.setattr(SpawnAgentRuntime, "execute", slow_child)
+    spawn, _ = create_spawn_tools({})
+    script = 'result = await spawn_agent(task="wait")'
+    timeout, is_subagent_block = resolve_sandbox_block_timeout(None, script)
+    assert is_subagent_block
+    output, variables = await CodeExecutor.eval_with_tools_async(
+        code=script,
+        _locals={"spawn_agent": spawn.coroutine},
+        state=CugaLiteState(),
+        mode="local",
+        execution_timeout=timeout,
+        raise_on_timeout=False,
+    )
+
+    assert "Execution timed out" not in output
+    assert variables["result"] == "[SpawnTimeout] sync spawn_agent did not complete within 0.01s"
+
+
+@pytest.mark.unit
+async def test_execd_uses_subagent_deadline_for_runner_and_transport(monkeypatch):
+    monkeypatch.setattr(settings.agent_spawn, "collect_block_timeout", 120.5)
+    monkeypatch.setattr(settings.advanced_features, "execd_execution_timeout", 30)
+    monkeypatch.setattr(tool_callback, "callback_url", lambda: "http://cuga.test")
+    received = {}
+
+    async def fake_execute(context_id, code, *, block_timeout=None):
+        received.update(code=code, timeout=block_timeout)
+        return ""
+
+    monkeypatch.setattr(ExecdExecutor, "_context_for_thread", AsyncMock(return_value="context"))
+    monkeypatch.setattr(ExecdExecutor, "_execute", staticmethod(fake_execute))
+    spawn, _ = create_spawn_tools({})
+    script = 'result = await spawn_agent(task="wait")'
+    timeout, is_subagent_block = resolve_sandbox_block_timeout(None, script)
+    assert is_subagent_block
+    await CodeExecutor.eval_with_tools_async(
+        code=script,
+        _locals={"spawn_agent": spawn.coroutine},
+        state=CugaLiteState(),
+        mode="execd",
+        execution_timeout=timeout,
+        raise_on_timeout=False,
+    )
+
+    assert received["timeout"] == 122
+    assert "timeout=122" in received["code"]
