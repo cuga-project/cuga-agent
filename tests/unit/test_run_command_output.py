@@ -37,6 +37,33 @@ def test_format_run_command_output_grep_and_rg_no_matches() -> None:
     assert out == "grep: missing: No such file\n(exit code 2)"
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rg 'alpha|beta' sample.txt",
+        "grep ';' sample.txt",
+        r"rg alpha\|beta sample.txt",
+        r"grep alpha\;beta sample.txt",
+        """cat "sample|name.txt" | LANG=C /usr/bin/grep "alpha;beta";""",
+        "cat sample.txt |& rg 'alpha|beta'",
+    ],
+)
+def test_no_match_search_respects_quotes_escapes_and_pipelines(cmd: str) -> None:
+    assert format_run_command_output("", returncode=1, cmd=cmd) == "no matches"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "false 'alpha | grep needle'",
+        r"false alpha\|grep needle",
+        "rg 'alpha|beta' sample.txt; false",
+    ],
+)
+def test_non_search_failures_with_grep_text_keep_exit_code(cmd: str) -> None:
+    assert format_run_command_output("", returncode=1, cmd=cmd) == "(exit code 1)"
+
+
 def test_format_run_command_output_preserves_partial_output_on_timeout() -> None:
     assert (
         format_run_command_output("partial line\n", timed_out=True, timeout=5.0)
