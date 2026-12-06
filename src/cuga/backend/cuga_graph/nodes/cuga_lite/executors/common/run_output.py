@@ -5,7 +5,8 @@ import re
 import shlex
 from typing import Optional
 
-_CHAIN_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
+# Consume quoted spans and escaped characters before matching shell separators.
+_SHELL_SCAN_RE = re.compile(r"""(?s)'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?P<separator>&&|\|\||\|&|;|\|)""")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _GREP_COMMANDS = frozenset({"grep", "rg", "egrep", "fgrep"})
 
@@ -13,12 +14,13 @@ _GREP_COMMANDS = frozenset({"grep", "rg", "egrep", "fgrep"})
 def is_grep_or_rg_command(cmd: str) -> bool:
     """Return True when the final command in ``cmd`` is ``grep`` or ``rg``."""
     text = (cmd or "").strip()
-    if not text:
-        return False
-    segments = [seg.strip() for seg in _CHAIN_SPLIT_RE.split(text) if seg.strip()]
-    if not segments:
-        return False
-    last = segments[-1]
+    last = ""
+    segment_start = 0
+    for match in _SHELL_SCAN_RE.finditer(text):
+        if match.lastgroup == "separator":
+            last = text[segment_start : match.start()].strip() or last
+            segment_start = match.end()
+    last = text[segment_start:].strip() or last
     try:
         tokens = shlex.split(last)
     except ValueError:
