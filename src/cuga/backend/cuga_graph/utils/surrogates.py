@@ -101,20 +101,22 @@ def _cap_nesting_iterative(value: Any, max_depth: int = MAX_TOOL_ARG_DEPTH) -> t
     return root_slot[0], True
 
 
-def cap_tool_call_nesting(message: Any, max_depth: int = MAX_TOOL_ARG_DEPTH) -> Any:
+def cap_tool_call_nesting(message: Any, max_depth: int = MAX_TOOL_ARG_DEPTH) -> tuple[Any, set[int]]:
     """Cap tool-call argument nesting depth on *message* before reply repair or serialization.
 
     Inspects ``tool_calls`` and ``invalid_tool_calls`` without mutating the original
-    message. Returns the same object when nothing exceeded *max_depth*.
+    message. Returns the sanitized message and the positions of capped valid
+    calls, which must be answered with an error instead of executed.
     """
     update: dict[str, Any] = {}
+    capped_calls: set[int] = set()
     for field in ("tool_calls", "invalid_tool_calls"):
         calls = getattr(message, field, None)
         if not isinstance(calls, list) or not calls:
             continue
         new_calls = []
         field_changed = False
-        for call in calls:
+        for index, call in enumerate(calls):
             if not isinstance(call, dict):
                 new_calls.append(call)
                 continue
@@ -135,6 +137,8 @@ def cap_tool_call_nesting(message: Any, max_depth: int = MAX_TOOL_ARG_DEPTH) -> 
                     call_changed = True
             if call_changed:
                 field_changed = True
+                if field == "tool_calls":
+                    capped_calls.add(index)
                 new_calls.append(call_copy)
             else:
                 new_calls.append(call)
@@ -142,13 +146,26 @@ def cap_tool_call_nesting(message: Any, max_depth: int = MAX_TOOL_ARG_DEPTH) -> 
             update[field] = new_calls
 
     if not update:
-        return message
+        return message, capped_calls
+
+    # Some providers keep a second copy of the same deeply nested arguments
+    # in their raw tool-call payload or as structured content blocks.
+    kwargs = getattr(message, "additional_kwargs", None) or {}
+    if "tool_calls" in kwargs:
+        update["additional_kwargs"] = {key: value for key, value in kwargs.items() if key != "tool_calls"}
+    content = getattr(message, "content", None)
+    if isinstance(content, list):
+        update["content"] = [
+            block
+            for block in content
+            if not (isinstance(block, dict) and block.get("type") in {"tool_use", "tool_call"})
+        ]
     if hasattr(message, "model_copy"):
-        return message.model_copy(update=update)
+        return message.model_copy(update=update), capped_calls
     copied = copy.copy(message)
     for field, val in update.items():
         setattr(copied, field, val)
-    return copied
+    return copied, capped_calls
 
 
 def repair_surrogates(text: str) -> str:
