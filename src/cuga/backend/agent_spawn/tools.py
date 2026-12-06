@@ -8,9 +8,9 @@ from typing import Any, Dict, List, Literal, Optional
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field, create_model
 
+from cuga.backend.agent_spawn.options import SpawnAgentOptions, resolve_spawn_agent_options
 from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id
 from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime, cancel_spawn_future, pop_spawn_future
-from cuga.config import settings
 
 _TASK_FIELD_DESCRIPTION = (
     "Full task description for the subagent. Include all context it needs — "
@@ -31,28 +31,6 @@ def _share_workspace_field_description(default_share_workspace: bool) -> str:
         "existing session uploads/files, and files it creates (e.g. .md reports) appear "
         f"in the parent session workspace. {default_note}"
     )
-
-
-def _get_max_task_chars() -> int:
-    raw = getattr(settings.agent_spawn, "max_task_chars", 0)
-    try:
-        val = int(raw)
-    except (TypeError, ValueError):
-        return 0
-    return val if val > 0 else 0
-
-
-def get_spawn_agent_defaults() -> tuple[Literal["sync", "async"], bool]:
-    """Resolve the defaults used by the spawn tool and its prompt."""
-    raw_mode = str(getattr(settings.agent_spawn, "default_mode", "sync") or "sync").strip().lower()
-    mode = "async" if raw_mode == "async" else "sync"
-    raw_share = getattr(settings.agent_spawn, "default_share_workspace", False)
-    share_workspace = (
-        raw_share.strip().lower() in ("1", "true", "yes", "on")
-        if isinstance(raw_share, str)
-        else bool(raw_share)
-    )
-    return mode, share_workspace
 
 
 def _build_spawn_agent_input_schema(
@@ -99,13 +77,17 @@ def create_spawn_tools(
     spawn_futures: Dict[str, Any],
     parent_config: Optional[Dict[str, Any]] = None,
     parent_structured_tools: Optional[List[StructuredTool]] = None,
+    *,
+    options: SpawnAgentOptions | None = None,
 ) -> list[StructuredTool]:
     """Factory: returns [spawn_agent_tool, get_agent_result_tool]."""
 
     cfg = (parent_config or {}).get("configurable", {})
     parent_thread_id = logical_thread_id(cfg, "")
-    max_task_chars = _get_max_task_chars()
-    default_mode, default_share_workspace = get_spawn_agent_defaults()
+    options = options if options is not None else resolve_spawn_agent_options()
+    max_task_chars = options.max_task_chars
+    default_mode = options.mode
+    default_share_workspace = options.share_workspace
     spawn_input_schema = _build_spawn_agent_input_schema(
         max_task_chars=max_task_chars,
         default_mode=default_mode,
