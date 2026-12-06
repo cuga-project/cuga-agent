@@ -1,7 +1,10 @@
 """Unit tests for LiteLLM prompt-caching breakpoints and settings gating."""
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import openai
 import pytest
 
 from cuga.backend.llm.litellm_caching import (
@@ -9,7 +12,12 @@ from cuga.backend.llm.litellm_caching import (
     build_cache_control_injection_points,
     supports_litellm_prompt_caching,
 )
-from cuga.backend.llm.models import LLMManager, _get_reasoning_chat_litellm, set_current_llm_override
+from cuga.backend.llm.models import (
+    LLMManager,
+    _get_reasoning_chat_litellm,
+    create_llm_from_config,
+    set_current_llm_override,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -36,6 +44,9 @@ def _reset_llm_manager():
         ("amazon.nova-lite-v1:0", True),
         ("ibm-granite/granite-4.0-1b", False),
         ("openai/gpt-4.1", False),
+        ("openai/claude-sonnet-4-5", False),
+        ("claude-local-alias", False),
+        ("bedrock/amazon.nova-sonic-v1:0", False),
         ("gpt-oss-120b", False),
         ("meta-llama/llama-3.3-70b-instruct", False),
         ("", False),
@@ -109,6 +120,8 @@ def test_breakpoints_never_marks_tool_results_or_thinking_blocks():
         {"role": "assistant", "content": [{"type": "thinking", "thinking": "internal thoughts"}]},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c2", "content": "raw result"}]},
         {"role": "assistant", "content": [{"type": "redacted_thinking", "data": "..."}]},
+        {"role": "user", "content": "Execution output:\nA CodeAct result"},
+        {"role": "user", "content": "Tool result (lookup):\nA replayed native result"},
     ]
     points = build_cache_control_injection_points(messages, has_tools=True)
 
@@ -257,3 +270,114 @@ def test_llm_manager_litellm_prompt_caching_gated_by_setting_and_model():
                 mock_settings.advanced_features.litellm_prompt_caching = True
                 mgr._create_llm_instance({**base_cfg, "model": "ibm-granite/granite-4.0-1b"})
         assert "prompt_caching_enabled" not in mock_cls.call_args.kwargs
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("first_enabled", [False, True])
+def test_llm_manager_caches_the_effective_prompt_caching_setting(first_enabled, monkeypatch):
+    monkeypatch.delenv("LITELLM_API_BASE", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    manager = LLMManager()
+    config = {"platform": "litellm", "model": "anthropic/claude-sonnet-4-5", "max_tokens": 1024}
+    with (
+        patch.object(manager, "_get_auth_headers", return_value={}),
+        patch("cuga.backend.llm.models.settings") as cfg,
+    ):
+        cfg.advanced_features.litellm_prompt_caching = first_enabled
+        first = manager.get_model(config)
+        assert manager.get_model({**config, "prompt_caching": first_enabled}) is first
+        cfg.advanced_features.litellm_prompt_caching = not first_enabled
+        second = manager.get_model(config)
+        assert manager.get_model({**config, "prompt_caching": not first_enabled}) is second
+    assert first is not second
+    assert first.prompt_caching_enabled is first_enabled
+    assert second.prompt_caching_enabled is not first_enabled
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model_id", ["amazon.nova-pro-v1:0", "amazon.nova-2-lite-v1:0"])
+def test_nova_tool_requests_cache_only_system_and_messages(model_id):
+    from litellm.llms.bedrock.chat.converse_transformation import AmazonConverseConfig
+
+    model = _get_reasoning_chat_litellm()(model=f"bedrock/{model_id}", prompt_caching_enabled=True)
+    fake_client = MagicMock()
+    model.client = fake_client
+    tools = [{"type": "function", "function": {"name": "example", "parameters": {"type": "object"}}}]
+    messages = [{"role": "system", "content": "System"}, {"role": "user", "content": "Task"}]
+    model.completion_with_retry(messages=messages, tools=tools)
+    points = fake_client.completion.call_args.kwargs["cache_control_injection_points"]
+    assert points == [{"location": "message", "index": 0}, {"location": "message", "index": 1}]
+    request = AmazonConverseConfig().transform_request(
+        model=model_id,
+        messages=messages,
+        optional_params={"tools": tools, "cache_control_injection_points": points},
+        litellm_params={"drop_params": True},
+        headers={},
+    )
+    assert all("cachePoint" not in tool for tool in request["toolConfig"]["tools"])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("explicit_opt_in", [False, True])
+def test_custom_endpoint_only_receives_cache_controls_with_explicit_opt_in(explicit_opt_in):
+    base_url = "https://gateway.example.invalid/v1"
+    config = {"provider": "litellm", "model": "claude-sonnet-4-5", "max_tokens": 1024, "base_url": base_url}
+    if explicit_opt_in:
+        config["prompt_caching"] = True
+    with (
+        patch.object(LLMManager, "_get_auth_headers", return_value={}),
+        patch("cuga.backend.llm.models.settings") as cfg,
+    ):
+        cfg.secrets = None
+        cfg.advanced_features.litellm_prompt_caching = True
+        model = create_llm_from_config(config)
+
+    sent = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "response",
+                "created": 0,
+                "object": "chat.completion",
+                "model": model.model,
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                ],
+            },
+        )
+
+    transport = httpx.MockTransport(respond)
+    with openai.OpenAI(
+        base_url=base_url,
+        api_key="test-key",  # pragma: allowlist secret
+        http_client=httpx.Client(transport=transport),
+    ) as client:
+        model.completion_with_retry(
+            model=model.model,
+            custom_llm_provider=model.custom_llm_provider,
+            api_base=model.api_base,
+            messages=[{"role": "system", "content": "System"}, {"role": "user", "content": "Task"}],
+            client=client,
+            drop_params=True,
+        )
+
+    assert len(sent) == 1
+    assert any("cache_control" in message for message in sent[0]["messages"]) is explicit_opt_in
+
+
+@pytest.mark.unit
+def test_managed_litellm_config_can_opt_out_of_native_prompt_caching(monkeypatch):
+    monkeypatch.delenv("LITELLM_API_BASE", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    config = {"provider": "litellm", "model": "anthropic/claude-sonnet-4-5", "max_tokens": 1024}
+    with (
+        patch.object(LLMManager, "_get_auth_headers", return_value={}),
+        patch("cuga.backend.llm.models.settings") as cfg,
+    ):
+        cfg.secrets = None
+        cfg.advanced_features.litellm_prompt_caching = True
+        assert create_llm_from_config(config).prompt_caching_enabled
+        assert not create_llm_from_config({**config, "prompt_caching": False}).prompt_caching_enabled
