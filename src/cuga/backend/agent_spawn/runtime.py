@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from langchain_core.tools import StructuredTool
 from loguru import logger
-from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id
+from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id, workspace_thread_id
 from cuga.backend.cuga_graph.utils.langfuse_tracing import (
     get_langfuse_invoke_config,
     sync_langfuse_callbacks_from_config,
@@ -201,13 +201,13 @@ class SpawnAgentRuntime:
         """Return (conversation_thread_id, workspace_thread_id).
 
         Conversation thread is always a fresh sub_cuga_* id (isolated chat/checkpointer).
-        Workspace thread defaults to that same id; with share_workspace=True it reuses the
-        parent thread so fs/run_command see parent uploads and session files.
+        Workspace thread defaults to that same id. With share_workspace=True it reuses the
+        parent's workspace ID so filesystem tools and run_command see the parent's files.
         """
         conversation_thread_id = self._make_thread_id()
-        parent_thread_id = self._parent_thread_id()
-        if share_workspace and parent_thread_id:
-            return conversation_thread_id, parent_thread_id
+        parent_workspace_id = workspace_thread_id(self._parent_config.get("configurable"))
+        if share_workspace and parent_workspace_id:
+            return conversation_thread_id, parent_workspace_id
         return conversation_thread_id, conversation_thread_id
 
     def _build_agent(self, tools: List[StructuredTool]):
@@ -284,7 +284,7 @@ class SpawnAgentRuntime:
                 "mode": "sync" if spawn_id.startswith("sync_") else "async",
                 "thread_id": thread_id,
                 "workspace_thread_id": workspace_thread_id,
-                "share_workspace": bool(share_workspace and parent_thread_id),
+                "share_workspace": workspace_thread_id != thread_id,
                 "spawn_id": spawn_id,
             },
         )
