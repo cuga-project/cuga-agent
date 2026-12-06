@@ -42,16 +42,17 @@ def _get_max_task_chars() -> int:
     return val if val > 0 else 0
 
 
-def _get_default_mode() -> Literal["sync", "async"]:
-    raw = str(getattr(settings.agent_spawn, "default_mode", "sync") or "sync").strip().lower()
-    return "async" if raw == "async" else "sync"
-
-
-def _get_default_share_workspace() -> bool:
-    raw = getattr(settings.agent_spawn, "default_share_workspace", False)
-    if isinstance(raw, str):
-        return raw.strip().lower() in ("1", "true", "yes", "on")
-    return bool(raw)
+def get_spawn_agent_defaults() -> tuple[Literal["sync", "async"], bool]:
+    """Resolve the defaults used by the spawn tool and its prompt."""
+    raw_mode = str(getattr(settings.agent_spawn, "default_mode", "sync") or "sync").strip().lower()
+    mode = "async" if raw_mode == "async" else "sync"
+    raw_share = getattr(settings.agent_spawn, "default_share_workspace", False)
+    share_workspace = (
+        raw_share.strip().lower() in ("1", "true", "yes", "on")
+        if isinstance(raw_share, str)
+        else bool(raw_share)
+    )
+    return mode, share_workspace
 
 
 def _build_spawn_agent_input_schema(
@@ -104,8 +105,7 @@ def create_spawn_tools(
     cfg = (parent_config or {}).get("configurable", {})
     parent_thread_id = logical_thread_id(cfg, "")
     max_task_chars = _get_max_task_chars()
-    default_mode = _get_default_mode()
-    default_share_workspace = _get_default_share_workspace()
+    default_mode, default_share_workspace = get_spawn_agent_defaults()
     spawn_input_schema = _build_spawn_agent_input_schema(
         max_task_chars=max_task_chars,
         default_mode=default_mode,
