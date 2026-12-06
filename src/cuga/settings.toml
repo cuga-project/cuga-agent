@@ -390,7 +390,8 @@ effort = ""        # Reasoning effort level (e.g. "low", "medium", "high"); sent
 budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10000); sent as thinking={"type": "enabled", "budget_tokens": N} when > 0. Env: DYNACONF_LLM__THINKING__BUDGET_TOKENS
 
 [llm.request_params]
-# Per-profile, per-model request-parameter drop lists. Unknown profile names fail startup.
+# Request-parameter drop lists for LiteLLM models. Both "default" and "litellm" apply
+# only to LiteLLM requests. Other profile names fail startup.
 # Example:
 # [llm.request_params.litellm.drop]
 # "my-gateway-alias" = ["temperature", "top_p"]
