@@ -187,6 +187,63 @@ async def test_command_runs_in_the_thread_venv_and_reports_exit_as_output(sandbo
     assert body["command"] == "make"
 
 
+@pytest.mark.asyncio
+async def test_run_command_tool_preserves_event_order_and_structured_exit_code(sandbox):
+    sandbox.command_reply = httpx.Response(
+        200,
+        text=_stream(
+            {"type": "stdout", "text": "first"},
+            {"type": "stderr", "text": "second"},
+            {"type": "stdout", "text": "third"},
+            {"type": "error", "error": {"ename": "CommandError", "exit_code": 3}},
+        ),
+    )
+
+    tool = ExecdExecutor().create_sandbox_tools("thread-a")[0]
+
+    assert await tool.ainvoke({"cmd": "exit 3"}) == "first\nsecond\nthird\n(exit code 3)"
+
+
+@pytest.mark.parametrize(
+    ("cmd", "error", "expected"),
+    [
+        ("grep missing example.txt", {"ename": "CommandError", "evalue": "exit status 1"}, "no matches"),
+        ("rg 'alpha|beta' sample.txt", {"ename": "CommandError", "exit_code": 1}, "no matches"),
+        ("exit 2", {"ename": "CommandError", "evalue": "exit status 2"}, "(exit code 2)"),
+        (
+            "echo hello",
+            {"ename": "BackendError", "evalue": "session is busy"},
+            "[run_command error] session is busy",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_run_command_tool_preserves_legacy_exit_codes_and_backend_errors(sandbox, cmd, error, expected):
+    sandbox.command_reply = httpx.Response(200, text=_stream({"type": "error", "error": error}))
+
+    tool = ExecdExecutor().create_sandbox_tools("thread-a")[0]
+
+    assert await tool.ainvoke({"cmd": cmd}) == expected
+
+
+@pytest.mark.asyncio
+async def test_run_command_tool_preserves_partial_output_on_reported_timeout(sandbox):
+    sandbox.command_reply = httpx.Response(
+        200,
+        text=_stream(
+            {"type": "stdout", "text": "started"},
+            {"type": "error", "error": {"ename": "CommandTimeout", "exit_code": -1}},
+        ),
+    )
+
+    tool = ExecdExecutor().create_sandbox_tools("thread-a")[0]
+
+    assert (
+        await tool.ainvoke({"cmd": "echo started; sleep 5", "timeout": 2})
+        == "started\n(command timed out after 2s)"
+    )
+
+
 @pytest.mark.parametrize(
     "thread_id",
     ["thread-a", "c36d2ccb-bffa-4589-987e-bdded531de11", "_default", "x" * 64],
