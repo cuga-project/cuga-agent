@@ -331,8 +331,8 @@ def execute_with_retry_sync(
     deadline = start + max(0.0, config.deadline_s)
     attempt = 0
 
-    while True:
-        remaining = deadline - clock()
+    remaining = deadline - clock()
+    while remaining > 0:
         call_kwargs = _clamp_attempt_timeout(dict(kwargs), remaining)
         try:
             return fn(**call_kwargs)
@@ -372,7 +372,11 @@ def execute_with_retry_sync(
                 exc,
             )
             sleep_fn(delay)
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise
             attempt += 1
+    raise TimeoutError("LiteLLM call deadline expired before an attempt could start")
 
 
 async def execute_with_retry_async(
@@ -389,11 +393,12 @@ async def execute_with_retry_async(
     deadline = start + max(0.0, config.deadline_s)
     attempt = 0
 
-    while True:
-        remaining = deadline - clock()
+    remaining = deadline - clock()
+    while remaining > 0:
         call_kwargs = _clamp_attempt_timeout(dict(kwargs), remaining)
         try:
-            return await fn(**call_kwargs)
+            async with asyncio.timeout(remaining):
+                return await fn(**call_kwargs)
         except Exception as exc:
             if not is_retryable_llm_error(exc):
                 raise
@@ -430,4 +435,8 @@ async def execute_with_retry_async(
                 exc,
             )
             await sleep_fn(delay)
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise
             attempt += 1
+    raise TimeoutError("LiteLLM async call deadline expired before an attempt could start")
