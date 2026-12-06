@@ -1,4 +1,4 @@
-"""Extended thinking configuration and per-model request-parameter drop lists (#1227).
+"""Extended thinking configuration and per-model request-parameter drop lists for LiteLLM (#1227).
 
 Kept free of top-level ``litellm`` / ``langchain_litellm`` imports so importing
 this module preserves CUGA's lazy-import cold-start budget.
@@ -14,24 +14,8 @@ from typing import Any, Mapping, Optional
 # visible answers on low-budget agents like action=400).
 THINKING_EFFORT_MIN_MAX_TOKENS = 32000
 
-# Valid profile names under [llm.request_params.<profile>].
-# A misspelled profile name fails fast at startup.
-VALID_REQUEST_PARAM_PROFILES = frozenset(
-    {
-        "default",
-        "litellm",
-        "openai",
-        "azure",
-        "openrouter",
-        "rits",
-        "rits-restricted",
-        "minimax",
-        "watsonx",
-        "wxo",
-        "groq",
-        "google-genai",
-    }
-)
+# Both profiles apply to requests made through the LiteLLM platform.
+VALID_REQUEST_PARAM_PROFILES = frozenset({"default", "litellm"})
 
 _VALID_PROFILE_KEYS = frozenset({"drop"})
 
@@ -64,7 +48,7 @@ def _as_non_negative_int(value: Any, default: int = 0) -> int:
         return default
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return parsed if parsed >= 0 else default
 
@@ -128,10 +112,9 @@ def resolve_thinking_params(
     Output-limit policy:
     - When ``thinking.enabled`` is False: ``max_tokens`` is never raised.
     - When ``thinking.enabled`` is True and ``budget_tokens > 0``: send Anthropic-style
-      ``thinking={"type": "enabled", "budget_tokens": budget_tokens}``, raise
-      ``max_tokens`` to ``configured_max_tokens + budget_tokens`` so the answer keeps its
-      configured headroom and ``max_tokens > budget_tokens`` always holds, and suppress
-      ``temperature`` (Anthropic rejects ``temperature != 1`` with thinking enabled).
+      ``thinking`` using the per-model override or the configured budget. For enabled
+      thinking, add the effective budget to ``max_tokens`` and suppress ``temperature``.
+      An explicit disabled override keeps the configured output limit and temperature.
     - When ``thinking.enabled`` is True and ``effort`` is set (with ``budget_tokens == 0``):
       send ``reasoning_effort=effort`` and raise ``max_tokens`` to at least
       ``THINKING_EFFORT_MIN_MAX_TOKENS`` (32000) so reasoning tokens do not exhaust
@@ -141,20 +124,21 @@ def resolve_thinking_params(
         return {}, configured_max_tokens, False
 
     extra = existing_extra or {}
-    thinking_kwargs: dict[str, Any] = {}
 
     if thinking.budget_tokens > 0:
-        if "thinking" not in extra:
-            thinking_kwargs["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": thinking.budget_tokens,
-            }
-        effective_max_tokens = configured_max_tokens + thinking.budget_tokens
-        return thinking_kwargs, effective_max_tokens, True
+        model_kwargs = extra.get("model_kwargs")
+        default = {"type": "enabled", "budget_tokens": thinking.budget_tokens}
+        if isinstance(model_kwargs, Mapping):
+            default = model_kwargs.get("thinking", default)
+        effective_thinking = extra.get("thinking", default)
+        thinking_kwargs = {"thinking": effective_thinking}
+        if not isinstance(effective_thinking, Mapping) or effective_thinking.get("type") != "enabled":
+            return thinking_kwargs, configured_max_tokens, False
+        budget = _as_non_negative_int(effective_thinking.get("budget_tokens"))
+        return thinking_kwargs, configured_max_tokens + budget, True
 
     if thinking.effort:
-        if "reasoning_effort" not in extra:
-            thinking_kwargs["reasoning_effort"] = thinking.effort
+        thinking_kwargs = {} if "reasoning_effort" in extra else {"reasoning_effort": thinking.effort}
         effective_max_tokens = max(configured_max_tokens, THINKING_EFFORT_MIN_MAX_TOKENS)
         return thinking_kwargs, effective_max_tokens, False
 
@@ -266,7 +250,9 @@ def get_dropped_request_params(
     model_name: str,
     settings_obj: Any = None,
 ) -> tuple[str, ...]:
-    """Return sorted parameter names to drop for ``(platform, model_name)``."""
+    """Return sorted parameter names to drop for a LiteLLM model."""
+    if platform.strip().lower() != "litellm":
+        return ()
     if settings_obj is None:
         from cuga.config import settings as settings_obj
 
@@ -275,15 +261,11 @@ def get_dropped_request_params(
     if not profiles:
         return ()
 
-    # Case-insensitive lookup by profile name; apply "default" then the specific platform.
+    # Apply the shared LiteLLM defaults and then the LiteLLM profile.
     by_lower = {k.lower(): v for k, v in profiles.items() if isinstance(k, str)}
-    target_profiles = ["default"]
-    norm_platform = (platform or "").strip().lower()
-    if norm_platform and norm_platform != "default":
-        target_profiles.append(norm_platform)
 
     dropped: set[str] = set()
-    for prof_key in target_profiles:
+    for prof_key in ("default", "litellm"):
         prof_map = _to_plain_mapping(by_lower.get(prof_key))
         if not prof_map:
             continue
