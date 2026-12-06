@@ -66,6 +66,7 @@ from cuga.config import settings
 _llm_manager = LLMManager()
 
 SUBAGENT_TOOL_NAMES = frozenset({"spawn_agent", "get_agent_result"})
+_SUBAGENT_RESULT_GRACE_SECONDS = 1.0
 _SUBAGENT_BLOCK_ALLOWED_BUILTINS = frozenset(
     {
         "print",
@@ -141,7 +142,9 @@ def is_subagent_only_block(fc_plan: Optional[list], code: Optional[str]) -> bool
 def resolve_sandbox_block_timeout(fc_plan: Optional[list], code: Optional[str]) -> tuple[float, bool]:
     """Return ``(timeout_seconds, is_subagent_only)`` for a sandbox block."""
     if is_subagent_only_block(fc_plan, code):
-        return collect_block_timeout_seconds(), True
+        # The block starts before the child deadline. Allow cancellation and
+        # the [SpawnTimeout] string to propagate back through the tool wrapper.
+        return collect_block_timeout_seconds() + _SUBAGENT_RESULT_GRACE_SECONDS, True
     return float(settings.advanced_features.sandbox_execution_timeout), False
 
 
