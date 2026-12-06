@@ -110,9 +110,9 @@ def _process_runner_code() -> str:
 def _run_output_format_code() -> str:
     """Kernel Python defining ``_cuga_sh_format_output``: shared run_command output formatter."""
     from ..common.run_output import (
-        _CHAIN_SPLIT_RE,
         _ENV_ASSIGN_RE,
         _GREP_COMMANDS,
+        _SHELL_SCAN_RE,
         _format_timeout_value,
         format_run_command_output,
         is_grep_or_rg_command,
@@ -126,9 +126,9 @@ def _run_output_format_code() -> str:
             "import re",
             "import shlex",
             "from typing import Optional",
-            f"_CHAIN_SPLIT_RE = re.compile({_CHAIN_SPLIT_RE.pattern!r})",
             f"_ENV_ASSIGN_RE = re.compile({_ENV_ASSIGN_RE.pattern!r})",
             f"_GREP_COMMANDS = frozenset({sorted(_GREP_COMMANDS)!r})",
+            f"_SHELL_SCAN_RE = re.compile({_SHELL_SCAN_RE.pattern!r})",
         ],
         [is_grep_or_rg_command, _format_timeout_value, format_run_command_output],
     )
