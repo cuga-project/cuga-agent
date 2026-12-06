@@ -32,9 +32,23 @@ def _restore_logging_state():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX fd semantics")
-def test_fd_isolation_blocks_fd1_and_fd0_and_logs_fd2_in_subprocess(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "log_kind",
+    [
+        "file",
+        "directory",
+        pytest.param(
+            "fifo", marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFO")
+        ),
+    ],
+)
+def test_fd_isolation_blocks_fd1_and_fd0_and_logs_fd2_in_subprocess(tmp_path: Path, log_kind: str) -> None:
     """Direct os.write(1, ...) and inherited-stdout children cannot corrupt the protocol pipe."""
     log_file = tmp_path / "acp_stderr.log"
+    if log_kind == "directory":
+        log_file.mkdir()
+    elif log_kind == "fifo":
+        os.mkfifo(log_file, 0o600)
     root = Path(__file__).resolve().parents[2]
     env = os.environ.copy()
     env["PYTHONPATH"] = str(root / "src")
@@ -80,20 +94,27 @@ proto_out.close()
     assert "STRAY_FD1_NOISE" not in completed.stdout
     assert "CHILD_FD1_NOISE" not in completed.stdout
     assert "STRAY_FD2_DIAG" not in completed.stderr
-    assert log_file.is_file()
-    assert "STRAY_FD2_DIAG" in log_file.read_text(encoding="utf-8")
+    if log_kind == "file":
+        assert "STRAY_FD2_DIAG" in log_file.read_text(encoding="utf-8")
+    else:
+        assert "ACP stderr log unavailable" in completed.stderr
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX fd semantics")
+@pytest.mark.parametrize("log_available", [True, False], ids=["log-file", "unavailable-log"])
 @pytest.mark.asyncio
 async def test_serve_isolates_fd1_and_restores_fds_on_exit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, log_available: bool
 ) -> None:
     log_file = tmp_path / "serve_stderr.log"
+    if not log_available:
+        log_file.mkdir()
     monkeypatch.setenv("CUGA_ACP_STDERR_LOG", str(log_file))
+    called: list[str] = []
 
     class _FakeAgent:
         async def shutdown(self) -> None:
+            called.append("shutdown")
             os.write(1, b"SHUTDOWN_FD1_NOISE\n")
 
     async def fake_streams() -> tuple[object, object]:
@@ -101,6 +122,7 @@ async def test_serve_isolates_fd1_and_restores_fds_on_exit(
 
     async def fake_runtime(agent: object, **kwargs: object) -> None:
         del agent, kwargs
+        called.append("runtime")
         os.write(1, b"RUNTIME_FD1_NOISE\n")
         os.write(2, b"RUNTIME_FD2_LOG\n")
 
@@ -112,4 +134,6 @@ async def test_serve_isolates_fd1_and_restores_fds_on_exit(
 
     status = await stdio.serve()
     assert status == 0
-    assert "RUNTIME_FD2_LOG" in log_file.read_text(encoding="utf-8")
+    assert called == ["runtime", "shutdown"]
+    if log_available:
+        assert "RUNTIME_FD2_LOG" in log_file.read_text(encoding="utf-8")
