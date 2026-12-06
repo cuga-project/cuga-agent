@@ -101,6 +101,7 @@ def _get_reasoning_chat_litellm():
             """
 
             prompt_caching_enabled: bool = False
+            prompt_caching_opt_in_api_base: Optional[str] = None
 
             def _inject_cache_control_points(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
                 if not self.prompt_caching_enabled:
@@ -109,16 +110,29 @@ def _get_reasoning_chat_litellm():
                     return kwargs
                 from cuga.backend.llm.litellm_caching import (
                     build_cache_control_injection_points,
-                    supports_litellm_prompt_caching,
+                    litellm_prompt_caching_capabilities,
                 )
 
-                model_id = self.model_name or self.model
-                if not supports_litellm_prompt_caching(model_id):
-                    return kwargs
-                messages = kwargs.get("messages") or []
+                api_base = kwargs.get("base_url") or kwargs.get("api_base") or self.api_base
+                include_tools = False
+                if api_base:
+                    # A custom endpoint must opt in to the message cache-control format.
+                    if api_base.rstrip("/") != self.prompt_caching_opt_in_api_base:
+                        return kwargs
+                else:
+                    model_id = kwargs.get("model") or self.model_name or self.model
+                    capabilities = litellm_prompt_caching_capabilities(model_id)
+                    if capabilities is None:
+                        return kwargs
+                    provider, supports_tool_breakpoint = capabilities
+                    requested_provider = kwargs.get("custom_llm_provider") or self.custom_llm_provider
+                    if requested_provider and requested_provider != provider:
+                        return kwargs
+                    include_tools = supports_tool_breakpoint and bool(kwargs.get("tools"))
+
                 points = build_cache_control_injection_points(
-                    messages,
-                    has_tools=bool(kwargs.get("tools")),
+                    kwargs.get("messages") or [],
+                    has_tools=include_tools,
                 )
                 if not points:
                     return kwargs
@@ -647,6 +661,23 @@ class LLMManager:
                 rebound += 1
         return rebound
 
+    @staticmethod
+    def _litellm_prompt_caching_enabled(
+        model_settings: Dict[str, Any], model_name: str, base_url: str | None
+    ) -> bool:
+        explicit = model_settings.get("prompt_caching")
+        if base_url:
+            return explicit is True
+        enabled = explicit
+        if enabled is None:
+            advanced = getattr(settings, "advanced_features", None)
+            enabled = getattr(advanced, "litellm_prompt_caching", False)
+        if enabled is not True:
+            return False
+        from cuga.backend.llm.litellm_caching import supports_litellm_prompt_caching
+
+        return supports_litellm_prompt_caching(model_name)
+
     def _create_cache_key(self, model_settings: Dict[str, Any]) -> str:
         """Create a unique cache key from model settings including resolved values"""
         to_dict = getattr(model_settings, "to_dict", None)
@@ -664,6 +695,10 @@ class LLMManager:
             d['resolved_api_version'] = self._get_api_version(model_settings, platform)
             d['resolved_base_url'] = self._get_base_url(model_settings, platform)
             d['resolved_http_timeout'] = self._get_http_timeout(model_settings)
+            if platform == "litellm":
+                d["resolved_prompt_caching"] = self._litellm_prompt_caching_enabled(
+                    model_settings, d["resolved_model_name"], d["resolved_base_url"]
+                )
 
         settings_str = json.dumps(d, sort_keys=True)
         # CodeQL reports this line under the rule py/weak-sensitive-data-hashing,
@@ -1577,15 +1612,10 @@ class LLMManager:
                         api_key = os.environ.get(apikey_name)
                 if api_key:
                     litellm_params["api_key"] = api_key
-            prompt_caching = model_settings.get("prompt_caching")
-            if prompt_caching is None:
-                adv_features = getattr(settings, "advanced_features", None)
-                prompt_caching = bool(getattr(adv_features, "litellm_prompt_caching", False))
-            if prompt_caching:
-                from cuga.backend.llm.litellm_caching import supports_litellm_prompt_caching
-
-                if supports_litellm_prompt_caching(model_name):
-                    litellm_params["prompt_caching_enabled"] = True
+            if self._litellm_prompt_caching_enabled(model_settings, model_name, base_url):
+                litellm_params["prompt_caching_enabled"] = True
+                if base_url:
+                    litellm_params["prompt_caching_opt_in_api_base"] = litellm_params["api_base"]
             llm = _get_reasoning_chat_litellm()(**litellm_params)
         else:
             raise ValueError(f"Unsupported platform: {platform}")
@@ -1784,6 +1814,8 @@ def create_llm_from_config(llm_cfg: dict) -> BaseChatModel:
     }
     if toml_default_headers:
         settings_dict["default_headers"] = toml_default_headers
+    if platform == "litellm" and "prompt_caching" in llm_cfg:
+        settings_dict["prompt_caching"] = llm_cfg["prompt_caching"]
     for key in _OPTIONAL_SAMPLING_KEYS:
         if key in llm_cfg and llm_cfg[key] is not None:
             settings_dict[key] = llm_cfg[key]
