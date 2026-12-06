@@ -8,6 +8,7 @@ import io
 import logging
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 from typing import Any, Awaitable, Callable, Iterator
@@ -65,6 +66,32 @@ def _stderr_log_path() -> Path:
     return Path(tempfile.gettempdir()) / "cuga-acp-stderr.log"
 
 
+def _open_stderr_log(path: Path) -> int:
+    """Open a regular log file without waiting on a special file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if stat.S_ISDIR(mode):
+            raise IsADirectoryError(path)
+        if not stat.S_ISREG(mode):
+            raise OSError("ACP stderr log path is not a regular file")
+
+    # Guard against a path changing between stat and open. On POSIX, a
+    # nonblocking open of a FIFO with no reader fails immediately.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("ACP stderr log path is not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _duplicate_stream_on_new_fd(stream: Any, mode: str) -> Any | None:
     """Duplicate ``stream``'s underlying OS descriptor onto a private non-inheritable fd."""
     try:
@@ -82,7 +109,7 @@ def _duplicate_stream_on_new_fd(stream: Any, mode: str) -> Any | None:
 
 @contextmanager
 def _isolate_stdio_fds(stderr_log_path: Path | None = None) -> Iterator[None]:
-    """Point OS fds 0 and 1 at ``/dev/null`` and fd 2 at a log file, restoring on exit.
+    """Isolate OS fds 0 and 1 and send fd 2 to a log file when available.
 
     Protects the ACP JSON-RPC stream against child processes or native extensions
     that write directly to file descriptor 1 (bypassing Python's ``sys.stdout``).
@@ -104,7 +131,6 @@ def _isolate_stdio_fds(stderr_log_path: Path | None = None) -> Iterator[None]:
         except Exception:
             pass
 
-    log_path = stderr_log_path or _stderr_log_path()
     try:
         devnull_fd = os.open(os.devnull, os.O_RDWR)
         try:
@@ -112,16 +138,19 @@ def _isolate_stdio_fds(stderr_log_path: Path | None = None) -> Iterator[None]:
                 os.dup2(devnull_fd, 0)
             if 1 in saved:
                 os.dup2(devnull_fd, 1)
+            if 2 in saved:
+                try:
+                    log_fd = _open_stderr_log(stderr_log_path or _stderr_log_path())
+                except OSError as exc:
+                    logging.getLogger(__name__).warning("ACP stderr log unavailable (%s)", type(exc).__name__)
+                    os.dup2(devnull_fd, 2)
+                else:
+                    try:
+                        os.dup2(log_fd, 2)
+                    finally:
+                        os.close(log_fd)
         finally:
             os.close(devnull_fd)
-
-        if 2 in saved:
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            log_fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            try:
-                os.dup2(log_fd, 2)
-            finally:
-                os.close(log_fd)
 
         yield
     finally:
