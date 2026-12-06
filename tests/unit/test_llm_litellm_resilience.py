@@ -263,6 +263,54 @@ class TestSyncAndAsyncRetryExecutors:
         assert seen_timeouts == [10.0, 5.0]
         assert sleeps == [2.0]
 
+    def test_sync_retry_does_not_start_after_backoff_oversleeps(self) -> None:
+        clock = _FakeClock()
+        fn = MagicMock(side_effect=ServiceUnavailableError("503", status_code=503))
+
+        with pytest.raises(ServiceUnavailableError):
+            execute_with_retry_sync(
+                fn,
+                config=ResilienceConfig(deadline_s=5),
+                kwargs={},
+                clock=clock,
+                sleep_fn=lambda delay: clock.advance(delay + 5),
+            )
+        fn.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_async_retry_does_not_start_after_backoff_oversleeps(self) -> None:
+        clock = _FakeClock()
+        fn = AsyncMock(side_effect=ServiceUnavailableError("503", status_code=503))
+
+        async def oversleep(delay: float) -> None:
+            clock.advance(delay + 5)
+
+        with pytest.raises(ServiceUnavailableError):
+            await execute_with_retry_async(
+                fn,
+                config=ResilienceConfig(deadline_s=5),
+                kwargs={},
+                clock=clock,
+                sleep_fn=oversleep,
+            )
+        fn.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_async_deadline_cancels_in_flight_provider_call(self) -> None:
+        cancelled = False
+
+        async def completion() -> None:
+            nonlocal cancelled
+            try:
+                await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+
+        with pytest.raises(TimeoutError):
+            await execute_with_retry_async(completion, config=ResilienceConfig(deadline_s=0.01), kwargs={})
+        assert cancelled
+
     @pytest.mark.asyncio
     async def test_async_retries_transient_then_succeeds(self) -> None:
         clock = _FakeClock()
@@ -373,7 +421,7 @@ class TestSettingsAndLiteLLMIntegration:
                         "model": "gpt-4o-mini",
                         "max_tokens": 256,
                         "temperature": 0.1,
-                        "api_key": "test-key",
+                        "api_key": "test-key",  # pragma: allowlist secret
                         "url": "http://localhost:4000",
                         "timeout": 95,
                     }
