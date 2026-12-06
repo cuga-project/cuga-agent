@@ -314,6 +314,35 @@ def test_resolve_thread_ids_share_workspace_reuses_parent():
     assert conversation_id != workspace_id
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("parent_shared", [True, False])
+def test_nested_spawn_shares_immediate_parents_workspace(parent_shared):
+    from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime
+
+    root = SpawnAgentRuntime([], parent_config={"configurable": {"thread_id": "root"}})
+    parent_id, parent_workspace = root._resolve_thread_ids(share_workspace=parent_shared)
+    parent = SpawnAgentRuntime(
+        [],
+        parent_config={
+            "configurable": {
+                "thread_id": "checkpoint-thread",
+                "logical_thread_id": parent_id,
+                "workspace_thread_id": parent_workspace,
+            }
+        },
+    )
+
+    child_id, child_workspace = parent._resolve_thread_ids(share_workspace=True)
+    isolated_id, isolated_workspace = parent._resolve_thread_ids(share_workspace=False)
+
+    assert child_workspace == parent_workspace
+    assert child_id.startswith("sub_cuga_")
+    assert child_id not in {parent_id, child_workspace}
+    assert isolated_id == isolated_workspace
+    assert isolated_workspace != parent_workspace
+    assert parent._parent_thread_id() == parent_id
+
+
 @pytest.mark.asyncio
 async def test_execute_share_workspace_sets_workspace_thread_id_in_config(monkeypatch):
     from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime
@@ -361,6 +390,53 @@ def test_agents_prompt_warns_against_nested_fstrings_for_spawn_task():
     assert "share_workspace" in prompt
     assert "Named agent" not in prompt
     assert 'name="<agent_name>"' not in prompt
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("execution_mode", ["codeact", "function_calling"])
+@pytest.mark.parametrize("spawn_mode, share_workspace", [("sync", False), ("async", True)])
+async def test_prepared_prompt_reflects_spawn_tool_defaults(
+    monkeypatch, execution_mode, spawn_mode, share_workspace
+):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from langchain_core.messages import HumanMessage
+
+    from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import CugaLiteState, create_cuga_lite_graph
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "enabled", True)
+    monkeypatch.setattr(settings.agent_spawn, "default_mode", spawn_mode)
+    monkeypatch.setattr(settings.agent_spawn, "default_share_workspace", share_workspace)
+    monkeypatch.setattr(settings.policy, "enabled", False)
+    monkeypatch.setattr("cuga.backend.evolve.memory.memory_enabled", AsyncMock(return_value=False))
+    provider = MagicMock()
+    provider.get_all_tools = AsyncMock(return_value=[])
+    provider.get_apps = AsyncMock(return_value=[])
+    graph = create_cuga_lite_graph(model=MagicMock(), tool_provider=provider, apps_list=[]).compile(
+        interrupt_after=["prepare"]
+    )
+
+    result = await graph.ainvoke(
+        CugaLiteState(chat_messages=[HumanMessage(content="Delegate this task")]),
+        config={"configurable": {"thread_id": "spawn-prompt", "cuga_lite_execution_mode": execution_mode}},
+    )
+
+    prompt = result["prepared_prompt"]
+    assert f"The default is `mode='{spawn_mode}'`." in prompt
+    assert f"The default is `share_workspace={share_workspace}`." in prompt
+    assert "It waits and returns the subagent's result." in prompt
+    assert "It returns a `future_id` immediately." in prompt
+    assert "Use `share_workspace=False` for an isolated empty workspace" in prompt
+    assert "Use `share_workspace=True` to share the workspace both ways" in prompt
+    assert "Default spawn uses an isolated empty workspace" not in prompt
+    if execution_mode == "function_calling":
+        assert "await spawn_agent" not in prompt
+        assert "code block" not in prompt
+    else:
+        assert 'mode="sync"' in prompt
+        assert 'mode="async"' in prompt
 
 
 # ── Phase 6: Graph Closure (spawn_futures ref) ─────────────────────────────
