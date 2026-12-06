@@ -463,8 +463,12 @@ class LLMManager:
 
     def clear_models(self) -> None:
         """Drop cached LLM instances (e.g. between pytest event loops)."""
-        self._models.clear()
+        self.clear_cached_models()
         self._pre_instantiated_model = None
+
+    def clear_cached_models(self) -> None:
+        # A build already in progress may still finish into the old cache.
+        self._models = {}
 
     def clear_pre_instantiated_model(self) -> None:
         """Clear the pre-instantiated model and return to normal model creation"""
@@ -1597,12 +1601,12 @@ class LLMManager:
             )
 
         # Check if pre-instantiated model is available
-        if self._pre_instantiated_model is not None:
-            logger.debug(f"Using pre-instantiated model: {type(self._pre_instantiated_model).__name__}")
+        if (pre_instantiated_model := self._pre_instantiated_model) is not None:
+            logger.debug(f"Using pre-instantiated model: {type(pre_instantiated_model).__name__}")
             self.rebind_async_clients_to_running_loop()
             # Update parameters for the task
             updated_model = self._update_model_parameters(
-                self._pre_instantiated_model,
+                pre_instantiated_model,
                 temperature=model_settings.get('temperature', 0.1),
                 max_tokens=max_tokens,
             )
@@ -1615,13 +1619,14 @@ class LLMManager:
         api_version = self._get_api_version(model_settings, platform)
         base_url = self._get_base_url(model_settings, platform)
 
+        cache = self._models
         cache_key = self._create_cache_key(model_settings)
 
-        if cache_key in self._models:
+        cached_model = cache.get(cache_key)
+        if cached_model is not None:
             logger.debug(
                 f"Returning cached model: {platform}/{model_name} (api_version={api_version}, base_url={base_url})"
             )
-            cached_model = self._models[cache_key]
             self.rebind_async_clients_to_running_loop()
             updated_model = self._update_model_parameters(
                 cached_model,
@@ -1636,7 +1641,7 @@ class LLMManager:
             f"Creating new model: {platform}/{model_name} (api_version={api_version}, base_url={base_url})"
         )
         model = self._create_llm_instance(model_settings)
-        self._models[cache_key] = model
+        model = cache.setdefault(cache_key, model)
         self.rebind_async_clients_to_running_loop()
 
         # Update parameters for the task

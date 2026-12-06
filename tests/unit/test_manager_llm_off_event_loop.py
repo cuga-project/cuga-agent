@@ -6,13 +6,16 @@ import asyncio
 import contextlib
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 
 from cuga.backend.llm import models
+from cuga.backend.llm.model_build import model_build_workers, run_model_build
 from cuga.backend.server.manage_routes import apply, draft_routes
 from cuga.backend.storage import secrets_store
 from cuga.backend.storage.relational.local import LocalRelationalStore
@@ -66,7 +69,7 @@ async def test_patch_draft_llm_does_not_block_the_event_loop(monkeypatch):
     llm = {"provider": "openai", "model": "draft-model"}
     monkeypatch.setattr("cuga.backend.llm.models.create_llm_from_config", _slow_build(calls))
     monkeypatch.setattr("cuga.backend.server.agent_registry.is_agent_registry_enabled", lambda: False)
-    monkeypatch.setattr("cuga.backend.server.config_store.load_draft", AsyncMock(return_value={}))
+    monkeypatch.setattr("cuga.backend.server.config_store.load_draft", AsyncMock(return_value={"llm": llm}))
     monkeypatch.setattr(draft_routes, "save_draft_section_unlocked", AsyncMock(return_value={"llm": llm}))
     draft_agent = SimpleNamespace(llm_config=None)
     state = SimpleNamespace(current_llm=None, agent=draft_agent)
@@ -81,6 +84,149 @@ async def test_patch_draft_llm_does_not_block_the_event_loop(monkeypatch):
     assert ticks >= 3
     assert state.current_llm.model == "draft-model"
     assert draft_agent.llm_config == llm
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("older_route", "newer_route"), [("llm", "llm"), ("full", "llm"), ("tools", "llm"), ("full", "full")]
+)
+async def test_slower_draft_build_cannot_replace_a_newer_model(older_route, newer_route, monkeypatch):
+    from cuga.backend.server import agent_registry, config_store, main
+
+    old_config = {"model": "older"}
+    new_config = {"model": "newer"}
+    saved = {"llm": old_config}
+
+    async def save_draft(config, agent_id):
+        saved.clear()
+        saved.update(config)
+
+    monkeypatch.setattr(config_store, "load_draft", AsyncMock(side_effect=lambda agent_id: dict(saved)))
+    monkeypatch.setattr(config_store, "save_draft", save_draft)
+    monkeypatch.setattr(agent_registry, "is_agent_registry_enabled", lambda: False)
+    monkeypatch.setattr(agent_registry, "supervisor_graph_overrides", AsyncMock(return_value={}))
+    monkeypatch.setattr(main, "warm_shortlister_catalogue", AsyncMock())
+    async_client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"status": "ok"}))
+    monkeypatch.setattr(draft_routes.httpx, "AsyncClient", lambda: async_client(transport=transport))
+
+    loop = asyncio.get_running_loop()
+    older_started = asyncio.Event()
+    release_older = threading.Event()
+
+    def build(config):
+        if config["model"] == "older":
+            loop.call_soon_threadsafe(older_started.set)
+            if not release_older.wait(5):
+                raise TimeoutError("older test build was not released")
+        return SimpleNamespace(model=config["model"])
+
+    monkeypatch.setattr(models, "create_llm_from_config", build)
+    agent = SimpleNamespace(llm_config=None, build_graph=AsyncMock())
+    state = SimpleNamespace(agent=agent, current_llm=None)
+
+    def request(data):
+        return SimpleNamespace(
+            json=AsyncMock(return_value=data),
+            app=SimpleNamespace(state=SimpleNamespace(draft_app_state=state)),
+        )
+
+    async def save(route, config, tool):
+        if route == "llm":
+            return await draft_routes.patch_draft_llm(request({"llm": config}))
+        tools = [{"name": "crm", "include": [tool]}]
+        if route == "full":
+            return await draft_routes.save_manage_config_draft(
+                request({"config": {"llm": config, "tools": tools}})
+            )
+        return await draft_routes.patch_draft_tools(request({"tools": tools}))
+
+    async with model_build_workers():
+        older = asyncio.create_task(save(older_route, old_config, "older_tool"))
+        try:
+            await asyncio.wait_for(older_started.wait(), 3)
+            response = await asyncio.wait_for(save(newer_route, new_config, "newer_tool"), 3)
+            assert response.status_code == 200
+        finally:
+            release_older.set()
+            assert (await older).status_code == 200
+
+    assert saved["llm"] == agent.llm_config == new_config
+    assert state.current_llm.model == "newer"
+    assert agent.build_graph.await_count == sum(route != "llm" for route in (older_route, newer_route))
+    if newer_route == "full":
+        assert state.tools_include_by_app == {"crm": ["newer_tool"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_during", ["commit", "build"])
+async def test_cancelled_draft_patch_still_installs_saved_model(cancel_during, monkeypatch):
+    llm = {"model": "saved-model"}
+    saved = {}
+    monkeypatch.setattr("cuga.backend.server.agent_registry.is_agent_registry_enabled", lambda: False)
+    monkeypatch.setattr(
+        "cuga.backend.server.config_store.load_draft", AsyncMock(side_effect=lambda agent_id: dict(saved))
+    )
+    started = asyncio.Event()
+    release_commit = asyncio.Event()
+    release_build = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    async def save_draft(config, agent_id):
+        if cancel_during == "commit":
+            started.set()
+            await release_commit.wait()
+        saved.update(config)
+
+    def build(config):
+        if cancel_during == "build":
+            loop.call_soon_threadsafe(started.set)
+            assert release_build.wait(5)
+        return SimpleNamespace(model=config["model"])
+
+    monkeypatch.setattr("cuga.backend.server.config_store.save_draft", save_draft)
+    monkeypatch.setattr(models, "create_llm_from_config", build)
+    state = SimpleNamespace(current_llm=None, agent=SimpleNamespace(llm_config=None))
+    request = SimpleNamespace(
+        json=AsyncMock(return_value={"llm": llm}),
+        app=SimpleNamespace(state=SimpleNamespace(draft_app_state=state)),
+    )
+    async with model_build_workers():
+        patch = asyncio.create_task(draft_routes.patch_draft_llm(request))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            patch.cancel()
+            await asyncio.sleep(0)
+            patch.cancel()
+        finally:
+            release_commit.set()
+            release_build.set()
+        with pytest.raises(asyncio.CancelledError):
+            await patch
+    assert state.current_llm.model == "saved-model"
+    assert state.agent.llm_config == saved["llm"] == llm
+
+
+@pytest.mark.asyncio
+async def test_draft_patch_cancelled_before_the_lock_does_not_write(monkeypatch):
+    monkeypatch.setattr("cuga.backend.server.agent_registry.is_agent_registry_enabled", lambda: False)
+    save = AsyncMock()
+    monkeypatch.setattr(draft_routes, "save_draft_section_unlocked", save)
+    parsed = asyncio.Event()
+
+    async def read_body():
+        parsed.set()
+        return {"llm": {"model": "never-saved"}}
+
+    request = SimpleNamespace(json=read_body, app=SimpleNamespace(state=SimpleNamespace()))
+    async with draft_routes.agent_draft_lock("cuga-default"):
+        patch = asyncio.create_task(draft_routes.patch_draft_llm(request))
+        await asyncio.wait_for(parsed.wait(), 3)
+        patch.cancel()
+        await asyncio.sleep(0)
+    with pytest.raises(asyncio.CancelledError):
+        await patch
+    save.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -102,6 +248,141 @@ async def test_publish_does_not_block_the_event_loop(monkeypatch):
     assert calls == [False]
     assert ticks >= 3
     assert app_state.current_llm.model == "published-model"
+
+
+@pytest.mark.asyncio
+async def test_publish_runtime_and_graph_build_use_workers(monkeypatch):
+    from cuga.backend.cuga_graph import entry_graph
+    from cuga.backend.server import config_store
+    from cuga.backend.server.manage_routes import config_routes
+
+    calls = []
+    slow_build = _slow_build(calls)
+    monkeypatch.setattr(models, "create_llm_from_config", slow_build)
+    monkeypatch.setattr(entry_graph, "create_llm_from_config", slow_build)
+    monkeypatch.setattr(settings.secrets, "force_env", False)
+    monkeypatch.setattr(models.LLMManager, "get_model", MagicMock())
+    monkeypatch.setattr(apply, "reload_manager_registry", AsyncMock())
+    monkeypatch.setattr(config_store, "save_draft", AsyncMock())
+    monkeypatch.setattr(config_store, "save_config", AsyncMock(return_value=2))
+    config = {"agent": {"name": "Default"}, "llm": {"provider": "openai", "model": "published-model"}}
+    monkeypatch.setattr(config_store, "load_config", AsyncMock(return_value=(config, 2)))
+
+    # Keep the real publish, runtime preparation and graph model build. Stub
+    # graph wiring because tools, policies and providers are tested elsewhere.
+    async def build_graph(self, checkpointer):
+        self.model, _, _ = await self._build_model_and_config()
+
+    monkeypatch.setattr(entry_graph.CugaEntryGraph, "build_graph", build_graph)
+    current = SimpleNamespace(aclose=AsyncMock())
+    state = SimpleNamespace(agent_id="cuga-default", agent=current, checkpointer=None, policy_system=None)
+    request = SimpleNamespace(
+        json=AsyncMock(return_value={"config": config}),
+        app=SimpleNamespace(state=SimpleNamespace(app_state=state)),
+    )
+    async with model_build_workers():
+        ticks = await _ticks_while(config_routes.save_manage_config_publish(request, agent_id="cuga-default"))
+
+    assert calls == [False, False]
+    assert ticks >= 6
+    assert state.agent is not current
+    assert state.agent.model.model == state.current_llm.model == "published-model"
+
+
+@pytest.mark.asyncio
+async def test_graph_fallback_build_runs_off_loop_and_rebinds_clients(monkeypatch):
+    from cuga.backend.cuga_graph import entry_graph
+
+    def unavailable(config):
+        raise TimeoutError("provider timed out")
+
+    calls = []
+    rebinds = []
+    monkeypatch.setattr(entry_graph, "create_llm_from_config", unavailable)
+    monkeypatch.setattr(models.LLMManager, "get_model", lambda self, config: _slow_build(calls)(config))
+    monkeypatch.setattr(
+        models.LLMManager,
+        "_rebind_watsonx_async_client",
+        lambda self, model, loop: rebinds.append(_on_event_loop()),
+    )
+    agent = entry_graph.CugaEntryGraph.__new__(entry_graph.CugaEntryGraph)
+    agent.llm_config = {"model": "saved-model"}
+    async with model_build_workers():
+        model, config, _ = await agent._build_model_and_config()
+
+    assert calls == [False]
+    assert rebinds == [True]
+    assert model.model == config.get("model")
+    assert agent.llm_config == {"model": "saved-model"}
+
+
+@pytest.mark.asyncio
+async def test_cache_clear_during_model_build_keeps_the_replacement(monkeypatch):
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    old_model, new_model = object(), object()
+    builds = iter((old_model, new_model))
+    manager = models.LLMManager()
+    monkeypatch.setattr(manager, "_models", {})
+    monkeypatch.setattr(manager, "_pre_instantiated_model", None)
+    monkeypatch.setattr(manager, "_update_model_parameters", lambda model, **kwargs: model)
+    monkeypatch.setattr(models, "is_mock_llm_enabled", lambda: False)
+
+    def construct(config):
+        model = next(builds)
+        if model is old_model:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+        return model
+
+    monkeypatch.setattr(manager, "_create_llm_instance", construct)
+    config = {"platform": "openai", "model": "cache-model", "max_tokens": 128}
+    async with model_build_workers():
+        older = asyncio.create_task(run_model_build(manager.get_model, config))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            manager.clear_cached_models()
+            assert await run_model_build(manager.get_model, config) is new_model
+        finally:
+            release.set()
+            assert await older is old_model
+        assert manager.get_model(config) is new_model
+
+
+@pytest.mark.asyncio
+async def test_cancelled_worker_shutdown_waits_for_constructor():
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    draining = asyncio.Event()
+    release = threading.Event()
+
+    def build(config):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return config
+
+    workers = []
+
+    async def serve():
+        async with model_build_workers():
+            workers.append(asyncio.create_task(run_model_build(build, {})))
+            await started.wait()
+            draining.set()
+
+    server = asyncio.create_task(serve())
+    try:
+        await asyncio.wait_for(draining.wait(), 3)
+        server.cancel()
+        await asyncio.sleep(0)
+        server.cancel()
+        await asyncio.sleep(0)
+        assert not server.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await server
+        assert await workers[0] == {}
 
 
 # --- The real secret lookup on a worker thread (DB secrets on, local SQLite config store) ---
@@ -255,6 +536,33 @@ async def test_real_build_on_a_worker_thread_reads_its_key_from_the_db(db_secret
 
     assert "error" not in out, out
     assert out["value"].default_headers["Authorization"] == "Bearer value-from-db"
+
+
+@pytest.mark.asyncio
+async def test_model_build_leaves_default_executor_available_for_sqlite(db_secret_store, monkeypatch):
+    monkeypatch.setattr(settings.secrets, "force_env", False)
+    monkeypatch.setattr(settings.secrets, "mode", "local")
+    monkeypatch.setattr(settings.agent.code, "model", {"platform": "openai", "model": "model-a"})
+    monkeypatch.setattr(secrets_store, "SYNC_LOOKUP_TIMEOUT_S", 1)
+    monkeypatch.delenv("CUGA_MOCK_LLM", raising=False)
+    monkeypatch.delenv("LLM_AUTH_HEADER", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "value-from-env")
+    await secrets_store.set_secret("openai-api-key", "value-from-db")
+    models._get_reasoning_chat_openai()
+    config = {
+        "provider": "openai",
+        "model": "model-a",
+        "api_key": "OPENAI_API_KEY",  # pragma: allowlist secret
+    }
+
+    # With one default worker, a constructor on that worker would starve its
+    # own SQLite lookup. The production build helper leaves the worker free.
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+    with _running_loop_as_server_loop():
+        async with model_build_workers():
+            model = await run_model_build(models.create_llm_from_config, config)
+
+    assert model.default_headers["Authorization"] == "Bearer value-from-db"
 
 
 def test_concurrent_first_builds_define_one_reasoning_class(monkeypatch):

@@ -13,6 +13,7 @@ import asyncio
 
 from cuga.backend.server.manage_routes.helpers import (
     agent_draft_lock,
+    is_default_agent,
     is_secret_field_name,
     resolve_registered_agent_id,
     save_draft_section_unlocked,
@@ -554,7 +555,7 @@ async def patch_draft_knowledge(request: Request, agent_id: Optional[str] = None
             # Save to draft (lock-free variant — we already hold the lock).
             # Post-apply ordering means we only persist configs the engine
             # accepted; the draft serves crash recovery + publish snapshot.
-            full_draft = await save_draft_section_unlocked(agent_id, "knowledge", filtered)
+            await save_draft_section_unlocked(agent_id, "knowledge", filtered)
 
             # ADOPT-EXISTING-COLLECTION: keep the ACTIVE pointer consistent with
             # the embedder we just applied. /documents + retrieval resolve via
@@ -681,14 +682,15 @@ async def patch_draft_knowledge(request: Request, agent_id: Optional[str] = None
                 logger.warning(f"Failed to reload registry for PATCH knowledge: {reload_err}")
 
             try:
-                draft_agent = getattr(state, "agent", None)
+                from cuga.backend.server.manage_routes.draft_ops import agent_rebuild_lock
+
+                draft_agent = getattr(state, "agent", None) if is_default_agent(agent_id) else None
                 if draft_agent:
-                    tp = getattr(draft_agent, "tool_provider", None)
-                    if tp is not None and hasattr(tp, "reset"):
-                        tp.reset()
-                    llm_cfg = (full_draft or {}).get("llm") or {}
-                    draft_agent.llm_config = llm_cfg if llm_cfg else None
-                    await draft_agent.build_graph()
+                    async with agent_rebuild_lock(draft_agent):
+                        tp = getattr(draft_agent, "tool_provider", None)
+                        if tp is not None and hasattr(tp, "reset"):
+                            tp.reset()
+                        await draft_agent.build_graph()
             except Exception as rebuild_err:
                 logger.warning(f"Failed to rebuild draft agent graph after knowledge PATCH: {rebuild_err}")
 
