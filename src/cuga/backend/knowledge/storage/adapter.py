@@ -1159,7 +1159,7 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
     async def asearch(self, query: str, k: int = 10, *, pool: Any) -> list[tuple[Document, float]]:
         """Postgres only: :meth:`search` awaited on the caller's event loop through the caller's
         ``pool`` (the engine's search pool), instead of a pool opened and closed for the call.
-        The search runs no DDL: a missing table reads as empty."""
+        The search runs no DDL: a missing table raises ``SearchTableMissing``."""
 
         def _prepare():
             self._ensure_store()

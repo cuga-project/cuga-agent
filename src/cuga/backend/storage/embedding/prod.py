@@ -70,8 +70,14 @@ async def create_vector_pool(
     )
 
 
-# Tables a search through a caller's pool found missing; each is reported once per process.
-_missing_tables_reported: set[str] = set()
+class SearchTableMissing(Exception):
+    """A search through the caller's pool found no table: nothing to find, and the search did not
+    create it. Whether that deserves a warning is the caller's to say: a collection that has had
+    no upload yet has no table, and a collection that has lost it has a problem."""
+
+    def __init__(self, table: str) -> None:
+        super().__init__(f"table {table} does not exist")
+        self.table = table
 
 
 class ProdEmbeddingStore:
@@ -246,7 +252,8 @@ class ProdEmbeddingStore:
         pool: Any = None,
     ) -> List[tuple]:
         """Nearest rows. With ``pool`` (the caller's, on the running loop) the search runs no DDL:
-        a missing table reads as empty. Without it, the store's own pool creates the table."""
+        a missing table raises :class:`SearchTableMissing`. Without it, the store's own pool creates
+        the table."""
         callers_pool = pool is not None
         if not callers_pool:
             pool = await self._get_pool()
@@ -273,18 +280,10 @@ class ProdEmbeddingStore:
         except UndefinedTableError:
             if not callers_pool:
                 raise
-            # Not created yet, or dropped by drop() or another process: nothing to find. A search
-            # never creates the table: during a reindex in another process, it would create it
-            # again with the old vector size, and the reindex would then fail on insert.
-            if self._collection_name not in _missing_tables_reported:
-                _missing_tables_reported.add(self._collection_name)
-                logger.warning(
-                    "Knowledge table {} does not exist, so its searches find nothing. That is expected "
-                    "before the first upload; after uploads it means the table was dropped outside CUGA "
-                    "or by a failed migration. Reported once per process.",
-                    self._collection_name,
-                )
-            return []
+            # Not created yet, or dropped by drop() or another process. A search never creates the
+            # table: during a reindex in another process, it would create it again with the old
+            # vector size, and the reindex would then fail on insert.
+            raise SearchTableMissing(self._collection_name) from None
         return [tuple(r) for r in rows]
 
     async def get(self, id: str, tenant_id: str = "", instance_id: str = "") -> Optional[Dict[str, Any]]:

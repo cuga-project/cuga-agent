@@ -1,6 +1,7 @@
 """On Postgres a knowledge engine keeps one pool for its dense searches: opened on the loop of its
-first search, shared by every search on that loop, and closed by its own aclose(). A search
-through that pool runs no DDL."""
+first search, shared by every search on that loop, tied to the database it was opened for, and
+closed by its own aclose() once the searches using it have finished. A search through that pool
+runs no DDL."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from cuga.backend.knowledge.config import KnowledgeConfig
 from cuga.backend.knowledge.engine import KnowledgeEngine, _sanitize_collection
 from cuga.backend.knowledge.storage.adapter import StorageBackedKnowledgeVectorStore
 from cuga.backend.storage.embedding import prod
+from cuga.backend.storage.embedding.prod import SearchTableMissing
 
 pytestmark = pytest.mark.unit
 
@@ -65,7 +67,6 @@ def created_pools(monkeypatch) -> list[_Pool]:
         return created[-1]
 
     monkeypatch.setattr(prod, "create_vector_pool", create_vector_pool)
-    monkeypatch.setattr(prod, "_missing_tables_reported", set())
     return created
 
 
@@ -104,19 +105,19 @@ def test_searches_through_the_callers_pool_run_no_ddl(created_pools):
     assert all(len(r) == 1 and r[0][0].page_content == "chunk text" for r in results)
 
 
-def test_a_missing_table_reads_as_empty_is_not_created_and_is_reported_once(created_pools):
+def test_a_missing_table_is_reported_to_the_caller_and_never_created(created_pools):
     pool = _Pool({})
     pool.connection.fetch.side_effect = UndefinedTableError("relation does not exist")
-    first, second = _adapter("kb_missing_a"), _adapter("kb_missing_b")
+    adapter = _adapter("kb_missing")
 
     async def main():
-        return [await a.asearch("question", pool=pool) for a in (first, first, first, second)]
+        for _ in range(2):
+            with pytest.raises(SearchTableMissing) as missing:
+                await adapter.asearch("question", pool=pool)
+            assert missing.value.table == "kb_missing"
 
-    with _logged("WARNING") as warnings:
-        assert asyncio.run(main()) == [[], [], [], []]
+    asyncio.run(main())
 
-    # One warning per table per process, so a lost table is visible without flooding the log.
-    assert len([w for w in warnings if "does not exist" in w]) == 2
     # During a reindex in another process, creating the table again would use the old vector size.
     assert pool.connection.fetchval.await_count + pool.connection.execute.await_count == 0
 
@@ -145,16 +146,25 @@ def _doc(text: str):
 
 class _PostgresAdapter:
     """A collection on Postgres: ``asearch`` with the engine's pool, or ``search`` on a pool of
-    its own for the call."""
+    its own for the call. ``hold`` keeps the searches through the pool running until it is set."""
 
-    postgres_url = "postgresql://u@h/db"
-
-    def __init__(self) -> None:
+    def __init__(self, postgres_url: str = "postgresql://u@h/db", hold: asyncio.Event | None = None) -> None:
+        self.postgres_url = postgres_url
         self.pools: list = []
         self.searches_on_own_pool = 0
+        self.started = 0
+        self.finished = 0
+        self.missing_table: str | None = None  # the table that ``asearch`` finds missing
+        self._hold = hold
 
     async def asearch(self, q, k=10, *, pool):
         self.pools.append(pool)
+        self.started += 1
+        if self._hold is not None:
+            await self._hold.wait()
+        if self.missing_table is not None:
+            raise SearchTableMissing(self.missing_table)
+        self.finished += 1
         return [(_doc("dense hit"), 0.9)]
 
     def search(self, q, k=10):
@@ -278,3 +288,167 @@ def test_aclose_closes_the_pool_only_on_its_own_loop_and_the_next_loop_opens_a_n
     assert len(created_pools) == 2
     created_pools[1].close.assert_awaited_once()
     assert adapter.searches_on_own_pool == 0
+
+
+# --- aclose() and the searches in flight ------------------------------------------------------
+
+
+_TEST_SECONDS = 20  # a search held by a test never ends on its own: fail instead of hanging
+
+
+async def _until(condition, what: str, seconds: float = 5.0) -> None:
+    deadline = asyncio.get_running_loop().time() + seconds
+    while not condition():
+        assert asyncio.get_running_loop().time() < deadline, f"timed out waiting for {what}"
+        await asyncio.sleep(0.005)
+
+
+def test_aclose_waits_for_a_search_that_is_using_the_pool(monkeypatch, created_pools):
+    hold = asyncio.Event()
+    adapter = _PostgresAdapter(hold=hold)
+    eng = _engine(monkeypatch, adapter)
+
+    async def main():
+        running = asyncio.create_task(_search(eng))
+        await _until(lambda: adapter.started == 1, "the search to start")
+        closing = asyncio.create_task(eng.aclose())
+        await asyncio.sleep(0.1)
+        closed_early = created_pools[0].close.await_count  # the search is still embedding its query
+        hold.set()
+        await running  # it finishes: its pool was not closed under it
+        await closing
+        return closed_early
+
+    assert asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS)) == 0
+    created_pools[0].close.assert_awaited_once()
+    assert adapter.finished == 1
+
+
+def test_a_search_that_starts_while_aclose_waits_uses_a_pool_of_its_own(monkeypatch, created_pools):
+    hold = asyncio.Event()
+    adapter = _PostgresAdapter(hold=hold)
+    eng = _engine(monkeypatch, adapter)
+
+    async def main():
+        running = asyncio.create_task(_search(eng))
+        await _until(lambda: adapter.started == 1, "the search to start")
+        closing = asyncio.create_task(eng.aclose())
+        await asyncio.sleep(0.05)
+        with _logged("DEBUG") as debug:
+            await _search(eng)  # starts while aclose() waits: it must not open a pool nothing closes
+        hold.set()
+        await asyncio.gather(running, closing)
+        return debug
+
+    debug = asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
+    assert len(created_pools) == 1  # no second pool
+    assert adapter.searches_on_own_pool == 1
+    assert any("pool is closing" in m for m in debug)
+    created_pools[0].close.assert_awaited_once()
+
+
+def test_aclose_closes_a_pool_that_a_first_search_is_still_opening(monkeypatch, created_pools):
+    adapter = _PostgresAdapter()
+    eng = _engine(monkeypatch, adapter)
+
+    async def main():
+        first = asyncio.create_task(_search(eng))  # connecting: ``create_vector_pool`` is mid-way
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await eng.aclose()
+        await first
+
+    asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
+    assert len(created_pools) == 1
+    created_pools[0].close.assert_awaited_once()  # not left open on the loop that ends
+
+
+def test_aclose_does_not_wait_forever_for_a_search_that_never_ends(monkeypatch, created_pools):
+    monkeypatch.setattr(engine_mod, "_SEARCH_DRAIN_SECONDS", 0.05)
+    adapter = _PostgresAdapter(hold=asyncio.Event())  # never set
+    eng = _engine(monkeypatch, adapter)
+
+    async def main():
+        stuck = asyncio.create_task(_search(eng))
+        await _until(lambda: adapter.started == 1, "the search to start")
+        with _logged("WARNING") as warnings:
+            await eng.aclose()
+        stuck.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stuck
+        return warnings
+
+    warnings = asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
+    created_pools[0].close.assert_awaited_once()
+    assert any("still running" in w for w in warnings)
+
+
+# --- The pool belongs to one database ---------------------------------------------------------
+
+
+def test_a_search_for_another_database_does_not_use_the_pool_of_the_first(monkeypatch, created_pools):
+    # The knowledge Postgres URL changes through the config API while the engine runs: the adapters
+    # built afterwards point at the new database, and the open pool still points at the old one.
+    old_db, new_db = _PostgresAdapter("postgresql://u@h/old"), _PostgresAdapter("postgresql://u@h/new")
+    eng = _engine(monkeypatch, old_db)
+    eng._vector_stores[_sanitize_collection("kb_new")] = new_db
+
+    async def main():
+        await _search(eng)
+        results, _ = await eng.search_with_stats("kb_new", "question", limit=3, scope="agent")
+        assert [r.text for r in results] == ["dense hit"]
+        await _search(eng)  # the old database still uses the pool
+        await eng.aclose()
+
+    asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
+    assert len(created_pools) == 1
+    assert new_db.pools == [] and new_db.searches_on_own_pool == 1  # searched as before the pool
+    assert len(old_db.pools) >= 2 and all(p is created_pools[0] for p in old_db.pools)
+
+
+# --- A missing table ---------------------------------------------------------------------------
+
+
+def _with_documents(monkeypatch, eng: KnowledgeEngine, documents: list) -> AsyncMock:
+    listed = AsyncMock(return_value=documents)
+    monkeypatch.setattr(eng._metadata, "list_documents", listed)
+    return listed
+
+
+async def _search_missing(eng: KnowledgeEngine, times: int) -> None:
+    for _ in range(times):
+        results, _ = await eng.search_with_stats("kb", "question", limit=3, scope="agent")
+        assert results == []  # nothing to find, and no error
+
+
+def test_a_collection_with_no_upload_yet_logs_its_missing_table_only_at_debug(monkeypatch, created_pools):
+    # The default scope is a session: its collection has no table until the first upload.
+    adapter = _PostgresAdapter()
+    adapter.missing_table = "kb"
+    eng = _engine(monkeypatch, adapter)
+    _with_documents(monkeypatch, eng, [])
+
+    async def main():
+        with _logged("DEBUG") as logs:
+            await _search_missing(eng, 3)
+        return logs
+
+    logs = asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
+    assert not [m for m in logs if "does not exist" in m and "documents on record" in m]
+    assert any("no upload yet" in m for m in logs)
+
+
+def test_a_table_lost_after_uploads_is_warned_about_once_per_collection(monkeypatch, created_pools):
+    adapter = _PostgresAdapter()
+    adapter.missing_table = "kb"
+    eng = _engine(monkeypatch, adapter)
+    listed = _with_documents(monkeypatch, eng, [{"filename": "a.pdf"}])
+
+    async def main():
+        with _logged("WARNING") as warnings:
+            await _search_missing(eng, 3)
+        return warnings
+
+    warnings = asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
+    assert len([w for w in warnings if "documents on record" in w]) == 1
+    assert listed.await_count == 1  # the metadata is read once, not on every search

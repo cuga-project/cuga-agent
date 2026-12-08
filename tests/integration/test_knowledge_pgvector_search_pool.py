@@ -18,6 +18,7 @@ pytest.importorskip("pgvector.asyncpg")
 
 from cuga.backend.knowledge import engine as engine_mod  # noqa: E402
 from cuga.backend.storage.embedding import prod  # noqa: E402
+from cuga.backend.storage.embedding.prod import SearchTableMissing  # noqa: E402
 
 pytestmark = pytest.mark.pgvector
 
@@ -132,10 +133,13 @@ def test_dropping_a_collection_while_it_is_searched(clean_tenant, monkeypatch):
             while True:
                 try:
                     await adapter.asearch("chunk text body", k=3, pool=pool)
-                    searches[0] += 1
+                except SearchTableMissing:
+                    pass  # the table is gone: the engine reads it as nothing found, a finished search
                 except Exception as exc:  # noqa: BLE001 - reported below
                     errors.append(repr(exc))
                     await asyncio.sleep(0.01)
+                    continue
+                searches[0] += 1
 
         tasks = [asyncio.create_task(search_forever()) for _ in range(16)]
         try:
@@ -187,8 +191,9 @@ def test_an_upload_while_the_collection_is_searched(clean_tenant, monkeypatch):
             assert done.is_set(), f"upload not done in {_DEADLINE_S} s; errors: {errors[:5]}"
             return await adapter.asearch("chunk text body", k=100, pool=pool)
         finally:
-            await asyncio.to_thread(upload_thread.join)
+            await asyncio.to_thread(upload_thread.join, _DEADLINE_S)  # a hung upload must not hang the job
             await pool.close()
+            assert not upload_thread.is_alive(), f"upload thread still running after {_DEADLINE_S} s"
 
     try:
         rows = asyncio.run(main())
@@ -231,15 +236,19 @@ def test_a_search_never_creates_a_dropped_table_again(clean_tenant, monkeypatch)
         try:
             assert len(await searched.asearch("chunk text body", k=3, pool=pool)) == 3
             await _drop_table(dsn, name)
-            results = [await searched.asearch("chunk text body", k=3, pool=pool) for _ in range(2)]
-            results.append(await fresh.asearch("chunk text body", k=3, pool=pool))
-            return results
+            outcomes = []
+            for store in (searched, searched, fresh):
+                try:
+                    outcomes.append(await store.asearch("chunk text body", k=3, pool=pool))
+                except SearchTableMissing as missing:
+                    outcomes.append(missing.table)
+            return outcomes
         finally:
             await pool.close()
 
     try:
-        assert asyncio.run(main()) == [[], [], []]
-        assert not asyncio.run(_table_exists(dsn, name))
+        assert asyncio.run(main()) == [name, name, name]  # each search reports the missing table
+        assert not asyncio.run(_table_exists(dsn, name))  # and none created it again
     finally:
         searched.drop()
 
@@ -358,4 +367,64 @@ def test_an_engine_searched_on_a_new_loop_each_call_keeps_one_pool(tmp_path, mon
         assert engine._search_pool is None
     finally:
         home.close()
+        engine.shutdown()
+
+
+def test_a_collection_with_no_upload_yet_is_searched_without_a_warning_and_stays_without_a_table(
+    tmp_path, monkeypatch
+):
+    # The first search of every new session: its collection has no table until the first upload.
+    from loguru import logger
+
+    dsn = _dsn()
+    asyncio.run(_setup_extension(dsn))
+    engine = _prod_engine(tmp_path, monkeypatch, dsn, "knowledge")
+    collection = f"kb_noupload_{uuid.uuid4().hex[:8]}"
+    warnings: list[str] = []
+    handler = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
+
+    async def main():
+        try:
+            await engine.warmup()
+            for _ in range(3):
+                assert await engine.search(collection, _QUESTION, limit=3) == []
+            return await _table_exists(dsn, engine_mod._sanitize_collection(collection))
+        finally:
+            await engine.aclose()
+
+    try:
+        assert asyncio.run(main()) is False  # a search created no table
+        assert [w for w in warnings if "does not exist" in w or "documents on record" in w] == []
+    finally:
+        logger.remove(handler)
+        engine.shutdown()
+
+
+def test_a_table_lost_after_an_upload_is_warned_about_once(tmp_path, monkeypatch):
+    from loguru import logger
+
+    dsn = _dsn()
+    asyncio.run(_setup_extension(dsn))
+    engine = _prod_engine(tmp_path, monkeypatch, dsn, "knowledge")
+    collection = f"kb_lost_{uuid.uuid4().hex[:8]}"
+    table = engine_mod._sanitize_collection(collection)
+    warnings: list[str] = []
+    handler = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
+
+    async def main():
+        try:
+            await _ingest(engine, collection, _notes(tmp_path, "lost"))
+            await _drop_table(dsn, table)  # lost outside CUGA
+            for _ in range(3):
+                assert await engine.search(collection, _QUESTION, limit=3) == []
+        finally:
+            await engine.aclose()
+
+    try:
+        asyncio.run(main())
+        # The engine's own warning, once; the keyword leg has its own message for a lost table.
+        assert len([w for w in warnings if "documents on record" in w]) == 1
+    finally:
+        logger.remove(handler)
+        asyncio.run(engine.drop_collection(collection))
         engine.shutdown()
