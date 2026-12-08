@@ -82,11 +82,11 @@ def test_compact_messages_preserves_system_first_user_and_tool_call_pairing():
         SystemMessage(content="System rules"),
         HumanMessage(content="Original user task"),
         AIMessage(content="Turn 1"),
-        HumanMessage(content="Turn 1 result"),
+        HumanMessage(content=f"{EXECUTION_OUTPUT_PREFIX}Turn 1 result"),
         AIMessage(content="Turn 2"),
-        HumanMessage(content="Turn 2 result"),
+        HumanMessage(content=f"{EXECUTION_OUTPUT_PREFIX}Turn 2 result"),
         AIMessage(content="Turn 3"),
-        HumanMessage(content="Turn 3 result"),
+        HumanMessage(content=f"{EXECUTION_OUTPUT_PREFIX}Turn 3 result"),
         AIMessage(
             content="",
             tool_calls=[{"id": "call_1", "name": "fetch_data", "args": {}}],
@@ -157,6 +157,22 @@ def test_sync_invoke_recovers_once_and_retries():
     assert retry_payload == effective
     assert len(retry_payload) < len(messages)
     assert len(retry_payload[-1].content) <= 1000
+
+
+@pytest.mark.unit
+def test_oversized_active_task_can_shrink_on_retry_and_is_preserved_in_history():
+    task = "Opening instruction " + "A" * 5000 + " Closing instruction"
+    messages = [HumanMessage(content=task)]
+    invoke = MagicMock(side_effect=[_litellm_overflow_error(), AIMessage(content="Answer")])
+
+    _, effective, recovered = invoke_with_overflow_recovery(None, messages, invoke_fn=invoke)
+
+    assert recovered
+    shortened_task = effective[0].content
+    assert shortened_task.startswith("Opening instruction")
+    assert shortened_task.endswith("Closing instruction")
+    assert len(shortened_task) < len(task)
+    assert compact_messages_for_overflow(messages)[0].content == task
 
 
 @pytest.mark.unit
@@ -396,3 +412,105 @@ async def test_fc_call_model_recovers_once_and_stops_on_second_overflow():
     assert cmd_fail.goto == END
     assert cmd_fail.update["error"] == CONTEXT_WINDOW_EXCEEDED_MESSAGE
     assert cmd_fail.update["execution_complete"] is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.asyncio
+async def test_unrelated_retry_error_propagates(use_async):
+    error = _openai_bad_request("invalid_request_error")
+    errors = [_litellm_overflow_error(), error]
+    messages = [HumanMessage(content="Task")]
+    with pytest.raises(openai.BadRequestError) as raised:
+        if use_async:
+            await ainvoke_with_overflow_recovery(None, messages, ainvoke_fn=AsyncMock(side_effect=errors))
+        else:
+            invoke_with_overflow_recovery(None, messages, invoke_fn=MagicMock(side_effect=errors))
+    assert raised.value is error
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("native", [False, True], ids=["codeact", "function-calling"])
+@pytest.mark.asyncio
+async def test_overflow_preserves_active_task_across_repeated_compaction(native):
+    from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.graph_adapter import AgentGraphAdapter
+
+    state = _fake_state([])
+    state.mcp_few_shot_messages = [
+        {"role": "user", "content": "Example user"},
+        {"role": "assistant", "content": "Example assistant"},
+    ]
+    history = [
+        HumanMessage(content="Previous task"),
+        AIMessage(content="Previous answer"),
+        HumanMessage(content="Active task"),
+    ]
+    adapter = AgentGraphAdapter(
+        model=MagicMock(),
+        tracker=MagicMock(),
+        base_callbacks=[],
+        tools_context=[],
+        tools_context_ref={},
+        task_todos_ref={},
+        base_tool_provider=MagicMock(),
+    )
+
+    for attempt in range(2):
+        for step in range(3):
+            call_id = f"call_{attempt}_{step}"
+            if native:
+                history.extend(
+                    [
+                        AIMessage(content="", tool_calls=[{"id": call_id, "name": "search", "args": {}}]),
+                        ToolMessage(content="X" * 9000, tool_call_id=call_id),
+                    ]
+                )
+            else:
+                history.extend(
+                    [
+                        AIMessage(content="Run tool"),
+                        HumanMessage(content=f"{EXECUTION_OUTPUT_PREFIX}" + "X" * 9000),
+                    ]
+                )
+        history.append(HumanMessage(content="Synthetic correction"))
+        state.chat_messages = history
+        bound = SimpleNamespace(
+            ainvoke=AsyncMock(side_effect=[_litellm_overflow_error(), AIMessage(content="Answer")])
+        )
+        if native:
+            command = await adapter.execute_call_model_fc(
+                state=state,
+                config={},
+                configurable={"cuga_lite_execution_mode": "function_calling"},
+                active_model=object(),
+                bound=bound,
+                invoke_config={},
+                system_content="System",
+                modified_messages=history,
+                budget_exhausted=False,
+                playbook_fired=False,
+            )
+            first_payload, retry = [call.args[0] for call in bound.ainvoke.call_args_list]
+            first_contents = [message.content for message in first_payload]
+            contents = [message.content for message in retry]
+            for index, message in enumerate(retry):
+                if isinstance(message, ToolMessage):
+                    assert retry[index - 1].tool_calls[0]["id"] == message.tool_call_id
+        else:
+            adapter.resolve_bind_tools = AsyncMock(return_value=None)
+            adapter.classify_auto_continue = AsyncMock(return_value=False)
+            node = create_call_model_node(adapter, bound, _fake_settings())
+            with patch(
+                "cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.shared_nodes.apply_context_summarization",
+                new=AsyncMock(return_value=history),
+            ):
+                command = await node(state, config={"configurable": {"cuga_lite_execution_mode": "codeact"}})
+            first_payload, retry = [call.args[0] for call in bound.ainvoke.call_args_list]
+            first_contents = [message["content"] for message in first_payload]
+            contents = [message["content"] for message in retry]
+        assert "Example user" in first_contents
+        assert "Example user" not in contents
+        assert contents.count("Active task") == 1
+        assert command.goto == END
+        history = command.update["chat_messages"]
+        assert [message.content for message in history].count("Active task") == 1
