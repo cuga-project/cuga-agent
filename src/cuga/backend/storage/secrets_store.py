@@ -150,33 +150,45 @@ def get_secret_sync(
     agent_id: str | None = None,
     version: str = "*",
 ) -> str | None:
+    async def get_then_close_pools() -> str | None:
+        try:
+            return await get_secret(
+                secret_id, tenant_id=tenant_id, instance_id=instance_id, agent_id=agent_id, version=version
+            )
+        finally:
+            # The read gets a loop of its own; close the pools it opened on it. A failed close must
+            # not replace the value that was read: resolve_secret would skip the key saved in the UI.
+            try:
+                await get_storage().close_loop_pools()
+            except Exception as exc:
+                logger.warning("closing the storage pools after a secret read failed: {}", exc)
+
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         loop = None
     if loop is None:
-        return asyncio.run(
-            get_secret(
-                secret_id, tenant_id=tenant_id, instance_id=instance_id, agent_id=agent_id, version=version
-            )
-        )
+        return asyncio.run(get_then_close_pools())
     result: list[Any] = [None]
+    error: list[BaseException | None] = [None]
     done = threading.Event()
 
     def run():
-        nonlocal result
-        result[0] = asyncio.run(
-            get_secret(
-                secret_id, tenant_id=tenant_id, instance_id=instance_id, agent_id=agent_id, version=version
-            )
-        )
-        done.set()
+        try:
+            result[0] = asyncio.run(get_then_close_pools())
+        except BaseException as exc:
+            # Hand the error to the caller, so a failed read does not look like a timeout.
+            error[0] = exc
+        finally:
+            done.set()
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
     finished = done.wait(timeout=5.0)
     if not finished:
         raise TimeoutError("get_secret_sync timed out after 5s")
+    if error[0] is not None:
+        raise error[0]
     return result[0]
 
 
