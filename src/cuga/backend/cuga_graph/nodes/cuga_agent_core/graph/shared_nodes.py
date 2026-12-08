@@ -49,9 +49,11 @@ from cuga.backend.cuga_graph.utils.context_management_utils import (
 )
 from cuga.backend.cuga_graph.utils.context_overflow_recovery import (
     ContextWindowOverflowError,
+    active_user_task_index,
     ainvoke_with_overflow_recovery,
     compact_messages_for_overflow,
 )
+from cuga.backend.cuga_graph.utils.tool_result_text import render_tool_result_text
 
 
 TOOL_BUDGET_EXHAUSTED_INSTRUCTION = (
@@ -152,6 +154,10 @@ def create_call_model_node(
                 if role in {"user", "assistant"} and ex_content:
                     messages_for_model.append({"role": role, "content": ex_content})
 
+        history_start = len(messages_for_model)
+        task_index = active_user_task_index(effective_messages)
+        outbound_task_index = None
+
         # ── Process messages: inject PI / playbook / variables ─────────────
         pi = adapter.get_pi(state)
         pi_added = False
@@ -191,6 +197,8 @@ def create_call_model_node(
                     outbound_content = content + variables_addendum
 
                 modified_messages.append(msg.model_copy(update={"content": content}) if modified else msg)
+                if i == task_index:
+                    outbound_task_index = len(messages_for_model)
                 messages_for_model.append({"role": "user", "content": outbound_content})
 
             elif is_ai:
@@ -204,14 +212,10 @@ def create_call_model_node(
                 # BaseMessage shells. Rendered like an execution output so a CodeAct
                 # turn on the same thread still sees what the tool returned.
                 modified_messages.append(msg)
-                tool_name = (
-                    getattr(msg, "name", None)
-                    or (msg.get("name") if isinstance(msg, dict) else None)
-                    or "tool"
-                )
+                tool_name = getattr(msg, "name", None) or (msg.get("name") if isinstance(msg, dict) else None)
                 tool_content = msg.content if hasattr(msg, "content") else (msg.get("content") or "")
                 messages_for_model.append(
-                    {"role": "user", "content": f"Tool result ({tool_name}):\n{tool_content}"}
+                    {"role": "user", "content": render_tool_result_text(tool_name, tool_content)}
                 )
 
             else:
@@ -276,6 +280,8 @@ def create_call_model_node(
                 bound,
                 messages_for_model,
                 ainvoke_fn=lambda payload: adapter.ainvoke_model(bound, payload, invoke_config),
+                history_start=history_start,
+                active_task_index=outbound_task_index,
             )
         except ContextWindowOverflowError as overflow_exc:
             logger.error("{}: context window exceeded after recovery retry", adapter.sender_name)
