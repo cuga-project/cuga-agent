@@ -10,7 +10,7 @@ import contextlib
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from asyncpg.exceptions import UndefinedTableError
@@ -44,14 +44,26 @@ class _Connection:
 
 
 class _Pool:
+    """Like asyncpg's: ``close()`` waits until every connection in use is released."""
+
     def __init__(self, create_kwargs: dict) -> None:
         self.create_kwargs = create_kwargs
         self.connection = _Connection()
-        self.close = AsyncMock()
+        self.in_use = 0
+        self.close = AsyncMock(side_effect=self._wait_until_released)
+        self.terminate = MagicMock()
+
+    async def _wait_until_released(self) -> None:
+        while self.in_use:
+            await asyncio.sleep(0.005)
 
     @contextlib.asynccontextmanager
     async def _acquire(self):
-        yield self.connection
+        self.in_use += 1
+        try:
+            yield self.connection
+        finally:
+            self.in_use -= 1
 
     def acquire(self):
         return self._acquire()
@@ -160,8 +172,9 @@ class _PostgresAdapter:
     async def asearch(self, q, k=10, *, pool):
         self.pools.append(pool)
         self.started += 1
-        if self._hold is not None:
-            await self._hold.wait()
+        async with pool.acquire():  # the connection is in use while the search runs
+            if self._hold is not None:
+                await self._hold.wait()
         if self.missing_table is not None:
             raise SearchTableMissing(self.missing_table)
         self.finished += 1
@@ -321,6 +334,7 @@ def test_aclose_waits_for_a_search_that_is_using_the_pool(monkeypatch, created_p
 
     assert asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS)) == 0
     created_pools[0].close.assert_awaited_once()
+    created_pools[0].terminate.assert_not_called()  # the search finished: a graceful close
     assert adapter.finished == 1
 
 
@@ -352,9 +366,9 @@ def test_aclose_closes_a_pool_that_a_first_search_is_still_opening(monkeypatch, 
     eng = _engine(monkeypatch, adapter)
 
     async def main():
-        first = asyncio.create_task(_search(eng))  # connecting: ``create_vector_pool`` is mid-way
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        first = asyncio.create_task(_search(eng))
+        # admitted to the pool: ``create_vector_pool`` is mid-way (it takes 10 ms in this test)
+        await _until(lambda: eng._search_inflight == 1, "the search to start opening its pool")
         await eng.aclose()
         await first
 
@@ -365,14 +379,15 @@ def test_aclose_closes_a_pool_that_a_first_search_is_still_opening(monkeypatch, 
 
 def test_aclose_does_not_wait_forever_for_a_search_that_never_ends(monkeypatch, created_pools):
     monkeypatch.setattr(engine_mod, "_SEARCH_DRAIN_SECONDS", 0.05)
-    adapter = _PostgresAdapter(hold=asyncio.Event())  # never set
+    monkeypatch.setattr(engine_mod, "_SEARCH_CLOSE_GRACE_SECONDS", 0.05)
+    adapter = _PostgresAdapter(hold=asyncio.Event())  # never set: its connection is never released
     eng = _engine(monkeypatch, adapter)
 
     async def main():
         stuck = asyncio.create_task(_search(eng))
         await _until(lambda: adapter.started == 1, "the search to start")
         with _logged("WARNING") as warnings:
-            await eng.aclose()
+            await eng.aclose()  # Pool.close() alone would wait for the connection forever
         stuck.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await stuck
@@ -380,7 +395,9 @@ def test_aclose_does_not_wait_forever_for_a_search_that_never_ends(monkeypatch, 
 
     warnings = asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
     created_pools[0].close.assert_awaited_once()
+    created_pools[0].terminate.assert_called_once()  # its connections are cut once the budget is spent
     assert any("still running" in w for w in warnings)
+    assert any("terminated" in w for w in warnings)
 
 
 # --- The pool belongs to one database ---------------------------------------------------------
@@ -452,3 +469,54 @@ def test_a_table_lost_after_uploads_is_warned_about_once_per_collection(monkeypa
     warnings = asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
     assert len([w for w in warnings if "documents on record" in w]) == 1
     assert listed.await_count == 1  # the metadata is read once, not on every search
+
+
+def test_a_missing_table_found_while_aclose_waits_does_not_reopen_closed_metadata(monkeypatch, created_pools):
+    hold = asyncio.Event()
+    adapter = _PostgresAdapter(hold=hold)
+    adapter.missing_table = "kb"
+    eng = _engine(monkeypatch, adapter)
+    metadata_closed: list[bool] = []
+    read_after_close: list[bool] = []
+
+    async def close():
+        metadata_closed.append(True)
+
+    async def list_documents(collection):
+        read_after_close.append(bool(metadata_closed))  # a read on a closed store reopens its pool
+        return [{"filename": "a.pdf"}]
+
+    monkeypatch.setattr(eng._metadata, "close", close)
+    monkeypatch.setattr(eng._metadata, "list_documents", list_documents)
+
+    async def main():
+        running = asyncio.create_task(_search_missing(eng, 1))
+        await _until(lambda: adapter.started == 1, "the search to start")
+        closing = asyncio.create_task(eng.aclose())
+        await asyncio.sleep(0.05)
+        hold.set()  # the search finds its table missing while aclose() waits for it
+        await asyncio.gather(running, closing)
+
+    asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
+    assert read_after_close == [False]
+    assert metadata_closed == [True]  # and it is closed in the end
+
+
+def test_searches_that_find_the_same_missing_table_together_warn_once(monkeypatch, created_pools):
+    adapter = _PostgresAdapter()
+    adapter.missing_table = "kb"
+    eng = _engine(monkeypatch, adapter)
+
+    async def list_documents(collection):
+        await asyncio.sleep(0.05)  # both searches are past the "already reported" check meanwhile
+        return [{"filename": "a.pdf"}]
+
+    monkeypatch.setattr(eng._metadata, "list_documents", list_documents)
+
+    async def main():
+        with _logged("WARNING") as warnings:
+            await asyncio.gather(_search_missing(eng, 1), _search_missing(eng, 1))
+        return warnings
+
+    warnings = asyncio.run(asyncio.wait_for(main(), _TEST_SECONDS))
+    assert len([w for w in warnings if "documents on record" in w]) == 1

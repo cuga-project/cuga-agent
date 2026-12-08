@@ -74,6 +74,7 @@ _KEYWORD_SLOTS = threading.BoundedSemaphore(_KEYWORD_LEG_THREADS)
 _SEARCH_POOL_MAX_SIZE = 8
 _SEARCH_POOL_APPLICATION_NAME = "cuga-knowledge-search"  # visible in pg_stat_activity
 _SEARCH_DRAIN_SECONDS = 30.0  # aclose() waits this long for dense searches still running
+_SEARCH_CLOSE_GRACE_SECONDS = 1.0  # after the drain, closing the pool gets this long, then it is cut
 
 # Strong-ref set for fire-and-forget reindex worker tasks — the event loop keeps
 # only WEAK refs to create_task() results, so a GC mid-run would drop the finally
@@ -2206,17 +2207,19 @@ class KnowledgeEngine:
         and short-lived script harnesses MUST call aclose() before the
         loop exits.
         """
-        try:
-            await self._metadata.close()
-        except Exception as e:
-            logger.debug(f"Knowledge metadata close: {e}")
-        # The dense-search pool works only on the loop that opened it, so it is closed there.
+        # The dense-search pool works only on the loop that opened it, so it is closed there. It goes
+        # first: a search that finds its table missing reads the metadata (``_note_missing_table``),
+        # and that must not reopen a metadata pool that is already closed.
         if self._search_loop is asyncio.get_running_loop():
             await self._close_search_pool()
         elif self._search_pool is not None:
             logger.debug(
                 "Knowledge search pool left open: aclose() ran on another loop than the one that opened it"
             )
+        try:
+            await self._metadata.close()
+        except Exception as e:
+            logger.debug(f"Knowledge metadata close: {e}")
         # Close every cached vector store's underlying connection pool.
         # Without this, the asyncpg pool inside ProdEmbeddingStore stays
         # bound to whatever loop first called ``_get_pool()`` — fine in
@@ -2253,7 +2256,8 @@ class KnowledgeEngine:
     async def _close_search_pool(self) -> None:
         """Close the dense-search pool, on the loop that opened it. A search that starts from now
         on uses a pool of its own for the call; the searches already using the engine's pool finish
-        first (``_SEARCH_DRAIN_SECONDS`` at most), and a pool still being opened is closed too."""
+        first (``_SEARCH_DRAIN_SECONDS`` at most, then the pool is terminated), and a pool still being
+        opened is closed too."""
         self._search_closers += 1
         try:
             loop = asyncio.get_running_loop()
@@ -2274,8 +2278,14 @@ class KnowledgeEngine:
                     None,
                 )
             if pool is not None:
+                # Pool.close() waits for every connection in use, so it is bounded by what is left of
+                # the drain; a search still running after that loses its connection.
+                budget = max(deadline - loop.time(), _SEARCH_CLOSE_GRACE_SECONDS)
                 try:
-                    await pool.close()
+                    await asyncio.wait_for(pool.close(), budget)
+                except asyncio.TimeoutError:
+                    logger.warning("Knowledge search pool did not close within {}s: terminated", budget)
+                    pool.terminate()
                 except Exception as e:
                     logger.debug(f"Knowledge search pool close: {e}")
         finally:
@@ -2316,6 +2326,8 @@ class KnowledgeEngine:
                 table,
                 collection,
             )
+            return
+        if collection in self._missing_tables_reported:  # another search reported it during the lookup
             return
         self._missing_tables_reported.add(collection)
         logger.warning(

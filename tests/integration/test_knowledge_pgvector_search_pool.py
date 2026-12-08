@@ -428,3 +428,54 @@ def test_a_table_lost_after_an_upload_is_warned_about_once(tmp_path, monkeypatch
         logger.remove(handler)
         asyncio.run(engine.drop_collection(collection))
         engine.shutdown()
+
+
+def test_aclose_does_not_wait_for_a_search_blocked_on_a_table_lock(tmp_path, monkeypatch):
+    # A dense search that waits for a lock keeps its connection busy, and Pool.close() waits for
+    # every connection in use: aclose() ends after its budget, with the connection cut.
+    import contextlib
+
+    monkeypatch.setattr(engine_mod, "_SEARCH_DRAIN_SECONDS", 0.5)
+    monkeypatch.setattr(engine_mod, "_SEARCH_CLOSE_GRACE_SECONDS", 0.5)
+    dsn = _dsn()
+    asyncio.run(_setup_extension(dsn))
+    engine = _prod_engine(tmp_path, monkeypatch, dsn, "knowledge")
+    collection = f"kb_locked_{uuid.uuid4().hex[:8]}"
+    table = engine_mod._sanitize_collection(collection)
+
+    async def main():
+        await _ingest(engine, collection, _notes(tmp_path, "locked"))
+        locker = await asyncpg.connect(dsn)
+        transaction = locker.transaction()
+        await transaction.start()
+        await locker.execute(f'LOCK TABLE "{table}" IN ACCESS EXCLUSIVE MODE')
+        searching = asyncio.create_task(engine.search(collection, _QUESTION, limit=3))
+        try:
+            for _ in range(500):  # until the search's connection waits for the lock
+                waiting = await locker.fetchval(
+                    "SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 "
+                    "AND datname = current_database() AND wait_event_type = 'Lock'",
+                    engine_mod._SEARCH_POOL_APPLICATION_NAME,
+                )
+                if waiting:
+                    break
+                await asyncio.sleep(0.02)
+            assert waiting, "the search never waited for the lock"
+            started = time.monotonic()
+            await engine.aclose()
+            elapsed = time.monotonic() - started
+        finally:
+            await transaction.rollback()  # the server ends the cut session once its lock wait is over
+            await locker.close()
+            searching.cancel()
+            with contextlib.suppress(BaseException):
+                await searching
+        return elapsed, await _connections_left(dsn)
+
+    try:
+        elapsed, left = asyncio.run(asyncio.wait_for(main(), _DEADLINE_S))
+        assert elapsed < 5  # not for as long as the lock is held
+        assert left == 0  # the blocked connection was cut: it is not kept by a pool
+    finally:
+        asyncio.run(engine.drop_collection(collection))
+        engine.shutdown()
