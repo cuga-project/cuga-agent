@@ -332,58 +332,6 @@ def compact_messages_for_overflow(
     return result
 
 
-def invoke_with_overflow_recovery(
-    model: Any,
-    messages: Sequence[Any],
-    *,
-    config: Optional[dict[str, Any]] = None,
-    invoke_fn: Optional[Callable[[list[Any]], Any]] = None,
-    max_tool_result_chars: int = DEFAULT_OVERFLOW_TOOL_RESULT_MAX_CHARS,
-    keep_recent_messages: int = DEFAULT_OVERFLOW_KEEP_RECENT_MESSAGES,
-    history_start: int = 0,
-    active_task_index: int | None = None,
-) -> tuple[Any, list[Any], bool]:
-    """Synchronously invoke *model* with single-pass context-overflow recovery.
-
-    Returns ``(response, effective_messages, recovered)``.
-    If the retry still hits a context-window overflow error, raises
-    :class:`ContextWindowOverflowError`.
-    """
-    msg_list = list(messages)
-
-    def _call(payload: list[Any]) -> Any:
-        if invoke_fn is not None:
-            return invoke_fn(payload)
-        if config is not None:
-            return model.invoke(payload, config=config)
-        return model.invoke(payload)
-
-    try:
-        return _call(msg_list), msg_list, False
-    except Exception as exc:
-        if not is_context_window_exceeded_error(exc):
-            raise
-        logger.warning(
-            "Context window exceeded on sync model call ({}); compacting history and retrying once",
-            type(exc).__name__,
-        )
-
-    compacted = compact_messages_for_overflow(
-        msg_list,
-        max_tool_result_chars=max_tool_result_chars,
-        keep_recent_messages=keep_recent_messages,
-        history_start=history_start,
-        active_task_index=active_task_index,
-        allow_active_task_truncation=True,
-    )
-    try:
-        return _call(compacted), compacted, True
-    except Exception as retry_exc:
-        if is_context_window_exceeded_error(retry_exc):
-            raise ContextWindowOverflowError(CONTEXT_WINDOW_EXCEEDED_MESSAGE) from retry_exc
-        raise
-
-
 async def ainvoke_with_overflow_recovery(
     model: Any,
     messages: Sequence[Any],
