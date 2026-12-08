@@ -16,6 +16,9 @@ web_arena_eval = false
 use_vision = true
 tracker_enabled = false
 run_receipt = false  # Attach a per-run token/cost/timing receipt to SDK InvokeResult (backend/cuga_graph/utils/run_receipt.py)
+# Enable native LiteLLM prompt caching for supported models. A compatible custom gateway
+# requires prompt_caching = true in its individual model configuration.
+litellm_prompt_caching = false  # Env: DYNACONF_ADVANCED_FEATURES__LITELLM_PROMPT_CACHING
 langfuse_tracing = false
 wxo_integration = false
 benchmark = "default"
