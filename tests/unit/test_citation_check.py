@@ -41,6 +41,20 @@ pytestmark = pytest.mark.unit
             [("Vans charge only at the depot.", ["s1"])],
         ),
         ("The affected codes are [E12, E14] [s1].", [("The affected codes are [E12, E14]", ["s1"])]),
+        # A claim that is code keeps its text (it was cut to nothing, so the marker had no claim to check).
+        (
+            "`pip install cuga` [s1]\n\nCUGA needs Python 3.12 [s1].",
+            [("pip install cuga", ["s1"]), ("CUGA needs Python 3.12", ["s1"])],
+        ),
+        ("Do not set `debug=true` in production [s1].", [("Do not set debug=true in production", ["s1"])]),
+        # A bracket in the middle of a sentence is part of it; only a reference trailing it is not.
+        ("The entry point is [main.py] [s1].", [("The entry point is [main.py]", ["s1"])]),
+        (
+            "Passwords rotate every 90 days [handbook.txt, page 2] [s1].",
+            [("Passwords rotate every 90 days", ["s1"])],
+        ),
+        # A marker with nothing before it has no claim: it is not checked, so nothing vouches for it.
+        ("[s1]\n\nCUGA needs Python 3.12 [s1].", [("CUGA needs Python 3.12", ["s1"])]),
     ],
     ids=[
         "marker-before-period",
@@ -52,6 +66,11 @@ pytestmark = pytest.mark.unit
         "hindi-danda",
         "reference-before-marker",
         "bracket-in-claim",
+        "code-claim",
+        "inline-code-in-claim",
+        "bracketed-name-mid-sentence",
+        "page-reference-before-marker",
+        "marker-with-no-claim",
     ],
 )
 def test_claims_are_the_sentences_markers_belong_to(text, expected):
@@ -521,6 +540,36 @@ def test_markers_needing_verification_are_kept_where_their_own_claim_is_supporte
     assert after == {"s1": "supported", "s2": "supported"}
     assert keep_supported_markers(text, verdicts, lambda cid: False) == (text, verdicts)
     assert keep_supported_markers(text, {"s1": "supported"}, lambda cid: True) == (text, {"s1": "supported"})
+
+
+def test_a_marker_the_check_never_judged_goes_with_the_ones_it_did_not_support():
+    """A marker with no claim of its own (nothing before it to check) is not vouched for by
+    another marker of the same source, so a source needing verification loses it."""
+    from cuga.backend.knowledge.citation_check import keep_supported_markers
+
+    text = "[s1]\n\nIssued to Contoso [s1]. Run `cite([s1])` now."
+    verdicts = asyncio.run(check_citations(text, CHUNKS.get, "llm", generate=_fake_llm({1: "supported"})))
+    assert verdicts == {"s1": "supported"}
+
+    kept, after = keep_supported_markers(text, verdicts, lambda cid: True)
+    assert kept == "\n\nIssued to Contoso [s1]. Run `cite([s1])` now."
+    assert after == {"s1": "supported"}
+    # A source that needs no verification keeps every marker, judged or not.
+    assert keep_supported_markers(text, verdicts, lambda cid: False) == (text, verdicts)
+
+
+def test_strict_drops_a_marker_the_check_never_judged(thread, monkeypatch):
+    """Strict mode showed a marker with no claim of its own because another marker of the same
+    source was supported; the answer then cited a source for nothing the check had read."""
+    sources.set_agent_citation_check_lookup(lambda: "llm")
+    sources.set_agent_citation_strict_lookup(lambda: True)
+    monkeypatch.setattr(
+        final_answer, "_citation_check_llm", lambda: SimpleNamespace(generate=_fake_llm({1: "supported"}))
+    )
+    state = _finalize("[s1]\n\nIssued to Contoso [s1].")
+
+    assert state.final_answer == "\n\nIssued to Contoso [1]."
+    assert [(s["filename"], s["support"]) for s in state.sources] == [("Invoic.txt", "supported")]
 
 
 def test_a_follow_up_keeps_each_reused_citation_where_its_source_states_the_claim(thread, monkeypatch):

@@ -32,9 +32,9 @@ _WORST_FIRST = (CONTRADICTED, NOT_STATED, SUPPORTED)
 _MAX_CLAIM_CHARS = 400
 # A plain source reference the model writes before the marker ("... stations. [handbook.txt, page 2]
 # [s1]"): a bracket naming a file or a page. Other brackets ("codes [E12, E14] [s1]") are the claim's.
-_TRAILING_REF = re.compile(
-    r"(?:\s*\[[^\]\n]*(?:\.[A-Za-z]{2,5}\b|\bp(?:age|\.)\s*\d)[^\]\n]*\])+\s*$", re.IGNORECASE
-)
+_REF = r"\[[^\]\n]*(?:\.[A-Za-z]{2,5}\b|\bp(?:age|\.)\s*\d)[^\]\n]*\]"
+_TRAILING_REF = re.compile(rf"(?:\s*{_REF})+\s*$", re.IGNORECASE)
+_PAGE_REF = re.compile(r"\bp(?:age|\.)\s*\d", re.IGNORECASE)
 # A sentence ends at . ! ? followed by whitespace, at a CJK, Devanagari (।), Urdu (۔) or Arabic (؟)
 # terminator, or at a line break.
 _BOUNDARY = re.compile(r"[.!?](?=\s)|[。！？।۔؟]|\n")
@@ -70,20 +70,40 @@ def claims_by_marker(text: str) -> list[tuple[str, list[str]]]:
     return [(claim, ids) for _, claim, ids in _indexed_claims(text)]
 
 
+def _claim_text(raw: str) -> str:
+    """``raw`` without its markers, with the text of code spans kept and only their backticks removed:
+    ``Do not set `debug=true` in production`` is the claim to check, not "Do not set in production"."""
+    pieces = _CODE_RE.split(raw)  # odd pieces are code
+    kept = (
+        _MARKER_RE.sub(" ", p) if i % 2 == 0 else p.replace("`", "").replace("~~~", "")
+        for i, p in enumerate(pieces)
+    )
+    return " ".join("".join(kept).split())
+
+
 def _indexed_claims(text: str) -> list[tuple[int, str, list[str]]]:
     """``claims_by_marker`` with each marker's index among the markers outside code spans, in the
     order ``sources.resolve_citations`` meets them."""
-    prose = _CODE_RE.sub(lambda m: " " * len(m.group(0)), text)  # keep offsets, drop code
+    prose = _CODE_RE.sub(lambda m: " " * len(m.group(0)), text)  # keep offsets: boundaries ignore code
     out = []
     index = itertools.count()
     offset = 0
     for n, part in enumerate(_CODE_RE.split(text)):  # odd parts are code
         for m in () if n % 2 else _MARKER_RE.finditer(part):
             k = next(index)
-            before = _TRAILING_REF.sub("", prose[: offset + m.start()]).rstrip()
-            body = before[:-1] if before[-1:] in _TERMINATORS else before
+            end = offset + m.start()
+            cut = len(text[:end].rstrip())
+            # A plain reference right before the marker is not part of the claim. A page reference
+            # always is one. A file name is one only after a finished sentence ("stations. [a.txt] [s1]"):
+            # in "The entry point is [main.py] [s1]." it is the claim's own word.
+            ref = _TRAILING_REF.search(prose[:end])
+            if ref:
+                rest = text[: ref.start()].rstrip()
+                if rest[-1:] in _TERMINATORS or _PAGE_REF.search(ref.group(0)):
+                    cut = len(rest)
+            body = prose[: cut - 1] if text[cut - 1 : cut] in _TERMINATORS else prose[:cut]
             start = max((b.end() for b in _BOUNDARY.finditer(body)), default=0)
-            claim = " ".join(_MARKER_RE.sub(" ", before[start:]).split())[-_MAX_CLAIM_CHARS:]
+            claim = _claim_text(text[start:cut])[-_MAX_CLAIM_CHARS:]
             ids = [i.lower() for i in re.split(r"[\s,]+", m.group(1)) if i]
             if claim:
                 out.append((k, claim, ids))
@@ -149,15 +169,32 @@ def keep_supported_markers(text: str, verdicts: dict, must_verify: Callable[[str
     marker's own claim supported, and recompute the verdicts over the markers left.
 
     A source the answer cites for three sentences it states and for one summary sentence it does
-    not state keeps its three markers; deciding per source dropped all four. Verdicts without
-    per-marker results (a plain dict) are returned unchanged.
+    not state keeps its three markers; deciding per source dropped all four. A marker the check
+    never judged (its claim was empty, or its source did not resolve) has no verdict of its own,
+    so it goes too: another marker's verdict on the same source says nothing about it. Verdicts
+    without per-marker results (a plain dict) are returned unchanged.
     """
     markers = getattr(verdicts, "markers", None)
-    drop = {(k, cid) for k, cid, label, _ in markers or () if label != SUPPORTED and must_verify(cid)}
+    if markers is None:
+        return text, verdicts
+    checked = {(k, cid) for k, cid, _, _ in markers}
+    unsupported = {(k, cid) for k, cid, label, _ in markers if label != SUPPORTED and must_verify(cid)}
+    unchecked: set[tuple[int, str]] = set()
+    for k, ids in enumerate(
+        [
+            [i.lower() for i in re.split(r"[\s,]+", m.group(1)) if i]
+            for part in _CODE_RE.split(text)[::2]  # even parts are not code
+            for m in _MARKER_RE.finditer(part)
+        ]
+    ):
+        unchecked |= {(k, cid) for cid in ids if (k, cid) not in checked and must_verify(cid)}
+    drop = unsupported | unchecked
     if not drop:
         return text, verdicts
-    for cid in sorted({cid for _, cid in drop}):
+    for cid in sorted({cid for _, cid in unsupported}):
         logger.warning("citation marker [{}] whose claim the check did not find supported — stripped", cid)
+    for cid in sorted({cid for _, cid in unchecked}):
+        logger.warning("citation marker [{}] that the check did not judge — stripped", cid)
     index = itertools.count()
 
     def _sub(match: re.Match[str]) -> str:

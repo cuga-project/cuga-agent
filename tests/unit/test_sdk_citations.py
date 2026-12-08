@@ -107,6 +107,53 @@ def test_invoke_empty_answer_fallback_resolves_markers_and_overrides_stale_sourc
     assert result.sources[0]["filename"] == "report.pdf"
 
 
+class _StubStreamGraph:
+    """Minimal stand-in for the compiled graph in stream(): yields one update."""
+
+    async def astream(self, *_args, **_kwargs):
+        yield {"update": 1}
+
+    async def aget_state(self, *_args, **_kwargs):
+        return SimpleNamespace(values=None, next=())
+
+
+@pytest.mark.parametrize("entry", ["invoke", "stream"])
+def test_a_new_message_starts_a_citation_turn_in_invoke_and_stream_alike(monkeypatch, entry):
+    """stream() started no turn, so an id retrieved in an earlier turn still counted as retrieved
+    in this one: it resolved unchecked and the search-before-citing retry was already spent."""
+    from cuga.sdk import CugaAgent
+
+    agent = CugaAgent(auto_load_policies=False)
+
+    async def _noop_initialized():
+        return None
+
+    monkeypatch.setattr(agent, "_ensure_initialized", _noop_initialized)
+    agent._compiled_graph = _StubGraph({"final_answer": "ok", "variables_storage": {}, "tool_calls": []})
+    if entry == "stream":
+        agent._compiled_graph = _StubStreamGraph()
+
+    thread_id = f"sdk-turn-{entry}"
+    chunk = SimpleNamespace(
+        text="chunk text", filename="report.pdf", page=4, scope="agent", score=0.9, section_path=""
+    )
+    ledger = get_ledger(thread_id)
+    assert ledger.register(chunk, query="q") == "s1"
+    assert ledger.retrieved_this_turn("s1")  # retrieved in the turn that just ended
+    assert ledger.claim_search_retry()  # and that turn spent its one search retry
+
+    async def run():
+        if entry == "invoke":
+            await agent.invoke("question", thread_id=thread_id)
+        else:
+            return [state async for state in agent.stream("question", thread_id=thread_id)]
+
+    asyncio.run(run())
+
+    assert not ledger.retrieved_this_turn("s1")  # an earlier turn's id is reused, not retrieved now
+    assert ledger.claim_search_retry()  # the new turn may retry once
+
+
 def test_strict_without_a_checker_is_rejected_when_the_agent_is_built():
     """Agent setup only logs a knowledge error, so this must fail before it, not disable knowledge."""
     from cuga.sdk import CugaAgent

@@ -211,6 +211,18 @@ def _record_denied_policy_decision(metadata: Optional[dict[str, Any]]) -> dict[s
     return updated
 
 
+def _begin_citation_turn(thread_id: str) -> None:
+    """Start a citation turn for a new user message, in invoke() and stream() alike: an id from
+    an earlier turn then counts as reused (checked, kept only when supported), and the
+    search-before-citing retry may fire once in this turn. Never raises."""
+    try:
+        from cuga.backend.knowledge.sources import begin_ledger_turn
+
+        begin_ledger_turn(thread_id)
+    except Exception:
+        pass
+
+
 def _reset_policy_decisions(metadata: Optional[dict[str, Any]]) -> dict[str, Any]:
     """Start a new SDK turn without carrying the previous turn's decision trail."""
     updated = dict(metadata or {})
@@ -3356,12 +3368,7 @@ class CugaAgent:
         # citations to this turn's retrieval so an id from an earlier turn resolves
         # in this answer only if the citation check verifies it. Mirrors the
         # server's event_stream hook.
-        try:
-            from cuga.backend.knowledge.sources import begin_ledger_turn
-
-            begin_ledger_turn(thread_id)
-        except Exception:
-            pass
+        _begin_citation_turn(thread_id)
 
         from cuga.backend.cuga_graph.state.agent_state import AgentState
 
@@ -3931,6 +3938,9 @@ class CugaAgent:
         }
 
         run_config["configurable"]["thread_id"] = thread_id
+
+        # New user turn (the resume path returned above), as in invoke().
+        _begin_citation_turn(thread_id)
 
         # Set session.id for OpenLit observability (if enabled)
         set_session_attribute(thread_id)
