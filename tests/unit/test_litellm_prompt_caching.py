@@ -319,8 +319,10 @@ def test_nova_tool_requests_cache_only_system_and_messages(model_id):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("explicit_opt_in", [False, True])
-def test_custom_endpoint_only_receives_cache_controls_with_explicit_opt_in(explicit_opt_in):
-    base_url = "https://gateway.example.invalid/v1"
+@pytest.mark.parametrize(
+    "base_url", ["https://gateway.example.invalid/v1", "https://gateway.example.invalid/v1/"]
+)
+def test_custom_endpoint_only_receives_cache_controls_with_explicit_opt_in(explicit_opt_in, base_url):
     config = {"provider": "litellm", "model": "claude-sonnet-4-5", "max_tokens": 1024, "base_url": base_url}
     if explicit_opt_in:
         config["prompt_caching"] = True
