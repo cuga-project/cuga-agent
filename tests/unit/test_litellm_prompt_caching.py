@@ -21,6 +21,13 @@ from cuga.backend.llm.models import (
 
 
 @pytest.fixture(autouse=True)
+def _no_base_url_from_environment(monkeypatch):
+    # A base URL in the environment routes LiteLLM to a custom endpoint, which changes what these tests check.
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("LITELLM_API_BASE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _reset_llm_manager():
     mgr = LLMManager()
     mgr._models.clear()
