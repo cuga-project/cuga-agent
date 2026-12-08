@@ -20,7 +20,6 @@ from cuga.backend.cuga_graph.utils.context_overflow_recovery import (
     ContextWindowOverflowError,
     ainvoke_with_overflow_recovery,
     compact_messages_for_overflow,
-    invoke_with_overflow_recovery,
     is_context_window_exceeded_error,
 )
 
@@ -132,71 +131,32 @@ def test_compact_messages_shortens_codeact_execution_output_dicts():
 
 
 @pytest.mark.unit
-def test_sync_invoke_recovers_once_and_retries():
-    model = MagicMock()
-    model.invoke.side_effect = [_litellm_overflow_error(), AIMessage(content="Recovered answer")]
-    messages = [
-        SystemMessage(content="System"),
-        HumanMessage(content="Task"),
-        AIMessage(content="Step 1"),
-        HumanMessage(content="Output 1"),
-        AIMessage(content="Step 2"),
-        HumanMessage(content="Output 2"),
-        AIMessage(content="", tool_calls=[{"id": "c1", "name": "search", "args": {}}]),
-        ToolMessage(content="Z" * 12000, tool_call_id="c1", name="search"),
-    ]
-
-    response, effective, recovered = invoke_with_overflow_recovery(
-        model, messages, max_tool_result_chars=1000, keep_recent_messages=2
-    )
-
-    assert recovered is True
-    assert response.content == "Recovered answer"
-    assert model.invoke.call_count == 2
-    retry_payload = model.invoke.call_args_list[1].args[0]
-    assert retry_payload == effective
-    assert len(retry_payload) < len(messages)
-    assert len(retry_payload[-1].content) <= 1000
-
-
-@pytest.mark.unit
-def test_oversized_active_task_can_shrink_on_retry_and_is_preserved_in_history():
+@pytest.mark.asyncio
+async def test_oversized_request_shrinks_only_in_the_retry_payload():
     task = "Opening instruction " + "A" * 5000 + " Closing instruction"
     messages = [HumanMessage(content=task)]
-    invoke = MagicMock(side_effect=[_litellm_overflow_error(), AIMessage(content="Answer")])
+    ainvoke = AsyncMock(side_effect=[_litellm_overflow_error(), AIMessage(content="Answer")])
 
-    _, effective, recovered = invoke_with_overflow_recovery(None, messages, invoke_fn=invoke)
+    _, effective, recovered = await ainvoke_with_overflow_recovery(None, messages, ainvoke_fn=ainvoke)
 
     assert recovered
     shortened_task = effective[0].content
     assert shortened_task.startswith("Opening instruction")
     assert shortened_task.endswith("Closing instruction")
     assert len(shortened_task) < len(task)
-    assert compact_messages_for_overflow(messages)[0].content == task
+    assert messages[0].content == task
 
 
 @pytest.mark.unit
-def test_sync_invoke_stops_with_clear_error_when_retry_also_overflows():
+@pytest.mark.asyncio
+async def test_async_invoke_propagates_non_overflow_error_without_retry():
     model = MagicMock()
-    model.invoke.side_effect = [_litellm_overflow_error(), _litellm_overflow_error()]
-    messages = [SystemMessage(content="System"), HumanMessage(content="A" * 10000)]
-
-    with pytest.raises(ContextWindowOverflowError) as exc_info:
-        invoke_with_overflow_recovery(model, messages, max_tool_result_chars=1000)
-
-    assert "context window was exceeded" in str(exc_info.value).lower()
-    assert model.invoke.call_count == 2
-
-
-@pytest.mark.unit
-def test_sync_invoke_propagates_non_overflow_error_without_retry():
-    model = MagicMock()
-    model.invoke.side_effect = ValueError("unrelated error")
+    model.ainvoke = AsyncMock(side_effect=ValueError("unrelated error"))
 
     with pytest.raises(ValueError, match="unrelated error"):
-        invoke_with_overflow_recovery(model, [HumanMessage(content="hi")])
+        await ainvoke_with_overflow_recovery(model, [HumanMessage(content="hi")])
 
-    assert model.invoke.call_count == 1
+    assert model.ainvoke.call_count == 1
 
 
 @pytest.mark.unit
@@ -313,7 +273,7 @@ async def test_call_model_node_recovers_once_from_context_overflow():
     assert cmd.goto == END
     assert cmd.update["final_answer"] == "Final answer"
     # Persisted history was compacted too
-    assert len(cmd.update["chat_messages"]) < len(messages) + 1
+    assert cmd.update["chat_messages"][:-1] == messages
 
 
 @pytest.mark.unit
@@ -415,17 +375,13 @@ async def test_fc_call_model_recovers_once_and_stops_on_second_overflow():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
 @pytest.mark.asyncio
-async def test_unrelated_retry_error_propagates(use_async):
+async def test_unrelated_retry_error_propagates():
     error = _openai_bad_request("invalid_request_error")
     errors = [_litellm_overflow_error(), error]
     messages = [HumanMessage(content="Task")]
     with pytest.raises(openai.BadRequestError) as raised:
-        if use_async:
-            await ainvoke_with_overflow_recovery(None, messages, ainvoke_fn=AsyncMock(side_effect=errors))
-        else:
-            invoke_with_overflow_recovery(None, messages, invoke_fn=MagicMock(side_effect=errors))
+        await ainvoke_with_overflow_recovery(None, messages, ainvoke_fn=AsyncMock(side_effect=errors))
     assert raised.value is error
 
 
