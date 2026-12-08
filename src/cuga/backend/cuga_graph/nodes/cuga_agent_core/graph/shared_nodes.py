@@ -51,7 +51,6 @@ from cuga.backend.cuga_graph.utils.context_overflow_recovery import (
     ContextWindowOverflowError,
     active_user_task_index,
     ainvoke_with_overflow_recovery,
-    compact_messages_for_overflow,
 )
 from cuga.backend.cuga_graph.utils.tool_result_text import render_tool_result_text
 
@@ -276,7 +275,7 @@ def create_call_model_node(
             return fc_command
 
         try:
-            response, _, recovered_from_overflow = await ainvoke_with_overflow_recovery(
+            response, _, _ = await ainvoke_with_overflow_recovery(
                 bound,
                 messages_for_model,
                 ainvoke_fn=lambda payload: adapter.ainvoke_model(bound, payload, invoke_config),
@@ -287,12 +286,10 @@ def create_call_model_node(
             logger.error("{}: context window exceeded after recovery retry", adapter.sender_name)
             return create_error_command(
                 adapter,
-                compact_messages_for_overflow(modified_messages),
+                modified_messages,
                 AIMessage(content=str(overflow_exc)),
                 state.step_count,
             )
-        if recovered_from_overflow:
-            modified_messages = compact_messages_for_overflow(modified_messages)
         # A lone surrogate (half an emoji) cannot be encoded as UTF-8: it breaks
         # compile(), the next request and every later serializer. Repair the reply
         # before anything reads it, so the history stays encodable (#963).

@@ -653,12 +653,11 @@ class AgentGraphAdapter(CoreGraphAdapter):
             ContextWindowOverflowError,
             active_user_task_index,
             ainvoke_with_overflow_recovery,
-            compact_messages_for_overflow,
         )
 
         task_index = active_user_task_index(replay_history)
         try:
-            (response, provider_error), _, recovered_from_overflow = await ainvoke_with_overflow_recovery(
+            (response, provider_error), _, _ = await ainvoke_with_overflow_recovery(
                 bound,
                 msgs,
                 ainvoke_fn=lambda payload: self._invoke_fc_model(bound, payload, invoke_config),
@@ -669,12 +668,10 @@ class AgentGraphAdapter(CoreGraphAdapter):
             logger.error("[fc] context window exceeded after recovery retry")
             return create_error_command(
                 self,
-                compact_messages_for_overflow(history),
+                history,
                 AIMessage(content=str(overflow_exc)),
                 state.step_count,
             )
-        if recovered_from_overflow:
-            history = compact_messages_for_overflow(history)
         if response is None:
             logger.error("[fc] provider rejected the request twice; ending the turn: {}", provider_error)
             return create_error_command(
