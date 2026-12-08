@@ -56,8 +56,12 @@ def run_sync(coro: Any) -> Any:
         try:
             return await coro
         finally:
-            # The call gets a loop of its own; close the pools it opened on it.
-            await get_storage().close_loop_pools()
+            # The call gets a loop of its own; close the pools it opened on it. A failed close must
+            # not replace the result of the call.
+            try:
+                await get_storage().close_loop_pools()
+            except Exception as exc:
+                logger.warning("closing the storage pools after a config call failed: %s", exc)
 
     try:
         asyncio.get_running_loop()

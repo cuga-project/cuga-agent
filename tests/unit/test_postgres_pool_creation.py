@@ -280,8 +280,9 @@ def test_get_secret_sync_in_the_server_loop_reads_and_closes_on_a_pool_of_its_ow
     server_pool.close.assert_not_awaited()
 
 
-def test_get_secret_sync_in_the_server_loop_raises_a_failed_pool_close_at_once(monkeypatch):
-    """The read is done when the pool close fails: the caller gets that error, not a 5 s timeout."""
+def test_get_secret_sync_in_the_server_loop_returns_the_value_when_the_pool_close_fails(monkeypatch):
+    """The read worked, so its value is the result. A failed close is logged as a warning: raising
+    it made resolve_secret skip the key saved in the UI and fall back to the environment key."""
     store, created = _relational_store_with_fake_pools(monkeypatch)
 
     async def get_secret(secret_id, **kwargs):
@@ -292,9 +293,59 @@ def test_get_secret_sync_in_the_server_loop_raises_a_failed_pool_close_at_once(m
     monkeypatch.setattr(secrets_store, "get_secret", get_secret)
 
     async def server():
-        with pytest.raises(RuntimeError, match="pool close failed"):
-            secrets_store.get_secret_sync("openai-api-key")
+        return secrets_store.get_secret_sync("openai-api-key")
 
     started = time.monotonic()
-    asyncio.run(server())
+    assert asyncio.run(server()) == "value of openai-api-key"
     assert time.monotonic() - started < 2
+
+
+def test_get_secret_sync_outside_a_loop_returns_the_value_when_the_pool_close_fails(monkeypatch):
+    store, created = _relational_store_with_fake_pools(monkeypatch)
+
+    async def get_secret(secret_id, **kwargs):
+        await store._get_pool()
+        created[-1].close.side_effect = RuntimeError("pool close failed")
+        return f"value of {secret_id}"
+
+    monkeypatch.setattr(secrets_store, "get_secret", get_secret)
+
+    assert secrets_store.get_secret_sync("openai-api-key") == "value of openai-api-key"
+
+
+def test_a_failed_read_still_raises_its_own_error_when_the_pool_close_fails_too(monkeypatch):
+    store, created = _relational_store_with_fake_pools(monkeypatch)
+
+    async def get_secret(secret_id, **kwargs):
+        await store._get_pool()
+        created[-1].close.side_effect = RuntimeError("pool close failed")
+        raise ValueError("read failed")
+
+    monkeypatch.setattr(secrets_store, "get_secret", get_secret)
+
+    with pytest.raises(ValueError, match="read failed"):
+        secrets_store.get_secret_sync("openai-api-key")
+
+
+def test_config_store_run_sync_returns_the_result_when_the_pool_close_fails(monkeypatch):
+    """Same rule as get_secret_sync: the call's result is not replaced by a failed pool close."""
+    from types import SimpleNamespace
+
+    from cuga.backend.server import config_store
+
+    async def close_loop_pools():
+        raise RuntimeError("pool close failed")
+
+    monkeypatch.setattr(
+        config_store, "get_storage", lambda: SimpleNamespace(close_loop_pools=close_loop_pools)
+    )
+
+    async def load():
+        return {"saved": True}
+
+    assert config_store.run_sync(load()) == {"saved": True}
+
+    async def in_a_running_loop():
+        return config_store.run_sync(load())
+
+    assert asyncio.run(in_a_running_loop()) == {"saved": True}

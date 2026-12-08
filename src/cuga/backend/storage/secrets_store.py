@@ -156,8 +156,12 @@ def get_secret_sync(
                 secret_id, tenant_id=tenant_id, instance_id=instance_id, agent_id=agent_id, version=version
             )
         finally:
-            # The read gets a loop of its own; close the pools it opened on it.
-            await get_storage().close_loop_pools()
+            # The read gets a loop of its own; close the pools it opened on it. A failed close must
+            # not replace the value that was read: resolve_secret would skip the key saved in the UI.
+            try:
+                await get_storage().close_loop_pools()
+            except Exception as exc:
+                logger.warning("closing the storage pools after a secret read failed: {}", exc)
 
     try:
         loop = asyncio.get_running_loop()
@@ -173,7 +177,7 @@ def get_secret_sync(
         try:
             result[0] = asyncio.run(get_then_close_pools())
         except BaseException as exc:
-            # Hand the error to the caller; a pool close that fails after the read must not look like a timeout.
+            # Hand the error to the caller, so a failed read does not look like a timeout.
             error[0] = exc
         finally:
             done.set()
