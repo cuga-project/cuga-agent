@@ -1615,7 +1615,7 @@ class LLMManager:
             if self._litellm_prompt_caching_enabled(model_settings, model_name, base_url):
                 litellm_params["prompt_caching_enabled"] = True
                 if base_url:
-                    litellm_params["prompt_caching_opt_in_api_base"] = litellm_params["api_base"].rstrip("/")
+                    litellm_params["prompt_caching_opt_in_api_base"] = litellm_params["api_base"]
             llm = _get_reasoning_chat_litellm()(**litellm_params)
         else:
             raise ValueError(f"Unsupported platform: {platform}")
