@@ -16,6 +16,9 @@ web_arena_eval = false
 use_vision = true
 tracker_enabled = false
 run_receipt = false  # Attach a per-run token/cost/timing receipt to SDK InvokeResult (backend/cuga_graph/utils/run_receipt.py)
+# Enable native LiteLLM prompt caching for supported models. A compatible custom gateway
+# requires prompt_caching = true in its individual model configuration.
+litellm_prompt_caching = false  # Env: DYNACONF_ADVANCED_FEATURES__LITELLM_PROMPT_CACHING
 langfuse_tracing = false
 wxo_integration = false
 benchmark = "default"
@@ -195,6 +198,12 @@ embedding_model = "BAAI/bge-small-en-v1.5"  # same weights policies load — one
 enabled = false
 max_spawn_depth = 2
 forward_sync_subagent_events = true
+# Maximum character length for spawn_agent task descriptions. 0 = no limit (default).
+max_task_chars = 0
+# Default spawn_agent execution mode: "sync" | "async".
+default_mode = "sync"
+# Default spawn_agent share_workspace flag (false = isolated empty workspace).
+default_share_workspace = false
 
 [skills]
 # When false, agent skills (SKILL.md, load_skill, sandbox upload, /api/skills) are disabled.

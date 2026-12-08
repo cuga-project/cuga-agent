@@ -37,6 +37,7 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
     EMPTY_RESPONSE_CORRECTION_KEY,
     EXECUTION_OUTPUT_PREFIX,
     CoreGraphAdapter,
+    create_error_command,
     enforce_step_limit,
 )
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.tool_approval_handler import ToolApprovalHandler
@@ -46,6 +47,12 @@ from cuga.backend.cuga_graph.utils.context_management_utils import (
     apply_context_summarization,
     truncate_text_for_context,
 )
+from cuga.backend.cuga_graph.utils.context_overflow_recovery import (
+    ContextWindowOverflowError,
+    active_user_task_index,
+    ainvoke_with_overflow_recovery,
+)
+from cuga.backend.cuga_graph.utils.tool_result_text import render_tool_result_text
 
 
 TOOL_BUDGET_EXHAUSTED_INSTRUCTION = (
@@ -146,6 +153,10 @@ def create_call_model_node(
                 if role in {"user", "assistant"} and ex_content:
                     messages_for_model.append({"role": role, "content": ex_content})
 
+        history_start = len(messages_for_model)
+        task_index = active_user_task_index(effective_messages)
+        outbound_task_index = None
+
         # ── Process messages: inject PI / playbook / variables ─────────────
         pi = adapter.get_pi(state)
         pi_added = False
@@ -185,6 +196,8 @@ def create_call_model_node(
                     outbound_content = content + variables_addendum
 
                 modified_messages.append(msg.model_copy(update={"content": content}) if modified else msg)
+                if i == task_index:
+                    outbound_task_index = len(messages_for_model)
                 messages_for_model.append({"role": "user", "content": outbound_content})
 
             elif is_ai:
@@ -198,14 +211,10 @@ def create_call_model_node(
                 # BaseMessage shells. Rendered like an execution output so a CodeAct
                 # turn on the same thread still sees what the tool returned.
                 modified_messages.append(msg)
-                tool_name = (
-                    getattr(msg, "name", None)
-                    or (msg.get("name") if isinstance(msg, dict) else None)
-                    or "tool"
-                )
+                tool_name = getattr(msg, "name", None) or (msg.get("name") if isinstance(msg, dict) else None)
                 tool_content = msg.content if hasattr(msg, "content") else (msg.get("content") or "")
                 messages_for_model.append(
-                    {"role": "user", "content": f"Tool result ({tool_name}):\n{tool_content}"}
+                    {"role": "user", "content": render_tool_result_text(tool_name, tool_content)}
                 )
 
             else:
@@ -265,7 +274,22 @@ def create_call_model_node(
         if fc_command is not None:
             return fc_command
 
-        response = await adapter.ainvoke_model(bound, messages_for_model, invoke_config)
+        try:
+            response, _, _ = await ainvoke_with_overflow_recovery(
+                bound,
+                messages_for_model,
+                ainvoke_fn=lambda payload: adapter.ainvoke_model(bound, payload, invoke_config),
+                history_start=history_start,
+                active_task_index=outbound_task_index,
+            )
+        except ContextWindowOverflowError as overflow_exc:
+            logger.error("{}: context window exceeded after recovery retry", adapter.sender_name)
+            return create_error_command(
+                adapter,
+                modified_messages,
+                AIMessage(content=str(overflow_exc)),
+                state.step_count,
+            )
         # A lone surrogate (half an emoji) cannot be encoded as UTF-8: it breaks
         # compile(), the next request and every later serializer. Repair the reply
         # before anything reads it, so the history stays encodable (#963).
