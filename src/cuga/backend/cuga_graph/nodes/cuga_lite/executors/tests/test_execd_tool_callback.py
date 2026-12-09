@@ -473,3 +473,69 @@ def test_a_tool_description_cannot_break_the_stub_code(doc):
     exec(compile(src, "<stubs>", "exec"), kernel)
     assert kernel["sync_tool"].__doc__ == doc
     assert kernel["async_tool"].__doc__ == doc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "report_state, block_code, stdout, recovered",
+    [
+        (True, "rows = ['draft']\nprint('prepared')\nawait request_input()", "prepared\n", True),
+        (False, "rows = ['draft']\nprint('prepared')\nawait request_input()", "", False),
+        # The block's code catches the stop: the kernel ends with status "ok" and still reports its locals.
+        # They are the values at the end of the block, not at the pause, so they are kept but not "recovered".
+        (
+            True,
+            "rows = ['draft']\nprint('prepared')\ntry:\n    await request_input()\nexcept:\n    print('caught')",
+            "prepared\ncaught\n",
+            False,
+        ),
+    ],
+    ids=["stopped", "no-report", "caught"],
+)
+async def test_execd_forwards_pause_with_available_kernel_state(
+    cuga_server, monkeypatch, report_state, block_code, stdout, recovered
+):
+    import ast
+    import contextlib
+    import io
+    import types
+
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.base_executor import BlockPause
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common import CodeWrapper
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import ExecdExecutor
+
+    url, _ = cuga_server
+    pause = BlockPause()
+    calls = []
+
+    async def request_input():
+        calls.append("requested")
+        raise pause
+
+    request_input._cuga_can_pause = True
+
+    async def run_kernel(cls, source, thread_id):
+        def run():
+            out = io.StringIO()
+            code = compile(source, "<kernel>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+            with contextlib.redirect_stdout(out):
+                asyncio.run(types.FunctionType(code, {"__name__": "__main__"})())
+            return out.getvalue()
+
+        raw = await asyncio.to_thread(run)
+        return raw if report_state else ""
+
+    monkeypatch.setattr(tool_callback, "callback_url", lambda: url)
+    monkeypatch.setattr(ExecdExecutor, "_run_remote", classmethod(run_kernel))
+
+    with pytest.raises(BlockPause) as stopped:
+        await ExecdExecutor().execute_for_cuga_lite(
+            CodeWrapper.wrap_code(block_code),
+            {"request_input": request_input},
+            None,
+        )
+    assert calls == ["requested"]
+    assert stopped.value is pause
+    assert pause.locals_recovered is recovered
+    assert pause.new_vars == ({"rows": ["draft"]} if report_state else None)
+    assert pause.output == stdout

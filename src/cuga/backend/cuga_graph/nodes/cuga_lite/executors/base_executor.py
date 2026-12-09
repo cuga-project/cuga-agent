@@ -7,6 +7,23 @@ class CodeExecutionTimeout(TimeoutError):
     """The executor's deadline expired, rather than a tool's own timeout."""
 
 
+class BlockPause(BaseException):
+    """A tool ended the code block so that the run can pause (for example, for a user interaction).
+
+    The executor keeps this signal outside the generated program, along with any recoverable
+    pre-pause state. CodeExecutor formats that state and forwards the pause to the graph.
+    """
+
+    output: str = ""
+    new_vars: Optional[dict] = None
+    # False when the kept variables may differ from their values at the pause: the executor could
+    # not read them, or the block's code caught the pause and ran on.
+    locals_recovered: bool = True
+    # Where the block's code was at the pause, when the executor can tell: the executed code and a line of it.
+    code: Optional[str] = None
+    line: Optional[int] = None
+
+
 class BaseExecutor(ABC):
     """Base interface for code executors."""
 

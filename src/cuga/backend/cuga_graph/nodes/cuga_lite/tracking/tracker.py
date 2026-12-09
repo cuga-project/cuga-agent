@@ -280,6 +280,7 @@ class ToolCallTracker:
         arg_defaults: Optional[Dict[str, Any]] = None,
         param_names: Optional[List[str]] = None,
         langchain_tool: bool = False,
+        paused: bool = False,
     ) -> None:
         """Record a tool call.
 
@@ -297,6 +298,8 @@ class ToolCallTracker:
                 (only used to tell whether the tool paginates, see #750)
             langchain_tool: A caller-owned LangChain handler owns this tool span
                 (only used by the Langfuse record, see observability/langfuse_sdk.py)
+            paused: The call paused the run for a user interaction and has not
+                finished: it has no result yet and is not a success (``"paused": True``)
         """
         _note_tool_record(tool_name)
         # Langfuse sees every call, also when the caller did not ask for tracked calls.
@@ -310,6 +313,7 @@ class ToolCallTracker:
             duration_ms=duration_ms,
             error=error,
             langchain_tool=langchain_tool or _tool_callback_recording.get() == tool_name,
+            paused=paused,
         )
 
         if not ToolCallTracker.is_enabled():
@@ -335,7 +339,7 @@ class ToolCallTracker:
             # payload — the audit needs it because the error text above is
             # dropped in timings-only mode (a failed next-page request must
             # not count as progress).
-            "succeeded": error is None,
+            "succeeded": error is None and not paused,
             # Pagination facts for the post-block audit (#750): page index/limit,
             # result length and a scope key — never the payload, so it is kept
             # in timings-only mode too (with non-page argument values redacted).
@@ -347,6 +351,8 @@ class ToolCallTracker:
                 param_names=param_names,
             ),
         }
+        if paused:
+            record["paused"] = True
 
         calls.append(record)
 
@@ -624,6 +630,7 @@ def make_recording_awaitable(
                 else accepts_inner_record
             ),
         )
+        paused = False
         token = _direct_tool_recording.set(recording)
         try:
             result = await awaitable_func(*args, **kwargs)
@@ -634,6 +641,13 @@ def make_recording_awaitable(
             raise
         except Exception as e:
             error_msg = str(e)
+            raise
+        except BaseException as e:
+            # A tool that paused the run (BlockPause, for a user interaction) has not finished:
+            # its result comes when the host resumes. Lazy import: the executors package imports this module.
+            from cuga.backend.cuga_graph.nodes.cuga_lite.executors.base_executor import BlockPause
+
+            paused = isinstance(e, BlockPause)
             raise
         finally:
             _direct_tool_recording.reset(token)
@@ -649,6 +663,7 @@ def make_recording_awaitable(
                     error=error_msg,
                     param_names=param_names,
                     langchain_tool=recording.callback_covered,
+                    paused=paused,
                 )
 
     return _recorded

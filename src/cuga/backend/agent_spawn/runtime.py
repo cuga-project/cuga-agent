@@ -295,7 +295,12 @@ class SpawnAgentRuntime:
         answer = ""
         try:
             agent = self._build_agent(tools)
-            answer = await self._run_stream(agent, task, thread_id, invoke_cfg, spawn_id=spawn_id)
+            from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import (
+                without_host_interactions,
+            )
+
+            with without_host_interactions():
+                answer = await self._run_stream(agent, task, thread_id, invoke_cfg, spawn_id=spawn_id)
         except asyncio.CancelledError:
             status = "cancelled"
             answer = "[SpawnError] cancelled"

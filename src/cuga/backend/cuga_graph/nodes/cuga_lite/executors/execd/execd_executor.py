@@ -36,6 +36,8 @@ import json
 import re
 import time
 import uuid
+
+from ..base_executor import BlockPause
 from typing import Any, Callable, List, Optional
 
 import httpx
@@ -1110,13 +1112,25 @@ import asyncio
                 )
 
                 t0 = time.monotonic()
+                raw = ""
                 try:
                     raw = await self._run_remote(complete_code, thread_id)
                 finally:
-                    # A tool paused the turn (e.g. ACP permission): the block ended
-                    # in the sandbox, and the pause continues to the graph from here,
-                    # ahead of the kernel's own error for the interrupted block.
-                    block.raise_pending_signal()
+                    # Only a signal held by the host can start an interaction.
+                    try:
+                        block.raise_pending_signal()
+                    except BlockPause as pause:
+                        outcome = block_runner.parse_outcome(raw)
+                        # Keep the locals whenever the kernel reported them: status "pause", or
+                        # "ok" (or another status with locals) when the block's code caught the stop.
+                        kept = bool(outcome) and "locals" in outcome
+                        if kept:
+                            pause.new_vars = outcome.get("locals") or {}
+                            pause.output = outcome.get("stdout") or ""
+                        # They are the values at the pause only when the stop ended the block. When the
+                        # code caught it, they are the values at the end of the block.
+                        pause.locals_recovered = kept and outcome.get("status") == "pause"
+                        raise
                 elapsed = int((time.monotonic() - t0) * 1000)
 
             outcome = block_runner.parse_outcome(raw)
