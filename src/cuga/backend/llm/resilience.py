@@ -85,6 +85,24 @@ _FATAL_CLASS_NAMES = frozenset(
 # HTTP status codes that indicate a transient problem safe to retry.
 _RETRYABLE_STATUS_CODES = frozenset({408, 429})
 
+# Classes in an error's cause chain that show the request reached the network: a server
+# response (httpx, openai, aiohttp) or a connection, read or write failure. Matched by
+# class name, so this module imports none of these libraries.
+_NETWORK_EVIDENCE_CLASS_NAMES = frozenset(
+    {
+        "HTTPStatusError",
+        "NetworkError",
+        "TimeoutException",
+        "RemoteProtocolError",
+        "APIStatusError",
+        "APITimeoutError",
+        "ClientConnectionError",
+        "ClientResponseError",
+        "ClientPayloadError",
+        "ServerTimeoutError",
+    }
+)
+
 # Patterns indicating a LiteLLM gateway's own database/proxy outage reported as HTTP 401 (#793).
 _GATEWAY_DB_OUTAGE_401_RE = re.compile(
     r"(?:"
@@ -95,6 +113,8 @@ _GATEWAY_DB_OUTAGE_401_RE = re.compile(
     r"timed out fetching a new connection|"
     r"connection pool|"
     r"too many clients|"
+    r"error querying the database|"
+    r"connection slots are reserved|"
     r"postgres(?:ql)?\s+(?:error|connection|timeout|unavailable)|"
     r"failed to connect to (?:the )?database|"
     r"database is starting up|"
@@ -146,6 +166,36 @@ def is_gateway_db_outage_401(exc: BaseException) -> bool:
     return bool(_GATEWAY_DB_OUTAGE_401_RE.search(_error_text(exc)))
 
 
+def _cause_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    current: Optional[BaseException] = exc
+    while current is not None and all(current is not seen for seen in chain):
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def _reached_the_network(exc: BaseException) -> bool:
+    """Return True when the error shows a server response or a network failure."""
+    if getattr(exc, "litellm_response_headers", None):
+        return True
+    for cause in _cause_chain(exc)[1:]:
+        if isinstance(cause, (ConnectionError, TimeoutError)):
+            return True
+        if _mro_names(cause) & _NETWORK_EVIDENCE_CLASS_NAMES:
+            return True
+    return False
+
+
+def _is_litellm_local_error(exc: BaseException, status_code: Optional[int]) -> bool:
+    """Return True for LiteLLM's status-500 wrapper around an error raised before any HTTP exchange.
+
+    LiteLLM reports errors it cannot map (a bad tool schema, missing credentials) as
+    ``InternalServerError`` or ``APIConnectionError`` with status 500. Retrying them cannot help.
+    """
+    return status_code == 500 and type(exc).__module__.startswith("litellm") and not _reached_the_network(exc)
+
+
 def classify_llm_error(exc: BaseException) -> ErrorDisposition:
     """Classify an LLM call exception as ``RETRYABLE`` or ``FATAL``."""
     # Check gateway DB outage 401 before generic 401 / AuthenticationError fatal handling (#793).
@@ -156,6 +206,8 @@ def classify_llm_error(exc: BaseException) -> ErrorDisposition:
         return ErrorDisposition.RETRYABLE
 
     status_code = _extract_status_code(exc)
+    if _is_litellm_local_error(exc, status_code):
+        return ErrorDisposition.FATAL
     if status_code is not None:
         if status_code in _RETRYABLE_STATUS_CODES or 500 <= status_code < 600:
             return ErrorDisposition.RETRYABLE
@@ -326,14 +378,19 @@ def execute_with_retry_sync(
     sleep_fn: Callable[[float], None] = time.sleep,
     rng: Optional[Callable[[float, float], float]] = None,
 ) -> T:
-    """Execute a synchronous callable with retry, backoff, ``Retry-After``, and deadline."""
+    """Execute a synchronous callable with retry, backoff, ``Retry-After``, and deadline.
+
+    The first attempt keeps the configured HTTP timeout. The deadline limits the retries:
+    no retry starts after it, and each retry's timeout is cut to the time left.
+    """
     start = clock()
     deadline = start + max(0.0, config.deadline_s)
     attempt = 0
 
     remaining = deadline - clock()
     while remaining > 0:
-        call_kwargs = _clamp_attempt_timeout(dict(kwargs), remaining)
+        # The first attempt keeps the configured HTTP timeout; only retries are cut to the time left.
+        call_kwargs = dict(kwargs) if attempt == 0 else _clamp_attempt_timeout(dict(kwargs), remaining)
         try:
             return fn(**call_kwargs)
         except Exception as exc:
@@ -388,15 +445,25 @@ async def execute_with_retry_async(
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     rng: Optional[Callable[[float, float], float]] = None,
 ) -> T:
-    """Execute an async callable with retry, backoff, ``Retry-After``, and deadline."""
+    """Execute an async callable with retry, backoff, ``Retry-After``, and deadline.
+
+    The first attempt keeps the configured HTTP timeout. The deadline limits the retries:
+    no retry starts after it, and each retry is cut to the time left.
+    """
     start = clock()
     deadline = start + max(0.0, config.deadline_s)
     attempt = 0
 
     remaining = deadline - clock()
     while remaining > 0:
-        call_kwargs = _clamp_attempt_timeout(dict(kwargs), remaining)
+        if attempt == 0:
+            call_kwargs = dict(kwargs)
+        else:
+            call_kwargs = _clamp_attempt_timeout(dict(kwargs), remaining)
         try:
+            if attempt == 0:
+                # The first attempt keeps the configured HTTP timeout, like the sync path.
+                return await fn(**call_kwargs)
             async with asyncio.timeout(remaining):
                 return await fn(**call_kwargs)
         except Exception as exc:
