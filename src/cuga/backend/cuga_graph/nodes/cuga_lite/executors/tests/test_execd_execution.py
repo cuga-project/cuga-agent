@@ -209,6 +209,17 @@ async def test_run_command_tool_preserves_event_order_and_structured_exit_code(s
     [
         ("grep missing example.txt", {"ename": "CommandError", "evalue": "exit status 1"}, "no matches"),
         ("rg 'alpha|beta' sample.txt", {"ename": "CommandError", "exit_code": 1}, "no matches"),
+        (
+            "true\nrg 'alpha|beta' sample.txt # ignore | false",
+            {"ename": "CommandError", "exit_code": 1},
+            "(exit code 1)",
+        ),
+        ("false && rg needle sample.txt", {"ename": "CommandError", "exit_code": 1}, "(exit code 1)"),
+        (
+            "rg needle sample.txt",
+            {"ename": "BackendError", "exit_code": 1, "evalue": "exit status 1"},
+            "[run_command error] exit status 1",
+        ),
         ("exit 2", {"ename": "CommandError", "evalue": "exit status 2"}, "(exit code 2)"),
         (
             "echo hello",

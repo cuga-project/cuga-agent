@@ -46,6 +46,9 @@ def test_format_run_command_output_grep_and_rg_no_matches() -> None:
         r"grep alpha\;beta sample.txt",
         """cat "sample|name.txt" | LANG=C /usr/bin/grep "alpha;beta";""",
         "cat sample.txt |& rg 'alpha|beta'",
+        "grep -E 'alpha|beta' sample.txt # comment with a | separator",
+        "grep -F alpha#beta sample.txt # comment\n",
+        "grep -F '#not-a-comment\nalpha' sample.txt",
     ],
 )
 def test_no_match_search_respects_quotes_escapes_and_pipelines(cmd: str) -> None:
@@ -58,6 +61,14 @@ def test_no_match_search_respects_quotes_escapes_and_pipelines(cmd: str) -> None
         "false 'alpha | grep needle'",
         r"false alpha\|grep needle",
         "rg 'alpha|beta' sample.txt; false",
+        "rg 'alpha|beta' sample.txt\nfalse",
+        "grep -F alpha#beta sample.txt; false",
+        "false # comment with | grep needle",
+        "false && grep needle sample.txt",
+        "true || false && grep needle sample.txt",
+        "exit 1; grep needle sample.txt",
+        "exit 1\ngrep needle sample.txt",
+        "true\ngrep -E 'alpha|beta' sample.txt",
     ],
 )
 def test_non_search_failures_with_grep_text_keep_exit_code(cmd: str) -> None:
@@ -75,9 +86,20 @@ def test_format_run_command_output_preserves_partial_output_on_timeout() -> None
 def test_is_grep_or_rg_command() -> None:
     assert is_grep_or_rg_command("grep foo bar")
     assert is_grep_or_rg_command("rg foo")
-    assert is_grep_or_rg_command("cd dir && rg foo")
+    assert not is_grep_or_rg_command("cd dir && rg foo")
     assert not is_grep_or_rg_command("grep foo bar; echo done")
     assert not is_grep_or_rg_command("python script.py")
+
+
+def test_backend_error_is_not_an_exit_code_or_search_result() -> None:
+    assert (
+        format_run_command_output("started\n", cmd="grep needle file.txt", backend_error="session is busy")
+        == "started\n[run_command error] session is busy"
+    )
+    assert (
+        format_run_command_output("", cmd="grep needle file.txt", backend_error="session is busy")
+        == "[run_command error] session is busy"
+    )
 
 
 def test_resolve_run_command_timeout_clamps_to_max() -> None:

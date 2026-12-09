@@ -5,26 +5,36 @@ import re
 import shlex
 from typing import Optional
 
-# Consume quoted spans and escaped characters before matching shell separators.
-_SHELL_SCAN_RE = re.compile(r"""(?s)'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?P<separator>&&|\|\||\|&|;|\|)""")
+# Consume whole words so quotes, escapes, and a literal # inside a word stay intact.
+_SHELL_SCAN_RE = re.compile(
+    r"""(?s)(?P<separator>&&|\|\||\|&|[&;|\n()<>`]|#[^\n]*)|"""
+    r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^ \t\n'"\\;&|()<>`])+"""
+)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _GREP_COMMANDS = frozenset({"grep", "rg", "egrep", "fgrep"})
 
 
 def is_grep_or_rg_command(cmd: str) -> bool:
-    """Return True when the final command in ``cmd`` is ``grep`` or ``rg``."""
+    """Recognize a direct search or a search at the end of a simple pipeline."""
     text = (cmd or "").strip()
-    last = ""
     segment_start = 0
+    segment_end = len(text)
     for match in _SHELL_SCAN_RE.finditer(text):
-        if match.lastgroup == "separator":
-            last = text[segment_start : match.start()].strip() or last
+        separator = match.group("separator")
+        if separator is None:
+            continue
+        if separator in ("|", "|&"):
             segment_start = match.end()
-    last = text[segment_start:].strip() or last
+        elif (separator in (";", "\n") or separator.startswith("#")) and not text[match.end() :].strip():
+            segment_end = match.start()
+            break
+        else:
+            # A compound command can return 1 without ever running its search.
+            return False
     try:
-        tokens = shlex.split(last)
+        tokens = shlex.split(text[segment_start:segment_end])
     except ValueError:
-        tokens = last.split()
+        return False
     for token in tokens:
         if _ENV_ASSIGN_RE.match(token):
             continue
@@ -42,7 +52,7 @@ def format_run_command_output(
     stdout: str,
     stderr: str = "",
     *,
-    failed: bool = False,
+    backend_error: Optional[str] = None,
     returncode: Optional[int] = None,
     cmd: str = "",
     timed_out: bool = False,
@@ -52,8 +62,8 @@ def format_run_command_output(
 
     - Merges ``stderr`` into ``stdout`` if callers pass them separately.
     - Keeps partial output on timeout and appends a timeout notice.
-    - Reports ``grep`` / ``rg`` exit code 1 with no output as ``"no matches"``.
-    - Always appends ``(exit code N)`` on a new line when exit code is non-zero.
+    - Keeps backend errors separate from measured process exit codes.
+    - Reports an unambiguous ``grep`` / ``rg`` exit code 1 with no output as ``"no matches"``.
     """
     if stdout and stderr:
         combined = stdout if stdout.endswith("\n") else stdout + "\n"
@@ -70,12 +80,15 @@ def format_run_command_output(
             return f"{combined.rstrip(chr(10))}\n{notice}"
         return notice
 
-    effective_rc = returncode if returncode is not None else (1 if failed else 0)
-    if effective_rc == 1 and not combined.strip() and is_grep_or_rg_command(cmd):
+    if backend_error is not None:
+        error = f"[run_command error] {backend_error}"
+        return f"{combined.rstrip(chr(10))}\n{error}" if combined else error
+
+    if returncode == 1 and not combined.strip() and is_grep_or_rg_command(cmd):
         return "no matches"
 
-    if effective_rc != 0:
-        exit_line = f"(exit code {effective_rc})"
+    if returncode not in (None, 0):
+        exit_line = f"(exit code {returncode})"
         if combined:
             return f"{combined.rstrip(chr(10))}\n{exit_line}"
         return exit_line

@@ -29,18 +29,18 @@ class CommandOutput:
     def format(self, cmd: str, timeout: float) -> str:
         if not self.failure:
             return format_run_command_output(self.combined)
-        if self.failure.get("ename") == "CommandTimeout":
+        failure_kind = self.failure.get("ename")
+        if failure_kind == "CommandTimeout":
             return format_run_command_output(self.combined, timed_out=True, timeout=timeout)
 
-        exit_code = self.failure.get("exit_code")
-        if type(exit_code) is not int:
-            # Older sandbox-api versions only send the process status in evalue.
-            match = re.fullmatch(r"exit status (-?\d+)", self.failure_detail)
-            exit_code = int(match[1]) if match else None
-        if exit_code is not None:
-            return format_run_command_output(self.combined, returncode=exit_code, cmd=cmd)
+        if failure_kind == "CommandError":
+            exit_code = self.failure.get("exit_code")
+            if type(exit_code) is not int:
+                # Older sandbox-api versions only send the process status in evalue.
+                match = re.fullmatch(r"exit status (-?\d+)", self.failure_detail)
+                exit_code = int(match[1]) if match else None
+            if exit_code:
+                return format_run_command_output(self.combined, returncode=exit_code, cmd=cmd)
 
         # Keep backend diagnostics when the stream never reported a process exit.
-        output = self.combined.rstrip("\n")
-        error = f"[run_command error] {self.failure_detail}"
-        return f"{output}\n{error}" if output else error
+        return format_run_command_output(self.combined, backend_error=self.failure_detail)

@@ -275,12 +275,18 @@ class OpenSandboxExecutor(RemoteExecutor):
                 result = await interpreter.codes.run(sandbox_cmd, language=SupportedLanguage.BASH)
                 stdout = "".join(line.text for line in result.logs.stdout)
                 stderr = "".join(line.text for line in result.logs.stderr)
-                exit_code = getattr(result, "exit_code", getattr(result, "return_code", None))
-                failed = bool(getattr(result, "error", None)) or (exit_code is not None and exit_code != 0)
+                exit_code = getattr(result, "exit_code", None)
+                if type(exit_code) is not int:
+                    exit_code = getattr(result, "return_code", None)
+                if type(exit_code) is not int:
+                    exit_code = None
+                backend_error = None
+                if getattr(result, "error", None) is not None and not exit_code:
+                    backend_error = "sandbox reported a command error"
                 return format_run_command_output(
                     stdout,
                     stderr,
-                    failed=failed,
+                    backend_error=backend_error,
                     returncode=exit_code,
                     cmd=cmd,
                 )
