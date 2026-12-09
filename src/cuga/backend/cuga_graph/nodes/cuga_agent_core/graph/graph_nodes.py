@@ -21,6 +21,7 @@ from langgraph.graph import END
 from langgraph.types import Command
 from loguru import logger
 from cuga.backend.cuga_graph.utils.harmony import strip_harmony_tokens
+from cuga.backend.cuga_graph.utils.tool_result_text import EXECUTION_OUTPUT_PREFIX as EXECUTION_OUTPUT_PREFIX
 
 EMPTY_RESPONSE_CORRECTION_KEY = "_empty_response_correction"
 EMPTY_RESPONSE_CORRECTION = (
@@ -258,11 +259,6 @@ def append_chat_messages_with_step_limit(
     return base + new_messages, None
 
 
-# Prefix of every execution-feedback HumanMessage. Consumers that *detect*
-# execution history by matching message text (Lite's blocked-claim evidence,
-# the reasoning-only finalize fallback, reflection task extraction) must use
-# this constant so they cannot drift from the producer below.
-EXECUTION_OUTPUT_PREFIX = "Execution output:"
 # Reflection appends its model-written summary to the execution message after this.
 REFLECTION_SUMMARY_SEPARATOR = "\n\n---\n\nSummary:\n"
 
