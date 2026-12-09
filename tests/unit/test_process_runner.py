@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import os
 import shlex
 import signal
@@ -272,6 +274,9 @@ async def test_local_executor_env_bytecode_grep_and_per_call_timeout(
     _fake_venv_python(thread_root)
     (thread_root / "sample.txt").write_text("hello world\n")
 
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.advanced_features, "run_command_merged_output", True, raising=False)
     executor = _lse.LocalSandboxExecutor()
     env = executor._command_env(thread_root, thread_root / ".venv")
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
@@ -295,7 +300,9 @@ async def test_local_executor_env_bytecode_grep_and_per_call_timeout(
 async def test_execd_kernel_shell_shares_timeout_clamp_and_grep_no_matches(tmp_path: Path) -> None:
     (tmp_path / "data.txt").write_text("alpha\n")
     kernel: dict = {}
-    exec(shell_tool_code(str(tmp_path), timeout=2, max_timeout=1, kill_grace_s=0.1), kernel)
+    exec(
+        shell_tool_code(str(tmp_path), timeout=2, max_timeout=1, kill_grace_s=0.1, merged_output=True), kernel
+    )
 
     assert await kernel["run_command"]("grep missing data.txt") == "no matches"
 
@@ -313,3 +320,81 @@ def test_run_command_settings_defaults() -> None:
     assert settings.advanced_features.run_command_default_timeout == 120
     assert settings.advanced_features.run_command_max_timeout == 120
     assert settings.advanced_features.run_command_kill_grace_s == 1.0
+    assert settings.advanced_features.run_command_merged_output is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
+@pytest.mark.asyncio
+async def test_run_subprocess_keeps_streams_apart_when_not_merged() -> None:
+    result = await process_runner.run_subprocess(
+        ["/bin/sh", "-c", "echo out; echo err >&2; exit 4"], merge_stderr=False, timeout=5
+    )
+    assert result == ("out\n", "err\n", 4, False)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
+@pytest.mark.asyncio
+async def test_local_default_output_keeps_the_prompt_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off by default: stdout on success, a [stderr] block on failure, no timeout argument."""
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.advanced_features, "run_command_merged_output", False, raising=False)
+    monkeypatch.chdir(tmp_path)
+    thread_root = _lse.local_thread_workspace_root("thread-default")
+    thread_root.mkdir(parents=True, exist_ok=True)
+    _fake_venv_python(thread_root)
+    (thread_root / "sample.txt").write_text("hello world\n")
+
+    run = _lse.LocalSandboxExecutor().create_run_command_tool("thread-default")
+    assert "timeout" not in inspect.signature(run).parameters
+
+    # A warning on stderr must not break JSON on stdout (#366): the prompt's recipe still parses it.
+    out = await run("echo 'DeprecationWarning: old api' >&2; echo '{\"ok\": true}'")
+    assert json.loads(out.split("\n[stderr]\n", 1)[0].strip()) == {"ok": True}
+    assert "DeprecationWarning" not in out
+
+    assert await run("grep nonexistent sample.txt") == "\n[stderr]\n(exit code 1)"
+    assert await run("echo partial; echo boom >&2; exit 3") == "partial\n\n[stderr]\nboom\n(exit code 3)"
+
+
+def test_run_command_block_cap_leaves_five_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cuga.config import settings
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.run_output import run_command_block_cap
+
+    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 30, raising=False)
+    assert run_command_block_cap() == 25.0
+    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 6, raising=False)
+    assert run_command_block_cap() == 5.0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
+@pytest.mark.asyncio
+async def test_local_command_stops_before_the_code_block_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command's own timeout fires first, so its output reaches the model."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(_lse, "run_command_block_cap", lambda: 1.0)
+    thread_root = _lse.local_thread_workspace_root("thread-cap")
+    thread_root.mkdir(parents=True, exist_ok=True)
+    _fake_venv_python(thread_root)
+
+    run = _lse.LocalSandboxExecutor().create_run_command_tool("thread-cap")
+    started = time.monotonic()
+    out = await run("echo started; sleep 30")
+    assert time.monotonic() - started < 5.0
+    assert out.startswith("started\n")
+    assert "(command timed out after 1s)" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
+@pytest.mark.asyncio
+async def test_execd_kernel_default_output_keeps_the_prompt_contract(tmp_path: Path) -> None:
+    (tmp_path / "data.txt").write_text("alpha\n")
+    kernel: dict = {}
+    exec(shell_tool_code(str(tmp_path), timeout=2, max_timeout=2, kill_grace_s=0.1), kernel)
+
+    assert await kernel["run_command"]("grep missing data.txt") == "\n[stderr]\n(exit code 1)"
+    assert await kernel["run_command"]("echo warn >&2; echo '{\"ok\": true}'") == '{"ok": true}\n'

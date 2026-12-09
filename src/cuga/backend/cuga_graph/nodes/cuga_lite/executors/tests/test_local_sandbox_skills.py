@@ -160,8 +160,14 @@ def test_local_sandbox_run_command_rewrites_workspace_upload_paths(
 
 @pytest.mark.unit
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell idioms")
-def test_run_command_merges_stderr_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """stderr is merged into stdout in the order written (no separate [stderr] block)."""
+@pytest.mark.parametrize("flush", [True, False])
+def test_run_command_merges_stderr_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flush: bool
+) -> None:
+    """With the merged shape, stderr joins stdout in the order written, also without flush."""
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.advanced_features, "run_command_merged_output", True, raising=False)
     monkeypatch.chdir(tmp_path)
     _enable_skills(monkeypatch)
     thread_root = tmp_path / "cuga_workspace" / _lse._safe_thread_id("thread-A")
@@ -175,9 +181,9 @@ def test_run_command_merges_stderr_in_order(tmp_path: Path, monkeypatch: pytest.
     out = asyncio.run(
         run(
             "python -c \"import sys; "
-            "print('first', flush=True); "
-            "print('warn', file=sys.stderr, flush=True); "
-            "print('last', flush=True)\""
+            f"print('first', flush={flush}); "
+            f"print('warn', file=sys.stderr, flush={flush}); "
+            f"print('last', flush={flush})\""
         )
     )
     assert "[stderr]" not in out

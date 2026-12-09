@@ -324,16 +324,31 @@ def test_no_stale_warning_for_new_sandbox() -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "expected"),
+    ("status", "merged_expected", "default_expected"),
     [
-        ({}, "[run_command error] sandbox reported a command error"),
-        ({"exit_code": 0}, "[run_command error] sandbox reported a command error"),
-        ({"exit_code": 1}, "no matches"),
-        ({"exit_code": None, "return_code": 2}, "(exit code 2)"),
+        (
+            {},
+            "[run_command error] sandbox reported a command error",
+            "\n[stderr]\n[run_command error] sandbox reported a command error",
+        ),
+        (
+            {"exit_code": 0},
+            "[run_command error] sandbox reported a command error",
+            "\n[stderr]\n[run_command error] sandbox reported a command error",
+        ),
+        ({"exit_code": 1}, "no matches", "\n[stderr]\n(exit code 1)"),
+        ({"exit_code": None, "return_code": 2}, "(exit code 2)", "\n[stderr]\n(exit code 2)"),
     ],
 )
+@pytest.mark.parametrize("merged", [True, False])
 @pytest.mark.asyncio
-async def test_run_command_distinguishes_provider_errors_from_exit_codes(monkeypatch, status, expected):
+async def test_run_command_distinguishes_provider_errors_from_exit_codes(
+    monkeypatch, status, merged_expected, default_expected, merged
+):
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.advanced_features, "run_command_merged_output", merged, raising=False)
+    expected = merged_expected if merged else default_expected
     executor = OpenSandboxExecutor()
     logs = SimpleNamespace(stdout=[], stderr=[])
     result = SimpleNamespace(logs=logs, error=object(), **status)

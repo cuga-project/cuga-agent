@@ -76,7 +76,7 @@ async def terminate_process_group(
         raise
 
 
-async def run_subprocess_merged(
+async def run_subprocess(
     command: Union[str, Sequence[str]],
     *,
     shell: bool = False,
@@ -84,10 +84,12 @@ async def run_subprocess_merged(
     env: Optional[dict[str, str]] = None,
     timeout: float = 120.0,
     kill_grace_s: float = 1.0,
-) -> tuple[str, int, bool]:
-    """Run a command in its own process group with stdin closed and stderr merged into stdout.
+    merge_stderr: bool = True,
+) -> tuple[str, str, int, bool]:
+    """Run a command in its own process group with stdin closed.
 
-    Returns ``(output_text, returncode, timed_out)``.
+    Returns ``(stdout, stderr, returncode, timed_out)``. With ``merge_stderr`` the
+    command writes stderr into the stdout pipe and ``stderr`` is empty.
 
     - Partial output written before a timeout is preserved and returned.
     - On timeout or ``asyncio.CancelledError``, the process group is stopped on
@@ -98,7 +100,7 @@ async def run_subprocess_merged(
         "env": env,
         "stdin": asyncio.subprocess.DEVNULL,
         "stdout": asyncio.subprocess.PIPE,
-        "stderr": asyncio.subprocess.STDOUT,
+        "stderr": asyncio.subprocess.STDOUT if merge_stderr else asyncio.subprocess.PIPE,
     }
     if sys.platform == "win32":
         create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -133,21 +135,25 @@ async def run_subprocess_merged(
                 raise spawn_cancelled from None
             raise
 
-    chunks: list[bytes] = []
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
 
-    async def _read_output() -> None:
-        if proc.stdout is None:
+    async def _read(stream: Optional[asyncio.StreamReader], chunks: list[bytes]) -> None:
+        if stream is None:
             return
         while True:
-            data = await proc.stdout.read(65536)
+            data = await stream.read(65536)
             if not data:
                 break
             chunks.append(data)
 
-    reader = asyncio.create_task(_read_output())
+    readers = [asyncio.create_task(_read(proc.stdout, out_chunks))]
+    if not merge_stderr:
+        readers.append(asyncio.create_task(_read(proc.stderr, err_chunks)))
 
     async def _run_to_completion() -> None:
-        await asyncio.shield(reader)
+        # Shielded, so a timeout stops the wait but the readers keep collecting output.
+        await asyncio.shield(asyncio.gather(*readers))
         await proc.wait()
 
     try:
@@ -157,15 +163,40 @@ async def run_subprocess_merged(
     except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
         try:
             await terminate_process_group(proc, kill_grace_s=kill_grace_s)
-            await asyncio.wait({reader}, timeout=0.5)
+            await asyncio.wait(set(readers), timeout=0.5)
         finally:
-            if not reader.done():
-                reader.cancel()
-            await asyncio.gather(reader, return_exceptions=True)
+            for reader in readers:
+                if not reader.done():
+                    reader.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
         if isinstance(exc, asyncio.CancelledError):
             raise
-        partial = b"".join(chunks).decode("utf-8", errors="replace")
-        return partial, -1, True
+        return (
+            b"".join(out_chunks).decode("utf-8", errors="replace"),
+            b"".join(err_chunks).decode("utf-8", errors="replace"),
+            -1,
+            True,
+        )
 
-    output = b"".join(chunks).decode("utf-8", errors="replace")
-    return output, proc.returncode or 0, False
+    return (
+        b"".join(out_chunks).decode("utf-8", errors="replace"),
+        b"".join(err_chunks).decode("utf-8", errors="replace"),
+        proc.returncode or 0,
+        False,
+    )
+
+
+async def run_subprocess_merged(
+    command: Union[str, Sequence[str]],
+    *,
+    shell: bool = False,
+    cwd: Optional[str] = None,
+    env: Optional[dict[str, str]] = None,
+    timeout: float = 120.0,
+    kill_grace_s: float = 1.0,
+) -> tuple[str, int, bool]:
+    """``run_subprocess`` with stderr merged into stdout: ``(output, returncode, timed_out)``."""
+    output, _, returncode, timed_out = await run_subprocess(
+        command, shell=shell, cwd=cwd, env=env, timeout=timeout, kill_grace_s=kill_grace_s
+    )
+    return output, returncode, timed_out

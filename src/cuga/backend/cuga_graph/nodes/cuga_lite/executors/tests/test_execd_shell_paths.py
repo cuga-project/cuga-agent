@@ -93,11 +93,24 @@ def test_kernel_rewrite_helpers_leave_no_other_globals():
 
 async def test_kernel_run_command_reports_a_failure_with_its_exit_code(tmp_path):
     """A non-zero exit is visible even when stderr is empty (review item 33)."""
-    kernel = _kernel_shell(str(tmp_path))
+    kernel: dict = {}
+    exec(shell_tool_code(str(tmp_path), merged_output=True), kernel)
 
     assert await kernel["run_command"]("false") == "(exit code 1)"
     assert await kernel["run_command"]("echo boom >&2; exit 3") == "boom\n(exit code 3)"
     assert (await kernel["run_command"]("echo ok")).strip() == "ok"
+
+
+async def test_kernel_run_command_default_output_keeps_the_stderr_block(tmp_path):
+    """Off by default: stdout, then a [stderr] block with the exit code only on failure."""
+    kernel = _kernel_shell(str(tmp_path))
+
+    assert await kernel["run_command"]("false") == "\n[stderr]\n(exit code 1)"
+    assert (
+        await kernel["run_command"]("echo out; echo boom >&2; exit 3")
+        == "out\n\n[stderr]\nboom\n(exit code 3)"
+    )
+    assert await kernel["run_command"]("echo warn >&2; echo ok") == "ok\n"
 
 
 async def test_kernel_run_command_stops_a_hung_command(tmp_path):

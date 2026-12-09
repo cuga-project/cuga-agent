@@ -290,6 +290,7 @@ validators = [
     Validator("advanced_features.run_command_default_timeout", default=120, is_type_of=int, gt=0),
     Validator("advanced_features.run_command_max_timeout", default=120, is_type_of=int, gt=0),
     Validator("advanced_features.run_command_kill_grace_s", default=1.0, gte=0),
+    Validator("advanced_features.run_command_merged_output", default=False, is_type_of=bool),
     Validator("supervisor.enabled", default=False),
     Validator("supervisor.delegation_execution_timeout", default=300, is_type_of=int, gt=0),
     Validator("supervisor.registry_enabled", default=False),

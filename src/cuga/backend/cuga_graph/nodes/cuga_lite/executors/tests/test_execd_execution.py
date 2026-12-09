@@ -187,8 +187,39 @@ async def test_command_runs_in_the_thread_venv_and_reports_exit_as_output(sandbo
     assert body["command"] == "make"
 
 
+@pytest.fixture
+def merged_output(monkeypatch):
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.advanced_features, "run_command_merged_output", True, raising=False)
+
+
 @pytest.mark.asyncio
-async def test_run_command_tool_preserves_event_order_and_structured_exit_code(sandbox):
+async def test_run_command_tool_default_output_keeps_stdout_then_stderr_block(sandbox, monkeypatch):
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.advanced_features, "run_command_merged_output", False, raising=False)
+    sandbox.command_reply = httpx.Response(
+        200,
+        text=_stream(
+            {"type": "stdout", "text": "first"},
+            {"type": "stderr", "text": "second"},
+            {"type": "stdout", "text": "third"},
+            {"type": "error", "error": {"ename": "CommandError", "exit_code": 3}},
+        ),
+    )
+
+    tool = ExecdExecutor().create_sandbox_tools("thread-a")[0]
+
+    assert "timeout" not in tool.args
+    assert await tool.ainvoke({"cmd": "exit 3"}) == "first\nthird\n[stderr]\nsecond\n(exit code 3)"
+    body = json.loads(next(r for r in sandbox.requests if r.url.path == "/command").content)
+    assert body["envs"]["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert "PYTHONUNBUFFERED" not in body["envs"]
+
+
+@pytest.mark.asyncio
+async def test_run_command_tool_preserves_event_order_and_structured_exit_code(sandbox, merged_output):
     sandbox.command_reply = httpx.Response(
         200,
         text=_stream(
@@ -229,7 +260,9 @@ async def test_run_command_tool_preserves_event_order_and_structured_exit_code(s
     ],
 )
 @pytest.mark.asyncio
-async def test_run_command_tool_preserves_legacy_exit_codes_and_backend_errors(sandbox, cmd, error, expected):
+async def test_run_command_tool_preserves_legacy_exit_codes_and_backend_errors(
+    sandbox, merged_output, cmd, error, expected
+):
     sandbox.command_reply = httpx.Response(200, text=_stream({"type": "error", "error": error}))
 
     tool = ExecdExecutor().create_sandbox_tools("thread-a")[0]
@@ -238,7 +271,7 @@ async def test_run_command_tool_preserves_legacy_exit_codes_and_backend_errors(s
 
 
 @pytest.mark.asyncio
-async def test_run_command_tool_preserves_partial_output_on_reported_timeout(sandbox):
+async def test_run_command_tool_preserves_partial_output_on_reported_timeout(sandbox, merged_output):
     sandbox.command_reply = httpx.Response(
         200,
         text=_stream(

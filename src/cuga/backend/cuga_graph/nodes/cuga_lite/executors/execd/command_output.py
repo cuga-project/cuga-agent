@@ -26,12 +26,14 @@ class CommandOutput:
             stderr = f"{stderr}\n[exit] {self.failure_detail}".strip()
         return self.stdout, stderr, bool(self.failure)
 
-    def format(self, cmd: str, timeout: float) -> str:
+    def format(self, cmd: str, timeout: float, *, merged: bool = True) -> str:
+        """The tool result: the ordered stream when ``merged``, else stdout and a [stderr] block."""
+        out, err = (self.combined, "") if merged else (self.stdout, self.stderr)
         if not self.failure:
-            return format_run_command_output(self.combined)
+            return format_run_command_output(out, err, merged=merged)
         failure_kind = self.failure.get("ename")
         if failure_kind == "CommandTimeout":
-            return format_run_command_output(self.combined, timed_out=True, timeout=timeout)
+            return format_run_command_output(out, err, timed_out=True, timeout=timeout, merged=merged)
 
         if failure_kind == "CommandError":
             exit_code = self.failure.get("exit_code")
@@ -40,7 +42,7 @@ class CommandOutput:
                 match = re.fullmatch(r"exit status (-?\d+)", self.failure_detail)
                 exit_code = int(match[1]) if match else None
             if exit_code:
-                return format_run_command_output(self.combined, returncode=exit_code, cmd=cmd)
+                return format_run_command_output(out, err, returncode=exit_code, cmd=cmd, merged=merged)
 
         # Keep backend diagnostics when the stream never reported a process exit.
-        return format_run_command_output(self.combined, backend_error=self.failure_detail)
+        return format_run_command_output(out, err, backend_error=self.failure_detail, merged=merged)

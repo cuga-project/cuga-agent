@@ -48,6 +48,9 @@ from ..common.benchmark_mode import is_relaxed_execution
 from ..common.run_output import (
     get_run_command_settings,
     resolve_run_command_timeout,
+    run_command_merged_output_enabled,
+    run_command_output_text,
+    run_command_tool_function,
 )
 from ..base_executor import RemoteExecutor
 from ...tracking.tracker import counted_tool_call
@@ -897,6 +900,9 @@ del _cuga_bootstrap
                 "VIRTUAL_ENV": venv,
                 "PATH": f"{venv}/bin:/usr/local/bin:/usr/bin:/bin",
                 "UV_PYTHON": f"{venv}/bin/python",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                # With the merged shape, Python output arrives in the order it was written.
+                **({"PYTHONUNBUFFERED": "1"} if run_command_merged_output_enabled() else {}),
             },
         }
         index_url = getattr(settings.advanced_features, "execd_package_index", "") or ""
@@ -948,17 +954,18 @@ del _cuga_bootstrap
 
     def create_run_command_tool(self, thread_id: Optional[str] = None) -> Callable:
         """Build the ``run_command`` coroutine bound to one thread."""
+        merged = run_command_merged_output_enabled()
 
-        async def run_command(cmd: str, timeout: Optional[int] = None) -> str:
+        async def run(cmd: str, timeout: Optional[int]) -> str:
             try:
                 normalized = self._confine_to_thread_workspace(cmd, thread_id)
                 eff_timeout = resolve_run_command_timeout(timeout)
                 result = await self._run_shell_command_result(normalized, thread_id, timeout=eff_timeout)
-                return result.format(cmd, eff_timeout)
+                return result.format(cmd, eff_timeout, merged=merged)
             except Exception as exc:
                 return f"[run_command error] {exc}"
 
-        return run_command
+        return run_command_tool_function(run, merged=merged)
 
     def create_sandbox_tools(
         self,
@@ -978,8 +985,9 @@ del _cuga_bootstrap
                 coroutine=self.create_run_command_tool(thread_id),
                 name="run_command",
                 description=(
-                    "Run a shell command inside the sandbox and return its output. "
-                    "Commands run from the thread workspace with its virtual environment "
+                    "Run a shell command inside the sandbox. "
+                    + run_command_output_text(run_command_merged_output_enabled())
+                    + "Commands run from the thread workspace with its virtual environment "
                     "activated, alongside the Python you execute. "
                     "Install with `uv pip install <pkg>` (no --target flag — the venv is already active). "
                     "Verify with `python -c \"import pkg; print('ok')\"` "
@@ -1083,6 +1091,7 @@ del _cuga_bootstrap
                     timeout=min(rc_default, block_cap),
                     max_timeout=min(rc_max, block_cap),
                     kill_grace_s=rc_grace,
+                    merged_output=run_command_merged_output_enabled(),
                 )
                 if "run_command" in in_kernel
                 else ""

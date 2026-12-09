@@ -41,6 +41,7 @@ from loguru import logger
 from cuga.config import settings
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.run_output import (
     format_run_command_output,
+    run_command_merged_output_enabled,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.filesystem.paths import (
     normalize_shell_command_paths,
@@ -289,6 +290,7 @@ class OpenSandboxExecutor(RemoteExecutor):
                     backend_error=backend_error,
                     returncode=exit_code,
                     cmd=cmd,
+                    merged=run_command_merged_output_enabled(),
                 )
             except Exception as exc:
                 return f"[run_command error] {exc}"

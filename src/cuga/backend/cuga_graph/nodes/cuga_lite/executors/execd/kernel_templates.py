@@ -88,14 +88,16 @@ def _process_runner_code() -> str:
     """Kernel Python defining ``_cuga_sh_run_process``: shared process-group runner."""
     from ..common.process_runner import (
         _signal_process_group,
-        run_subprocess_merged,
+        run_subprocess,
         terminate_process_group,
     )
 
     return _kernel_function(
         "_cuga_sh_run_process",
-        "run_subprocess_merged",
+        "run_subprocess",
         [
+            # Annotations stay strings, so the kernel's Python version does not matter.
+            "from __future__ import annotations",
             "import asyncio",
             "import os",
             "import signal",
@@ -103,7 +105,7 @@ def _process_runner_code() -> str:
             "import sys",
             "from typing import Optional, Sequence, Union",
         ],
-        [_signal_process_group, terminate_process_group, run_subprocess_merged],
+        [_signal_process_group, terminate_process_group, run_subprocess],
     )
 
 
@@ -122,6 +124,7 @@ def _run_output_format_code() -> str:
         "_cuga_sh_format_output",
         "format_run_command_output",
         [
+            "from __future__ import annotations",
             "import os",
             "import re",
             "import shlex",
@@ -161,6 +164,7 @@ def shell_tool_code(
     timeout: int = 120,
     max_timeout: Optional[int] = None,
     kill_grace_s: float = 1.0,
+    merged_output: bool = False,
 ) -> str:
     """Inline ``run_command`` that runs directly in the sandbox.
 
@@ -173,8 +177,9 @@ def shell_tool_code(
     ``(**kwargs)`` while the prompt documents ``await run_command("cmd")``,
     so every call died with "takes 0 positional arguments but 1 was given".
 
-    Shares ``run_subprocess_merged`` and ``format_run_command_output`` with
-    the host executors so process-group cleanup and output formatting match.
+    Shares ``run_subprocess`` and ``format_run_command_output`` with the host
+    executors so process-group cleanup and output formatting match.
+    ``merged_output`` is ``advanced_features.run_command_merged_output``.
     """
     eff_max = int(max_timeout if max_timeout is not None else timeout)
     return f'''
@@ -189,6 +194,7 @@ _CUGA_SH_INDEX = {index_url!r}
 _CUGA_SH_TIMEOUT = {int(timeout)!r}
 _CUGA_SH_MAX_TIMEOUT = {eff_max!r}
 _CUGA_SH_KILL_GRACE_S = {float(kill_grace_s)!r}
+_CUGA_SH_MERGED = {bool(merged_output)!r}
 {_workspace_rewrite_code()}
 {_process_runner_code()}
 {_run_output_format_code()}
@@ -220,12 +226,18 @@ def _cuga_sh_rewrite_install(cmd: str) -> str:
     )
 
 
-async def run_command(cmd: str, timeout: int | None = None) -> str:
+async def run_command(cmd, timeout=None):
     """Run a shell command in the workspace and return its output."""
     _env = dict(_cuga_sh_os.environ)
     _env["VIRTUAL_ENV"] = _CUGA_SH_VENV
     _env["UV_PYTHON"] = _cuga_sh_os.path.join(_CUGA_SH_VENV, "bin", "python")
     _env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if _CUGA_SH_MERGED:
+        # Python output then reaches the shared pipe in the order it was written.
+        _env["PYTHONUNBUFFERED"] = "1"
+    else:
+        # The per-call timeout belongs to the merged output shape.
+        timeout = None
     _env["PATH"] = _CUGA_SH_VENV + "/bin:" + _env.get("PATH", "")
     if _CUGA_SH_INDEX:
         _env["UV_INDEX_URL"] = _CUGA_SH_INDEX
@@ -237,13 +249,14 @@ async def run_command(cmd: str, timeout: int | None = None) -> str:
     else:
         _eff_timeout = min(float(timeout), float(_CUGA_SH_MAX_TIMEOUT))
     try:
-        _out, _rc, _timed_out = await _cuga_sh_run_process(
+        _out, _err, _rc, _timed_out = await _cuga_sh_run_process(
             _cmd,
             shell=True,
             cwd=_CUGA_SH_ROOT,
             env=_env,
             timeout=_eff_timeout,
             kill_grace_s=_CUGA_SH_KILL_GRACE_S,
+            merge_stderr=_CUGA_SH_MERGED,
         )
     except OSError as e:
         return "[run_command error] " + str(e)
@@ -253,10 +266,12 @@ async def run_command(cmd: str, timeout: int | None = None) -> str:
         _cuga_sh_importlib.invalidate_caches()
     return _cuga_sh_format_output(
         _out,
+        _err,
         returncode=_rc,
         cmd=_cmd,
         timed_out=_timed_out,
         timeout=_eff_timeout,
+        merged=_CUGA_SH_MERGED,
     )
 '''
 
