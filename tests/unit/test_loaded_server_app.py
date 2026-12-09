@@ -62,6 +62,8 @@ def test_sdk_knowledge_client_does_not_load_the_server(
 
     agent = sdk.CugaAgent.__new__(sdk.CugaAgent)
     agent._enable_citations = None
+    agent._citation_check = None
+    agent._citation_strict = None
     agent._knowledge_client = None
 
     assert agent.knowledge.default_agent_id == expected_agent_id
