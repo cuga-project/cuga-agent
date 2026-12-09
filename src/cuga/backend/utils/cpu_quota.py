@@ -3,7 +3,8 @@
 ONNX Runtime sizes its thread pool from the cores it can see. In a container limited to fewer
 CPUs (``docker --cpus 2``, a Kubernetes CPU limit), it still sees every core of the node, starts a
 thread per core, and the CPU limit throttles them: embedding ran 1.3-2.7 times slower than with
-one thread per allowed CPU.
+one thread per allowed CPU. The same happens to a process pinned to a few cores (taskset, a
+cpuset, a batch-scheduler job): about 130 threads on 2 pinned cores embedded 35 times slower.
 """
 
 from __future__ import annotations
@@ -54,19 +55,37 @@ def _quota_cpus() -> float | None:
     return None
 
 
+def _affinity_cpus() -> int | None:
+    """How many CPUs this process may run on, or None where the OS cannot tell (macOS, Windows)."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return None
+
+
 @functools.lru_cache(maxsize=1)
 def onnx_threads() -> int | None:
-    """Threads for ONNX Runtime: the container's CPU quota rounded up, at most ``os.cpu_count()``.
+    """Threads for ONNX Runtime: the CPUs this process may use.
 
-    None when the process has no CPU quota (macOS, a VM, an unlimited container), so ONNX Runtime
-    keeps its own default there. Read once per process.
+    That is the container's CPU quota rounded up, capped by the cores the process is pinned to
+    and by ``os.cpu_count()``. None when there is neither a quota nor pinning (macOS, a VM, an
+    unlimited container), so ONNX Runtime keeps its own default there. Read once per process.
     """
+    visible = os.cpu_count()
+    allowed = _affinity_cpus() or visible
     cpus = _quota_cpus()
     if cpus is None:
-        return None
+        if not allowed or not visible or allowed >= visible:
+            return None
+        logger.info(
+            "ONNX Runtime uses %d thread(s): the process is pinned to %d of %d cores",
+            allowed,
+            allowed,
+            visible,
+        )
+        return allowed
     threads = max(1, math.ceil(cpus))
-    visible = os.cpu_count()
-    if visible:
-        threads = min(threads, visible)
+    if allowed:
+        threads = min(threads, allowed)
     logger.info("ONNX Runtime uses %d thread(s): the container's CPU limit is %.2f CPUs", threads, cpus)
     return threads

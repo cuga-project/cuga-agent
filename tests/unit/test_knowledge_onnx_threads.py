@@ -11,7 +11,7 @@ import types
 
 import pytest
 
-from cuga.backend.knowledge import cpu_quota
+from cuga.backend.utils import cpu_quota
 from cuga.backend.knowledge import engine as engine_mod
 
 pytestmark = pytest.mark.unit
@@ -25,6 +25,8 @@ def cgroup(monkeypatch, tmp_path):
     monkeypatch.setattr(cpu_quota, "_CGROUP_V2_CPU_MAX", v2)
     monkeypatch.setattr(cpu_quota, "_CGROUP_V1_DIRS", (v1,))
     monkeypatch.setattr(cpu_quota.os, "cpu_count", lambda: 10)
+    # Not pinned: the process may run on every core (tests must not depend on the runner's own pinning).
+    monkeypatch.setattr(cpu_quota, "_affinity_cpus", lambda: None)
     cpu_quota.onnx_threads.cache_clear()
 
     def write(cpu_max=None, cfs_quota=None, cfs_period=None):
@@ -62,6 +64,27 @@ def test_no_cgroup_files_means_no_quota(cgroup):
 def test_never_more_threads_than_visible_cores(cgroup):
     cgroup(cpu_max="1600000 100000")
     assert cpu_quota.onnx_threads() == 10
+
+
+@pytest.mark.parametrize(("pinned", "threads"), [(2, 2), (10, None)])
+def test_pinned_cores_without_a_quota(cgroup, monkeypatch, pinned, threads):
+    """taskset, a cpuset or a batch-scheduler job: ONNX Runtime still starts a thread per core of
+    the node (about 130 on 2 pinned cores ran 35 times slower than 2 threads)."""
+    monkeypatch.setattr(cpu_quota, "_affinity_cpus", lambda: pinned)
+    assert cpu_quota.onnx_threads() == threads
+
+
+def test_pinned_cores_cap_the_quota(cgroup, monkeypatch):
+    cgroup(cpu_max="400000 100000")
+    monkeypatch.setattr(cpu_quota, "_affinity_cpus", lambda: 2)
+    assert cpu_quota.onnx_threads() == 2
+
+
+def test_affinity_reads_the_process_cpu_set(monkeypatch):
+    monkeypatch.setattr(cpu_quota.os, "sched_getaffinity", lambda pid: {0, 3, 5}, raising=False)
+    assert cpu_quota._affinity_cpus() == 3
+    monkeypatch.delattr(cpu_quota.os, "sched_getaffinity")
+    assert cpu_quota._affinity_cpus() is None
 
 
 def _fake_text_embedding(monkeypatch, tmp_path) -> list[dict]:
@@ -127,5 +150,31 @@ def test_the_reranker_keeps_onnx_defaults_without_a_cpu_limit(cgroup, monkeypatc
     created = _fake_cross_encoder(monkeypatch, tmp_path)
 
     reranker._build_encoder("BAAI/bge-reranker-base")
+
+    assert "threads" not in created[0]
+
+
+def _shared_session(monkeypatch, tmp_path):
+    from cuga.backend.storage.embedding import embedding_service
+
+    created = _fake_text_embedding(monkeypatch, tmp_path)
+    monkeypatch.setattr(embedding_service, "_embedding_model_cache", {})
+    embedding_service.get_shared_text_embedding("BAAI/bge-small-en-v1.5")
+    return created
+
+
+@pytest.mark.unit
+def test_the_shared_embedding_session_uses_one_thread_per_allowed_cpu(cgroup, monkeypatch, tmp_path):
+    """The process-wide fastembed session (tool shortlisting, policy) runs in the same container."""
+    cgroup(cpu_max="200000 100000")
+
+    created = _shared_session(monkeypatch, tmp_path)
+
+    assert created[0]["threads"] == 2
+
+
+@pytest.mark.unit
+def test_the_shared_embedding_session_keeps_onnx_defaults_without_a_cpu_limit(cgroup, monkeypatch, tmp_path):
+    created = _shared_session(monkeypatch, tmp_path)
 
     assert "threads" not in created[0]
