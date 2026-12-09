@@ -270,7 +270,8 @@ class TestReasoningChatLiteLLMThinkingAndCache:
             else:
                 assert "temperature" not in request
             assert "top_p" not in request
-            if drop_thinking:
+            if drop_thinking or expected_thinking == {"type": "disabled"}:
+                # A disabled override is not moved into the gateway body, so nothing is sent.
                 assert "thinking" not in request
             else:
                 assert request["thinking"] == expected_thinking
@@ -485,6 +486,95 @@ class TestReasoningChatLiteLLMThinkingAndCache:
         )
         assert built.get("reasoning_effort") == "low"
         assert "temperature" not in built
+
+    def test_gateway_thinking_from_model_kwargs_is_not_sent_while_thinking_is_off(self) -> None:
+        """With [llm.thinking] off, a model's own thinking value behaves as before: the gateway route drops it."""
+        mgr = LLMManager()
+        mgr.clear_models()
+        try:
+            with (
+                patch("cuga.backend.llm.models.resolve_secret", return_value="test-key"),
+                patch(
+                    "cuga.backend.llm.request_params.load_thinking_config",
+                    return_value=ThinkingConfig(enabled=False),
+                ),
+            ):
+                model = mgr.get_model(
+                    {
+                        "platform": "litellm",
+                        "model": "my-claude-alias",
+                        "max_tokens": 1000,
+                        "temperature": 0.1,
+                        "api_key": "test-key",  # pragma: allowlist secret
+                        "url": "http://gateway.invalid:4000",
+                        "extra_params": {
+                            "model_kwargs": {"thinking": {"type": "enabled", "budget_tokens": 2048}}
+                        },
+                    }
+                )
+            assert model.thinking_from_config is False
+            params = model._completion_params(
+                {
+                    "thinking": {"type": "enabled", "budget_tokens": 2048},
+                    "custom_llm_provider": "openai",
+                    "api_base": "http://gateway.invalid:4000",
+                }
+            )
+            assert "extra_body" not in params
+        finally:
+            mgr.clear_models()
+
+    @pytest.mark.parametrize(
+        ("global_cfg", "model_extra", "expected_kwargs", "expected_max", "expected_suppress"),
+        [
+            pytest.param(
+                ThinkingConfig(enabled=True, effort="high"),
+                {"thinking": {"type": "disabled"}},
+                {"thinking": {"type": "disabled"}},
+                400,
+                False,
+                id="effort-mode-model-disables-thinking",
+            ),
+            pytest.param(
+                ThinkingConfig(enabled=True, budget_tokens=8000),
+                {"reasoning_effort": "low"},
+                {"reasoning_effort": "low"},
+                THINKING_EFFORT_MIN_MAX_TOKENS,
+                True,
+                id="budget-mode-model-uses-effort",
+            ),
+            pytest.param(
+                ThinkingConfig(enabled=True, budget_tokens=8000),
+                {"thinking": {"type": "adaptive"}},
+                {"thinking": {"type": "adaptive"}},
+                400,
+                True,
+                id="adaptive-thinking-is-on",
+            ),
+            pytest.param(
+                ThinkingConfig(enabled=True, effort="high"),
+                {"reasoning_effort": "none"},
+                {"reasoning_effort": "none"},
+                400,
+                False,
+                id="effort-none-is-off",
+            ),
+        ],
+    )
+    def test_per_model_override_of_either_kind_wins(
+        self,
+        global_cfg: ThinkingConfig,
+        model_extra: dict,
+        expected_kwargs: dict,
+        expected_max: int,
+        expected_suppress: bool,
+    ) -> None:
+        kwargs, max_tokens, suppress = resolve_thinking_params(
+            global_cfg, configured_max_tokens=400, existing_extra=model_extra
+        )
+        assert kwargs == expected_kwargs
+        assert max_tokens == expected_max
+        assert suppress is expected_suppress
 
     def test_lazy_imports_preserved(self) -> None:
         """Importing models, resilience, and request_params must not eagerly import litellm."""

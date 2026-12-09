@@ -526,6 +526,21 @@ class TestRealLiteLLMErrorClassification:
         )
         assert classify_llm_error(exc) is ErrorDisposition.RETRYABLE
 
+    def test_unreadable_response_body_is_retryable(self) -> None:
+        """A response arrived but could not be parsed, so the request did reach the server."""
+        import json as json_lib
+
+        import litellm
+
+        try:
+            json_lib.loads("<html>bad gateway</html>")
+        except json_lib.JSONDecodeError as decode_error:
+            inner = decode_error
+        exc = _raise_chained(
+            litellm.InternalServerError(message="bad body", llm_provider="openai", model="m"), inner
+        )
+        assert classify_llm_error(exc) is ErrorDisposition.RETRYABLE
+
     def test_real_litellm_calls_against_a_local_server(self) -> None:
         """A server 500 is retried; a local error is raised at once with no HTTP request."""
         import json as json_lib
