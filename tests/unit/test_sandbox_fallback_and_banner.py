@@ -17,11 +17,23 @@ from cuga.config import _apply_native_sandbox_fallback
 
 pytestmark = pytest.mark.unit
 
+_SANDBOX_MODE_ENV = "DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE"
+
+
+def _unset_sandbox_mode_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unset the variable so that monkeypatch also undoes the value the fallback writes.
+
+    ``delenv`` of a missing variable records nothing, so the fallback's write would
+    stay in ``os.environ`` for every later test. ``setenv`` first records the original.
+    """
+    monkeypatch.setenv(_SANDBOX_MODE_ENV, "")
+    monkeypatch.delenv(_SANDBOX_MODE_ENV)
+
 
 def test_native_sandbox_fallback_logs_warning_without_sandbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE", raising=False)
+    _unset_sandbox_mode_env(monkeypatch)
     records: list[tuple[str, str]] = []
     sink_id = logger.add(lambda msg: records.append((msg.record["level"].name, msg.record["message"])))
     try:
@@ -40,7 +52,7 @@ def test_native_sandbox_fallback_logs_warning_without_sandbox(
 def test_native_sandbox_fallback_noop_on_darwin_or_non_native(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE", raising=False)
+    _unset_sandbox_mode_env(monkeypatch)
     records: list[str] = []
     sink_id = logger.add(lambda msg: records.append(msg.record["message"]))
     try:
