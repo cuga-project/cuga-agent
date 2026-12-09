@@ -100,6 +100,8 @@ _NETWORK_EVIDENCE_CLASS_NAMES = frozenset(
         "ClientResponseError",
         "ClientPayloadError",
         "ServerTimeoutError",
+        # A response arrived but its body could not be read (for example HTTP 200 with non-JSON).
+        "JSONDecodeError",
     }
 )
 
