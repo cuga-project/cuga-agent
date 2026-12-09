@@ -111,12 +111,13 @@ def resolve_thinking_params(
 
     Output-limit policy:
     - When ``thinking.enabled`` is False: ``max_tokens`` is never raised.
-    - When ``thinking.enabled`` is True and ``budget_tokens > 0``: send Anthropic-style
-      ``thinking`` using the per-model override or the configured budget. For enabled
-      thinking, add the effective budget to ``max_tokens`` and suppress ``temperature``.
-      An explicit disabled override keeps the configured output limit and temperature.
+    - A per-model ``thinking`` or ``reasoning_effort`` in ``extra_params`` (top level or
+      ``model_kwargs``) wins over the global mode, whichever kind it is.
+    - Budget mode (``budget_tokens > 0``) or a per-model ``thinking``: thinking is on for
+      every type except ``"disabled"``; add its ``budget_tokens`` to ``max_tokens`` and
+      suppress ``temperature``. A disabled override keeps the configured limit and temperature.
     - When ``thinking.enabled`` is True and ``effort`` is set (with ``budget_tokens == 0``):
-      send ``reasoning_effort`` (a per-model override wins), raise ``max_tokens`` to at
+      send ``reasoning_effort`` (``"none"`` or empty turns it off), raise ``max_tokens`` to at
       least ``THINKING_EFFORT_MIN_MAX_TOKENS`` (32000) so reasoning tokens do not exhaust
       small budgets, and suppress ``temperature``: LiteLLM turns ``reasoning_effort`` into
       extended thinking for Anthropic models, which reject a temperature other than 1.
@@ -125,29 +126,39 @@ def resolve_thinking_params(
         return {}, configured_max_tokens, False
 
     extra = existing_extra or {}
+    model_kwargs = extra.get("model_kwargs")
+    model_kwargs = model_kwargs if isinstance(model_kwargs, Mapping) else {}
 
-    if thinking.budget_tokens > 0:
-        model_kwargs = extra.get("model_kwargs")
-        default = {"type": "enabled", "budget_tokens": thinking.budget_tokens}
-        if isinstance(model_kwargs, Mapping):
-            default = model_kwargs.get("thinking", default)
-        effective_thinking = extra.get("thinking", default)
-        thinking_kwargs = {"thinking": effective_thinking}
-        if not isinstance(effective_thinking, Mapping) or effective_thinking.get("type") != "enabled":
-            return thinking_kwargs, configured_max_tokens, False
-        budget = _as_non_negative_int(effective_thinking.get("budget_tokens"))
-        return thinking_kwargs, configured_max_tokens + budget, True
+    def override(key: str) -> tuple[bool, Any]:
+        """A per-model value in extra_params (top level first, then model_kwargs)."""
+        if key in extra:
+            return True, extra[key]
+        if key in model_kwargs:
+            return True, model_kwargs[key]
+        return False, None
 
-    if thinking.effort:
-        model_kwargs = extra.get("model_kwargs")
-        effort: Any = thinking.effort
-        if isinstance(model_kwargs, Mapping):
-            effort = model_kwargs.get("reasoning_effort", effort)
-        effort = extra.get("reasoning_effort", effort)
-        if not effort:
-            return {}, configured_max_tokens, False
+    has_thinking, thinking_value = override("thinking")
+    has_effort, effort_value = override("reasoning_effort")
+    if not has_thinking and not has_effort:
+        if thinking.budget_tokens > 0:
+            has_thinking, thinking_value = True, {"type": "enabled", "budget_tokens": thinking.budget_tokens}
+        elif thinking.effort:
+            has_effort, effort_value = True, thinking.effort
+
+    if has_thinking:
+        # Any thinking type except "disabled" (for example "enabled" or "adaptive") is on.
+        is_on = isinstance(thinking_value, Mapping) and thinking_value.get("type") != "disabled"
+        if not is_on:
+            return {"thinking": thinking_value}, configured_max_tokens, False
+        budget = _as_non_negative_int(thinking_value.get("budget_tokens"))
+        return {"thinking": thinking_value}, configured_max_tokens + budget, True
+
+    if has_effort and effort_value and str(effort_value).strip().lower() != "none":
         effective_max_tokens = max(configured_max_tokens, THINKING_EFFORT_MIN_MAX_TOKENS)
-        return {"reasoning_effort": effort}, effective_max_tokens, True
+        return {"reasoning_effort": effort_value}, effective_max_tokens, True
+    if has_effort:
+        # An explicit "none" or empty per-model effort turns thinking off for this model.
+        return {"reasoning_effort": effort_value} if effort_value else {}, configured_max_tokens, False
 
     return {}, configured_max_tokens, False
 
