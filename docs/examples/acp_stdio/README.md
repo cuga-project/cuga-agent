@@ -23,9 +23,17 @@ ACP editors (such as Zed) can launch `cuga-acp` as a custom external agent. Copy
 
 Send a normal text prompt, then start a second long-running prompt and cancel it from the thread UI. For protocol diagnostics, consult your editor's ACP log viewer.
 
-`cuga-acp` reserves stdout for ACP frames. Bounded adapter diagnostics go to stderr when it is separate from the protocol streams. The agent discards Python prints and raw process stderr by default. Do not wrap the command with a program that prints banners to stdout.
+`cuga-acp` reserves stdout for ACP frames. Bounded adapter diagnostics go to stderr when it is separate from the protocol streams. The agent discards Python prints and sends raw process stderr to a log file (below). Do not wrap the command with a program that prints banners to stdout.
 
-To capture raw stderr from native libraries or child processes, set `CUGA_ACP_STDERR_LOG` to a file path in the agent environment. The agent appends to this file and discards raw stderr if the path is unavailable. Raw diagnostics can contain sensitive data. Choose a private location and manage the file’s retention.
+Raw stderr from native libraries and child processes goes to a log file:
+
+| `CUGA_ACP_STDERR_LOG` | Where raw stderr goes |
+| --- | --- |
+| not set | `cuga-acp-stderr-<pid>.log` in the folder `cuga-acp-<uid>` of the system temp directory. The agent creates the folder with mode `0700` and uses it only when it is a real directory owned by the current user with no group or other access. |
+| a file path | The agent appends to this file. It creates the file with mode `0600`, and it does not follow a symbolic link at the path. |
+| `/dev/null` (`nul` on Windows) | Raw stderr is discarded. |
+
+If the log file cannot be opened, the agent discards raw stderr and writes one diagnostic line that names the path. Raw diagnostics can contain sensitive data. Each process writes its own file under the default path; delete old files when you no longer need them.
 
 ## Delegate from a CUGA supervisor
 

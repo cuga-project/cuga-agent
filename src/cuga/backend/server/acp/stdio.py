@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+import tempfile
 from typing import Any, Awaitable, Callable, Iterator, TextIO
 
 
@@ -58,10 +59,46 @@ def configure_logging(stream: TextIO | _DiscardTextStream | None = None) -> None
     logging.getLogger(__name__).setLevel(logging.WARNING)
 
 
+def _default_stderr_log_path() -> Path | None:
+    """A log file for this process in a private per-user folder of the temp directory.
+
+    Returns None when the folder is not a real directory owned by this user with no
+    group or other access, so raw stderr never goes to a place another user controls.
+    """
+    base = Path(tempfile.gettempdir())
+    log_name = f"cuga-acp-stderr-{os.getpid()}.log"
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        # On Windows the temp directory already belongs to the user.
+        return base / log_name
+    uid = getuid()
+    folder = base / f"cuga-acp-{uid}"
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        info = os.lstat(folder)
+        private = stat.S_ISDIR(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o077
+    except OSError:
+        private = False
+    if not private:
+        logging.getLogger(__name__).warning(
+            "ACP stderr log folder is not a private directory; raw stderr is discarded. Path: %s", folder
+        )
+        return None
+    return folder / log_name
+
+
 def _stderr_log_path() -> Path | None:
-    """Resolve the log file path for fd 2 while the ACP stdio runtime is active."""
+    """Resolve the log file path for fd 2 while the ACP stdio runtime is active.
+
+    ``CUGA_ACP_STDERR_LOG`` names the file; ``os.devnull`` turns the log off.
+    Without it, each process logs to its own file in a private per-user folder.
+    """
     configured = (os.environ.get("CUGA_ACP_STDERR_LOG") or "").strip()
-    return Path(configured) if configured else None
+    if configured == os.devnull:
+        return None
+    if configured:
+        return Path(configured)
+    return _default_stderr_log_path()
 
 
 def _open_stderr_log(path: Path) -> int:
@@ -78,8 +115,11 @@ def _open_stderr_log(path: Path) -> int:
             raise OSError("ACP stderr log path is not a regular file")
 
     # Guard against a path changing between stat and open. On POSIX, a
-    # nonblocking open of a FIFO with no reader fails immediately.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NONBLOCK", 0)
+    # nonblocking open of a FIFO with no reader fails immediately, and
+    # O_NOFOLLOW refuses a symbolic link planted at the path.
+    flags = (
+        os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     fd = os.open(path, flags, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -149,7 +189,7 @@ def _duplicate_stream_on_new_fd(stream: Any, mode: str) -> Any | None:
 
 @contextmanager
 def _isolate_stdio_fds() -> Iterator[None]:
-    """Isolate OS fds 0 and 1 and send fd 2 to an explicitly configured log file.
+    """Isolate OS fds 0 and 1 and send fd 2 to the stderr log file.
 
     Protects the ACP JSON-RPC stream against child processes or native extensions
     that write directly to file descriptor 1 (bypassing Python's ``sys.stdout``).
@@ -193,7 +233,11 @@ def _isolate_stdio_fds() -> Iterator[None]:
                     os.close(log_fd)
             except OSError as exc:
                 # Keep fd 2 on the null sink. Only the bounded handler can reach the editor.
-                logging.getLogger(__name__).warning("ACP stderr log unavailable (%s)", type(exc).__name__)
+                logging.getLogger(__name__).warning(
+                    "ACP stderr log unavailable (%s); raw stderr is discarded. Path: %s",
+                    type(exc).__name__,
+                    stderr_log_path,
+                )
 
         yield
     finally:

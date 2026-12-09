@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -122,6 +124,15 @@ if sys.stderr is None:
     assert not (tmp_path / "cuga-acp-stderr.log").exists()
     if log_kind == "file":
         assert "STRAY_FD2_DIAG" in log_file.read_text(encoding="utf-8")
+    default_logs = list(tmp_path.glob(f"cuga-acp-{os.getuid()}/cuga-acp-stderr-*.log"))
+    if log_kind == "unset":
+        # Without a configured path, raw stderr goes to a private per-user, per-process file.
+        assert len(default_logs) == 1
+        assert "STRAY_FD2_DIAG" in default_logs[0].read_text(encoding="utf-8")
+        assert stat.S_IMODE(default_logs[0].stat().st_mode) == 0o600
+        assert stat.S_IMODE(default_logs[0].parent.stat().st_mode) == 0o700
+    else:
+        assert default_logs == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX fd semantics")
@@ -135,6 +146,12 @@ async def test_serve_isolates_fd1_and_restores_fds_on_exit(
         log_file.mkdir()
     monkeypatch.setenv("CUGA_ACP_STDERR_LOG", str(log_file))
     called: list[str] = []
+    # Under pytest fd 0 is often /dev/null, the same file isolation puts there. A pipe
+    # on fd 0 makes a missed restore of fd 0 visible.
+    stdin_read, stdin_write = os.pipe()
+    pytest_stdin = os.dup(0)
+    os.dup2(stdin_read, 0)
+    os.close(stdin_read)
     original_fds = [os.fstat(fd) for fd in (0, 1, 2)]
 
     class _FakeAgent:
@@ -167,10 +184,17 @@ async def test_serve_isolates_fd1_and_restores_fds_on_exit(
     monkeypatch.setattr(stdio, "_stdio_streams", fake_streams)
     monkeypatch.setattr(stdio, "_load_runtime", lambda: fake_runtime)
 
-    status = await stdio.serve()
+    try:
+        status = await stdio.serve()
+        restored_fds = [os.fstat(fd) for fd in (0, 1, 2)]
+    finally:
+        os.dup2(pytest_stdin, 0)
+        os.close(pytest_stdin)
+        os.close(stdin_write)
     assert status == 0
     assert called == ["startup", "runtime", "shutdown"]
-    assert all(os.path.samestat(original, os.fstat(fd)) for fd, original in enumerate(original_fds))
+    assert not os.path.samestat(original_fds[0], os.stat(os.devnull))
+    assert all(os.path.samestat(original, restored) for original, restored in zip(original_fds, restored_fds))
     if log_available:
         assert not log_file.exists()
         assert (tmp_path / "renamed.log").read_text(encoding="utf-8").splitlines() == [
@@ -178,3 +202,57 @@ async def test_serve_isolates_fd1_and_restores_fds_on_exit(
             "RUNTIME_FD2_LOG",
             "SHUTDOWN_FD2_LOG",
         ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ownership and modes")
+def test_default_log_path_is_private_per_user_and_per_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CUGA_ACP_STDERR_LOG", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    path = stdio._stderr_log_path()
+
+    assert path == tmp_path / f"cuga-acp-{os.getuid()}" / f"cuga-acp-stderr-{os.getpid()}.log"
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ownership and modes")
+@pytest.mark.parametrize("folder_kind", ["shared", "symlink", "file"])
+def test_default_log_path_refuses_a_folder_that_is_not_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, folder_kind: str
+) -> None:
+    monkeypatch.delenv("CUGA_ACP_STDERR_LOG", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    folder = tmp_path / f"cuga-acp-{os.getuid()}"
+    if folder_kind == "shared":
+        folder.mkdir()
+        folder.chmod(0o755)
+    elif folder_kind == "symlink":
+        target = tmp_path / "elsewhere"
+        target.mkdir(mode=0o700)
+        folder.symlink_to(target)
+    else:
+        folder.write_text("")
+
+    with caplog.at_level(logging.WARNING, logger="cuga.backend.server.acp.stdio"):
+        assert stdio._stderr_log_path() is None
+    assert "not a private directory" in caplog.text
+    assert str(folder) in caplog.text
+
+
+def test_devnull_turns_the_stderr_log_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CUGA_ACP_STDERR_LOG", os.devnull)
+    assert stdio._stderr_log_path() is None
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="requires O_NOFOLLOW")
+def test_open_stderr_log_refuses_a_symbolic_link(tmp_path: Path) -> None:
+    target = tmp_path / "target.log"
+    target.write_text("")
+    link = tmp_path / "link.log"
+    link.symlink_to(target)
+
+    with pytest.raises(OSError):
+        stdio._open_stderr_log(link)
+    assert target.read_text() == ""
