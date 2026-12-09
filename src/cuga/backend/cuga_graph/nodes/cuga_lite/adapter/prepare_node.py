@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from inspect import iscoroutinefunction
 from typing import Any, Callable, List, Optional
 
@@ -68,20 +67,9 @@ from cuga.backend.skills import (
     discover_skills,
     format_available_skills_block,
 )
+from cuga.backend.server.loaded_app import loaded_server_app as _loaded_server_app
 from cuga.backend.server.workspace_sandbox import get_sandbox_env_description
 from cuga.config import settings
-
-
-def _loaded_server_app() -> Any | None:
-    """Return the FastAPI ``app`` only if ``cuga.backend.server.main`` is already imported.
-
-    SDK runs do not start the HTTP server; importing ``cuga.backend.server.main`` here
-    would eagerly load the whole server module on every SDK turn.
-    """
-    server_mod = sys.modules.get("cuga.backend.server.main")
-    if server_mod is None:
-        return None
-    return getattr(server_mod, "app", None)
 
 
 def _tool_param_names(tool: Any) -> List[str]:
