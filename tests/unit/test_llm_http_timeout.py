@@ -118,3 +118,23 @@ class TestHttpTimeoutPassedToClients:
             )
 
         assert mock_azure.call_args.kwargs["timeout"] == 300.0
+
+    @pytest.mark.unit
+    def test_litellm_client_receives_timeout(self):
+        with patch("cuga.backend.llm.models.resolve_secret", return_value="dummy"):
+            with patch("cuga.backend.llm.models._get_reasoning_chat_litellm") as mock_factory:
+                mock_lite = mock_factory.return_value
+                mock_lite.return_value = object()
+                mgr = LLMManager()
+                mgr._create_llm_instance(
+                    {
+                        **BASE_MODEL_SETTINGS,
+                        "platform": "litellm",
+                        "model": "gpt-4o-mini",
+                        "api_key": "dummy",
+                        "url": "http://localhost:4000",
+                        "timeout": 180,
+                    }
+                )
+
+        assert mock_lite.call_args.kwargs["request_timeout"] == 180.0
