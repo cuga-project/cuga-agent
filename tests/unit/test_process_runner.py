@@ -174,6 +174,58 @@ for _ in range(400):
             await asyncio.gather(task, return_exceptions=True)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.asyncio
+async def test_cancellation_during_spawn_cleans_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child = """
+from pathlib import Path
+import time
+
+Path('ready').touch()
+for _ in range(400):
+    if Path('release').exists():
+        Path('child-survived').touch()
+        break
+    time.sleep(0.01)
+"""
+    loop = asyncio.get_running_loop()
+    connect_read_pipe = loop.connect_read_pipe
+    resume_spawn = asyncio.Event()
+
+    async def pause_pipe_setup(protocol_factory, pipe):
+        await resume_spawn.wait()
+        return await connect_read_pipe(protocol_factory, pipe)
+
+    monkeypatch.setattr(loop, "connect_read_pipe", pause_pipe_setup)
+    cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} >/dev/null 2>&1 & wait"
+    task = asyncio.create_task(run_subprocess_merged(cmd, shell=True, cwd=str(tmp_path), kill_grace_s=0.1))
+    release = tmp_path / "release"
+    try:
+        async with asyncio.timeout(2):
+            while not (tmp_path / "ready").exists():
+                await asyncio.sleep(0.01)
+
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        resume_spawn.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        release.touch()
+        await asyncio.sleep(0.2)
+        assert not (tmp_path / "child-survived").exists()
+    finally:
+        resume_spawn.set()
+        release.touch()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_windows_escalation_uses_subprocess_kill(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []

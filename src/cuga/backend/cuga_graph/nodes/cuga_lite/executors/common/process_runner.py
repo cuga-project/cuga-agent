@@ -110,11 +110,28 @@ async def run_subprocess_merged(
     if shell:
         if not isinstance(command, str):
             raise TypeError("command must be a str when shell=True")
-        proc = await asyncio.create_subprocess_shell(command, **spawn_kwargs)
+        spawn = asyncio.create_subprocess_shell(command, **spawn_kwargs)
     else:
         if isinstance(command, str):
             raise TypeError("command must be a sequence of args when shell=False")
-        proc = await asyncio.create_subprocess_exec(*command, **spawn_kwargs)
+        spawn = asyncio.create_subprocess_exec(*command, **spawn_kwargs)
+
+    # The OS may start the leader before asyncio returns its handle. Keep that
+    # handle available for process-group cleanup if cancellation arrives during spawn.
+    spawn_task = asyncio.create_task(spawn)
+    spawn_cancelled = None
+    while True:
+        try:
+            proc = await asyncio.shield(spawn_task)
+            break
+        except asyncio.CancelledError as exc:
+            if spawn_task.cancelled():
+                raise
+            spawn_cancelled = exc
+        except Exception:
+            if spawn_cancelled is not None:
+                raise spawn_cancelled from None
+            raise
 
     chunks: list[bytes] = []
 
@@ -134,6 +151,8 @@ async def run_subprocess_merged(
         await proc.wait()
 
     try:
+        if spawn_cancelled is not None:
+            raise spawn_cancelled
         await asyncio.wait_for(_run_to_completion(), timeout=timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
         try:
