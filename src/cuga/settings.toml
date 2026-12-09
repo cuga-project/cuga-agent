@@ -387,16 +387,18 @@ inference_disable_ssl = false  # Disable SSL verification for all inference conn
 llm_http_timeout = 61  # Seconds; OpenAI/Azure/OpenRouter/LiteLLM (see DEFAULT_LLM_HTTP_TIMEOUT in config.py). Env: CUGA_LLM_HTTP_TIMEOUT or LLM_HTTP_TIMEOUT
 
 [llm.resilience]
-# Retry policy for LiteLLM calls (sync invoke and async ainvoke). The first attempt always gets
-# connections.llm_http_timeout; deadline_s limits the retries after it.
+# Retry policy for LiteLLM calls (sync invoke and async ainvoke). The first attempt always gets the
+# resolved HTTP timeout (the model's timeout, CUGA_LLM_HTTP_TIMEOUT / LLM_HTTP_TIMEOUT, or
+# connections.llm_http_timeout); deadline_s limits the retries after it.
 deadline_s = 120    # Seconds: no retry starts after this, and each retry's timeout is cut to the time left. Env: DYNACONF_LLM__RESILIENCE__DEADLINE_S
 max_backoff_s = 30  # Maximum wait (seconds) before a single retry attempt. Env: DYNACONF_LLM__RESILIENCE__MAX_BACKOFF_S
 base_backoff_s = 2  # Initial exponential backoff base (seconds) before jitter. Env: DYNACONF_LLM__RESILIENCE__BASE_BACKOFF_S
 
 [llm.thinking]
 # Extended thinking / reasoning effort for LiteLLM models. Off by default.
-# Thinking makes answers longer: raise connections.llm_http_timeout (61 s by default) or the
-# model's own timeout, or long answers fail with a timeout. Temperature is not sent while it is on.
+# Thinking makes answers longer: raise the HTTP timeout (connections.llm_http_timeout, 61 s by
+# default, or the model's own timeout) and llm.resilience.deadline_s, which caps every retry, or
+# long answers fail with a timeout. Temperature is not sent while thinking is on.
 enabled = false    # Set true to send reasoning_effort or thinking. Env: DYNACONF_LLM__THINKING__ENABLED
 effort = ""        # Reasoning effort level (e.g. "low", "medium", "high"); sent as reasoning_effort when set. Env: DYNACONF_LLM__THINKING__EFFORT
 budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10000); sent as thinking={"type": "enabled", "budget_tokens": N} when > 0. Env: DYNACONF_LLM__THINKING__BUDGET_TOKENS
