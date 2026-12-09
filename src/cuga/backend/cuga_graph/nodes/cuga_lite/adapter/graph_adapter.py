@@ -30,6 +30,7 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
     enforce_step_limit,
 )
 from cuga.backend.cuga_graph.utils.harmony import contains_harmony_tokens, strip_harmony_tokens
+from cuga.backend.cuga_graph.utils.tool_result_text import render_tool_result_text
 from cuga.backend.cuga_graph.utils.surrogates import repair_message
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     FC_PENDING_KEY,
@@ -120,10 +121,6 @@ def _message_name(m: Any) -> Optional[str]:
     return m.get("name") if isinstance(m, dict) else getattr(m, "name", None)
 
 
-def _tool_result_as_text(name: Optional[str], content: str) -> str:
-    return f"Tool result ({name or 'tool'}):\n{content}"
-
-
 def _unanswered_call_replies(calls: List[Any], invalid: List[Any], reason: str) -> List[ToolMessage]:
     """One error ``ToolMessage`` per id the model issued when nothing will execute them.
 
@@ -180,7 +177,7 @@ def _normalize_history_for_replay(messages: List[Any]) -> List[BaseMessage]:
                 out.append(m)
             else:
                 close_pending()
-                out.append(HumanMessage(content=_tool_result_as_text(m.name, _message_text(m))))
+                out.append(HumanMessage(content=render_tool_result_text(m.name, _message_text(m))))
             continue
         close_pending()
         if isinstance(m, AIMessage):
@@ -211,7 +208,7 @@ def _normalize_history_for_replay(messages: List[Any]) -> List[BaseMessage]:
             if text.strip():
                 out.append(AIMessage(content=text))
         elif role == "tool":
-            out.append(HumanMessage(content=_tool_result_as_text(_message_name(m), text)))
+            out.append(HumanMessage(content=render_tool_result_text(_message_name(m), text)))
         elif role == "system":
             out.append(SystemMessage(content=text))
         elif text.strip():
@@ -264,6 +261,15 @@ def _format_observed_tool_shapes_block(shapes: Dict[str, str]) -> str:
     for name, description in shapes.items():
         lines.append(f"- `{name}`: {description}. Use this shape directly — no need to probe again.")
     return "\n".join(lines) + "\n"
+
+
+# Sent when an answer cites sources but no knowledge search ran this turn (#1124).
+SEARCH_BEFORE_CITING_CORRECTION = (
+    "Your answer cites sources, but no knowledge search ran in this turn, so those citations "
+    "would be removed. Even if earlier results already cover it, write code now that calls the "
+    "knowledge search tool with a query for the user's latest question, then answer from its "
+    "results and cite only those."
+)
 
 
 class AgentGraphAdapter(CoreGraphAdapter):
@@ -476,6 +482,12 @@ class AgentGraphAdapter(CoreGraphAdapter):
         """Bool as in the base contract; a non-empty ``str`` means "continue, and
         use this text as the synthetic user message" (unverified-blocker retry,
         issue #610)."""
+        from cuga.backend.knowledge.sources import KNOWLEDGE_SEARCH_TOOL, needs_search_before_citing
+
+        if KNOWLEDGE_SEARCH_TOOL in self._tools_context and needs_search_before_citing(
+            content, getattr(state, "thread_id", None)
+        ):
+            return SEARCH_BEFORE_CITING_CORRECTION
         evidence = BlockedClaimEvidence(
             tools_available=bool(self._tools_context),
             code_executed=self._any_execution_ran(state),
@@ -636,7 +648,9 @@ class AgentGraphAdapter(CoreGraphAdapter):
 
         msgs: List[BaseMessage] = [SystemMessage(content=system_content)]
         msgs.extend(_few_shot_to_messages(self.get_few_shot_messages(state)))
-        msgs.extend(_normalize_history_for_replay(history))
+        history_start = len(msgs)
+        replay_history = _normalize_history_for_replay(history)
+        msgs.extend(replay_history)
         if variables_addendum:
             # Outbound only, like call_model's CodeAct path (#600): never persisted. The
             # variables are earlier tool results; the CodeAct closing line would invite
@@ -650,7 +664,29 @@ class AgentGraphAdapter(CoreGraphAdapter):
             # Outbound only as well.
             msgs.append(HumanMessage(content=TOOL_BUDGET_EXHAUSTED_INSTRUCTION))
 
-        response, provider_error = await self._invoke_fc_model(bound, msgs, invoke_config)
+        from cuga.backend.cuga_graph.utils.context_overflow_recovery import (
+            ContextWindowOverflowError,
+            active_user_task_index,
+            ainvoke_with_overflow_recovery,
+        )
+
+        task_index = active_user_task_index(replay_history)
+        try:
+            (response, provider_error), _, _ = await ainvoke_with_overflow_recovery(
+                bound,
+                msgs,
+                ainvoke_fn=lambda payload: self._invoke_fc_model(bound, payload, invoke_config),
+                history_start=history_start,
+                active_task_index=history_start + task_index if task_index is not None else None,
+            )
+        except ContextWindowOverflowError as overflow_exc:
+            logger.error("[fc] context window exceeded after recovery retry")
+            return create_error_command(
+                self,
+                history,
+                AIMessage(content=str(overflow_exc)),
+                state.step_count,
+            )
         if response is None:
             logger.error("[fc] provider rejected the request twice; ending the turn: {}", provider_error)
             return create_error_command(

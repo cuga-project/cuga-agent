@@ -36,7 +36,9 @@ class RunReceipt(BaseModel):
     output_tokens: int = 0
     total_tokens: int = 0
     cache_read_tokens: int = 0  # subset of input_tokens served from provider prompt cache
+    cache_write_tokens: int = 0  # input tokens written to provider prompt cache
     reasoning_tokens: int = 0  # subset of output_tokens spent on reasoning (when reported)
+    usage_by_model: Dict[str, Dict[str, int]] = Field(default_factory=dict)
     llm_calls: int = 0
     tool_call_count: int = 0
     llm_time_s: float = 0.0
@@ -49,6 +51,8 @@ class RunReceipt(BaseModel):
         tokens_line = f"tokens: {self.input_tokens:,} in / {self.output_tokens:,} out ({self.total_tokens:,})"
         if self.cache_read_tokens and self.input_tokens:
             tokens_line += f" — {100 * self.cache_read_tokens // self.input_tokens}% cached"
+        if self.cache_write_tokens:
+            tokens_line += f" — {self.cache_write_tokens:,} cache write"
         if self.reasoning_tokens:
             tokens_line += f" — {self.reasoning_tokens:,} reasoning"
         lines = [
@@ -116,20 +120,33 @@ class RunMetricsCollector(AsyncCallbackHandler):
             message = getattr(first, "message", None)
             usage = getattr(message, "usage_metadata", None) or {}
             llm_output = getattr(response, "llm_output", None) or {}
-            cache_read_tokens = int((usage.get("input_token_details") or {}).get("cache_read") or 0)
+            input_details = usage.get("input_token_details") or {}
+            cache_read_tokens = int(input_details.get("cache_read") or 0)
+            cache_write_tokens = int(
+                input_details.get("cache_creation") or input_details.get("cache_write") or 0
+            )
             reasoning_tokens = int((usage.get("output_token_details") or {}).get("reasoning") or 0)
+            legacy = llm_output.get("token_usage") or {}
             if not usage:
-                legacy = llm_output.get("token_usage") or {}
                 usage = {
                     "input_tokens": legacy.get("prompt_tokens", 0),
                     "output_tokens": legacy.get("completion_tokens", 0),
                     "total_tokens": legacy.get("total_tokens", 0),
                 }
+            if not cache_write_tokens and isinstance(legacy, dict):
+                prompt_details = legacy.get("prompt_tokens_details")
+                cache_write_tokens = int(
+                    legacy.get("cache_creation_input_tokens")
+                    or (
+                        prompt_details.get("cache_creation_tokens") if isinstance(prompt_details, dict) else 0
+                    )
+                    or 0
+                )
 
             input_tokens = int(usage.get("input_tokens") or 0)
             output_tokens = int(usage.get("output_tokens") or 0)
             total_tokens = int(usage.get("total_tokens") or 0)
-            if not (input_tokens or output_tokens or total_tokens or cache_read_tokens):
+            if not (input_tokens or output_tokens or total_tokens or cache_read_tokens or cache_write_tokens):
                 return  # no usage anywhere — don't record a zero "unknown" model
 
             model_name = (
@@ -145,6 +162,7 @@ class RunMetricsCollector(AsyncCallbackHandler):
                     "output_tokens": 0,
                     "total_tokens": 0,
                     "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
                     "reasoning_tokens": 0,
                 },
             )
@@ -152,6 +170,7 @@ class RunMetricsCollector(AsyncCallbackHandler):
             per_model["output_tokens"] += output_tokens
             per_model["total_tokens"] += total_tokens
             per_model["cache_read_tokens"] += cache_read_tokens
+            per_model["cache_write_tokens"] += cache_write_tokens
             per_model["reasoning_tokens"] += reasoning_tokens
         except Exception as e:
             logger.debug(f"RunMetricsCollector.on_llm_end skipped: {e}")
@@ -179,7 +198,9 @@ def build_run_receipt(
         output_tokens = sum(u["output_tokens"] for u in collector.usage_by_model.values())
         total_tokens = sum(u["total_tokens"] for u in collector.usage_by_model.values())
         cache_read_tokens = sum(u.get("cache_read_tokens", 0) for u in collector.usage_by_model.values())
+        cache_write_tokens = sum(u.get("cache_write_tokens", 0) for u in collector.usage_by_model.values())
         reasoning_tokens = sum(u.get("reasoning_tokens", 0) for u in collector.usage_by_model.values())
+        usage_by_model = {model: dict(counts) for model, counts in collector.usage_by_model.items()}
 
         return RunReceipt(
             models=list(collector.usage_by_model.keys()),
@@ -187,7 +208,9 @@ def build_run_receipt(
             output_tokens=output_tokens,
             total_tokens=total_tokens,
             cache_read_tokens=cache_read_tokens,
+            cache_write_tokens=cache_write_tokens,
             reasoning_tokens=reasoning_tokens,
+            usage_by_model=usage_by_model,
             llm_calls=collector.llm_calls,
             tool_call_count=sum(t.calls for t in tool_timings),
             llm_time_s=round(collector.llm_time_s, 3),

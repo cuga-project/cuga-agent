@@ -326,17 +326,19 @@ async def test_cache_clear_during_model_build_keeps_the_replacement(monkeypatch)
     manager = models.LLMManager()
     monkeypatch.setattr(manager, "_models", {})
     monkeypatch.setattr(manager, "_pre_instantiated_model", None)
-    monkeypatch.setattr(manager, "_update_model_parameters", lambda model, **kwargs: model)
+    # Patch the class, not the singleton: undoing an instance patch leaves the real bound method in
+    # the instance dict, and it would hide class patches in later tests.
+    monkeypatch.setattr(models.LLMManager, "_update_model_parameters", lambda self, model, **kwargs: model)
     monkeypatch.setattr(models, "is_mock_llm_enabled", lambda: False)
 
-    def construct(config):
+    def construct(self, config):
         model = next(builds)
         if model is old_model:
             loop.call_soon_threadsafe(started.set)
             assert release.wait(5)
         return model
 
-    monkeypatch.setattr(manager, "_create_llm_instance", construct)
+    monkeypatch.setattr(models.LLMManager, "_create_llm_instance", construct)
     config = {"platform": "openai", "model": "cache-model", "max_tokens": 128}
     async with model_build_workers():
         older = asyncio.create_task(run_model_build(manager.get_model, config))
