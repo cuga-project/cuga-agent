@@ -1,5 +1,8 @@
 """Draft save and section PATCH endpoints."""
 
+import asyncio
+from contextvars import ContextVar
+from functools import wraps
 from typing import Any, Optional
 
 import httpx
@@ -10,7 +13,7 @@ from loguru import logger
 from cuga.backend.server import agent_registry
 from cuga.backend.server.manage_routes.router import router
 
-from cuga.backend.server.manage_routes.apply import apply_llm_to_draft_state
+from cuga.backend.server.manage_routes.apply import apply_llm_to_draft_state, mark_draft_llm_update
 from cuga.backend.server.manage_routes.draft_ops import rebuild_agent_from_config
 from cuga.backend.server.manage_routes.helpers import (
     agent_draft_lock,
@@ -22,6 +25,24 @@ from cuga.backend.server.manage_routes.helpers import (
     resolve_registered_agent_id,
     save_draft_section_unlocked,
 )
+from cuga.backend.utils.async_utils import finish_on_cancel
+
+_draft_write_started: ContextVar[asyncio.Event] = ContextVar("draft_write_started")
+
+
+def _finish_draft_write(handler):
+    @wraps(handler)
+    async def wrapped(request: Request, agent_id: Optional[str] = None) -> JSONResponse:
+        started = asyncio.Event()
+        token = _draft_write_started.set(started)
+        try:
+            # Let the caller cancel before the write. A SQLite commit can finish
+            # after its await is cancelled, so finish applying writes once started.
+            return await finish_on_cancel(handler(request, agent_id), started=started)
+        finally:
+            _draft_write_started.reset(token)
+
+    return wrapped
 
 
 def _strict_save_seq(value: Any) -> int:
@@ -52,6 +73,7 @@ def _preserved_supervisor(stored: Any, incoming: Any) -> Any:
 
 
 @router.post("/config/draft")
+@_finish_draft_write
 async def save_manage_config_draft(request: Request, agent_id: Optional[str] = None):
     """Auto-save current form to draft (version stays 'draft'). Updates draft agent tools and triggers registry reload."""
     agent_id = await resolve_registered_agent_id(agent_id)
@@ -65,6 +87,8 @@ async def save_manage_config_draft(request: Request, agent_id: Optional[str] = N
         incoming = dict(config) if isinstance(config, dict) else {}
         policy_errors = {}
         apply_shared_draft = is_default_agent(agent_id)
+        state_to_update = getattr(request.app.state, "draft_app_state", None)
+        revision = None
 
         async with agent_draft_lock(agent_id):
             from cuga.backend.server.config_store import load_draft
@@ -74,7 +98,10 @@ async def save_manage_config_draft(request: Request, agent_id: Optional[str] = N
                 incoming["supervisor"] = _preserved_supervisor(
                     existing.get("supervisor"), incoming.get("supervisor")
                 )
+            _draft_write_started.get().set()
             await save_draft(incoming, agent_id)
+            if apply_shared_draft and state_to_update:
+                revision = mark_draft_llm_update(state_to_update)
 
             if not apply_shared_draft:
                 # Named agents: replace config and policies under the same lock so a
@@ -94,8 +121,6 @@ async def save_manage_config_draft(request: Request, agent_id: Optional[str] = N
                         logger.warning(f"Failed to seed draft policy collection for {agent_id}: {policy_err}")
                         policy_errors = {"policy_errors": [str(policy_err)]}
         config = incoming
-
-        state_to_update = getattr(request.app.state, "draft_app_state", None)
 
         if apply_shared_draft and state_to_update and config:
             tools_list = (config or {}).get("tools") or []
@@ -161,9 +186,8 @@ async def save_manage_config_draft(request: Request, agent_id: Optional[str] = N
         except Exception as reload_err:
             logger.warning(f"Failed to reload registry for {str(agent_id)}: {reload_err}")
 
-        if apply_shared_draft and state_to_update:
-            llm_cfg = (config or {}).get("llm") or {}
-            apply_llm_to_draft_state(state_to_update, llm_cfg)
+        if revision is not None:
+            await apply_llm_to_draft_state(state_to_update, agent_id, config.get("llm") or {}, revision)
 
         if apply_shared_draft:
             try:
@@ -204,6 +228,7 @@ async def save_manage_config_draft(request: Request, agent_id: Optional[str] = N
 
 
 @router.patch("/config/draft/llm")
+@_finish_draft_write
 async def patch_draft_llm(request: Request, agent_id: Optional[str] = None):
     """Update only the LLM section of the draft. No registry reload or agent rebuild."""
     agent_id = await resolve_registered_agent_id(agent_id)
@@ -216,6 +241,9 @@ async def patch_draft_llm(request: Request, agent_id: Optional[str] = None):
         llm = data.get("llm", data)
         if not isinstance(llm, dict):
             llm = {}
+        default_agent = is_default_agent(agent_id)
+        state = getattr(request.app.state, "draft_app_state", None) if default_agent else None
+        revision = None
         async with agent_draft_lock(agent_id):
             existing_draft = await load_draft(agent_id) or {}
             existing_llm = existing_draft.get("llm") or {}
@@ -225,15 +253,13 @@ async def patch_draft_llm(request: Request, agent_id: Optional[str] = None):
                 if is_secret_field_name(k) and llm[k] == "":
                     llm.pop(k, None)
             merged_llm = {**existing_llm, **llm}
+            _draft_write_started.get().set()
             full_draft = await save_draft_section_unlocked(agent_id, "llm", merged_llm)
-        if is_default_agent(agent_id):
-            state = getattr(request.app.state, "draft_app_state", None)
             if state:
-                apply_llm_to_draft_state(state, full_draft.get("llm") or {})
-                draft_agent = getattr(state, "agent", None)
-                if draft_agent:
-                    draft_agent.llm_config = full_draft.get("llm") or None
-        else:
+                revision = mark_draft_llm_update(state)
+        if revision is not None:
+            await apply_llm_to_draft_state(state, agent_id, full_draft.get("llm") or {}, revision)
+        elif not default_agent:
             await invalidate_agent_graph_cache(request, agent_id, draft=True, published=False)
         return JSONResponse({"status": "success", "version": "draft", "agent_id": agent_id})
     except HTTPException:
@@ -244,6 +270,7 @@ async def patch_draft_llm(request: Request, agent_id: Optional[str] = None):
 
 
 @router.patch("/config/draft/tools")
+@_finish_draft_write
 async def patch_draft_tools(request: Request, agent_id: Optional[str] = None):
     """Update only the tools section of the draft. Triggers registry reload and agent rebuild."""
     agent_id = await resolve_registered_agent_id(agent_id)
@@ -254,11 +281,17 @@ async def patch_draft_tools(request: Request, agent_id: Optional[str] = None):
         data = await request.json()
         tools = data.get("tools", data)
         tools_list = tools if isinstance(tools, list) else []
-        full_draft = await load_and_patch_draft(agent_id, "tools", tools_list)
         state = getattr(request.app.state, "draft_app_state", None)
         apply_shared_draft = is_default_agent(agent_id)
+        revision = None
 
-        if apply_shared_draft and state:
+        if not apply_shared_draft or not state:
+            full_draft = await load_and_patch_draft(agent_id, "tools", tools_list)
+        else:
+            async with agent_draft_lock(agent_id):
+                _draft_write_started.get().set()
+                full_draft = await save_draft_section_unlocked(agent_id, "tools", tools_list)
+                revision = mark_draft_llm_update(state)
             state.tools_include_by_app = {
                 t["name"]: t["include"]
                 for t in tools_list
@@ -289,8 +322,8 @@ async def patch_draft_tools(request: Request, agent_id: Optional[str] = None):
         except Exception as reload_err:
             logger.warning(f"Failed to reload registry for PATCH tools: {reload_err}")
 
-        if apply_shared_draft and state:
-            apply_llm_to_draft_state(state, full_draft.get("llm") or {})
+        if revision is not None:
+            await apply_llm_to_draft_state(state, agent_id, full_draft.get("llm") or {}, revision)
             try:
                 draft_agent = getattr(state, "agent", None)
                 if draft_agent:

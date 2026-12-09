@@ -27,52 +27,60 @@ from cuga.config import DEFAULT_LLM_HTTP_TIMEOUT, settings
 # weakref.ref(loop) on watsonx APIClient for the loop the async httpx client is for.
 _CUGA_ASYNC_LOOP_REF = "_cuga_async_loop_ref"
 
+# Guards the first call of the lazy class factories below; later calls read the cache without it.
+_LAZY_CLASS_LOCK = threading.Lock()
+
 
 def _get_reasoning_chat_openai():
     """Lazy-load and return the ReasoningChatOpenAI class (cached after first call).
 
-    No lock is needed: all callers run on the asyncio event loop (no OS threads
-    reach ``_create_llm_instance``). The cooperative scheduler cannot context-switch
-    in the middle of the synchronous ``class`` statement, so the double-checked
-    cache read/write is safe.
+    Models are built on the event loop and on worker threads (the manager builds them with
+    ``asyncio.to_thread``), so the first call holds ``_LAZY_CLASS_LOCK``: two threads must not
+    each define their own class.
     """
     if _get_reasoning_chat_openai._cls is not None:
         return _get_reasoning_chat_openai._cls
 
-    from langchain_openai import ChatOpenAI
-    from langchain_core.messages import AIMessage
+    with _LAZY_CLASS_LOCK:
+        if _get_reasoning_chat_openai._cls is not None:
+            return _get_reasoning_chat_openai._cls
 
-    class ReasoningChatOpenAI(ChatOpenAI):
-        """ChatOpenAI subclass that preserves non-standard reasoning fields.
+        from langchain_openai import ChatOpenAI
+        from langchain_core.messages import AIMessage
 
-        LangChain's _convert_dict_to_message only forwards function_call, tool_calls,
-        and audio into additional_kwargs. Models that return reasoning_content (e.g.
-        DeepSeek-style or self-hosted reasoning models) have that field silently
-        dropped. This subclass rescues it by post-processing the raw response dict.
-        """
+        class ReasoningChatOpenAI(ChatOpenAI):
+            """ChatOpenAI subclass that preserves non-standard reasoning fields.
 
-        def _create_chat_result(
-            self,
-            response: "dict | openai.BaseModel",
-            generation_info: "dict | None" = None,
-        ) -> "ChatResult":
-            result = super()._create_chat_result(response, generation_info)
-            response_dict = response if isinstance(response, dict) else response.model_dump()
-            choices = response_dict.get("choices") or []
-            for i, res in enumerate(choices):
-                if i >= len(result.generations):
-                    break
-                raw_msg = res.get("message") or {}
-                # Providers disagree on the field name: DeepSeek-style endpoints use
-                # ``reasoning_content``, Mistral on RITS uses ``reasoning``. Accept
-                # either, or the trace is silently lost.
-                reasoning = raw_msg.get("reasoning_content") or raw_msg.get("reasoning")
-                if reasoning and isinstance(result.generations[i].message, AIMessage):
-                    result.generations[i].message.additional_kwargs.setdefault("reasoning_content", reasoning)
-            return result
+            LangChain's _convert_dict_to_message only forwards function_call, tool_calls,
+            and audio into additional_kwargs. Models that return reasoning_content (e.g.
+            DeepSeek-style or self-hosted reasoning models) have that field silently
+            dropped. This subclass rescues it by post-processing the raw response dict.
+            """
 
-    _get_reasoning_chat_openai._cls = ReasoningChatOpenAI
-    return ReasoningChatOpenAI
+            def _create_chat_result(
+                self,
+                response: "dict | openai.BaseModel",
+                generation_info: "dict | None" = None,
+            ) -> "ChatResult":
+                result = super()._create_chat_result(response, generation_info)
+                response_dict = response if isinstance(response, dict) else response.model_dump()
+                choices = response_dict.get("choices") or []
+                for i, res in enumerate(choices):
+                    if i >= len(result.generations):
+                        break
+                    raw_msg = res.get("message") or {}
+                    # Providers disagree on the field name: DeepSeek-style endpoints use
+                    # ``reasoning_content``, Mistral on RITS uses ``reasoning``. Accept
+                    # either, or the trace is silently lost.
+                    reasoning = raw_msg.get("reasoning_content") or raw_msg.get("reasoning")
+                    if reasoning and isinstance(result.generations[i].message, AIMessage):
+                        result.generations[i].message.additional_kwargs.setdefault(
+                            "reasoning_content", reasoning
+                        )
+                return result
+
+        _get_reasoning_chat_openai._cls = ReasoningChatOpenAI
+        return ReasoningChatOpenAI
 
 
 _get_reasoning_chat_openai._cls = None  # type: ignore[attr-defined]
@@ -81,91 +89,94 @@ _get_reasoning_chat_openai._cls = None  # type: ignore[attr-defined]
 def _get_reasoning_chat_litellm():
     """Lazy-load and return the ReasoningChatLiteLLM class, or None if langchain_litellm is missing.
 
-    No lock is needed: same reasoning as ``_get_reasoning_chat_openai`` — all callers
-    are on the asyncio event loop with no OS-thread exposure to this path.
+    The first call holds ``_LAZY_CLASS_LOCK`` for the same reason as ``_get_reasoning_chat_openai``.
     """
     if _get_reasoning_chat_litellm._loaded:
         return _get_reasoning_chat_litellm._cls
 
-    try:
-        from langchain_litellm import ChatLiteLLM as _ChatLiteLLMBase
-        from langchain_core.messages import AIMessage
+    with _LAZY_CLASS_LOCK:
+        if _get_reasoning_chat_litellm._loaded:
+            return _get_reasoning_chat_litellm._cls
 
-        class ReasoningChatLiteLLM(_ChatLiteLLMBase):
-            """LiteLLM chat model that preserves ``reasoning_content`` on AIMessage.
+        try:
+            from langchain_litellm import ChatLiteLLM as _ChatLiteLLMBase
+            from langchain_core.messages import AIMessage
 
-            Mirrors ReasoningChatOpenAI for backends where the raw completion
-            includes ``choices[].message.reasoning_content`` but conversion drops it.
-            Optionally injects LiteLLM ``cache_control_injection_points`` when
-            ``prompt_caching_enabled`` is True and the model supports caching.
-            """
+            class ReasoningChatLiteLLM(_ChatLiteLLMBase):
+                """LiteLLM chat model that preserves ``reasoning_content`` on AIMessage.
 
-            prompt_caching_enabled: bool = False
-            prompt_caching_opt_in_api_base: Optional[str] = None
+                Mirrors ReasoningChatOpenAI for backends where the raw completion
+                includes ``choices[].message.reasoning_content`` but conversion drops it.
+                Optionally injects LiteLLM ``cache_control_injection_points`` when
+                ``prompt_caching_enabled`` is True and the model supports caching.
+                """
 
-            def _inject_cache_control_points(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-                if not self.prompt_caching_enabled:
-                    return kwargs
-                if "cache_control_injection_points" in kwargs:
-                    return kwargs
-                from cuga.backend.llm.litellm_caching import (
-                    build_cache_control_injection_points,
-                    litellm_prompt_caching_capabilities,
-                )
+                prompt_caching_enabled: bool = False
+                prompt_caching_opt_in_api_base: Optional[str] = None
 
-                api_base = kwargs.get("base_url") or kwargs.get("api_base") or self.api_base
-                include_tools = False
-                if api_base:
-                    # A custom endpoint must opt in to the message cache-control format.
-                    if api_base.rstrip("/") != self.prompt_caching_opt_in_api_base:
+                def _inject_cache_control_points(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+                    if not self.prompt_caching_enabled:
                         return kwargs
-                else:
-                    model_id = kwargs.get("model") or self.model_name or self.model
-                    capabilities = litellm_prompt_caching_capabilities(model_id)
-                    if capabilities is None:
+                    if "cache_control_injection_points" in kwargs:
                         return kwargs
-                    provider, supports_tool_breakpoint = capabilities
-                    requested_provider = kwargs.get("custom_llm_provider") or self.custom_llm_provider
-                    if requested_provider and requested_provider != provider:
+                    from cuga.backend.llm.litellm_caching import (
+                        build_cache_control_injection_points,
+                        litellm_prompt_caching_capabilities,
+                    )
+
+                    api_base = kwargs.get("base_url") or kwargs.get("api_base") or self.api_base
+                    include_tools = False
+                    if api_base:
+                        # A custom endpoint must opt in to the message cache-control format.
+                        if api_base.rstrip("/") != self.prompt_caching_opt_in_api_base:
+                            return kwargs
+                    else:
+                        model_id = kwargs.get("model") or self.model_name or self.model
+                        capabilities = litellm_prompt_caching_capabilities(model_id)
+                        if capabilities is None:
+                            return kwargs
+                        provider, supports_tool_breakpoint = capabilities
+                        requested_provider = kwargs.get("custom_llm_provider") or self.custom_llm_provider
+                        if requested_provider and requested_provider != provider:
+                            return kwargs
+                        include_tools = supports_tool_breakpoint and bool(kwargs.get("tools"))
+
+                    points = build_cache_control_injection_points(
+                        kwargs.get("messages") or [],
+                        has_tools=include_tools,
+                    )
+                    if not points:
                         return kwargs
-                    include_tools = supports_tool_breakpoint and bool(kwargs.get("tools"))
+                    return {**kwargs, "cache_control_injection_points": points}
 
-                points = build_cache_control_injection_points(
-                    kwargs.get("messages") or [],
-                    has_tools=include_tools,
-                )
-                if not points:
-                    return kwargs
-                return {**kwargs, "cache_control_injection_points": points}
+                def completion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
+                    kwargs = self._inject_cache_control_points(kwargs)
+                    return super().completion_with_retry(run_manager=run_manager, **kwargs)
 
-            def completion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
-                kwargs = self._inject_cache_control_points(kwargs)
-                return super().completion_with_retry(run_manager=run_manager, **kwargs)
+                async def acompletion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
+                    kwargs = self._inject_cache_control_points(kwargs)
+                    return await super().acompletion_with_retry(run_manager=run_manager, **kwargs)
 
-            async def acompletion_with_retry(self, run_manager: Any = None, **kwargs: Any) -> Any:
-                kwargs = self._inject_cache_control_points(kwargs)
-                return await super().acompletion_with_retry(run_manager=run_manager, **kwargs)
+                def _create_chat_result(self, response: Mapping[str, Any]) -> "ChatResult":
+                    result = super()._create_chat_result(response)
+                    choices = response.get("choices") or []
+                    for i, res in enumerate(choices):
+                        if i >= len(result.generations):
+                            break
+                        raw_msg = res.get("message") or {}
+                        reasoning = raw_msg.get("reasoning_content")
+                        if reasoning and isinstance(result.generations[i].message, AIMessage):
+                            result.generations[i].message.additional_kwargs.setdefault(
+                                "reasoning_content", reasoning
+                            )
+                    return result
 
-            def _create_chat_result(self, response: Mapping[str, Any]) -> "ChatResult":
-                result = super()._create_chat_result(response)
-                choices = response.get("choices") or []
-                for i, res in enumerate(choices):
-                    if i >= len(result.generations):
-                        break
-                    raw_msg = res.get("message") or {}
-                    reasoning = raw_msg.get("reasoning_content")
-                    if reasoning and isinstance(result.generations[i].message, AIMessage):
-                        result.generations[i].message.additional_kwargs.setdefault(
-                            "reasoning_content", reasoning
-                        )
-                return result
+            _get_reasoning_chat_litellm._cls = ReasoningChatLiteLLM
+        except ImportError:
+            _get_reasoning_chat_litellm._cls = None
 
-        _get_reasoning_chat_litellm._cls = ReasoningChatLiteLLM
-    except ImportError:
-        _get_reasoning_chat_litellm._cls = None
-
-    _get_reasoning_chat_litellm._loaded = True
-    return _get_reasoning_chat_litellm._cls
+        _get_reasoning_chat_litellm._loaded = True
+        return _get_reasoning_chat_litellm._cls
 
 
 _get_reasoning_chat_litellm._loaded = False  # type: ignore[attr-defined]
@@ -175,8 +186,8 @@ _get_reasoning_chat_litellm._cls = None  # type: ignore[attr-defined]
 def _get_chat_wxo():
     """Lazy-load and return the ChatWxO class, or None if ibm_watsonx_orchestrate_sdk is missing.
 
-    No lock is needed: same reasoning as ``_get_reasoning_chat_openai`` — all callers
-    are on the asyncio event loop with no OS-thread exposure to this path.
+    No lock is needed even on worker threads: it defines no class, and two concurrent first calls
+    import and cache the same ``ChatWxO`` class.
     """
     if _get_chat_wxo._loaded:
         return _get_chat_wxo._cls
@@ -500,8 +511,12 @@ class LLMManager:
 
     def clear_models(self) -> None:
         """Drop cached LLM instances (e.g. between pytest event loops)."""
-        self._models.clear()
+        self.clear_cached_models()
         self._pre_instantiated_model = None
+
+    def clear_cached_models(self) -> None:
+        # A build already in progress may still finish into the old cache.
+        self._models = {}
 
     def clear_pre_instantiated_model(self) -> None:
         """Clear the pre-instantiated model and return to normal model creation"""
@@ -1659,12 +1674,12 @@ class LLMManager:
             )
 
         # Check if pre-instantiated model is available
-        if self._pre_instantiated_model is not None:
-            logger.debug(f"Using pre-instantiated model: {type(self._pre_instantiated_model).__name__}")
+        if (pre_instantiated_model := self._pre_instantiated_model) is not None:
+            logger.debug(f"Using pre-instantiated model: {type(pre_instantiated_model).__name__}")
             self.rebind_async_clients_to_running_loop()
             # Update parameters for the task
             updated_model = self._update_model_parameters(
-                self._pre_instantiated_model,
+                pre_instantiated_model,
                 temperature=model_settings.get('temperature', 0.1),
                 max_tokens=max_tokens,
             )
@@ -1677,13 +1692,14 @@ class LLMManager:
         api_version = self._get_api_version(model_settings, platform)
         base_url = self._get_base_url(model_settings, platform)
 
+        cache = self._models
         cache_key = self._create_cache_key(model_settings)
 
-        if cache_key in self._models:
+        cached_model = cache.get(cache_key)
+        if cached_model is not None:
             logger.debug(
                 f"Returning cached model: {platform}/{model_name} (api_version={api_version}, base_url={base_url})"
             )
-            cached_model = self._models[cache_key]
             self.rebind_async_clients_to_running_loop()
             updated_model = self._update_model_parameters(
                 cached_model,
@@ -1698,7 +1714,7 @@ class LLMManager:
             f"Creating new model: {platform}/{model_name} (api_version={api_version}, base_url={base_url})"
         )
         model = self._create_llm_instance(model_settings)
-        self._models[cache_key] = model
+        model = cache.setdefault(cache_key, model)
         self.rebind_async_clients_to_running_loop()
 
         # Update parameters for the task

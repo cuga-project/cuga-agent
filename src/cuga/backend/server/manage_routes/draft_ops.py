@@ -31,7 +31,7 @@ async def rebuild_agent_from_config(
 async def _apply_config_and_rebuild(
     agent: Any, config: dict[str, Any], *, use_draft: bool = False, checkpointer: Any = None
 ) -> None:
-    """Apply config while the caller holds agent_rebuild_lock."""
+    """Apply graph settings while retaining the LLM config installed with the draft model."""
     tp = getattr(agent, "tool_provider", None)
     if tp is not None and hasattr(tp, "reset"):
         tp.reset()
@@ -46,8 +46,6 @@ async def _apply_config_and_rebuild(
         agent.cuga_lite_max_steps = overrides["cuga_lite_max_steps"]
     if overrides["enable_filesystem_tools"] is not None:
         agent.enable_filesystem_tools = overrides["enable_filesystem_tools"]
-    llm_cfg = (config or {}).get("llm") or {}
-    agent.llm_config = llm_cfg if llm_cfg else None
     from cuga.backend.server.agent_registry import (
         agent_special_instructions,
         configured_tool_apps,

@@ -1,12 +1,15 @@
 """Apply published/draft config to runtime app state (LLM, tools, policies)."""
 
 import os
+from contextlib import nullcontext
 from typing import Any
 
 import httpx
 from loguru import logger
 
-from cuga.backend.server.manage_routes.helpers import policies_list_from_config
+from cuga.backend.llm.model_build import run_model_build
+from cuga.backend.server.manage_routes.draft_ops import agent_rebuild_lock
+from cuga.backend.server.manage_routes.helpers import agent_draft_lock, policies_list_from_config
 
 
 async def apply_published_config(app_state: Any, config: dict[str, Any]) -> None:
@@ -34,13 +37,14 @@ async def apply_published_config(app_state: Any, config: dict[str, Any]) -> None
             # Environment-owned deployments must not lose their configured model
             # when a roster/default config has no editor LLM block.
             try:
-                LLMManager()._models.clear()
+                LLMManager().clear_cached_models()
             except Exception as _e:
                 logger.debug(f"Failed to clear LLM cache (force_env): {_e}")
             app_state.current_llm = None
         else:
             try:
-                app_state.current_llm = create_llm_from_config(llm_cfg)
+                # off the event loop: a provider client may block on network calls while it is built
+                app_state.current_llm = await run_model_build(create_llm_from_config, llm_cfg)
                 logger.info(
                     "Applied LLM from config (mode=%s): provider=%s model=%s",
                     secrets_mode,
@@ -124,7 +128,7 @@ def apply_llm_to_state(state: Any, llm_cfg: dict) -> None:
 
     if force_env:
         try:
-            LLMManager()._models.clear()
+            LLMManager().clear_cached_models()
         except Exception as _e:
             logger.debug(f"Failed to clear LLM cache (force_env): {_e}")
         state.current_llm = None
@@ -153,26 +157,42 @@ def apply_llm_to_state(state: Any, llm_cfg: dict) -> None:
             os.environ.pop("CUGA_DISABLE_SSL", None)
 
 
-def apply_llm_to_draft_state(state: Any, llm_cfg: dict) -> None:
-    """Apply LLM config to draft state only — no os.environ mutation.
+def mark_draft_llm_update(state: Any) -> object:
+    """Record a new draft model revision while holding the agent's draft lock."""
+    revision = object()
+    state.llm_revision = revision
+    return revision
 
-    Unlike _apply_llm_to_state / _apply_published_config, this never touches
-    os.environ so the published agent's LLM resolution is not affected.
-    """
-    if not isinstance(llm_cfg, dict):
+
+async def apply_llm_to_draft_state(state: Any, agent_id: str, llm_cfg: Any, revision: object) -> None:
+    """Build without locks, then install the model and its config on the event loop."""
+    from cuga.backend.server.config_store import load_draft
+
+    if state.llm_revision is not revision:
         return
-    try:
+
+    model = None
+    if isinstance(llm_cfg, dict):
         from cuga.backend.llm.models import create_llm_from_config
 
-        state.current_llm = create_llm_from_config(llm_cfg)
-        logger.info(
-            "Applied draft LLM to draft state (provider=%s model=%s)",
-            llm_cfg.get("provider"),
-            llm_cfg.get("model"),
-        )
-    except Exception as _e:
-        logger.warning(f"Failed to create LLM for draft state: {_e}")
-        state.current_llm = None
+        try:
+            model = await run_model_build(create_llm_from_config, llm_cfg)
+        except Exception as exc:
+            logger.warning("Failed to create LLM for draft state: {}", exc)
+
+    draft_agent = getattr(state, "agent", None)
+    # Graph rebuilds also read the draft agent's llm_config.
+    rebuild_lock = agent_rebuild_lock(draft_agent) if draft_agent is not None else nullcontext()
+    async with rebuild_lock, agent_draft_lock(agent_id):
+        if state.llm_revision is not revision:
+            return
+        # Publish can also replace the stored draft.
+        latest_draft = await load_draft(agent_id) or {}
+        if (latest_draft.get("llm") or {}) != llm_cfg:
+            return
+        state.current_llm = model
+        if draft_agent is not None:
+            draft_agent.llm_config = llm_cfg if isinstance(llm_cfg, dict) and llm_cfg else None
 
 
 async def rebuild_production_agent(app_state: Any, config: dict[str, Any], config_version: Any) -> None:

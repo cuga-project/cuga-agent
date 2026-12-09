@@ -1,3 +1,4 @@
+import asyncio
 from typing import TYPE_CHECKING, Optional
 
 from langgraph.checkpoint.memory import MemorySaver
@@ -31,11 +32,19 @@ from cuga.backend.cuga_graph.nodes.shared.interrupt_tool_node import InterruptTo
 from cuga.backend.cuga_graph.policy.configurable import PolicyConfigurable
 from cuga.backend.cuga_graph.state.agent_state import AgentState
 from cuga.backend.cuga_graph.utils.nodes_names import NodeNames
+from cuga.backend.llm.model_build import run_model_build
 from cuga.backend.llm.models import LLMManager, create_llm_from_config
 from cuga.config import settings
 
 if TYPE_CHECKING:
     from langgraph.checkpoint.base import BaseCheckpointSaver
+
+
+async def _build_cached_model(manager: LLMManager, config: dict):
+    model = await run_model_build(manager.get_model, config)
+    # Cached Watsonx clients must be associated with the calling event loop.
+    manager._rebind_watsonx_async_client(model, asyncio.get_running_loop())
+    return model
 
 
 class CugaEntryGraph:
@@ -134,33 +143,32 @@ class CugaEntryGraph:
 
     async def _build_model_and_config(self):
         llm_manager = LLMManager()
-        if self.llm_config:
+        llm_config = self.llm_config
+        if llm_config:
             try:
-                model = create_llm_from_config(self.llm_config)
+                model = await run_model_build(create_llm_from_config, llm_config)
             except Exception as err:
                 logger.warning(f"build_graph: failed to create LLM from saved config: {err}")
-                llm_manager._models.clear()
+                llm_manager.clear_cached_models()
                 fallback_config = settings.agent.code.model.copy()
                 fallback_config["streaming"] = False
-                model = llm_manager.get_model(fallback_config)
-                self.llm_config = None
+                model = await _build_cached_model(llm_manager, fallback_config)
+                llm_config = None
             base = settings.agent.code.model.copy() if settings.agent.code.model else {}
             model_config = {**base, "streaming": False}
-            if self.llm_config:
-                model_config["platform"] = self.llm_config.get("provider") or model_config.get(
+            if llm_config:
+                model_config["platform"] = llm_config.get("provider") or model_config.get(
                     "platform", "openai"
                 )
-                model_config["model"] = self.llm_config.get("model") or model_config.get("model")
-                model_config["url"] = self.llm_config.get("base_url") or model_config.get("url")
+                model_config["model"] = llm_config.get("model") or model_config.get("model")
+                model_config["url"] = llm_config.get("base_url") or model_config.get("url")
                 model_config["api_key"] = (
-                    self.llm_config.get("api_key")
-                    if "api_key" in self.llm_config
-                    else model_config.get("api_key")
+                    llm_config.get("api_key") if "api_key" in llm_config else model_config.get("api_key")
                 )
-                model_config["temperature"] = self.llm_config.get(
+                model_config["temperature"] = llm_config.get(
                     "temperature", model_config.get("temperature", 0.1)
                 )
-                model_config["disable_ssl"] = self.llm_config.get(
+                model_config["disable_ssl"] = llm_config.get(
                     "disable_ssl", model_config.get("disable_ssl", False)
                 )
                 for key in (
@@ -174,14 +182,14 @@ class CugaEntryGraph:
                     "stop",
                     "extra_params",
                 ):
-                    if key in self.llm_config and self.llm_config[key] is not None:
-                        model_config[key] = self.llm_config[key]
+                    if key in llm_config and llm_config[key] is not None:
+                        model_config[key] = llm_config[key]
                 model_config.setdefault("max_tokens", 16000)
         else:
-            llm_manager._models.clear()
+            llm_manager.clear_cached_models()
             model_config = settings.agent.code.model.copy()
             model_config["streaming"] = False
-            model = llm_manager.get_model(model_config)
+            model = await _build_cached_model(llm_manager, model_config)
         return model, model_config, llm_manager
 
     async def add_nodes(self, graph):
@@ -240,7 +248,7 @@ class CugaEntryGraph:
                 agents, supervisor_special_instructions = await self._load_supervisor_agents(
                     llm_manager, model_config
                 )
-            supervisor_model = llm_manager.get_model(model_config.copy())
+            supervisor_model = await _build_cached_model(llm_manager, model_config.copy())
             from cuga.backend.cuga_graph.nodes.cuga_supervisor.acp_client.pending import (
                 PendingACPDelegationRegistry,
             )

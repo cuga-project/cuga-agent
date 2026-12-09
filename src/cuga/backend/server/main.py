@@ -678,6 +678,7 @@ class DraftAppState:
         self.tools_include_by_app: Optional[Dict[str, List[str]]] = None
         self.tools_include_version: int = 0
         self.current_llm: Optional[Any] = None
+        self.llm_revision: object | None = None
         self.agent: Optional[DynamicAgentGraph] = None
         self.policy_system: Optional[Any] = None
         self.policy_filesystem_sync: Optional[Any] = None  # PolicyFilesystemSync instance for draft
@@ -922,13 +923,23 @@ async def lifespan(app: FastAPI):
     owners, cancelled the background tasks and closed the stores. It is also closed
     when startup fails after it was opened (aiosqlite runs a non-daemon thread).
     """
+    from cuga.backend.llm.model_build import model_build_workers
+    from cuga.backend.storage import secrets_store
+
+    loop = asyncio.get_running_loop()
     await _open_checkpointer()
     try:
+        # A model build on a worker thread reads its keys with get_secret_sync; the lookup then runs
+        # on this loop, which owns the config store (see secrets_store.get_secret_sync).
+        secrets_store.set_server_loop(loop)
         await _initialize_conversation_storage()
-        async with _app_lifespan(app):
+        async with model_build_workers(), _app_lifespan(app):
             yield
     finally:
-        await _close_checkpointer()
+        try:
+            await _close_checkpointer()
+        finally:
+            secrets_store.clear_server_loop(loop)
 
 
 @asynccontextmanager
@@ -1594,6 +1605,8 @@ async def _app_lifespan(app: FastAPI):
             logger.debug(f"Knowledge engine aclose: {e}")
         app_state.knowledge_engine.shutdown()
 
+    from cuga.backend.llm.model_build import close_model_build_workers
+
     # Close the process-wide relational-store pool. The shutdown refactor
     # earlier in this branch dropped this call, which leaked pgvector /
     # SQLite connections on every restart — Sami C2 review. SQLite would
@@ -1601,12 +1614,15 @@ async def _app_lifespan(app: FastAPI):
     # eventually exhaust the connection pool in test loops. Defensive
     # try/except so a misbehaving store can't block the rest of shutdown.
     try:
-        from cuga.backend.storage.facade import get_storage
+        await close_model_build_workers()
+    finally:
+        try:
+            from cuga.backend.storage.facade import get_storage
 
-        await get_storage().close_relational_stores()
-        logger.info("Relational stores closed.")
-    except Exception as e:
-        logger.debug(f"close_relational_stores: {e}")
+            await get_storage().close_relational_stores()
+            logger.info("Relational stores closed.")
+        except Exception as e:
+            logger.debug(f"close_relational_stores: {e}")
 
     # Clean up embedded assets
     if USE_EMBEDDED_ASSETS:
@@ -4550,10 +4566,11 @@ async def generate_tool_guard_for_policy(
         _llm_config = getattr(runtime_agent, "llm_config", None)
         if _llm_config:
             try:
+                from cuga.backend.llm.model_build import run_model_build
                 from cuga.backend.llm.models import create_llm_from_config
 
-                _model = create_llm_from_config(_llm_config)
-            except ValueError:
+                _model = await run_model_build(create_llm_from_config, _llm_config)
+            except Exception:
                 logger.warning(
                     "Failed to build model from llm_config for ToolGuard generation; using default"
                 )
