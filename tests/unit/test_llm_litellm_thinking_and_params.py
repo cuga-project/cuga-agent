@@ -67,7 +67,8 @@ class TestThinkingConfig:
         kwargs, effective_max, suppress_temp = resolve_thinking_params(cfg, configured_max_tokens=400)
         assert kwargs == {"reasoning_effort": "high"}
         assert effective_max == THINKING_EFFORT_MIN_MAX_TOKENS
-        assert suppress_temp is False
+        # LiteLLM turns reasoning_effort into Anthropic thinking, which rejects temperature != 1.
+        assert suppress_temp is True
 
         # Already larger than floor: keep configured value
         _, large_max, _ = resolve_thinking_params(cfg, configured_max_tokens=48000)
@@ -433,6 +434,57 @@ class TestReasoningChatLiteLLMThinkingAndCache:
             assert "top_p" in model.dropped_params
         finally:
             mgr.clear_models()
+
+    def test_effort_mode_sends_extra_params_reasoning_effort_and_no_temperature(self) -> None:
+        """A per-model reasoning_effort in extra_params is sent through model_kwargs, not dropped."""
+        mgr = LLMManager()
+        mgr.clear_models()
+        try:
+            with (
+                patch("cuga.backend.llm.models.resolve_secret", return_value="test-key"),
+                patch(
+                    "cuga.backend.llm.request_params.load_thinking_config",
+                    return_value=ThinkingConfig(enabled=True, effort="high"),
+                ),
+            ):
+                model = mgr.get_model(
+                    {
+                        "platform": "litellm",
+                        "model": "anthropic/claude-sonnet-4-5",
+                        "max_tokens": 400,
+                        "temperature": 0.1,
+                        "api_key": "test-key",  # pragma: allowlist secret
+                        "extra_params": {"reasoning_effort": "low"},
+                    }
+                )
+            assert model.model_kwargs["reasoning_effort"] == "low"
+            assert "reasoning_effort" not in model._default_params or model._default_params.get(
+                "reasoning_effort"
+            ) in (None, "low")
+            assert model.max_tokens == THINKING_EFFORT_MIN_MAX_TOKENS
+            assert model.temperature is None
+        finally:
+            mgr.clear_models()
+
+    def test_effort_mode_request_carries_reasoning_effort(self) -> None:
+        """The request LiteLLM builds for effort mode carries reasoning_effort and no temperature."""
+        import litellm
+
+        cfg = ThinkingConfig(enabled=True, effort="high")
+        kwargs, max_tokens, suppress_temp = resolve_thinking_params(
+            cfg, configured_max_tokens=400, existing_extra={"reasoning_effort": "low"}
+        )
+        assert kwargs == {"reasoning_effort": "low"}
+        assert suppress_temp is True
+        built = litellm.utils.get_optional_params(
+            model="my-gateway-alias",
+            custom_llm_provider="openai",
+            drop_params=True,
+            max_tokens=max_tokens,
+            **kwargs,
+        )
+        assert built.get("reasoning_effort") == "low"
+        assert "temperature" not in built
 
     def test_lazy_imports_preserved(self) -> None:
         """Importing models, resilience, and request_params must not eagerly import litellm."""

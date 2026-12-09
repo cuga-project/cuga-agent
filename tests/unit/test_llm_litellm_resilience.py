@@ -234,7 +234,7 @@ class TestSyncAndAsyncRetryExecutors:
         assert calls == 1
         assert sleeps == []
 
-    def test_sync_stops_at_deadline_and_clamps_timeout(self) -> None:
+    def test_sync_keeps_first_timeout_and_clamps_retries(self) -> None:
         clock = _FakeClock()
         sleeps: list[float] = []
         seen_timeouts: list[float] = []
@@ -258,9 +258,9 @@ class TestSyncAndAsyncRetryExecutors:
                 sleep_fn=sleep_fn,
                 rng=lambda _lo, hi: hi,
             )
-        # Attempt 0: t=0, timeout clamped to 10.0, fails at t=3, sleeps 2s -> t=5
+        # Attempt 0: t=0, keeps the configured 61.0, fails at t=3, sleeps 2s -> t=5
         # Attempt 1: t=5, timeout clamped to 5.0, fails at t=8, next delay 4s >= remaining 2s -> abort
-        assert seen_timeouts == [10.0, 5.0]
+        assert seen_timeouts == [61.0, 5.0]
         assert sleeps == [2.0]
 
     def test_sync_retry_does_not_start_after_backoff_oversleeps(self) -> None:
@@ -296,19 +296,36 @@ class TestSyncAndAsyncRetryExecutors:
         fn.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_async_deadline_cancels_in_flight_provider_call(self) -> None:
+    async def test_async_first_attempt_is_not_cut_by_the_deadline(self) -> None:
+        async def completion() -> str:
+            await asyncio.sleep(0.05)
+            return "done"
+
+        result = await execute_with_retry_async(
+            completion, config=ResilienceConfig(deadline_s=0.01), kwargs={}
+        )
+        assert result == "done"
+
+    @pytest.mark.asyncio
+    async def test_async_deadline_cancels_an_in_flight_retry(self) -> None:
+        calls = 0
         cancelled = False
 
         async def completion() -> None:
-            nonlocal cancelled
+            nonlocal calls, cancelled
+            calls += 1
+            if calls == 1:
+                raise ServiceUnavailableError("503", status_code=503)
             try:
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(1.0)
             except asyncio.CancelledError:
                 cancelled = True
                 raise
 
+        cfg = ResilienceConfig(deadline_s=0.2, max_backoff_s=0.01, base_backoff_s=0.01)
         with pytest.raises(TimeoutError):
-            await execute_with_retry_async(completion, config=ResilienceConfig(deadline_s=0.01), kwargs={})
+            await execute_with_retry_async(completion, config=cfg, kwargs={})
+        assert calls == 2
         assert cancelled
 
     @pytest.mark.asyncio
@@ -428,3 +445,144 @@ class TestSettingsAndLiteLLMIntegration:
                 )
         assert mock_cls.call_args.kwargs["request_timeout"] == 95.0
         assert mock_cls.call_args.kwargs["max_retries"] == 0
+
+
+def _raise_chained(outer: Exception, inner: Exception) -> Exception:
+    """Return ``outer`` raised while handling ``inner``, as LiteLLM raises its mapped errors."""
+    try:
+        try:
+            raise inner
+        except Exception as cause:
+            raise outer from cause
+    except Exception as raised:
+        return raised
+
+
+@pytest.mark.unit
+class TestRealLiteLLMErrorClassification:
+    """Classification of the exception classes LiteLLM actually raises."""
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Authentication Error, Error in connector: Error querying the database: "
+            "FATAL: sorry, too many clients already",
+            "Authentication Error, Error in connector: Error querying the database: "
+            "FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        ],
+    )
+    def test_gateway_database_401_bodies_from_issue_793_are_retryable(self, body: str) -> None:
+        import litellm
+
+        exc = litellm.AuthenticationError(message=body, llm_provider="openai", model="m")
+        assert classify_llm_error(exc) is ErrorDisposition.RETRYABLE
+
+    @pytest.mark.parametrize("body", ["token_not_found_in_db", "Invalid proxy server token passed"])
+    def test_bad_key_401_is_fatal(self, body: str) -> None:
+        import litellm
+
+        exc = litellm.AuthenticationError(message=body, llm_provider="openai", model="m")
+        assert classify_llm_error(exc) is ErrorDisposition.FATAL
+
+    @pytest.mark.parametrize(
+        "inner", [TypeError("Object of type object is not JSON serializable"), ValueError("x")]
+    )
+    def test_litellm_wrapper_for_a_local_error_is_fatal(self, inner: Exception) -> None:
+        import litellm
+
+        exc = _raise_chained(
+            litellm.InternalServerError(message=str(inner), llm_provider="openai", model="m"), inner
+        )
+        assert exc.status_code == 500
+        assert classify_llm_error(exc) is ErrorDisposition.FATAL
+
+    def test_litellm_catch_all_api_connection_error_for_a_local_error_is_fatal(self) -> None:
+        import litellm
+
+        exc = _raise_chained(
+            litellm.APIConnectionError(message="boom", llm_provider="", model=""), KeyError("x")
+        )
+        assert classify_llm_error(exc) is ErrorDisposition.FATAL
+
+    def test_real_server_500_is_retryable(self) -> None:
+        import httpx
+        import litellm
+
+        request = httpx.Request("POST", "http://gateway.invalid/v1/chat/completions")
+        response = httpx.Response(500, request=request)
+        inner = httpx.HTTPStatusError("server error", request=request, response=response)
+        exc = _raise_chained(
+            litellm.InternalServerError(message="boom", llm_provider="openai", model="m"), inner
+        )
+        assert classify_llm_error(exc) is ErrorDisposition.RETRYABLE
+
+    def test_connection_failure_is_retryable(self) -> None:
+        import httpx
+        import litellm
+
+        inner = httpx.ConnectError("[Errno 61] Connection refused")
+        exc = _raise_chained(
+            litellm.InternalServerError(message="refused", llm_provider="openai", model="m"), inner
+        )
+        assert classify_llm_error(exc) is ErrorDisposition.RETRYABLE
+
+    def test_real_litellm_calls_against_a_local_server(self) -> None:
+        """A server 500 is retried; a local error is raised at once with no HTTP request."""
+        import json as json_lib
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        import litellm
+
+        requests: list[int] = []
+        ok_body = {
+            "id": "r",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "m",
+            "choices": [
+                {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                requests.append(1)
+                code, body = (500, {"error": {"message": "boom"}}) if len(requests) == 1 else (200, ok_body)
+                data = json_lib.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        cfg = ResilienceConfig(deadline_s=10.0, max_backoff_s=0.05, base_backoff_s=0.01)
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_address[1]}/v1"
+            call = {
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}],
+                "custom_llm_provider": "openai",
+                "api_base": base,
+                "api_key": "test-key",  # pragma: allowlist secret
+                "timeout": 5,
+                "num_retries": 0,
+                "max_retries": 0,
+            }
+            response = execute_with_retry_sync(litellm.completion, config=cfg, kwargs=call)
+            assert response.choices[0].message.content == "ok"
+            assert len(requests) == 2
+
+            attempts = MagicMock(side_effect=litellm.completion)
+            bad_tool = {"type": "function", "function": {"name": "f", "parameters": object()}}
+            with pytest.raises(litellm.InternalServerError):
+                execute_with_retry_sync(attempts, config=cfg, kwargs={**call, "tools": [bad_tool]})
+            assert attempts.call_count == 1
+            assert len(requests) == 2
+            server.shutdown()
