@@ -9,9 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
-# Minimum output token budget when effort-only thinking is enabled (matches
-# settings.openai.reasoning-high-32k.toml so reasoning tokens do not crowd out
-# visible answers on low-budget agents like action=400).
+# Minimum output limit for every LiteLLM agent while effort-only thinking is enabled.
+# Reasoning and the visible answer share max_tokens, so a small per-agent limit
+# (for example action = 400) would leave no room for the answer.
 THINKING_EFFORT_MIN_MAX_TOKENS = 32000
 
 # Both profiles apply to requests made through the LiteLLM platform.
@@ -116,9 +116,10 @@ def resolve_thinking_params(
       thinking, add the effective budget to ``max_tokens`` and suppress ``temperature``.
       An explicit disabled override keeps the configured output limit and temperature.
     - When ``thinking.enabled`` is True and ``effort`` is set (with ``budget_tokens == 0``):
-      send ``reasoning_effort=effort`` and raise ``max_tokens`` to at least
-      ``THINKING_EFFORT_MIN_MAX_TOKENS`` (32000) so reasoning tokens do not exhaust
-      small budgets.
+      send ``reasoning_effort`` (a per-model override wins), raise ``max_tokens`` to at
+      least ``THINKING_EFFORT_MIN_MAX_TOKENS`` (32000) so reasoning tokens do not exhaust
+      small budgets, and suppress ``temperature``: LiteLLM turns ``reasoning_effort`` into
+      extended thinking for Anthropic models, which reject a temperature other than 1.
     """
     if not thinking.enabled:
         return {}, configured_max_tokens, False
@@ -138,9 +139,15 @@ def resolve_thinking_params(
         return thinking_kwargs, configured_max_tokens + budget, True
 
     if thinking.effort:
-        thinking_kwargs = {} if "reasoning_effort" in extra else {"reasoning_effort": thinking.effort}
+        model_kwargs = extra.get("model_kwargs")
+        effort: Any = thinking.effort
+        if isinstance(model_kwargs, Mapping):
+            effort = model_kwargs.get("reasoning_effort", effort)
+        effort = extra.get("reasoning_effort", effort)
+        if not effort:
+            return {}, configured_max_tokens, False
         effective_max_tokens = max(configured_max_tokens, THINKING_EFFORT_MIN_MAX_TOKENS)
-        return thinking_kwargs, effective_max_tokens, False
+        return {"reasoning_effort": effort}, effective_max_tokens, True
 
     return {}, configured_max_tokens, False
 

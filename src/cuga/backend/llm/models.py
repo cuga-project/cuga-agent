@@ -1759,8 +1759,10 @@ class LLMManager:
                     keys=("stop",),
                 )
             if thinking_kwargs:
-                if "thinking" in thinking_kwargs:
-                    litellm_params.pop("thinking", None)
+                # ChatLiteLLM ignores unknown top-level keys, so an extra_params value copied
+                # there would never be sent; the resolved value travels in model_kwargs.
+                for key in thinking_kwargs:
+                    litellm_params.pop(key, None)
                 merged_model_kwargs = dict(litellm_params.get("model_kwargs") or {})
                 merged_model_kwargs.update(thinking_kwargs)
                 litellm_params["model_kwargs"] = merged_model_kwargs
