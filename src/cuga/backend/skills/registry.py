@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from cuga.backend.skills.guidance import (
-    LOAD_SKILL_COMMAND_NORMALIZATION,
+    load_skill_command_normalization,
     LOAD_SKILL_COMPANIONS,
     LOAD_SKILL_GUIDANCE,
     LOAD_SKILL_PLAYBOOK,
@@ -57,7 +57,7 @@ class SkillRegistry:
             "",
             LOAD_SKILL_PLAYBOOK,
             "",
-            LOAD_SKILL_COMMAND_NORMALIZATION,
+            load_skill_command_normalization(),
             "",
             f"STEP 1 — SKILL INSTRUCTIONS:\n{body}",
         ]

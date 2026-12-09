@@ -7,6 +7,7 @@ import re
 import shutil
 import os
 import subprocess
+import sys
 import tempfile
 import uuid
 import yaml
@@ -525,12 +526,12 @@ if USE_EMBEDDED_ASSETS:
     try:
         from .embedded_assets import embedded_assets
 
-        print("✅ Using embedded assets (enabled via USE_EMBEDDED_ASSETS)")
+        print("✅ Using embedded assets (enabled via USE_EMBEDDED_ASSETS)", file=sys.stderr)
     except ImportError:
         USE_EMBEDDED_ASSETS = False
-        print("❌ Embedded assets enabled but not found, falling back to file system")
+        print("❌ Embedded assets enabled but not found, falling back to file system", file=sys.stderr)
 else:
-    print("📁 Using file system assets (embedded assets disabled)")
+    print("📁 Using file system assets (embedded assets disabled)", file=sys.stderr)
 
 try:
     from agent_analytics.instrumentation.configs import OTLPCollectorConfig

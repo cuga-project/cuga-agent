@@ -930,6 +930,32 @@ E2B will automatically execute code in cloud sandboxes. You'll see logs indicati
 
 </details>
 
+### `run_command` timeouts and output
+
+Set `run_command_default_timeout`, `run_command_max_timeout`, and `run_command_kill_grace_s` in `[advanced_features]` to control the command deadline and the POSIX grace period between SIGTERM and SIGKILL. The defaults are 120 seconds, 120 seconds, and one second. On `local`, `native` and the `execd` kernel, the command deadline is also capped at `sandbox_execution_timeout` minus 5 seconds (at least 5 seconds), so a command stops before its code block does and its output so far reaches the model.
+
+Every execution path closes command stdin, stops the whole process group on timeout or cancellation, and keeps the output so far on timeout.
+
+`run_command_merged_output` (default `false`, env `DYNACONF_ADVANCED_FEATURES__RUN_COMMAND_MERGED_OUTPUT`) selects the result shape. It stays off until an evaluation run shows that the merged shape helps. The system prompt and the `load_skill` guidance describe the shape that is selected.
+
+| | `run_command_merged_output = false` (default) | `run_command_merged_output = true` |
+| --- | --- | --- |
+| Success | stdout only | stdout and stderr in the order they were written |
+| Failure | stdout, then `\n[stderr]\n`, stderr and `(exit code N)` | the output, then `(exit code N)` |
+| Timeout | stdout, then `\n[stderr]\n(command timed out after Ns)` | the output so far, then `(command timed out after Ns)` |
+| `grep` or `rg` finds nothing | `\n[stderr]\n(exit code 1)` | `no matches` |
+| Per-call `timeout` argument | not offered | offered, clamped to `run_command_max_timeout` |
+
+| Execution path | Process ownership |
+| --- | --- |
+| `local` on macOS or Linux, `native` on macOS | CUGA runs the command in its own process group and stops the group with SIGTERM, then SIGKILL after the grace period. |
+| `local` on Windows | CUGA uses the subprocess API to terminate the immediate process. Descendant processes are not stopped yet. |
+| `execd` inside generated Python | The sandbox kernel runs the same runner code as `local`. |
+| `execd` through the public tool | CUGA forwards the command timeout to sandbox-api. The service owns process cleanup and streams output events. |
+| `opensandbox` | The provider owns process cleanup and returns separate stdout and stderr logs. With the merged shape, CUGA puts stderr after stdout; it cannot recover the write order. This path has no per-call `timeout` argument. |
+
+With the merged shape, `no matches` is returned only for a direct `grep` or `rg`, or one at the end of a simple pipeline, that produces no output and exits with code 1. Conditional commands and command sequences keep their exit code. A backend failure without a measured exit code returns `[run_command error]` and the backend message.
+
 <details>
 <summary> Remote execd sandbox: isolation model</summary>
 

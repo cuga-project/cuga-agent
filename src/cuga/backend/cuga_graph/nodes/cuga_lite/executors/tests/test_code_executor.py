@@ -6,6 +6,7 @@ from unittest.mock import Mock
 from cuga.backend.cuga_graph.state.agent_state import AgentState, VariablesManager
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors import CodeExecutor
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.security import SecurityValidator
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.command_output import CommandOutput
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.execd_executor import ExecdExecutor
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.kernel_templates import filesystem_tools_code
 from cuga.config import settings
@@ -712,14 +713,17 @@ async def test_execd_workspace_tools_use_shared_workspace_via_callback(monkeypat
     async def fake_read_text(backend, path, *, operation):
         return f"filesystem workspace: {backend.thread_id}"
 
-    async def fake_run_shell_command(command, thread_id):
-        return f"shell workspace: {thread_id}", "", False
+    async def fake_run_shell_command_result(command, thread_id, extra_env=None, *, timeout=None):
+        output = f"shell workspace: {thread_id}"
+        return CommandOutput(combined=output, stdout=output, stderr="", failure=None)
 
     monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd")
     monkeypatch.setattr(tool_callback, "callback_url", lambda: "http://cuga.test:7860")
     monkeypatch.setattr(tool_callback, "stub_code", record_stub_code)
     monkeypatch.setattr(ExecdExecutor, "_run_remote", staticmethod(fake_run_remote))
-    monkeypatch.setattr(ExecdExecutor, "_run_shell_command", staticmethod(fake_run_shell_command))
+    monkeypatch.setattr(
+        ExecdExecutor, "_run_shell_command_result", staticmethod(fake_run_shell_command_result)
+    )
     monkeypatch.setattr(ExecdFilesystemBackend, "read_text", fake_read_text)
     tools = build_runtime_tools(thread_id=workspace_id, backends=RuntimeBackends("sandbox_execd", "execd"))
 

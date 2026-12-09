@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -320,6 +321,43 @@ def test_no_stale_warning_for_new_sandbox() -> None:
 
     warning_calls = [str(c) for c in mock_logger.warning.call_args_list]
     assert not any("release_sandbox" in w for w in warning_calls)
+
+
+@pytest.mark.parametrize(
+    ("status", "merged_expected", "default_expected"),
+    [
+        (
+            {},
+            "[run_command error] sandbox reported a command error",
+            "\n[stderr]\n[run_command error] sandbox reported a command error",
+        ),
+        (
+            {"exit_code": 0},
+            "[run_command error] sandbox reported a command error",
+            "\n[stderr]\n[run_command error] sandbox reported a command error",
+        ),
+        ({"exit_code": 1}, "no matches", "\n[stderr]\n(exit code 1)"),
+        ({"exit_code": None, "return_code": 2}, "(exit code 2)", "\n[stderr]\n(exit code 2)"),
+    ],
+)
+@pytest.mark.parametrize("merged", [True, False])
+@pytest.mark.asyncio
+async def test_run_command_distinguishes_provider_errors_from_exit_codes(
+    monkeypatch, status, merged_expected, default_expected, merged
+):
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.advanced_features, "run_command_merged_output", merged, raising=False)
+    expected = merged_expected if merged else default_expected
+    executor = OpenSandboxExecutor()
+    logs = SimpleNamespace(stdout=[], stderr=[])
+    result = SimpleNamespace(logs=logs, error=object(), **status)
+    interpreter = SimpleNamespace(codes=SimpleNamespace(run=AsyncMock(return_value=result)))
+    monkeypatch.setattr(executor, "_get_or_create_interpreter", AsyncMock(return_value=interpreter))
+
+    tool = executor.create_sandbox_tools("thread-commands")[0]
+
+    assert await tool.ainvoke({"cmd": "grep needle sample.txt"}) == expected
 
 
 def test_release_sandbox_clears_all_state() -> None:

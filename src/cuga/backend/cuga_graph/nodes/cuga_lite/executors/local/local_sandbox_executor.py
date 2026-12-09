@@ -33,8 +33,17 @@ from loguru import logger
 # Canonical workspace path logic now lives in the consolidated filesystem
 # package. Re-exported here under the historical names for back-compat
 # (external imports of ``local_thread_workspace_root`` / ``_resolve_workspace_path``).
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.process_runner import (
+    run_subprocess,
+)
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.run_output import (
     format_run_command_output,
+    get_run_command_settings,
+    resolve_run_command_timeout,
+    run_command_block_cap,
+    run_command_merged_output_enabled,
+    run_command_output_text,
+    run_command_tool_function,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.filesystem.paths import (
     CUGA_WORKSPACE_DIRNAME,
@@ -122,6 +131,7 @@ class LocalSandboxExecutor:
         env.pop("UV_OFFLINE", None)
         wr = str(workspace_root.resolve())
         env["UV_NO_CONFIG"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["HOME"] = wr
         env["TMPDIR"] = wr
         env["VIRTUAL_ENV"] = str(venv.resolve())
@@ -188,64 +198,84 @@ class LocalSandboxExecutor:
                 f"{local_thread_workspace_root(thread_id) / 'skills'}"
             )
 
-    async def _run_command(
-        self, cmd: str, *, thread_id: Optional[str] = None, timeout: int = 120
-    ) -> tuple[str, str, int]:
+    async def _run_command_result(
+        self,
+        cmd: str,
+        *,
+        thread_id: Optional[str] = None,
+        timeout: Optional[float] = None,
+        merge_stderr: bool = False,
+    ) -> tuple[str, str, int, bool, float]:
         cmd = normalize_shell_command_paths(cmd)
         workspace_root = local_thread_workspace_root(thread_id)
         workspace_root.mkdir(parents=True, exist_ok=True)
         venv = await self._ensure_workspace_venv(workspace_root)
         env = self._command_env(workspace_root, venv)
+        if merge_stderr:
+            # Python output then reaches the shared pipe in the order it was written.
+            env["PYTHONUNBUFFERED"] = "1"
+        effective_timeout = min(resolve_run_command_timeout(timeout), run_command_block_cap())
+        _, _, kill_grace_s = get_run_command_settings()
 
         if sys.platform == "win32":
-            proc = await asyncio.create_subprocess_shell(
+            stdout, stderr, returncode, timed_out = await run_subprocess(
                 cmd,
+                shell=True,
                 cwd=str(workspace_root.resolve()),
                 env=env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                timeout=effective_timeout,
+                kill_grace_s=kill_grace_s,
+                merge_stderr=merge_stderr,
             )
         else:
             shell_cmd = f"cd {shlex.quote(str(workspace_root.resolve()))} && {cmd}"
-            proc = await asyncio.create_subprocess_exec(
-                "/bin/sh",
-                "-c",
-                shell_cmd,
+            stdout, stderr, returncode, timed_out = await run_subprocess(
+                ["/bin/sh", "-c", shell_cmd],
+                shell=False,
                 env=env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                timeout=effective_timeout,
+                kill_grace_s=kill_grace_s,
+                merge_stderr=merge_stderr,
             )
 
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-            stdout_text = stdout.decode(errors="replace")
-            stderr_text = stderr.decode(errors="replace")
-            returncode = proc.returncode or 0
-            if returncode != 0:
-                stderr_text = (stderr_text + "\n" if stderr_text else "") + f"(exit code {returncode})"
-            return stdout_text, stderr_text, returncode
-        except asyncio.TimeoutError:
-            proc.kill()
-            raise TimeoutError(f"Command timed out after {timeout}s")
+        return stdout, stderr, returncode, timed_out, effective_timeout
+
+    async def _run_command(
+        self,
+        cmd: str,
+        *,
+        thread_id: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ) -> tuple[str, str, int]:
+        stdout, stderr, returncode, timed_out, effective_timeout = await self._run_command_result(
+            cmd, thread_id=thread_id, timeout=timeout
+        )
+        if timed_out:
+            raise TimeoutError(format_run_command_output(stdout, timed_out=True, timeout=effective_timeout))
+        return stdout, stderr, returncode
 
     def create_run_command_tool(self, thread_id: Optional[str] = None) -> Callable:
         executor = self
+        merged = run_command_merged_output_enabled()
 
-        async def run_command(cmd: str) -> str:
-            """Run a shell command directly on the host and return its output.
-
-            Args:
-                cmd: Shell command (e.g. "uv pip install pandas", "node script.js")
-            """
+        async def run(cmd: str, timeout: Optional[int]) -> str:
             try:
-                stdout, stderr, returncode = await executor._run_command(cmd, thread_id=thread_id)
-                return format_run_command_output(stdout, stderr, failed=returncode != 0)
-            except TimeoutError as exc:
-                return f"[run_command error] {exc}"
+                stdout, stderr, returncode, timed_out, effective_timeout = await executor._run_command_result(
+                    cmd, thread_id=thread_id, timeout=timeout, merge_stderr=merged
+                )
+                return format_run_command_output(
+                    stdout,
+                    stderr,
+                    returncode=returncode,
+                    cmd=cmd,
+                    timed_out=timed_out,
+                    timeout=effective_timeout,
+                    merged=merged,
+                )
             except Exception as exc:
                 return f"[run_command error] {exc}"
 
-        return run_command
+        return run_command_tool_function(run, merged=merged)
 
     def create_sandbox_tools(
         self,
@@ -265,9 +295,9 @@ class LocalSandboxExecutor:
                 coroutine=self.create_run_command_tool(thread_id),
                 name="run_command",
                 description=(
-                    "Run a shell command directly on the host and return stdout as a plain string "
-                    "(appends `\\n[stderr]\\n...` on failure) — not a dict. "
-                    "The working directory is the sandbox workspace — use relative paths for all files "
+                    "Run a shell command directly on the host. "
+                    + run_command_output_text(run_command_merged_output_enabled())
+                    + "The working directory is the sandbox workspace — use relative paths for all files "
                     "(e.g. `node ./script.js`, `python ./script.py`, or `uv run --no-project ./script.py`). "
                     "Per-thread `.venv` is on PATH with `UV_NO_CONFIG=1`. "
                     "Install with `uv pip install ...`. Verify with `python -c \"import pkg; print('ok')\"` "

@@ -99,6 +99,13 @@ max_input_length = 20000  # Maximum characters allowed in user input (prevents a
 code_executor_keep_last_n = -1  # Number of variables to keep after code execution: -1 = keep all, 1 = keep last 1, 2 = keep last 2, etc.
 cuga_lite_max_steps = 70  # Maximum number of steps (call_model + sandbox cycles) before returning error
 sandbox_execution_timeout = 30  # Seconds; per-block wall clock for sandbox code execution (incl. embedded LLM calls like find_tools). Env: DYNACONF_ADVANCED_FEATURES__SANDBOX_EXECUTION_TIMEOUT
+run_command_default_timeout = 120  # Default timeout in seconds for run_command. Env: DYNACONF_ADVANCED_FEATURES__RUN_COMMAND_DEFAULT_TIMEOUT
+run_command_max_timeout = 120  # Maximum per-call timeout in seconds the model may request for run_command. Env: DYNACONF_ADVANCED_FEATURES__RUN_COMMAND_MAX_TIMEOUT
+run_command_kill_grace_s = 1.0  # Seconds between SIGTERM and SIGKILL when stopping a timed-out or cancelled command. Env: DYNACONF_ADVANCED_FEATURES__RUN_COMMAND_KILL_GRACE_S
+# run_command result shape. false (default): stdout, and a \n[stderr]\n block only on failure, as the prompts describe.
+# true: stdout and stderr merged in write order, (exit code N), "no matches", and a per-call timeout argument.
+# Off until an evaluation run shows the merged shape helps. Env: DYNACONF_ADVANCED_FEATURES__RUN_COMMAND_MERGED_OUTPUT
+run_command_merged_output = false
 cuga_lite_warn_suspect_args = true  # Warn (never coerce) when a CugaLite tool kwarg looks malformed for its schema: dict/list where a scalar is required (dict-as-string), or a stringized number. Diagnostic only — args forwarded unchanged. Was Change #4 coercion, now WONTFIX/detection-only (see arg_warning.py). Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_WARN_SUSPECT_ARGS
 # bind_tools: generic default is none; resolved model ``gpt-oss-20b`` uses model_runtime_profile.py
 # mode: none | find_tools | all | apps | tools | apps_and_tools  (apps_and_tools = union of app tools + listed names)

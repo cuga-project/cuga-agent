@@ -2721,9 +2721,9 @@ class CugaAgent:
             # Use agent_id from app_state if running in server, else "cuga-default"
             _agent_id = "cuga-default"
             try:
-                from cuga.backend.server.main import app as _app
+                from cuga.backend.server.loaded_app import loaded_server_app_state
 
-                _as = getattr(_app.state, "app_state", None)
+                _as = loaded_server_app_state()
                 _agent_id = getattr(_as, "agent_id", "cuga-default") if _as else "cuga-default"
             except Exception:
                 pass
