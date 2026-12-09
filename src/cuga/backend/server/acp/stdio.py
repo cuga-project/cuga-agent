@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import errno
 import io
 import logging
 import os
 from pathlib import Path
 import stat
 import sys
-import tempfile
-from typing import Any, Awaitable, Callable, Iterator
+from typing import Any, Awaitable, Callable, Iterator, TextIO
 
 
 class _DiscardTextStream:
@@ -41,10 +41,10 @@ class _BoundedDiagnosticFormatter(logging.Formatter):
         return rendered.replace("\r", " ").replace("\n", " ")[: self._LIMIT]
 
 
-def configure_logging() -> None:
+def configure_logging(stream: TextIO | _DiscardTextStream | None = None) -> None:
     """Install restrictive, bounded stderr diagnostics before heavy imports."""
     root = logging.getLogger()
-    handler = logging.StreamHandler(sys.stderr)
+    handler = logging.StreamHandler(sys.stderr if stream is None else stream)
     handler.setLevel(logging.WARNING)
     handler.addFilter(_AcpDiagnosticFilter())
     handler.setFormatter(_BoundedDiagnosticFormatter("%(levelname)s %(name)s: %(message)s"))
@@ -58,12 +58,10 @@ def configure_logging() -> None:
     logging.getLogger(__name__).setLevel(logging.WARNING)
 
 
-def _stderr_log_path() -> Path:
+def _stderr_log_path() -> Path | None:
     """Resolve the log file path for fd 2 while the ACP stdio runtime is active."""
     configured = (os.environ.get("CUGA_ACP_STDERR_LOG") or "").strip()
-    if configured:
-        return Path(configured)
-    return Path(tempfile.gettempdir()) / "cuga-acp-stderr.log"
+    return Path(configured) if configured else None
 
 
 def _open_stderr_log(path: Path) -> int:
@@ -92,13 +90,55 @@ def _open_stderr_log(path: Path) -> int:
     return fd
 
 
+def _duplicate_fd(fd: int) -> int:
+    """Duplicate a descriptor above the stdio slots on POSIX."""
+    if os.name == "posix":
+        from fcntl import F_DUPFD_CLOEXEC, fcntl
+
+        return fcntl(fd, F_DUPFD_CLOEXEC, 3)
+    return os.dup(fd)
+
+
+def _shares_protocol_stream(fd: int, stdin_fd: int | None, stdout_fd: int | None) -> bool:
+    stream_stat = os.fstat(fd)
+    return any(
+        os.path.samestat(stream_stat, os.fstat(protocol_fd))
+        for protocol_fd in (stdin_fd, stdout_fd)
+        if protocol_fd is not None
+    )
+
+
+@contextmanager
+def _diagnostic_logging() -> Iterator[None]:
+    """Keep bounded diagnostics on independent stderr while fd 2 is isolated."""
+    stream = None
+    try:
+        if not _shares_protocol_stream(2, 0, 1):
+            stream = os.fdopen(_duplicate_fd(2), "w", encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+
+    loggers = (logging.getLogger(), logging.getLogger("cuga"), logging.getLogger(__name__))
+    handlers = loggers[0].handlers[:]
+    levels = tuple(logger.level for logger in loggers)
+    try:
+        configure_logging(stream if stream is not None else _DiscardTextStream())
+        yield
+    finally:
+        loggers[0].handlers[:] = handlers
+        for logger, level in zip(loggers, levels, strict=True):
+            logger.setLevel(level)
+        if stream is not None:
+            stream.close()
+
+
 def _duplicate_stream_on_new_fd(stream: Any, mode: str) -> Any | None:
     """Duplicate ``stream``'s underlying OS descriptor onto a private non-inheritable fd."""
     try:
         orig_fd = stream.fileno()
     except Exception:
         return None
-    dup_fd = os.dup(orig_fd)
+    dup_fd = _duplicate_fd(orig_fd)
     try:
         raw = os.fdopen(dup_fd, mode, buffering=0)
     except Exception:
@@ -108,49 +148,52 @@ def _duplicate_stream_on_new_fd(stream: Any, mode: str) -> Any | None:
 
 
 @contextmanager
-def _isolate_stdio_fds(stderr_log_path: Path | None = None) -> Iterator[None]:
-    """Isolate OS fds 0 and 1 and send fd 2 to a log file when available.
+def _isolate_stdio_fds() -> Iterator[None]:
+    """Isolate OS fds 0 and 1 and send fd 2 to an explicitly configured log file.
 
     Protects the ACP JSON-RPC stream against child processes or native extensions
     that write directly to file descriptor 1 (bypassing Python's ``sys.stdout``).
     """
-    saved: dict[int, int] = {}
-    for fd in (0, 1, 2):
-        try:
-            saved[fd] = os.dup(fd)
-        except OSError:
-            pass
-
-    if not saved:
-        yield
-        return
-
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
         except Exception:
             pass
 
+    saved: dict[int, int | None] = {}
     try:
+        for fd in (0, 1, 2):
+            try:
+                saved[fd] = _duplicate_fd(fd)
+            except OSError as exc:
+                if exc.errno != errno.EBADF:
+                    raise
+                saved[fd] = None
+
         devnull_fd = os.open(os.devnull, os.O_RDWR)
         try:
-            if 0 in saved:
-                os.dup2(devnull_fd, 0)
-            if 1 in saved:
-                os.dup2(devnull_fd, 1)
-            if 2 in saved:
-                try:
-                    log_fd = _open_stderr_log(stderr_log_path or _stderr_log_path())
-                except OSError as exc:
-                    logging.getLogger(__name__).warning("ACP stderr log unavailable (%s)", type(exc).__name__)
-                    os.dup2(devnull_fd, 2)
-                else:
-                    try:
-                        os.dup2(log_fd, 2)
-                    finally:
-                        os.close(log_fd)
+            if devnull_fd in saved:
+                os.set_inheritable(devnull_fd, True)
+            for fd in saved:
+                os.dup2(devnull_fd, fd)
         finally:
-            os.close(devnull_fd)
+            # If a stdio slot was closed, open may have filled it directly.
+            if devnull_fd not in saved:
+                os.close(devnull_fd)
+
+        stderr_log_path = _stderr_log_path()
+        if stderr_log_path is not None:
+            try:
+                log_fd = _open_stderr_log(stderr_log_path)
+                try:
+                    if _shares_protocol_stream(log_fd, saved[0], saved[1]):
+                        raise OSError("ACP stderr log aliases a protocol stream")
+                    os.dup2(log_fd, 2)
+                finally:
+                    os.close(log_fd)
+            except OSError as exc:
+                # Keep fd 2 on the null sink. Only the bounded handler can reach the editor.
+                logging.getLogger(__name__).warning("ACP stderr log unavailable (%s)", type(exc).__name__)
 
         yield
     finally:
@@ -161,14 +204,18 @@ def _isolate_stdio_fds(stderr_log_path: Path | None = None) -> Iterator[None]:
                 pass
         for fd, orig_copy in saved.items():
             try:
-                os.dup2(orig_copy, fd)
+                if orig_copy is None:
+                    os.close(fd)
+                else:
+                    os.dup2(orig_copy, fd)
             except OSError:
                 pass
             finally:
-                try:
-                    os.close(orig_copy)
-                except OSError:
-                    pass
+                if orig_copy is not None:
+                    try:
+                        os.close(orig_copy)
+                    except OSError:
+                        pass
 
 
 def _load_runtime() -> Callable[..., Awaitable[None]]:
@@ -206,55 +253,61 @@ async def _stdio_streams() -> tuple[Any, Any]:
 
 
 async def serve(runner: Any | None = None) -> int:
-    """Run one injected or production CUGA adapter over SDK-managed stdio."""
-    configure_logging()
-    agent: Any | None = None
-    status = 0
-    primary_cancelled = False
-    try:
-        from cuga.backend.server.acp import create_agent
+    """Run one CUGA adapter in the dedicated ACP stdio process."""
+    with _diagnostic_logging():
+        try:
+            reader, writer = await _stdio_streams()
+            discard = _DiscardTextStream()
+            status = 0
+            # The protocol keeps its original pipes for the entire agent lifecycle.
+            with _isolate_stdio_fds(), redirect_stdout(discard), redirect_stderr(discard):
+                from cuga.backend.server.acp import create_agent
 
-        # Bind protocol streams to duplicated descriptors first, then isolate
-        # both OS file descriptors (0/1 -> /dev/null, 2 -> log file) and Python
-        # stdio streams so neither stray prints nor direct fd writes corrupt JSON-RPC.
-        reader, writer = await _stdio_streams()
-        agent = create_agent(runner)
-        runtime = _load_runtime()
-        discard = _DiscardTextStream()
-        with _isolate_stdio_fds(), redirect_stdout(discard), redirect_stderr(discard):
-            await runtime(
-                agent,
-                input_stream=writer,
-                output_stream=reader,
-                use_unstable_protocol=False,
-            )
-    except asyncio.CancelledError:
-        primary_cancelled = True
-    except Exception as exc:
-        logging.getLogger(__name__).error("ACP stdio startup failed (%s)", type(exc).__name__)
-        status = 1
-    finally:
-        if agent is not None:
-            try:
-                discard = _DiscardTextStream()
-                with _isolate_stdio_fds(), redirect_stdout(discard), redirect_stderr(discard):
-                    await agent.shutdown()
-            except asyncio.CancelledError:
-                primary_cancelled = True
-            except Exception as exc:
-                logging.getLogger(__name__).error("ACP stdio cleanup failed (%s)", type(exc).__name__)
-                status = 1
-    if primary_cancelled:
-        raise asyncio.CancelledError
-    return status
+                agent = create_agent(runner)
+                try:
+                    await _load_runtime()(
+                        agent,
+                        input_stream=writer,
+                        output_stream=reader,
+                        use_unstable_protocol=False,
+                    )
+                finally:
+                    try:
+                        await agent.shutdown()
+                    except Exception as exc:
+                        logging.getLogger(__name__).error("ACP stdio cleanup failed (%s)", type(exc).__name__)
+                        status = 1
+            return status
+        except Exception as exc:
+            logging.getLogger(__name__).error("ACP stdio startup failed (%s)", type(exc).__name__)
+            return 1
 
 
 def main(runner: Any | None = None) -> int:
     """Synchronous console-script wrapper around :func:`serve`."""
+    # Reserve a closed stderr slot before the event loop opens its own descriptors.
+    try:
+        os.fstat(2)
+    except OSError as exc:
+        if exc.errno != errno.EBADF:
+            raise
+        null_fd = os.open(os.devnull, os.O_WRONLY)
+        if null_fd != 2:
+            try:
+                os.dup2(null_fd, 2)
+            finally:
+                os.close(null_fd)
+        restore_closed_stderr = True
+    else:
+        restore_closed_stderr = False
+
     try:
         return asyncio.run(serve(runner=runner))
     except KeyboardInterrupt:
         return 130
+    finally:
+        if restore_closed_stderr:
+            os.close(2)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -23,7 +23,9 @@ ACP editors (such as Zed) can launch `cuga-acp` as a custom external agent. Copy
 
 Send a normal text prompt, then start a second long-running prompt and cancel it from the thread UI. For protocol diagnostics, consult your editor's ACP log viewer.
 
-`cuga-acp` reserves stdout for ACP frames. Library output and unsafe diagnostics are discarded; bounded adapter diagnostics go to stderr. Do not wrap the command with a program that prints banners to stdout.
+`cuga-acp` reserves stdout for ACP frames. Bounded adapter diagnostics go to stderr when it is separate from the protocol streams. The agent discards Python prints and raw process stderr by default. Do not wrap the command with a program that prints banners to stdout.
+
+To capture raw stderr from native libraries or child processes, set `CUGA_ACP_STDERR_LOG` to a file path in the agent environment. The agent appends to this file and discards raw stderr if the path is unavailable. Raw diagnostics can contain sensitive data. Choose a private location and manage the file’s retention.
 
 ## Delegate from a CUGA supervisor
 

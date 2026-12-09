@@ -32,17 +32,21 @@ def _restore_logging_state():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX fd semantics")
+@pytest.mark.parametrize("stderr_mode", ["separate", "merged", "closed"])
 @pytest.mark.parametrize(
     "log_kind",
     [
         "file",
         "directory",
+        "unset",
         pytest.param(
             "fifo", marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFO")
         ),
     ],
 )
-def test_fd_isolation_blocks_fd1_and_fd0_and_logs_fd2_in_subprocess(tmp_path: Path, log_kind: str) -> None:
+def test_fd_isolation_blocks_fd1_and_fd0_and_logs_fd2_in_subprocess(
+    tmp_path: Path, log_kind: str, stderr_mode: str
+) -> None:
     """Direct os.write(1, ...) and inherited-stdout children cannot corrupt the protocol pipe."""
     log_file = tmp_path / "acp_stderr.log"
     if log_kind == "directory":
@@ -52,26 +56,32 @@ def test_fd_isolation_blocks_fd1_and_fd0_and_logs_fd2_in_subprocess(tmp_path: Pa
     root = Path(__file__).resolve().parents[2]
     env = os.environ.copy()
     env["PYTHONPATH"] = str(root / "src")
-    env["CUGA_ACP_STDERR_LOG"] = str(log_file)
+    env["TMPDIR"] = str(tmp_path)
+    if log_kind == "unset":
+        env.pop("CUGA_ACP_STDERR_LOG", None)
+    else:
+        env["CUGA_ACP_STDERR_LOG"] = str(log_file)
 
     script = """
+import errno
+import logging
 import os
 import subprocess
 import sys
-from cuga.backend.server.acp.stdio import _duplicate_stream_on_new_fd, _isolate_stdio_fds
+from cuga.backend.server.acp.stdio import _diagnostic_logging, _duplicate_stream_on_new_fd, _isolate_stdio_fds
 
 proto_in = _duplicate_stream_on_new_fd(sys.stdin, "rb")
 proto_out = _duplicate_stream_on_new_fd(sys.stdout, "wb")
 assert proto_in is not None and proto_out is not None
 
-with _isolate_stdio_fds():
+with _diagnostic_logging(), _isolate_stdio_fds():
     # Direct fd 1 write and child process writing to fd 1 must hit /dev/null.
     os.write(1, b"STRAY_FD1_NOISE\\n")
     subprocess.run([sys.executable, "-c", "print('CHILD_FD1_NOISE')"], check=True)
     # Direct fd 0 read must see immediate EOF from /dev/null, not consume protocol stdin.
     assert os.read(0, 64) == b""
-    # Direct fd 2 write must go to the stderr log file, not the parent stderr pipe.
     os.write(2, b"STRAY_FD2_DIAG\\n")
+    logging.getLogger('cuga.backend.server.acp.stdio').warning('Bounded adapter diagnostic')
     # Protocol streams on duplicated fds remain completely intact.
     incoming = proto_in.readline().strip()
     proto_out.write('{"jsonrpc":"2.0","echo":"' + incoming + '"}\\n')
@@ -79,11 +89,22 @@ with _isolate_stdio_fds():
 
 proto_in.close()
 proto_out.close()
+if sys.stderr is None:
+    try:
+        os.fstat(2)
+    except OSError as exc:
+        assert exc.errno == errno.EBADF
+    else:
+        raise AssertionError("stderr should be closed again after isolation")
 """
+    command = [sys.executable, "-c", script]
+    if stderr_mode == "closed":
+        command = ["/bin/sh", "-c", 'exec 2>&-; exec "$@"', "acp-test", *command]
     completed = subprocess.run(
-        [sys.executable, "-c", script],
+        command,
         input="hello-protocol\n",
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if stderr_mode == "merged" else subprocess.PIPE,
         text=True,
         env=env,
         timeout=15,
@@ -93,11 +114,14 @@ proto_out.close()
     assert completed.stdout == '{"jsonrpc":"2.0","echo":"hello-protocol"}\n'
     assert "STRAY_FD1_NOISE" not in completed.stdout
     assert "CHILD_FD1_NOISE" not in completed.stdout
-    assert "STRAY_FD2_DIAG" not in completed.stderr
+    assert ("Bounded adapter diagnostic" in (completed.stderr or "")) == (stderr_mode == "separate")
+    assert ("ACP stderr log unavailable" in (completed.stderr or "")) == (
+        stderr_mode == "separate" and log_kind in ("directory", "fifo")
+    )
+    assert "STRAY_FD2_DIAG" not in (completed.stderr or "")
+    assert not (tmp_path / "cuga-acp-stderr.log").exists()
     if log_kind == "file":
         assert "STRAY_FD2_DIAG" in log_file.read_text(encoding="utf-8")
-    else:
-        assert "ACP stderr log unavailable" in completed.stderr
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX fd semantics")
@@ -111,11 +135,13 @@ async def test_serve_isolates_fd1_and_restores_fds_on_exit(
         log_file.mkdir()
     monkeypatch.setenv("CUGA_ACP_STDERR_LOG", str(log_file))
     called: list[str] = []
+    original_fds = [os.fstat(fd) for fd in (0, 1, 2)]
 
     class _FakeAgent:
         async def shutdown(self) -> None:
             called.append("shutdown")
             os.write(1, b"SHUTDOWN_FD1_NOISE\n")
+            os.write(2, b"SHUTDOWN_FD2_LOG\n")
 
     async def fake_streams() -> tuple[object, object]:
         return object(), object()
@@ -125,15 +151,30 @@ async def test_serve_isolates_fd1_and_restores_fds_on_exit(
         called.append("runtime")
         os.write(1, b"RUNTIME_FD1_NOISE\n")
         os.write(2, b"RUNTIME_FD2_LOG\n")
+        # The open log follows the original file throughout this lifecycle.
+        if log_available:
+            log_file.rename(tmp_path / "renamed.log")
+
+    def fake_create_agent(_runner: object) -> _FakeAgent:
+        called.append("startup")
+        assert os.path.samestat(os.stat(os.devnull), os.fstat(1))
+        os.write(2, b"STARTUP_FD2_LOG\n")
+        return _FakeAgent()
 
     import cuga.backend.server.acp as acp_pkg
 
-    monkeypatch.setattr(acp_pkg, "create_agent", lambda _runner=None: _FakeAgent())
+    monkeypatch.setattr(acp_pkg, "create_agent", fake_create_agent)
     monkeypatch.setattr(stdio, "_stdio_streams", fake_streams)
     monkeypatch.setattr(stdio, "_load_runtime", lambda: fake_runtime)
 
     status = await stdio.serve()
     assert status == 0
-    assert called == ["runtime", "shutdown"]
+    assert called == ["startup", "runtime", "shutdown"]
+    assert all(os.path.samestat(original, os.fstat(fd)) for fd, original in enumerate(original_fds))
     if log_available:
-        assert "RUNTIME_FD2_LOG" in log_file.read_text(encoding="utf-8")
+        assert not log_file.exists()
+        assert (tmp_path / "renamed.log").read_text(encoding="utf-8").splitlines() == [
+            "STARTUP_FD2_LOG",
+            "RUNTIME_FD2_LOG",
+            "SHUTDOWN_FD2_LOG",
+        ]
