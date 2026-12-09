@@ -16,6 +16,9 @@ web_arena_eval = false
 use_vision = true
 tracker_enabled = false
 run_receipt = false  # Attach a per-run token/cost/timing receipt to SDK InvokeResult (backend/cuga_graph/utils/run_receipt.py)
+# Enable native LiteLLM prompt caching for supported models. A compatible custom gateway
+# requires prompt_caching = true in its individual model configuration.
+litellm_prompt_caching = false  # Env: DYNACONF_ADVANCED_FEATURES__LITELLM_PROMPT_CACHING
 langfuse_tracing = false
 wxo_integration = false
 benchmark = "default"
@@ -202,6 +205,12 @@ embedding_model = "BAAI/bge-small-en-v1.5"  # same weights policies load — one
 enabled = false
 max_spawn_depth = 2
 forward_sync_subagent_events = true
+# Maximum character length for spawn_agent task descriptions. 0 = no limit (default).
+max_task_chars = 0
+# Default spawn_agent execution mode: "sync" | "async".
+default_mode = "sync"
+# Default spawn_agent share_workspace flag (false = isolated empty workspace).
+default_share_workspace = false
 
 [skills]
 # When false, agent skills (SKILL.md, load_skill, sandbox upload, /api/skills) are disabled.
@@ -382,7 +391,31 @@ trigger_fraction = 0.70  # Trigger at 70% of context window (lowered from 0.75: 
 [connections]
 inference_ca_cert = ""  # Path to a CA certificate for LLM inference HTTP clients (e.g. "vault-root-ca.crt"). Applied to OpenAI and LiteLLM. Env: CUGA_INFERENCE_CA_CERT
 inference_disable_ssl = false  # Disable SSL verification for all inference connections (overrides inference_ca_cert). Env: CUGA_DISABLE_SSL
-llm_http_timeout = 61  # Seconds; OpenAI/Azure/OpenRouter only (see DEFAULT_LLM_HTTP_TIMEOUT in config.py). Env: CUGA_LLM_HTTP_TIMEOUT or LLM_HTTP_TIMEOUT
+llm_http_timeout = 61  # Seconds; OpenAI/Azure/OpenRouter/LiteLLM (see DEFAULT_LLM_HTTP_TIMEOUT in config.py). Env: CUGA_LLM_HTTP_TIMEOUT or LLM_HTTP_TIMEOUT
+
+[llm.resilience]
+# Retry policy for LiteLLM calls (sync invoke and async ainvoke). The first attempt always gets the
+# resolved HTTP timeout (the model's timeout, CUGA_LLM_HTTP_TIMEOUT / LLM_HTTP_TIMEOUT, or
+# connections.llm_http_timeout); deadline_s limits the retries after it.
+deadline_s = 120    # Seconds: no retry starts after this, and each retry's timeout is cut to the time left. Env: DYNACONF_LLM__RESILIENCE__DEADLINE_S
+max_backoff_s = 30  # Maximum wait (seconds) before a single retry attempt. Env: DYNACONF_LLM__RESILIENCE__MAX_BACKOFF_S
+base_backoff_s = 2  # Initial exponential backoff base (seconds) before jitter. Env: DYNACONF_LLM__RESILIENCE__BASE_BACKOFF_S
+
+[llm.thinking]
+# Extended thinking / reasoning effort for LiteLLM models. Off by default.
+# Thinking makes answers longer: raise the HTTP timeout (connections.llm_http_timeout, 61 s by
+# default, or the model's own timeout) and llm.resilience.deadline_s, which caps every retry, or
+# long answers fail with a timeout. Temperature is not sent while thinking is on.
+enabled = false    # Set true to send reasoning_effort or thinking. Env: DYNACONF_LLM__THINKING__ENABLED
+effort = ""        # Reasoning effort level (e.g. "low", "medium", "high"); sent as reasoning_effort when set. Env: DYNACONF_LLM__THINKING__EFFORT
+budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10000); sent as thinking={"type": "enabled", "budget_tokens": N} when > 0. Env: DYNACONF_LLM__THINKING__BUDGET_TOKENS
+
+[llm.request_params]
+# Request-parameter drop lists for LiteLLM models. Both "default" and "litellm" apply
+# only to LiteLLM requests. Other profile names fail startup.
+# Example:
+# [llm.request_params.litellm.drop]
+# "my-gateway-alias" = ["temperature", "top_p"]
 
 [observability]
 openlit = false  # Enable OpenLit LLM observability via OpenTelemetry (OTLP). Requires: pip install cuga[observability]

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from langchain_core.tools import StructuredTool
 from loguru import logger
-from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id
+from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id, workspace_thread_id
 from cuga.backend.cuga_graph.utils.langfuse_tracing import (
     get_langfuse_invoke_config,
     sync_langfuse_callbacks_from_config,
@@ -201,13 +201,13 @@ class SpawnAgentRuntime:
         """Return (conversation_thread_id, workspace_thread_id).
 
         Conversation thread is always a fresh sub_cuga_* id (isolated chat/checkpointer).
-        Workspace thread defaults to that same id; with share_workspace=True it reuses the
-        parent thread so fs/run_command see parent uploads and session files.
+        Workspace thread defaults to that same id. With share_workspace=True it reuses the
+        parent's workspace ID so filesystem tools and run_command see the parent's files.
         """
         conversation_thread_id = self._make_thread_id()
-        parent_thread_id = self._parent_thread_id()
-        if share_workspace and parent_thread_id:
-            return conversation_thread_id, parent_thread_id
+        parent_workspace_id = workspace_thread_id(self._parent_config.get("configurable"))
+        if share_workspace and parent_workspace_id:
+            return conversation_thread_id, parent_workspace_id
         return conversation_thread_id, conversation_thread_id
 
     def _build_agent(self, tools: List[StructuredTool]):
@@ -224,8 +224,15 @@ class SpawnAgentRuntime:
         cfg = get_langfuse_invoke_config()
         configurable = dict(cfg.get("configurable") or {})
         parent_cfg = dict((self._parent_config or {}).get("configurable") or {})
-        for key in ("skills_enabled", "skills_folder", "knowledge_agent_id", "knowledge_user_id"):
-            if key in parent_cfg:
+        for key in (
+            "skills_enabled",
+            "skills_folder",
+            "enable_filesystem_tools",
+            "knowledge_agent_id",
+            "knowledge_user_id",
+            "cuga_lite_execution_mode",
+        ):
+            if key in parent_cfg and parent_cfg[key] is not None:
                 configurable[key] = parent_cfg[key]
         if workspace_thread_id:
             configurable["workspace_thread_id"] = workspace_thread_id
@@ -278,7 +285,7 @@ class SpawnAgentRuntime:
                 "mode": "sync" if spawn_id.startswith("sync_") else "async",
                 "thread_id": thread_id,
                 "workspace_thread_id": workspace_thread_id,
-                "share_workspace": bool(share_workspace and parent_thread_id),
+                "share_workspace": workspace_thread_id != thread_id,
                 "spawn_id": spawn_id,
             },
         )
