@@ -117,6 +117,8 @@ def _get_reasoning_chat_litellm():
             min_max_tokens: Optional[int] = None
             prompt_caching_enabled: bool = False
             prompt_caching_opt_in_api_base: Optional[str] = None
+            # True when [llm.thinking] resolved the thinking parameter for this model.
+            thinking_from_config: bool = False
 
             def _resolved_resilience_config(self) -> ResilienceConfig:
                 if self.resilience_config is not None:
@@ -136,9 +138,14 @@ def _get_reasoning_chat_litellm():
 
             def _completion_params(self, params: Dict[str, Any]) -> Dict[str, Any]:
                 self._strip_dropped_params(params)
-                if params.get("custom_llm_provider") == "openai" and params.get("api_base"):
+                if (
+                    self.thinking_from_config
+                    and params.get("custom_llm_provider") == "openai"
+                    and params.get("api_base")
+                ):
                     # The OpenAI-compatible LiteLLM route filters Anthropic's top-level
-                    # thinking parameter. Send it as a gateway-specific body field.
+                    # thinking parameter. Send it as a gateway-specific body field, but only
+                    # when [llm.thinking] set it; otherwise LiteLLM drops it, as before.
                     thinking = params.pop("thinking", None)
                     if thinking is not None and "extra_body" not in self.dropped_params:
                         extra_body = dict(params.get("extra_body") or {})
@@ -1738,6 +1745,10 @@ class LLMManager:
             }
             if effective_max_tokens > max_tokens:
                 litellm_params["min_max_tokens"] = effective_max_tokens
+            if "thinking" in thinking_kwargs and suppress_temp:
+                # Only thinking that is on is moved into the gateway body; a disabled override
+                # stays a top-level parameter, which the OpenAI-compatible route drops as before.
+                litellm_params["thinking_from_config"] = True
             if effective_dropped_params:
                 litellm_params["dropped_params"] = effective_dropped_params
 
