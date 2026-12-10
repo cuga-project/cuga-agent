@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+import time
 from typing import List, Optional
 
 import aiohttp
@@ -145,18 +147,24 @@ async def post_registry_call(
       as a header for that instance only. A GatewayAccessError (no user, no role) becomes the
       call's error text.
     - the user's personal key for one server of a gateway instance, sent as ``personal_key``
-      with the ``personal_key_target`` it was read for, or ``personal_key_absent`` when the
-      user has none. The body is never logged.
+      with the ``personal_key_target`` it was read for, or ``personal_key_absent`` (with the
+      same target) when the user has none. The body is never logged.
+
+    ``timeout_seconds`` covers the whole exchange: all POSTs and the lookups between them.
     """
     from cuga.backend.secrets import personal_keys
     from cuga.backend.server.auth import gateway_tokens
     from cuga.backend.tools_env.registry import mcp_gateway
 
-    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    deadline = time.monotonic() + timeout_seconds
     body = dict(payload)
     headers = dict(_CALL_HEADERS)
     asked: set[tuple[str, ...]] = set()
     for attempt in range(_MAX_REGISTRY_POSTS):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise asyncio.TimeoutError()
+        timeout = aiohttp.ClientTimeout(total=remaining)
         async with session.post(url, json=body, headers=headers, timeout=timeout) as response:
             status, text = response.status, await response.text()
         ask = _registry_ask(status, text)
@@ -190,10 +198,10 @@ async def post_registry_call(
             return 502, f"Your personal key for {server} could not be read ({type(e).__name__}). Try again."
         for field in ("personal_key", "personal_key_target", "personal_key_absent"):
             body.pop(field, None)
+        # The registry uses the answer only while this is still the called tool's target.
+        body["personal_key_target"] = {"gateway_instance_id": instance_id, "server": server}
         if key:
-            # The registry uses the key only while this is still the called tool's target.
             body["personal_key"] = key
-            body["personal_key_target"] = {"gateway_instance_id": instance_id, "server": server}
         else:
             body["personal_key_absent"] = True
     return status, text

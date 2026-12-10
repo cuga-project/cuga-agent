@@ -742,3 +742,53 @@ async def test_proxy_strips_personal_key(monkeypatch):
     assert "x-upstream-authorization" not in {h.lower() for h in sent["headers"]}
     forwarded = json.loads(sent["content"])
     assert forwarded == {"app_name": "a", "personal_key_absent": True}
+
+
+async def test_create_keeps_vault_value_when_row_cleanup_fails(client, vault, monkeypatch):
+    async def bind_fails(*_args, **_kwargs):
+        raise RuntimeError("database is down")
+
+    async def delete_fails(*_args, **_kwargs):
+        raise RuntimeError("database is down")
+
+    monkeypatch.setattr(pks, "bind_target", bind_fails)
+    monkeypatch.setattr(pks, "delete_key", delete_fails)
+    r = await client.post(
+        "/api/me/keys",
+        json={"name": "gh", "value": SECRET, "targets": [{"gateway_instance_id": GW, "server": "github"}]},
+    )
+    assert r.status_code == 500
+    assert r.json()["detail"] == routes._CREATE_PARTIAL
+    # The row may still be listed, so its value stays in Vault.
+    assert [c[0] for c in vault.calls] == ["write"]
+    assert SECRET in vault.data.values()
+
+
+async def test_update_conflict_or_missing_row_leaves_vault_unchanged(client, vault, monkeypatch):
+    kid = (await _create(client)).json()["id"]
+    vault.calls.clear()
+
+    async def name_taken(*_args, **_kwargs):
+        raise pks.KeyNameTaken("other")
+
+    monkeypatch.setattr(pks, "update_key", name_taken)
+    r = await client.put(f"/api/me/keys/{kid}", json={"name": "other", "value": "replacement-secret"})
+    assert r.status_code == 409
+
+    async def gone(*_args, **_kwargs):
+        return False
+
+    monkeypatch.setattr(pks, "update_key", gone)
+    r = await client.put(f"/api/me/keys/{kid}", json={"value": "replacement-secret"})
+    assert r.status_code == 404
+    assert vault.calls == []
+    assert "replacement-secret" not in vault.data.values()
+
+
+async def test_update_reports_saved_name_when_vault_write_fails(client, vault):
+    kid = (await _create(client)).json()["id"]
+    vault.fail_write = True
+    r = await client.put(f"/api/me/keys/{kid}", json={"name": "renamed", "value": "replacement-secret"})
+    assert r.status_code == 503
+    assert r.json()["detail"] == routes._UPDATE_VALUE_FAILED
+    assert [k["name"] for k in (await client.get("/api/me/keys")).json()] == ["renamed"]

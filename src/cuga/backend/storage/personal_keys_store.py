@@ -101,9 +101,17 @@ async def ensure_schema(store) -> None:
     await store.commit()
 
 
+# The store whose tables are known to exist, so each call does not run the CREATE statements again.
+# No lock: ensure_schema is safe to run twice, so two first calls at once are harmless.
+_schema_ready_for: Any = None
+
+
 async def _ready():
+    global _schema_ready_for
     store = _get_store()
-    await ensure_schema(store)
+    if _schema_ready_for is not store:
+        await ensure_schema(store)
+        _schema_ready_for = store
     return store, _ph(store)
 
 

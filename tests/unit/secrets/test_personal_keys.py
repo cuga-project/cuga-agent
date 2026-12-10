@@ -269,3 +269,30 @@ def test_no_client_raises(monkeypatch, sec):
     monkeypatch.setattr(personal_keys, "_new_client", lambda: None)
     with pytest.raises(RuntimeError):
         personal_keys.PersonalKeyVault().write("alice", str(uuid.uuid4()), "v")
+
+
+def test_disabled_on_kv_v1_mount(sec):
+    assert personal_keys.enabled() is True
+    sec(vault_kv_version="2")
+    assert personal_keys.enabled() is True
+    sec(vault_kv_version="1")
+    assert personal_keys.enabled() is False
+
+
+def test_read_started_before_delete_does_not_cache_the_old_value(vault, monkeypatch):
+    monkeypatch.setattr(personal_keys, "_generation", {})
+    kv = personal_keys.PersonalKeyVault()
+    key_id = str(uuid.uuid4())
+    kv.write("alice", key_id, "old-value")
+    real_read = vault.read_secret_version
+
+    def read_then_delete(path, mount_point, raise_on_deleted_version=True):
+        resp = real_read(path, mount_point, raise_on_deleted_version)
+        kv.delete("alice", key_id)  # another request deletes the key while this read runs
+        return resp
+
+    vault.read_secret_version = read_then_delete
+    assert kv.read("alice", key_id) == "old-value"
+    vault.read_secret_version = real_read
+    # The deleted value was not cached: the next read goes to Vault and finds nothing.
+    assert kv.read("alice", key_id) is None

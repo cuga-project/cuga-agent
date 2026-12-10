@@ -34,6 +34,11 @@ _MAX_SERVER_CHARS = 256
 
 _NOT_JSON = "The request body must be sent as JSON (Content-Type: application/json)"
 _VAULT_WRITE_FAILED = "The key could not be saved in Vault. Try again later."
+_CREATE_PARTIAL = "The key could not be saved. It may still appear in your list; delete it and try again."
+_UPDATE_VALUE_FAILED = (
+    "The name and description were saved, but the new value could not be saved in Vault. "
+    "The key keeps its old value. Try again later."
+)
 _VAULT_DELETE_FAILED = "The key could not be deleted from Vault. Nothing was changed. Try again later."
 _ROWS_DELETE_FAILED = "The key value was deleted, but the key could not be removed from your list. Try again."
 
@@ -211,7 +216,9 @@ async def create_my_key(request: Request, owner: str = Depends(_owner)) -> dict[
         try:
             await store.delete_key(tenant, owner, key_id)
         except Exception:
+            # Keep the Vault value: the row may still be listed, and then it must still work.
             logger.error("Personal key {}: removing the partial key failed", key_id)
+            raise HTTPException(status_code=500, detail=_CREATE_PARTIAL) from None
         await _vault_cleanup(owner, key_id)
         raise HTTPException(status_code=500, detail="The key could not be saved") from None
     logger.info("Personal key {} created", key_id)
@@ -237,14 +244,20 @@ async def update_my_key(key_id: str, request: Request, owner: str = Depends(_own
     ):
         raise HTTPException(status_code=409, detail="You already have a key with this name")
 
-    if value is not None:
-        await _vault_write(owner, key_id, value)
+    # The row first: a name conflict or a deleted key must leave the Vault value unchanged.
     try:
         updated = await store.update_key(tenant, owner, key_id, name, description)
     except store.KeyNameTaken:
         raise HTTPException(status_code=409, detail="You already have a key with this name") from None
     if not updated:
         raise HTTPException(status_code=404, detail="Key not found")
+    if value is not None:
+        try:
+            await _vault_write(owner, key_id, value)
+        except HTTPException:
+            if name is None and description is None:
+                raise
+            raise HTTPException(status_code=503, detail=_UPDATE_VALUE_FAILED) from None
     logger.info("Personal key {} updated", key_id)
     return await _item_for(tenant, owner, key_id)
 

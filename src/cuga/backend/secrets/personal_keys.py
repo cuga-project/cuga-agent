@@ -20,6 +20,8 @@ from loguru import logger
 _lock = threading.Lock()
 _client: Any = None
 _cache: dict[tuple[str, str], tuple[float, str]] = {}
+# Bumped by every write and delete of a key, so a read that started before cannot cache an old value.
+_generation: dict[tuple[str, str], int] = {}
 
 # Key owner of the signed-in user of this agent run (agent process, task-local). ``/stream``
 # sets it; ``resolve_for_call`` reads it when the registry asks for a personal key.
@@ -57,9 +59,13 @@ def _flag(value: Any) -> bool:
 
 
 def enabled() -> bool:
-    """True when the feature flag is on and secrets run in Vault mode."""
+    """True when the feature flag is on and secrets run in Vault mode on a KV v2 mount.
+
+    Keys are written, read and deleted with the KV v2 API, so a KV v1 mount turns the feature off.
+    """
     mode = str(_get("mode", "") or "").strip().lower()
-    return _flag(_get("personal_keys_enabled", False)) and mode == "vault"
+    kv_version = str(_get("vault_kv_version", "") or "").strip()
+    return _flag(_get("personal_keys_enabled", False)) and mode == "vault" and kv_version != "1"
 
 
 def owner_id(user: Any) -> str | None:
@@ -146,6 +152,13 @@ def _with_client(op: Any) -> Any:
         return op(client)
 
 
+def _forget(cache_key: tuple[str, str]) -> None:
+    """Drop the cached value and stop reads that are still running from caching theirs."""
+    with _lock:
+        _generation[cache_key] = _generation.get(cache_key, 0) + 1
+        _cache.pop(cache_key, None)
+
+
 def _cache_seconds() -> float:
     try:
         return max(0.0, float(_get("personal_keys_cache_seconds", 60)))
@@ -163,7 +176,7 @@ class PersonalKeyVault:
                 path=path, secret={"value": value}, mount_point=_mount()
             )
         )
-        _cache.pop((owner_id, key_id), None)
+        _forget((owner_id, key_id))
 
     def read(self, owner_id: str, key_id: str) -> str | None:
         path = vault_key_path(owner_id, key_id)
@@ -171,6 +184,8 @@ class PersonalKeyVault:
         hit = _cache.get(cache_key)
         if hit is not None and hit[0] > time.monotonic():
             return hit[1]
+        with _lock:
+            generation = _generation.get(cache_key, 0)
         import hvac
 
         try:
@@ -180,19 +195,20 @@ class PersonalKeyVault:
                 )
             )
         except hvac.exceptions.InvalidPath:
-            _cache.pop(cache_key, None)
             return None
         value = ((resp or {}).get("data") or {}).get("data", {}).get("value")
         if not isinstance(value, str):
             return None
         ttl = _cache_seconds()
         if ttl > 0:
-            _cache[cache_key] = (time.monotonic() + ttl, value)
+            with _lock:
+                if _generation.get(cache_key, 0) == generation:
+                    _cache[cache_key] = (time.monotonic() + ttl, value)
         return value
 
     def delete(self, owner_id: str, key_id: str) -> None:
         path = vault_key_path(owner_id, key_id)
-        _cache.pop((owner_id, key_id), None)
+        _forget((owner_id, key_id))
         import hvac
 
         try:

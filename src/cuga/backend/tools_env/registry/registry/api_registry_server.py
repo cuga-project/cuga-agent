@@ -356,7 +356,11 @@ KEY_REQUIRED = "key_required"
 
 
 # Added to the "key required" text for a call from a Docker/E2B sandbox, where a bound key is not used.
-SANDBOX_KEY_NOTE = " Personal keys are not available in sandboxed code runs."
+# In a sandboxed run the agent cannot read the key, so adding one would not help this run.
+SANDBOX_KEY_MESSAGE = (
+    "This tool needs your personal key for {server}, but personal keys are not available in "
+    "sandboxed code runs, so this tool cannot be used here."
+)
 
 
 def _key_required_result(
@@ -364,11 +368,14 @@ def _key_required_result(
 ) -> Dict[str, Any]:
     """A tool error (served with HTTP 200, like the rejected-call short-circuit)."""
     server = need["server"]
-    message = f"This tool needs your personal key for {server}. Add it in My keys and try again."
+    if sandbox:
+        message = SANDBOX_KEY_MESSAGE.format(server=server)
+    else:
+        message = f"This tool needs your personal key for {server}. Add it in My keys and try again."
     return {
         "status": "exception",
         "status_code": 401,
-        "message": message + (SANDBOX_KEY_NOTE if sandbox else ""),
+        "message": message,
         "error_type": "PersonalKeyRequired",
         "function_name": function_name,
         "gateway_instance_id": need["gateway_instance_id"],
@@ -427,6 +434,12 @@ async def personal_key_decision(
         )
         return KEY_REQUIRED, _key_required_result(need, request.function_name)
     if not request.personal_key_absent:
+        return KEY_ASK, mcp_gateway.personal_key_required_body(instance_id, server)
+    if request.personal_key_target is not None and not _same_target(
+        request.personal_key_target, instance_id, server
+    ):
+        # "No key" was found for another server: look again for this one. The sandbox sends no
+        # target, because it cannot read any key.
         return KEY_ASK, mcp_gateway.personal_key_required_body(instance_id, server)
     if need["credential"] == mcp_gateway.CREDENTIAL_PERSONAL_OR_SHARED and need.get("shared_ref"):
         from cuga.backend.secrets import resolve_secret

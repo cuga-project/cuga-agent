@@ -1,5 +1,6 @@
 """Personal key store on the production PostgreSQL store (`ProdRelationalStore`)."""
 
+import asyncio
 import os
 import uuid
 
@@ -23,7 +24,10 @@ async def pg(monkeypatch):
     admin = await asyncpg.connect(dsn)
     await admin.execute(f'CREATE SCHEMA "{schema}"')
     store = ProdRelationalStore(dsn, "config")
-    store._pool = await asyncpg.create_pool(dsn, server_settings={"search_path": schema})
+    # The store keeps one pool per event loop; register this loop's pool so the tables go to `schema`.
+    store._pools[asyncio.get_running_loop()] = await asyncpg.create_pool(
+        dsn, server_settings={"search_path": schema}
+    )
     monkeypatch.setattr(personal_keys_store, "_get_store", lambda: store)
     try:
         yield store, schema, "tenant-" + uuid.uuid4().hex, admin

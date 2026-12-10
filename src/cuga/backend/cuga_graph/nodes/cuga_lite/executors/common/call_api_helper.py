@@ -175,6 +175,7 @@ class CallApiHelper:
 import asyncio
 import json
 import socket
+import time
 import urllib.error
 import urllib.request
 
@@ -194,7 +195,14 @@ async def call_api(app_name, api_name, args=None, *, knowledge_run_token=None):
     # personal_key_required; the sandbox cannot read the key, so the call is sent once more
     # with personal_key_absent (the registry then uses the shared key or answers "key required",
     # with a note that personal keys are not available in sandboxed runs: personal_key_sandbox).
+    # Both POSTs share one timeout budget.
+    deadline = time.monotonic() + {timeout_seconds}
     for _attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Exception(
+                f"Tool call {{api_name!r}} (app={{app_name!r}}) timed out after {timeout_seconds} seconds"
+            )
         req = urllib.request.Request(
             url,
             data=json.dumps(body).encode(),
@@ -204,7 +212,7 @@ async def call_api(app_name, api_name, args=None, *, knowledge_run_token=None):
         try:
             loop = asyncio.get_event_loop()
             def _do_request():
-                with urllib.request.urlopen(req, timeout={timeout_seconds}) as resp:
+                with urllib.request.urlopen(req, timeout=remaining) as resp:
                     return resp.read().decode()
             response_data = await loop.run_in_executor(None, _do_request)
             try:

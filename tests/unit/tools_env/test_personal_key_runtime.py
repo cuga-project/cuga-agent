@@ -149,8 +149,8 @@ async def test_sandbox_key_required_text_says_keys_are_not_available(monkeypatch
     response = await registry.call(GITHUB_FN, personal_key_absent=True, personal_key_sandbox=True)
     body = json.loads(response.body)
     assert body["message"] == (
-        "This tool needs your personal key for github. Add it in My keys and try again."
-        " Personal keys are not available in sandboxed code runs."
+        "This tool needs your personal key for github, but personal keys are not available in "
+        "sandboxed code runs, so this tool cannot be used here."
     )
     assert body["error_type"] == "PersonalKeyRequired"
     registry.reg.call_function.assert_not_awaited()
@@ -677,7 +677,8 @@ async def test_post_registry_call_sends_absent_when_no_binding(resolver):
     assert status == 200
     assert session.posts[1]["json"]["personal_key_absent"] is True
     assert "personal_key" not in session.posts[1]["json"]
-    assert "personal_key_target" not in session.posts[1]["json"]
+    # The "no key" answer names the target it was looked up for.
+    assert session.posts[1]["json"]["personal_key_target"] == GITHUB_TARGET
     # The agent path keeps the spec text: it never marks the call as a sandbox call.
     assert "personal_key_sandbox" not in session.posts[1]["json"]
 
@@ -897,8 +898,8 @@ def sandbox_call_api(monkeypatch):
 
 KEY_REQUIRED_RESULT = {
     "status": "exception",
-    "message": "This tool needs your personal key for github. Add it in My keys and try again."
-    " Personal keys are not available in sandboxed code runs.",
+    "message": "This tool needs your personal key for github, but personal keys are not available in "
+    "sandboxed code runs, so this tool cannot be used here.",
 }
 
 
@@ -936,3 +937,36 @@ async def test_sandbox_call_api_success_is_one_post(sandbox_call_api):
     sandbox_call_api.answers.append(OK)
     assert await sandbox_call_api.call_api("team_tools", PLAIN_FN, {}) == {"ok": True}
     assert len(sandbox_call_api.sent) == 1
+
+
+@pytest.mark.unit
+async def test_absent_for_another_target_asks_again(monkeypatch):
+    registry = Registry(monkeypatch, _config())
+    other = {"gateway_instance_id": INSTANCE, "server": "jira"}
+    response = await registry.call(GITHUB_FN, personal_key_absent=True, personal_key_target=other)
+    assert response.status_code == 401
+    assert json.loads(response.body) == mcp_gateway.personal_key_required_body(INSTANCE, "github")
+    registry.reg.call_function.assert_not_awaited()
+    # The same target: the user has no key for it, so the tool reports that.
+    response = await registry.call(GITHUB_FN, personal_key_absent=True, personal_key_target=GITHUB_TARGET)
+    assert json.loads(response.body)["error_type"] == "PersonalKeyRequired"
+
+
+@pytest.mark.unit
+async def test_post_registry_call_uses_one_timeout_for_the_whole_exchange(resolver, monkeypatch):
+    import asyncio as _asyncio
+
+    from cuga.backend.tools_env.registry.utils import api_utils
+
+    now = {"t": 100.0}
+    monkeypatch.setattr(api_utils.time, "monotonic", lambda: now["t"])
+
+    async def slow_lookup(gateway_instance_id, server):
+        now["t"] += 11  # the key lookup uses up the 10-second budget
+        return KEY
+
+    monkeypatch.setattr(personal_keys, "resolve_for_call", slow_lookup)
+    session = FakeSession(KEY_ASK, OK)
+    with pytest.raises(_asyncio.TimeoutError):
+        await post_registry_call(session, "http://registry/functions/call", {"args": {}}, 10)
+    assert len(session.posts) == 1
