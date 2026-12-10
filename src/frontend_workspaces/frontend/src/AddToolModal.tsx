@@ -678,10 +678,15 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   const renderCredentialControl = (server: string) => {
     const cred = credentialOf(server);
     const matchedRef = matchSecretRef(cred.shared_ref ?? "", secretsList);
-    // Env secrets are listed by their bare name.
-    const sharedValue = matchedRef.startsWith("env://") ? matchedRef.slice("env://".length) : matchedRef;
+    // Env secrets are listed by their bare name (local mode). In vault mode every option is a vault://
+    // ref, so a saved env:// ref that matches no option is shown as it is, marked "not in list".
+    const bareEnv = matchedRef.startsWith("env://") ? matchedRef.slice("env://".length) : matchedRef;
+    const sharedValue = secretsList.some((s) => s.ref === bareEnv) ? bareEnv : matchedRef;
     const headerChoice: HeaderChoice = customHeaderServers[server] ? "custom" : headerChoiceOf(cred);
-    const orphan = !!cred.shared_ref && storedRefMissingFromList(cred.shared_ref, secretsList, sharedValue);
+    const orphan = !!cred.shared_ref && (
+      storedRefMissingFromList(cred.shared_ref, secretsList, sharedValue)
+      || !secretsList.some((s) => s.ref === sharedValue)
+    );
     return (
       <div className="add-tool-gateway-credential">
         <Select

@@ -93,6 +93,8 @@ export function PersonalKeyStatus({ agentId, loadingFallback }: { agentId: strin
       if (!res.ok) {
         const message = await bindError(res);
         if (forAgent === agentRef.current) setRowErrors((prev) => ({ ...prev, [id]: message }));
+        // 404: the key was deleted (for example in My keys); reload so it leaves the list.
+        if (res.status === 404 && forAgent === agentRef.current) void load(false);
         return;
       }
       setTargets((prev) => prev.map((t) => (targetId(t) === id ? { ...t, key_id: key.id } : t)));

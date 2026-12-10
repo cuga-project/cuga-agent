@@ -1815,7 +1815,7 @@ export function ChatLanding() {
               {rightSection === "configuration" && !configLoading && isSupervisor && (
                 <SupervisorRoster members={agentConfig.supervisedAgents ?? []} agents={availableAgents} />
               )}
-              {rightSection === "configuration" && !configLoading && !isSupervisor && personalKeysEnabled && (
+              {rightSection === "configuration" && !configLoading && !isSupervisor && personalKeysEnabled && authorizationEnabled && user !== null && (
                 <PersonalKeyStatus
                   agentId={effectiveChatAgentId}
                   loadingFallback={<ContentSkeleton label="Loading your keys…" rows={2} />}
