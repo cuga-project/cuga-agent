@@ -13,6 +13,7 @@ interface AuthContextType {
   user: UserInfo | null;
   isLoading: boolean;
   authorizationEnabled: boolean;
+  personalKeysEnabled: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -21,6 +22,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [authorizationEnabled, setAuthorizationEnabled] = useState(false);
+  const [personalKeysEnabled, setPersonalKeysEnabled] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const config = await api.getAuthConfig();
         if (!cancelled) {
           setAuthorizationEnabled(config.authorization_enabled || false);
+          setPersonalKeysEnabled(config.personal_keys_enabled === true);
         }
         
         if (!config.enabled) {
@@ -66,7 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, authorizationEnabled }}>
+    <AuthContext.Provider value={{ user, isLoading, authorizationEnabled, personalKeysEnabled }}>
       {children}
     </AuthContext.Provider>
   );

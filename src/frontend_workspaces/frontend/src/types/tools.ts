@@ -26,14 +26,42 @@ export interface GatewayToolDef {
   name: string;
   description: string;
   inputSchema?: Record<string, unknown>;
+  /** The gateway MCP server (discovery group name) that provides the tool. */
+  server?: string;
+}
+
+/** A selected tool's gateway MCP server, saved with service ID entries (their tools are listed from the gateway). */
+export interface GatewayToolServer {
+  name: string;
+  server: string;
+}
+
+/** Whose credential a gateway MCP server uses upstream. */
+export type GatewayCredentialMode = "gateway" | "personal" | "personal_or_shared";
+
+/** How a personal key is sent in the upstream header. */
+export type GatewayHeaderFormat = "bearer" | "raw";
+
+/** Credential setting of one gateway MCP server (a discovery group). */
+export interface GatewayServerCredential {
+  name: string;
+  credential: GatewayCredentialMode;
+  /** Agent secret reference; only for `personal_or_shared`. */
+  shared_ref?: string;
+  header_format?: GatewayHeaderFormat;
+  /** The header that carries a personal key. Missing means `Authorization`. */
+  header_name?: string;
 }
 
 /** MCP gateway instance entry. `url` holds the instance URL (https://<gateway>/?instance=<id>). */
 export interface ToolGateway {
   instance_url: string;
   run_as: GatewayRunAs;
-  /** Signed-in user mode: the selected tools' definitions, so the registry needs no API key. */
-  tools?: GatewayToolDef[];
+  /** Signed-in user mode: the selected tools' definitions, so the registry needs no API key.
+   *  Service ID mode: only each selected tool's name and server; a personal key is sent only to that server. */
+  tools?: GatewayToolDef[] | GatewayToolServer[];
+  /** Per-server credential settings; a server without an entry uses the gateway's own credential. */
+  servers?: GatewayServerCredential[];
 }
 
 /** A tool the gateway instance exposes, grouped by the gateway's MCP server. */

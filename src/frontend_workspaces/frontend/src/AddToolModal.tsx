@@ -17,9 +17,21 @@ import {
   Checkbox,
 } from "@carbon/react";
 import { Template, Folder, Connect } from "@carbon/icons-react";
-import type { ToolEntry, ToolAuth, AuthType, GatewayServer, GatewayRunAs, GatewayToolDef } from "./types/tools";
+import type {
+  ToolEntry,
+  ToolAuth,
+  AuthType,
+  GatewayServer,
+  GatewayRunAs,
+  GatewayToolDef,
+  GatewayToolServer,
+  GatewayCredentialMode,
+  GatewayServerCredential,
+} from "./types/tools";
 import { AUTH_TYPE_OPTIONS, parseGatewayInstanceUrl } from "./types/tools";
 import * as api from "./api";
+import { useAuth } from "./AuthContext";
+import { matchSecretRef, secretIdFromRef, storedRefMissingFromList } from "./secretRefUtils";
 import "./AddToolModal.css";
 
 interface AddToolModalProps {
@@ -42,6 +54,110 @@ const SECRET_REF_PREFIXES = ["db://", "vault://", "aws://", "env://"];
 /** A saved secret selected for a gateway: env secrets are listed by their bare name. */
 function gatewaySecretRef(value: string): string {
   return SECRET_REF_PREFIXES.some((p) => value.startsWith(p)) ? value : `env://${value}`;
+}
+
+const CREDENTIAL_OPTIONS: { value: GatewayCredentialMode; text: string }[] = [
+  { value: "gateway", text: "Gateway handles it" },
+  { value: "personal", text: "Each user's personal key" },
+  { value: "personal_or_shared", text: "Personal key, else agent secret" },
+];
+
+const HEADER_AUTHORIZATION = "Authorization";
+const HEADER_X_API_KEY = "X-API-Key"; // pragma: allowlist secret
+
+/** How the "Key is sent as" select shows a header setting. */
+type HeaderChoice = "authorization_bearer" | "authorization_raw" | "x_api_key" | "custom";
+
+const HEADER_CHOICE_OPTIONS: { value: HeaderChoice; text: string }[] = [
+  { value: "authorization_bearer", text: "Authorization: Bearer <key>" },
+  { value: "authorization_raw", text: "Authorization: <key>" },
+  { value: "x_api_key", text: "X-API-Key: <key>" }, // pragma: allowlist secret
+  { value: "custom", text: "Custom header" },
+];
+
+const HEADER_PASSTHROUGH_HELP =
+  "The gateway sends this header only if it is in the server's Passthrough Headers in the gateway (X-API-Key is there by default).";
+const HEADER_NAME_INVALID_TEXT = "Use letters, digits and - only; some headers are not allowed";
+
+// Same rules as valid_header_name in the registry (mcp_gateway.py): letters, digits and "-",
+// 1-64 characters, and not one of these names (compared in lower case).
+const HEADER_NAME_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+const BLOCKED_HEADER_NAMES = new Set([
+  "cookie",
+  "set-cookie",
+  "host",
+  "content-type",
+  "content-length",
+  "connection",
+  "transfer-encoding",
+  "te",
+  "trailer",
+  "upgrade",
+  "keep-alive",
+  "proxy-authorization",
+  "proxy-connection",
+  "x-upstream-authorization",
+  "mcp-session-id",
+  "x-mcp-session-id",
+  "mcp-protocol-version",
+  "x-context-forge-gateway-id",
+  "accept",
+]);
+
+function isValidHeaderName(name: string): boolean {
+  return HEADER_NAME_PATTERN.test(name) && !BLOCKED_HEADER_NAMES.has(name.toLowerCase());
+}
+
+/** The saved header name; a missing name means Authorization, a null or empty one stays empty (invalid). */
+function headerNameOf(cred: GatewayServerCredential): string { // pragma: allowlist secret
+  return cred.header_name === undefined ? HEADER_AUTHORIZATION : cred.header_name ?? "";
+}
+
+/** The select choice for a saved setting; any other header name is a custom one. */
+function headerChoiceOf(cred: GatewayServerCredential): HeaderChoice { // pragma: allowlist secret
+  const name = headerNameOf(cred);
+  const format = cred.header_format ?? "bearer";
+  if (name.toLowerCase() === HEADER_AUTHORIZATION.toLowerCase()) {
+    return format === "raw" ? "authorization_raw" : "authorization_bearer";
+  }
+  if (name === HEADER_X_API_KEY && format === "raw") return "x_api_key";
+  return "custom";
+}
+
+/** The `header_name` and `header_format` a select choice sets. */
+function headerSettingFor(choice: HeaderChoice): Pick<GatewayServerCredential, "header_name" | "header_format"> {
+  switch (choice) {
+    case "authorization_bearer":
+      return { header_name: HEADER_AUTHORIZATION, header_format: "bearer" };
+    case "authorization_raw":
+      return { header_name: HEADER_AUTHORIZATION, header_format: "raw" };
+    case "x_api_key":
+      return { header_name: HEADER_X_API_KEY, header_format: "raw" };
+    default:
+      return { header_name: HEADER_AUTHORIZATION, header_format: "bearer" };
+  }
+}
+
+/** A server's credential settings as edited in the form (no default fields dropped). */
+type ServerCredentialMap = Record<string, GatewayServerCredential>;
+
+function credentialMapFrom(servers: GatewayServerCredential[] | undefined): ServerCredentialMap {
+  const map: ServerCredentialMap = {};
+  (servers ?? []).forEach((s) => {
+    if (s && typeof s.name === "string" && s.name) map[s.name] = { ...s };
+  });
+  return map;
+}
+
+/** Identifies a gateway instance: the URL's origin and its instance ID ("" when not a gateway URL). */
+function gatewayInstanceKey(url: string): string {
+  const id = parseGatewayInstanceUrl(url);
+  if (!id) return "";
+  try {
+    return `${new URL(url.trim()).origin}\u0000${id}`;
+  } catch {
+    return "";
+  }
 }
 
 // Pre-configured tool templates
@@ -149,6 +265,8 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   }, [launcherButtonRef]);
   const init = initFromTool(initial);
   const gatewayForm = !!gatewayOnly || !!initial?.gateway;
+  // Per-server credential choices are shown (and changed) only when personal keys are on.
+  const { personalKeysEnabled } = useAuth();
   if (gatewayOnly && !initial) {
     init.mcpMode = "gateway";
     init.description = "Tools from the MCP gateway";
@@ -184,6 +302,11 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     () => new Set(initial?.gateway ? initial.include ?? [] : [])
   );
   const [gatewayRunAs, setGatewayRunAs] = useState<GatewayRunAs>(initial?.gateway?.run_as ?? "user");
+  const [serverKeyModes, setServerKeyModes] = useState<ServerCredentialMap>(
+    () => credentialMapFrom(initial?.gateway?.servers)
+  );
+  // Servers where the admin picked "Custom header" (kept even when the typed name equals a preset).
+  const [customHeaderServers, setCustomHeaderServers] = useState<Record<string, boolean>>({});
   const [gatewayConnecting, setGatewayConnecting] = useState(false);
   const [gatewayError, setGatewayError] = useState("");
   const [submitError, setSubmitError] = useState("");
@@ -201,6 +324,20 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     }
     previousDiscoveryContext.current = discoveryContext;
   }, [discoveryContext]);
+
+  // Per-server credential settings belong to one gateway instance. They are reset only when the
+  // instance changes (back to the saved ones when returning to the edited entry's instance);
+  // a change of key or run_as on the same instance keeps them.
+  const savedInstanceKey = initial?.gateway ? gatewayInstanceKey(initial.gateway.instance_url) : "";
+  const currentInstanceKey = gatewayInstanceKey(url);
+  const sameInstanceAsSaved = !!savedInstanceKey && currentInstanceKey === savedInstanceKey;
+  const previousInstanceKey = useRef(currentInstanceKey);
+  useEffect(() => {
+    if (previousInstanceKey.current === currentInstanceKey) return;
+    previousInstanceKey.current = currentInstanceKey;
+    setServerKeyModes(sameInstanceAsSaved ? credentialMapFrom(initial?.gateway?.servers) : {});
+    setCustomHeaderServers({});
+  }, [currentInstanceKey, sameInstanceAsSaved, initial]);
 
   useEffect(() => {
     setSecretsLoading(true);
@@ -253,12 +390,25 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   const needsKey = !isGateway && (authOption?.needsKey ?? false);
   const gatewayInstanceId = isGateway ? parseGatewayInstanceUrl(url) : null;
   const gatewayUserMode = isGateway && gatewayRunAs === "user";
-  // Definitions of the selected tools: from the last Connect, else as saved on the edited entry.
+  // As saved on the edited entry: full definitions (user mode) or only name and server (service ID mode).
+  const initialTools: (GatewayToolDef | GatewayToolServer)[] = initial?.gateway?.tools ?? [];
+  // Definitions of the selected tools: from the last Connect, else as saved on the edited user-mode entry.
   const selectedToolDefs: GatewayToolDef[] = (() => {
     const known = new Map<string, GatewayToolDef>();
-    (initial?.gateway?.tools ?? []).forEach((t) => known.set(t.name, t));
-    (gatewayServers ?? []).forEach((sv) => sv.tools.forEach((t) => known.set(t.name, t)));
+    if (initial?.gateway?.run_as === "user") initialTools.forEach((t) => known.set(t.name, { description: "", ...t }));
+    (gatewayServers ?? []).forEach((sv) => sv.tools.forEach((t) => known.set(t.name, { ...t, server: sv.name })));
     return [...gatewaySelected].sort().map((n) => known.get(n)).filter((t): t is GatewayToolDef => !!t);
+  })();
+  // The gateway server of each selected tool, from the last Connect, else as saved. A service ID
+  // entry saves only this map: the registry sends a personal key only to the tool's saved server.
+  const selectedToolServers: GatewayToolServer[] = (() => {
+    const servers = new Map<string, string>();
+    initialTools.forEach((t) => { if (t.server) servers.set(t.name, t.server); });
+    (gatewayServers ?? []).forEach((sv) => sv.tools.forEach((t) => servers.set(t.name, sv.name)));
+    return [...gatewaySelected].sort().flatMap((n) => {
+      const server = servers.get(n);
+      return server ? [{ name: n, server }] : [];
+    });
   })();
   // The selected saved secret (by the "Use saved secret" choice, not by the value's form: an env
   // secret is a bare name), else the ref stored on the edited entry when nothing is entered.
@@ -273,6 +423,55 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
     const v = authValue.trim();
     return v && !useSavedSecret ? v : "";
   })();
+
+  const credentialOf = (server: string): GatewayServerCredential =>
+    serverKeyModes[server] ?? { name: server, credential: "gateway" };
+  const updateCredential = (server: string, patch: Partial<GatewayServerCredential>) =>
+    setServerKeyModes((prev) => {
+      const next: GatewayServerCredential = { ...(prev[server] ?? { name: server, credential: "gateway" }), ...patch, name: server };
+      if (next.credential !== "personal_or_shared") delete next.shared_ref;
+      return { ...prev, [server]: next };
+    });
+  // Servers of the saved entry, shown for editing before the next Connect.
+  const savedServerNames = !sameInstanceAsSaved ? [] : [
+    ...new Set([
+      ...initialTools.map((t) => t.server).filter((n): n is string => !!n),
+      ...(initial?.gateway?.servers ?? []).map((s) => s.name),
+    ]),
+  ].sort();
+  // Servers whose credential control is on screen now (none while personal keys are off).
+  const visibleServerNames = !isGateway || !personalKeysEnabled
+    ? []
+    : gatewayServers ? gatewayServers.map((sv) => sv.name) : savedServerNames;
+  // The `servers` to save: every entry the admin changed or that was saved before (never dropped on edit).
+  // Saved entries of the same instance that are not in the form state are kept as they were. While
+  // personal keys are off the controls are hidden and the saved entries are kept unchanged.
+  const savedServers = (): GatewayServerCredential[] => !personalKeysEnabled
+    ? (sameInstanceAsSaved ? initial?.gateway?.servers ?? [] : [])
+    : [
+      ...Object.values(serverKeyModes),
+      ...(sameInstanceAsSaved ? initial?.gateway?.servers ?? [] : []).filter((s) => !(s.name in serverKeyModes)),
+    ]
+      .filter((c) => c.credential !== "gateway" || initial?.gateway?.servers?.some((s) => s.name === c.name))
+      .map((c) => ({
+        name: c.name,
+        credential: c.credential,
+        ...(c.credential === "personal_or_shared" && c.shared_ref ? { shared_ref: c.shared_ref } : {}),
+        header_format: c.header_format ?? "bearer",
+        // A saved invalid name stays as it is (no key is sent); only a missing name means Authorization.
+        header_name: c.header_name === undefined ? HEADER_AUTHORIZATION : c.header_name,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  // Only servers on screen are checked: a hidden entry must not block Save without a visible reason.
+  const sharedRefMissing = visibleServerNames.some((n) => {
+    const c = serverKeyModes[n];
+    return c?.credential === "personal_or_shared" && !c.shared_ref;
+  });
+  // A server that sends a personal key needs a valid header name.
+  const headerNameInvalid = visibleServerNames.some((n) => {
+    const c = serverKeyModes[n];
+    return !!c && c.credential !== "gateway" && !isValidHeaderName(headerNameOf(c));
+  });
 
   const connectGateway = async () => {
     if (busy) return;
@@ -328,7 +527,12 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
           url: url.trim(),
           transport: "http",
           description: description.trim() || undefined,
-          gateway: { instance_url: url.trim(), run_as: "user", tools: selectedToolDefs },
+          gateway: {
+            instance_url: url.trim(),
+            run_as: "user",
+            tools: selectedToolDefs,
+            ...(savedServers().length > 0 ? { servers: savedServers() } : {}),
+          },
           include: [...gatewaySelected].sort(),
         });
         onClose();
@@ -357,7 +561,13 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
           url: url.trim(),
           transport: "http",
           description: description.trim() || undefined,
-          gateway: { instance_url: url.trim(), run_as: "service" },
+          gateway: {
+            instance_url: url.trim(),
+            run_as: "service",
+            // Tools are listed from the gateway; only each selected tool's server is saved.
+            ...(selectedToolServers.length > 0 ? { tools: selectedToolServers } : {}),
+            ...(savedServers().length > 0 ? { servers: savedServers() } : {}),
+          },
           auth: { type: GATEWAY_AUTH_TYPE, value: ref },
           include: [...gatewaySelected].sort(),
         });
@@ -452,6 +662,8 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
   const gatewayValid =
     !!gatewayInstanceId &&
     gatewaySelected.size > 0 &&
+    !sharedRefMissing &&
+    !headerNameInvalid &&
     (gatewayUserMode ? selectedToolDefs.length === gatewaySelected.size : !!(gatewayPlainKey || gatewayKeyRef));
   const valid = !nameError && !envError && description.trim().length > 0 && (
     type === "openapi"
@@ -462,6 +674,85 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
           ? command.trim().length > 0
           : url.trim().length > 0
   );
+
+  const renderCredentialControl = (server: string) => {
+    const cred = credentialOf(server);
+    const matchedRef = matchSecretRef(cred.shared_ref ?? "", secretsList);
+    // Env secrets are listed by their bare name.
+    const sharedValue = matchedRef.startsWith("env://") ? matchedRef.slice("env://".length) : matchedRef;
+    const headerChoice: HeaderChoice = customHeaderServers[server] ? "custom" : headerChoiceOf(cred);
+    const orphan = !!cred.shared_ref && storedRefMissingFromList(cred.shared_ref, secretsList, sharedValue);
+    return (
+      <div className="add-tool-gateway-credential">
+        <Select
+          id={`gw-credential-${server}`}
+          size="sm"
+          labelText="Credential"
+          value={cred.credential}
+          disabled={busy}
+          onChange={(e) => updateCredential(server, { credential: e.target.value as GatewayCredentialMode })}
+        >
+          {CREDENTIAL_OPTIONS.map((o) => (
+            <SelectItem key={o.value} value={o.value} text={o.text} />
+          ))}
+        </Select>
+        {cred.credential === "personal_or_shared" && (
+          <Select
+            id={`gw-shared-${server}`}
+            size="sm"
+            labelText="Agent secret used when a user has no key"
+            value={sharedValue}
+            disabled={busy || secretsLoading}
+            invalid={!cred.shared_ref}
+            invalidText="Choose the agent secret to use when a user has no key"
+            onChange={(e) => updateCredential(server, { shared_ref: e.target.value ? gatewaySecretRef(e.target.value) : "" })}
+          >
+            <SelectItem value="" text="Select a secret" />
+            {orphan && cred.shared_ref && <SelectItem value={cred.shared_ref} text={`${secretIdFromRef(cred.shared_ref)} (not in list)`} />}
+            {secretsList.map((s) => (
+              <SelectItem key={s.id} value={s.ref} text={s.description ? `${s.id} — ${s.description}` : s.id} />
+            ))}
+          </Select>
+        )}
+        {cred.credential !== "gateway" && (
+          <Select
+            id={`gw-header-${server}`}
+            size="sm"
+            labelText="Key is sent as"
+            value={headerChoice}
+            disabled={busy}
+            helperText={headerChoice === "x_api_key" ? HEADER_PASSTHROUGH_HELP : undefined}
+            onChange={(e) => {
+              const choice = e.target.value as HeaderChoice;
+              const custom = choice === "custom";
+              setCustomHeaderServers((prev) => ({ ...prev, [server]: custom }));
+              // Going to Custom starts with an empty name (shown as invalid until the admin types one).
+              updateCredential(server, custom
+                ? { header_name: "", header_format: "raw" }
+                : headerSettingFor(choice));
+            }}
+          >
+            {HEADER_CHOICE_OPTIONS.map((o) => (
+              <SelectItem key={o.value} value={o.value} text={o.text} />
+            ))}
+          </Select>
+        )}
+        {cred.credential !== "gateway" && headerChoice === "custom" && (
+          <TextInput
+            id={`gw-header-name-${server}`}
+            size="sm"
+            labelText="Header name"
+            value={headerNameOf(cred)}
+            disabled={busy}
+            invalid={!isValidHeaderName(headerNameOf(cred))}
+            invalidText={HEADER_NAME_INVALID_TEXT}
+            helperText={HEADER_PASSTHROUGH_HELP}
+            onChange={(e) => updateCredential(server, { header_name: e.target.value })}
+          />
+        )}
+      </div>
+    );
+  };
 
   const secretFields = (
     <>
@@ -858,6 +1149,11 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
               )}
               {gatewayServers && (
                 <div className="add-tool-gateway-tools" aria-label="Gateway tools">
+                  {gatewayServers.length > 0 && (
+                    <h4 className="add-tool-gateway-summary cds--type-heading-compact-01">
+                      {gatewayServers.length} {gatewayServers.length === 1 ? "server" : "servers"} found — choose the tools for each
+                    </h4>
+                  )}
                   <p className="add-tool-gateway-selection" role="status" aria-live="polite">
                     Select the tools this agent may use ({gatewaySelected.size} selected)
                   </p>
@@ -869,11 +1165,12 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
                       <div key={sv.name} className="add-tool-gateway-server" role="group" aria-label={sv.name}>
                         <Checkbox
                           id={`gw-server-${sv.name}`}
-                          labelText={<strong>{sv.name} ({names.length})</strong>}
+                          labelText={<><strong>{sv.name}</strong> <span className="add-tool-gateway-server-count">({names.length} {names.length === 1 ? "tool" : "tools"})</span></>}
                           checked={all && names.length > 0}
                           indeterminate={!all && names.some((n) => gatewaySelected.has(n))}
                           onChange={(_e, { checked }) => toggleGatewayTools(names, !!checked)}
                         />
+                        {personalKeysEnabled && renderCredentialControl(sv.name)}
                         <div className="add-tool-gateway-server-tools">
                           {sv.tools.map((t) => (
                             <Checkbox
@@ -894,6 +1191,17 @@ export function AddToolModal({ onClose, onSave, initial, agentId, gatewayOnly, l
                 <p className="cds--type-helper-text-01" style={{ marginTop: "0.5rem" }}>
                   {gatewaySelected.size} tools selected. Connect to change the selection.
                 </p>
+              )}
+              {personalKeysEnabled && !gatewayServers && savedServerNames.length > 0 && (
+                <div className="add-tool-gateway-tools" aria-label="Server credentials">
+                  <p className="add-tool-gateway-selection">Server credentials</p>
+                  {savedServerNames.map((n) => (
+                    <div key={n} className="add-tool-gateway-server" role="group" aria-label={n}>
+                      <strong>{n}</strong>
+                      {renderCredentialControl(n)}
+                    </div>
+                  ))}
+                </div>
               )}
             </FormGroup>
           ) : (
