@@ -151,6 +151,33 @@ const FALLBACK_MCP = [
   { name: "cuga_local", hint: "local / system operations" },
 ];
 
+// A sub-agent's instructions are its whole skill prompt: numbered rules, templates, examples. In a
+// plain <p> the browser collapsed every line break, so a roster agent's card showed one dense block
+// of run-together text. Keep the lines, show the first few, and let the reader expand the rest.
+const INSTRUCTIONS_PREVIEW_LINES = 6;
+
+function AgentInstructions({ text }: { text?: string }) {
+  const [open, setOpen] = useState(false);
+  const body = (text || "").trim();
+  if (!body) return <p className="studio-muted">—</p>;
+  const long = body.split("\n").length > INSTRUCTIONS_PREVIEW_LINES || body.length > 420;
+  return (
+    <div className="studio-instructions-wrap">
+      <div
+        className={`studio-instructions${long && !open ? " studio-instructions--clamped" : ""}`}
+        style={long && !open ? ({ WebkitLineClamp: INSTRUCTIONS_PREVIEW_LINES } as React.CSSProperties) : undefined}
+      >
+        {body}
+      </div>
+      {long && (
+        <Button kind="ghost" size="sm" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+          {open ? "Show less" : "Show full instructions"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 // The Add/Edit agent form. A builder defines an agent = skill (prompt) + tools (mcp_servers) +
 // the connectors it may use (channels to converse on, integrations to watch/act on). Saving
 // upserts by name (POST for new, PUT for existing).
@@ -362,7 +389,7 @@ function AgentsTab({ refresh, onTry }: { refresh: number; onTry: (u: string) => 
               <span className="studio-card-title"><Bot size={18} /> {a.name}</span>
               <Tag type={(a.backend === "cuga" ? "blue" : "cool-gray") as any} size="sm">{a.backend}</Tag>
             </div>
-            <p className="studio-muted">{a.prompt || "—"}</p>
+            <AgentInstructions text={a.prompt} />
             <div className="studio-card-foot">
               {a.mcp_servers?.map((m: string) => (
                 <Tag key={m} type="teal" size="sm">{m}</Tag>

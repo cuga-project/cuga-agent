@@ -179,8 +179,61 @@ def test_summary_is_a_line_not_a_payload_dump():
 
 
 def test_summary_never_raises_on_a_sparse_payload():
-    for ev in ("pull_request", "issues", "push", "release", "create", "discussion", "wat"):
+    for ev in ("pull_request", "issues", "push", "release", "create", "discussion", "star", "wat"):
         assert isinstance(gh.summarize(ev, {}), str)
+
+
+@pytest.mark.unit
+def test_summary_names_a_star_and_the_new_total():
+    s = gh.summarize(
+        "star",
+        {
+            "action": "created",
+            "repository": {"full_name": "octo/demo", "stargazers_count": 42},
+            "sender": {"login": "kate"},
+        },
+    )
+    assert s == "kate starred octo/demo (now 42 stars)"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "assoc,flagged",
+    [
+        ("FIRST_TIME_CONTRIBUTOR", True),
+        ("FIRST_TIMER", True),
+        ("CONTRIBUTOR", False),
+        ("NONE", False),
+        (None, False),
+    ],
+)
+def test_summary_flags_a_first_time_contributor(assoc, flagged):
+    s = gh.summarize(
+        "pull_request",
+        {
+            "repository": {"full_name": "octo/demo"},
+            "sender": {"login": "kate"},
+            "pull_request": {"number": 7, "title": "t", "html_url": "u", "author_association": assoc},
+        },
+    )
+    assert ("first-time contributor" in s) is flagged
+
+
+@pytest.mark.unit
+def test_a_watcher_prompt_carries_the_summary_not_see_payload():
+    # The agent runs on describe(); GitHub payloads have none of the chat keys it reads, so before
+    # the fix every github watcher got "[github/new_pr] (see payload)" and nothing else.
+    from cuga.backend.events import direct_events
+
+    p = {
+        "repository": {"full_name": "octo/demo"},
+        "sender": {"login": "kate"},
+        "pull_request": {"number": 7, "title": "Fix the poller", "html_url": "https://x/7"},
+    }
+    p["_summary"] = gh.summarize("pull_request", p)
+    d = direct_events.describe("github", "new_pr", p)
+    assert d.startswith("[github/new_pr] PR #7 in octo/demo: Fix the poller")
+    assert "https://x/7" in d and "see payload" not in d
 
 
 # ── auth ────────────────────────────────────────────────────────────────────────────────────────

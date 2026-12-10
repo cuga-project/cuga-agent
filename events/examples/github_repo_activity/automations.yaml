@@ -1,0 +1,105 @@
+# Automations for the github_repo_activity roster, armed by an admin (not by chat users) with
+#   uv run python events/scripts/seed_automations.py events/examples/github_repo_activity/automations.yaml
+# ${VARS} are filled from the environment at seed time, so this file names no deployment:
+#   WATCH_REPO         owner/name watched by PUSH: it has our webhook (needs admin on the repo)
+#   POLL_REPO          owner/name watched by POLL: no webhook needed, read access is enough
+#   REPORT_REPO        owner/name of the daily report
+#   WATCH_CHANNEL_ID   Discord channel id that receives the live feed (PUSH and POLL)
+#   NEWS_CHANNEL_ID    Discord channel id that receives the daily report
+#
+# Delivery: each automation posts to the Discord channel in its thread (gw:discord:<channel id>),
+# exactly as if it had been armed from that channel. Prompt prefixes route the run in the roster:
+# [github/<event>], [repo-watch] and [repo-stars] → feed_writer, [repo-report] → news_editor.
+
+# The OWNER of these automations. The Studio (Flows tab) lists only the caller's own automations, and
+# a deployment without per-user login resolves every caller, the scheduler included, to the admin
+# principal. Seeded under any other scope they run fine but are invisible in the Studio.
+scope: default/default/admin
+timezone: UTC          # the events container's clock; cron times below are in this zone
+channel: discord
+
+automations:
+  # ── PUSH: GitHub tells CUGA (built-in GitHub catcher, signed webhook) ──
+  - id: watch-new-pr
+    kind: github
+    event: new_pr
+    repo: ${WATCH_REPO}
+    agent: feed_writer
+    channel_id: ${WATCH_CHANNEL_ID}
+    prompt: Post this GitHub event to the live feed.
+  - id: watch-new-issue
+    kind: github
+    event: new_issue
+    repo: ${WATCH_REPO}
+    agent: feed_writer
+    channel_id: ${WATCH_CHANNEL_ID}
+    prompt: Post this GitHub event to the live feed.
+  - id: watch-new-star
+    kind: github
+    event: new_star
+    repo: ${WATCH_REPO}
+    agent: feed_writer
+    channel_id: ${WATCH_CHANNEL_ID}
+    prompt: Post this GitHub event to the live feed.
+  - id: watch-new-release
+    kind: github
+    event: new_release
+    repo: ${WATCH_REPO}
+    agent: feed_writer
+    channel_id: ${WATCH_CHANNEL_ID}
+    prompt: Post this GitHub event to the live feed.
+
+  # ── POLL: CUGA checks GitHub itself (for a repo where we cannot add a webhook) ──
+  # Each poll has a PRE-CHECK: on every tick CUGA calls the tool in CODE (through core's /run/tool),
+  # compares the value at value_path with the stored one, and only acts when it moved. No LLM runs on a
+  # quiet tick, and the LLM never produces the value that gates delivery (it used to, and it invented
+  # posts). deliver: tool posts the tool's own lines (lines_path) as is. The first tick only records.
+  #   poll-activity  activity_cursor = the newest open/merge/close time (epoch seconds), from ONE call
+  #                  to GitHub's issues API. The threshold is relative, so it must be below
+  #                  1 s / 1.8e9 s: 1e-12. The 35-minute window covers the gap between 30-minute ticks.
+  #   poll-stars     the star total (can also go down when someone unstars).
+  - id: poll-activity
+    kind: poll
+    interval_seconds: 1800
+    agent: feed_writer
+    channel_id: ${WATCH_CHANNEL_ID}
+    watch:
+      kind: threshold
+      threshold: 0.000000000001
+      reset_policy: ratchet
+      value_path: activity_cursor
+    precheck:
+      app: repo_pulse
+      tool: activity
+      args: {repo: "${POLL_REPO}", minutes: 35}
+      value_path: activity_cursor
+      lines_path: lines
+      deliver: tool
+    prompt: "[repo-watch] Report the activity in ${POLL_REPO} in the last 35 minutes."
+  - id: poll-stars
+    kind: poll
+    interval_seconds: 1800
+    agent: feed_writer
+    channel_id: ${WATCH_CHANNEL_ID}
+    watch:
+      kind: threshold
+      threshold: 0.00001
+      reset_policy: ratchet
+      value_path: total
+    precheck:
+      app: repo_pulse
+      tool: stars
+      args: {repo: "${POLL_REPO}"}
+      value_path: total
+      lines_path: line
+      deliver: tool
+    prompt: "[repo-stars] Report the star total of ${POLL_REPO}."
+
+  # ── CRON: the clock wakes CUGA (native scheduler) ──
+  # 14:00 UTC = 09:00 EST (10:00 during EDT).
+  - id: daily-report
+    kind: cron
+    cron: "0 14 * * *"
+    agent: news_editor
+    channel_id: ${NEWS_CHANNEL_ID}
+    prompt: "[repo-report] Write today's report for ${REPORT_REPO}, window 24 hours."

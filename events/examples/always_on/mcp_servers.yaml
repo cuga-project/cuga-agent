@@ -1,0 +1,65 @@
+# MCP registry for the always_on roster, as baked into the always-on image
+# (cuga-apps build/always_on). CUGA launches each server as a stdio subprocess inside cuga-core.
+#
+# Each child gets ONLY the env listed here, so CUGA's own credentials (LLM keys, channel tokens)
+# never reach the tools. API keys live in a Code Engine secret mounted as files at MCP_SECRETS_DIR;
+# a server that needs one reads it itself (repo_pulse: GITHUB_TOKEN) or through with_secrets.sh,
+# which exports only the keys named in SECRET_KEYS for that one process.
+
+mcpServers:
+  cuga_web:
+    command: /bin/sh
+    args: ["/opt/cuga-apps/mcp_servers/_core/with_secrets.sh", "/app/.venv/bin/python", "-m", "mcp_servers.web.server", "--stdio"]
+    transport: stdio
+    cwd: /opt/cuga-apps
+    description: "Web: RSS/Atom feeds, links on a page, page text, web search (Tavily), YouTube, GitHub repo stats."
+    env:
+      PATH: &path /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      HOME: &home /tmp/always-on-tools-home
+      PYTHONPATH: &pp /opt/cuga-apps
+      MCP_SECRETS_DIR: &secrets /run/secrets/always-on-tools
+      SECRET_KEYS: TAVILY_API_KEY
+
+  cuga_knowledge:
+    command: /app/.venv/bin/python
+    args: ["-m", "mcp_servers.knowledge.server", "--stdio"]
+    transport: stdio
+    cwd: /opt/cuga-apps
+    description: "Research: arXiv search and papers, Hugging Face daily papers, Semantic Scholar, Wikipedia."
+    env: &plain_env
+      PATH: *path
+      HOME: *home
+      PYTHONPATH: *pp
+
+  repo_pulse:
+    command: /app/.venv/bin/python
+    args: ["-m", "mcp_servers.repo_pulse.server", "--stdio"]
+    transport: stdio
+    cwd: /opt/cuga-apps
+    description: "GitHub: new repos taking off (trending_repos) with README excerpts and star-farm copies removed; repo activity and stars."
+    env:
+      PATH: *path
+      HOME: *home
+      PYTHONPATH: *pp
+      MCP_SECRETS_DIR: *secrets
+
+  cuga_geo:
+    command: /app/.venv/bin/python
+    args: ["-m", "mcp_servers.geo.server", "--stdio"]
+    transport: stdio
+    cwd: /opt/cuga-apps
+    description: "Places: weather and 3-day forecast, public holidays, hikes, attractions, sunrise/sunset, time zones."
+    env: *plain_env
+
+  cuga_finance:
+    command: /bin/sh
+    args: ["/opt/cuga-apps/mcp_servers/_core/with_secrets.sh", "/app/.venv/bin/python", "-m", "mcp_servers.finance.server", "--stdio"]
+    transport: stdio
+    cwd: /opt/cuga-apps
+    description: "Markets: stock quotes (Alpha Vantage), crypto prices (CoinGecko), currency conversion."
+    env:
+      PATH: *path
+      HOME: *home
+      PYTHONPATH: *pp
+      MCP_SECRETS_DIR: *secrets
+      SECRET_KEYS: ALPHA_VANTAGE_API_KEY

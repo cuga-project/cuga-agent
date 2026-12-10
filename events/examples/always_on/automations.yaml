@@ -1,0 +1,301 @@
+# Automations for the always_on roster, armed by an admin (not by chat users) with
+#   uv run python events/scripts/seed_automations.py events/examples/always_on/automations.yaml
+# ${VARS} are filled from the environment at seed time, so this file names no deployment:
+#   LABS_CHANNEL_ID     Discord channel id for #ai-labs-cuga-watcher
+#   PAPERS_CHANNEL_ID   #papers-cuga-watcher
+#   REPOS_CHANNEL_ID    #repos-cuga-watcher
+#   LIFE_CHANNEL_ID     #daily-life-cuga-watcher
+#   MARKETS_CHANNEL_ID  #markets-cuga-watcher
+#   BRIEF_CHANNEL_ID    #daily-brief-cuga-watcher
+#
+# Every automation posts to the Discord channel in its thread (gw:discord:<channel id>). The tag at the
+# start of each prompt routes the run in the roster ([ai-labs] → lab_watcher, and so on).
+#
+# POLL = a pre-check in CODE on every tick (events/poll_precheck.py): CUGA calls the tool through core's
+# /run/tool, compares the value at value_path with what it saw before, and only then wakes the agent,
+# with ONLY the new items. A quiet tick runs no LLM and shows as NO_CHANGE in Studio → Runs.
+#   identity   new keys (feed links, paper ids, repo names). The first tick only records what is there.
+#   threshold  a number moved by at least `threshold` (0.03 = 3%) since the last alert (ratchet).
+# CRON = the clock wakes the agent, which calls its tools itself.
+#
+# Cron times are in UTC (the events container's clock). Comments give Eastern time: EST = UTC-5 from
+# November to March; during daylight saving (EDT) each post arrives one hour later in Eastern time.
+
+scope: default/default/admin   # the Studio lists only the admin principal's automations on this deployment
+timezone: UTC
+channel: discord
+
+automations:
+  # ── #ai-labs-cuga-watcher · lab_watcher ─────────────────────────────────────────────────────────
+  - id: labs-anthropic
+    kind: poll
+    interval_seconds: 3600
+    agent: lab_watcher
+    channel_id: ${LABS_CHANNEL_ID}
+    watch: {kind: identity, value_path: links.*.url}
+    precheck:   # Anthropic publishes no RSS feed: watch the links on its news page
+      app: cuga_web
+      tool: fetch_webpage_links
+      args: {url: "https://www.anthropic.com/news", limit: 150}
+      value_path: links.*.url
+      deliver: agent
+    prompt: "[ai-labs] New links on the Anthropic news page (lab: Anthropic). Post each new post; skip links that are not posts."
+
+  - id: labs-openai
+    kind: poll
+    interval_seconds: 3600
+    agent: lab_watcher
+    channel_id: ${LABS_CHANNEL_ID}
+    watch: {kind: identity, value_path: items.*.link}
+    precheck:
+      app: cuga_web
+      tool: fetch_feed
+      args: {url: "https://openai.com/news/rss.xml", max_items: 20}
+      value_path: items.*.link
+      deliver: agent
+    prompt: "[ai-labs] New posts on the OpenAI news feed (lab: OpenAI). Post each one."
+
+  - id: labs-mistral
+    kind: poll
+    interval_seconds: 3600
+    agent: lab_watcher
+    channel_id: ${LABS_CHANNEL_ID}
+    watch: {kind: identity, value_path: items.*.link}
+    precheck:
+      app: cuga_web
+      tool: fetch_feed
+      args: {url: "https://mistral.ai/rss.xml", max_items: 20}
+      value_path: items.*.link
+      deliver: agent
+    prompt: "[ai-labs] New posts on the Mistral AI blog (lab: Mistral). Post each one."
+
+  - id: labs-deepmind
+    kind: poll
+    interval_seconds: 7200
+    agent: lab_watcher
+    channel_id: ${LABS_CHANNEL_ID}
+    watch: {kind: identity, value_path: items.*.link}
+    precheck:
+      app: cuga_web
+      tool: fetch_feed
+      args: {url: "https://deepmind.google/blog/rss.xml", max_items: 20}
+      value_path: items.*.link
+      deliver: agent
+    prompt: "[ai-labs] New posts on the Google DeepMind blog (lab: Google DeepMind). Post each one."
+
+  - id: labs-hf-blog
+    kind: poll
+    interval_seconds: 7200
+    agent: lab_watcher
+    channel_id: ${LABS_CHANNEL_ID}
+    watch: {kind: identity, value_path: items.*.link}
+    precheck:
+      app: cuga_web
+      tool: fetch_feed
+      args: {url: "https://huggingface.co/blog/feed.xml", max_items: 20}
+      value_path: items.*.link
+      deliver: agent
+    prompt: "[ai-labs] New posts on the Hugging Face blog (lab: Hugging Face). Post each one."
+
+  - id: labs-hacker-news
+    kind: poll
+    interval_seconds: 1800
+    agent: lab_watcher
+    channel_id: ${LABS_CHANNEL_ID}
+    watch: {kind: identity, value_path: items.*.link}
+    precheck:   # stories about AI agents once they pass 150 points
+      app: cuga_web
+      tool: fetch_feed
+      args: {url: "https://hnrss.org/newest?q=AI+agents&points=150", max_items: 20}
+      value_path: items.*.link
+      deliver: agent
+    prompt: "[ai-labs] Hacker News stories about AI agents that just passed 150 points (source: Hacker News). Post each one."
+
+  # ── #papers-cuga-watcher · paper_watcher ────────────────────────────────────────────────────────
+  - id: papers-hf-daily
+    kind: poll
+    interval_seconds: 7200
+    agent: paper_watcher
+    channel_id: ${PAPERS_CHANNEL_ID}
+    watch: {kind: identity, value_path: papers.*.id}
+    precheck:   # topics filter in code; the agent then picks the best fits
+      app: cuga_knowledge
+      tool: hf_daily_papers
+      args: {topics: [agent, agentic, LLM, language model, benchmark, evaluation, reasoning, generative, tool use], limit: 50}
+      value_path: papers.*.id
+      deliver: agent
+    prompt: "[papers] New on Hugging Face Daily Papers. Post the ones about agentic AI, LLMs, LLM benchmarking or GenAI, best first, at most 5."
+
+  - id: papers-arxiv-agents
+    kind: poll
+    interval_seconds: 21600
+    agent: paper_watcher
+    channel_id: ${PAPERS_CHANNEL_ID}
+    watch: {kind: identity, value_path: results.*.arxiv_id}
+    precheck:
+      app: cuga_knowledge
+      tool: search_arxiv
+      args: {query: 'agentic OR "LLM agents" OR "LLM benchmark" OR "tool use"', max_results: 15, category: cs.CL}
+      value_path: results.*.arxiv_id
+      deliver: agent
+    prompt: "[papers] New arXiv papers (cs.CL) on agents, LLMs and LLM benchmarking. Post the ones worth reading, best first, at most 5, and say why."
+
+  - id: papers-of-the-day
+    kind: cron
+    cron: "30 13 * * *"          # 08:30 ET
+    agent: paper_watcher
+    channel_id: ${PAPERS_CHANNEL_ID}
+    prefetch:
+      - {name: papers, app: cuga_knowledge, tool: hf_daily_papers, max_items: 1, max_chars: 1500,
+         args: {topics: [agent, agentic, LLM, language model, benchmark, evaluation, reasoning, generative], limit: 50}}
+    prompt: "[papers] Paper of the day: write it about papers[0]."
+
+  # ── #repos-cuga-watcher · repo_scout ────────────────────────────────────────────────────────────
+  - id: repos-breakout
+    kind: poll
+    interval_seconds: 14400
+    agent: repo_scout
+    channel_id: ${REPOS_CHANNEL_ID}
+    watch: {kind: identity, value_path: repos.*.full_name}
+    precheck:   # repos created in the last 7 days crossing 100 stars; star-farm copies removed in code
+      app: repo_pulse
+      tool: trending_repos
+      args: {query: "agent OR llm OR mcp", days: 7, min_stars: 100, limit: 10}
+      value_path: repos.*.full_name
+      deliver: agent
+    prompt: "[repos] New AI repos just crossed 100 stars this week. Post each one and say what it does."
+
+  - id: repos-weekly-top10
+    kind: cron
+    cron: "0 14 * * 1"           # Mondays 09:00 ET
+    agent: repo_scout
+    channel_id: ${REPOS_CHANNEL_ID}
+    prefetch:
+      - {name: repos, app: repo_pulse, tool: trending_repos, max_items: 10, max_chars: 300,
+         args: {query: "agent OR llm OR mcp", days: 7, min_stars: 50, limit: 10}}
+    prompt: "[repos] Weekly top 10 from repos.repos, in that order."
+
+  # ── #daily-life-cuga-watcher · day_planner ──────────────────────────────────────────────────────
+  - id: life-morning-weather
+    kind: cron
+    cron: "30 11 * * *"          # 06:30 ET
+    agent: day_planner
+    channel_id: ${LIFE_CHANNEL_ID}
+    prefetch:
+      - {name: weather, app: cuga_geo, tool: get_weather, args: {city: New York}}
+    prompt: "[daily-life] Morning weather and what to wear for New York. Give temperatures in °F and °C."
+
+  - id: life-weekend-planner
+    kind: cron
+    cron: "0 20 * * 5"           # Fridays 15:00 ET
+    agent: day_planner
+    channel_id: ${LIFE_CHANNEL_ID}
+    prefetch:
+      - {name: weather, app: cuga_geo, tool: get_weather, args: {city: New York}}
+      - {name: hikes, app: cuga_geo, tool: find_hikes, max_items: 6, args: {lat: 40.7128, lon: -74.006, radius_km: 50}}
+      - {name: events, app: cuga_web, tool: web_search, max_items: 6, max_chars: 400,
+         args: {query: "things to do in New York City this weekend events", max_results: 6}}
+    prompt: "[daily-life] Weekend planner for New York this Saturday and Sunday."
+
+  - id: life-holidays
+    kind: cron
+    cron: "0 13 * * 1"           # Mondays 08:00 ET
+    agent: day_planner
+    channel_id: ${LIFE_CHANNEL_ID}
+    prefetch:   # this year and next, so the week around New Year is covered
+      - {name: us_2026, app: cuga_geo, tool: get_public_holidays, max_items: 40, args: {country_code: US, year: 2026}}
+      - {name: us_2027, app: cuga_geo, tool: get_public_holidays, max_items: 5, args: {country_code: US, year: 2027}}
+      - {name: in_2026, app: cuga_geo, tool: get_public_holidays, max_items: 40, args: {country_code: IN, year: 2026}}
+      - {name: in_2027, app: cuga_geo, tool: get_public_holidays, max_items: 5, args: {country_code: IN, year: 2027}}
+      - {name: gb_2026, app: cuga_geo, tool: get_public_holidays, max_items: 40, args: {country_code: GB, year: 2026}}
+      - {name: gb_2027, app: cuga_geo, tool: get_public_holidays, max_items: 5, args: {country_code: GB, year: 2027}}
+    prompt: "[daily-life] Holiday heads-up: public holidays in the next 7 days in US, IN and GB."
+
+  # ── #markets-cuga-watcher · market_watcher ──────────────────────────────────────────────────────
+  - id: markets-btc-move
+    kind: poll
+    interval_seconds: 900
+    agent: market_watcher
+    channel_id: ${MARKETS_CHANNEL_ID}
+    watch: {kind: threshold, threshold: 0.03, reset_policy: ratchet, value_path: price}
+    precheck:
+      app: cuga_finance
+      tool: get_crypto_price
+      args: {symbol: bitcoin}
+      value_path: price
+      deliver: agent
+    prompt: "[markets] Bitcoin moved 3% or more since the last alert."
+
+  - id: markets-ibm-move
+    kind: poll
+    interval_seconds: 10800      # every 3 h: the Alpha Vantage free key allows 25 calls a day
+    agent: market_watcher
+    channel_id: ${MARKETS_CHANNEL_ID}
+    watch: {kind: threshold, threshold: 0.03, reset_policy: ratchet, value_path: price}
+    precheck:
+      app: cuga_finance
+      tool: get_stock_quote
+      args: {symbol: IBM}
+      value_path: price
+      deliver: agent
+    prompt: "[markets] IBM moved 3% or more since the last alert."
+
+  - id: markets-nvda-move
+    kind: poll
+    interval_seconds: 10800
+    agent: market_watcher
+    channel_id: ${MARKETS_CHANNEL_ID}
+    watch: {kind: threshold, threshold: 0.03, reset_policy: ratchet, value_path: price}
+    precheck:
+      app: cuga_finance
+      tool: get_stock_quote
+      args: {symbol: NVDA}
+      value_path: price
+      deliver: agent
+    prompt: "[markets] NVIDIA (NVDA) moved 3% or more since the last alert."
+
+  - id: markets-closing-bell
+    kind: cron
+    cron: "45 21 * * 1-5"        # weekdays 16:45 ET (Alpha Vantage's free quote still shows the previous close at 16:15)
+    agent: market_watcher
+    channel_id: ${MARKETS_CHANNEL_ID}
+    prefetch:
+      - {name: ibm, app: cuga_finance, tool: get_stock_quote, args: {symbol: IBM}}
+      - {name: nvda, app: cuga_finance, tool: get_stock_quote, args: {symbol: NVDA}}
+      - {name: bitcoin, app: cuga_finance, tool: get_crypto_price, args: {symbol: bitcoin}}
+      - {name: news, app: cuga_web, tool: web_search, max_items: 6, max_chars: 500,
+         args: {query: "stock market news today IBM Nvidia bitcoin", max_results: 6}}
+    prompt: "[markets] Closing bell for IBM, NVDA and bitcoin."
+
+  # ── #daily-brief-cuga-watcher · editor ──────────────────────────────────────────────────────────
+  - id: brief-morning
+    kind: cron
+    cron: "0 14 * * *"           # 09:00 ET
+    agent: editor
+    channel_id: ${BRIEF_CHANNEL_ID}
+    prefetch:
+      - {name: openai, app: cuga_web, tool: fetch_feed, max_items: 2, max_chars: 300, args: {url: "https://openai.com/news/rss.xml", max_items: 2}}
+      - {name: mistral, app: cuga_web, tool: fetch_feed, max_items: 2, max_chars: 300, args: {url: "https://mistral.ai/rss.xml", max_items: 2}}
+      - {name: deepmind, app: cuga_web, tool: fetch_feed, max_items: 2, max_chars: 300, args: {url: "https://deepmind.google/blog/rss.xml", max_items: 2}}
+      - {name: huggingface, app: cuga_web, tool: fetch_feed, max_items: 2, max_chars: 300, args: {url: "https://huggingface.co/blog/feed.xml", max_items: 2}}
+      - {name: papers, app: cuga_knowledge, tool: hf_daily_papers, max_items: 3, max_chars: 300,
+         args: {topics: [agent, agentic, LLM, language model, benchmark, reasoning, generative], limit: 50}}
+      - {name: repos, app: repo_pulse, tool: trending_repos, max_items: 3, max_chars: 300, args: {query: "agent OR llm OR mcp", days: 7, min_stars: 100, limit: 3}}
+      - {name: weather, app: cuga_geo, tool: get_weather, args: {city: New York}}
+      - {name: bitcoin, app: cuga_finance, tool: get_crypto_price, args: {symbol: bitcoin}}
+    prompt: "[daily-brief] The morning brief."
+
+  - id: brief-week-in-ai
+    kind: cron
+    cron: "0 22 * * 5"           # Fridays 17:00 ET
+    agent: editor
+    channel_id: ${BRIEF_CHANNEL_ID}
+    prefetch:
+      - {name: openai, app: cuga_web, tool: fetch_feed, max_items: 6, max_chars: 300, args: {url: "https://openai.com/news/rss.xml", max_items: 6}}
+      - {name: mistral, app: cuga_web, tool: fetch_feed, max_items: 6, max_chars: 300, args: {url: "https://mistral.ai/rss.xml", max_items: 6}}
+      - {name: deepmind, app: cuga_web, tool: fetch_feed, max_items: 6, max_chars: 300, args: {url: "https://deepmind.google/blog/rss.xml", max_items: 6}}
+      - {name: huggingface, app: cuga_web, tool: fetch_feed, max_items: 6, max_chars: 300, args: {url: "https://huggingface.co/blog/feed.xml", max_items: 6}}
+      - {name: papers, app: cuga_knowledge, tool: hf_daily_papers, max_items: 5, max_chars: 300,
+         args: {topics: [agent, agentic, LLM, language model, benchmark, reasoning, generative], limit: 50}}
+      - {name: repos, app: repo_pulse, tool: trending_repos, max_items: 5, max_chars: 300, args: {query: "agent OR llm OR mcp", days: 7, min_stars: 100, limit: 5}}
+    prompt: "[daily-brief] The week in agentic AI."

@@ -239,6 +239,16 @@ def register_events_routes(
 
     web_inbox.init(os.environ.get("EVENTS_DB", ":memory:"))
 
+    def _run_status_label(status) -> str:
+        """The Runs view's status for a logged run. A POLL tick that found no change is a run that
+        worked and chose not to post; showing it as FAILED (any status other than "ok" used to map
+        there) turned a healthy watcher's timeline red on every quiet tick."""
+        if status == "ok":
+            return "SUCCEEDED"
+        if status == "nochange":
+            return "NO_CHANGE"
+        return "FAILED"
+
     def _log_now(
         *,
         scope,
@@ -426,17 +436,129 @@ def register_events_routes(
         # change decision + delivery gate happen post-answer. No watch_state row → nothing changes
         # (plain cron / channel / AP fire is entirely unaffected).
         _poll_ws = None
+        _precheck_answer = None  # set when a POLL pre-check produced the post itself (no LLM)
+        _precheck_reason = ""  # set when a POLL pre-check already decided "changed"
         _poll_sid = str(body.get("subscription_id") or "")
         if not is_now and _poll_sid and store is not None:
             try:
                 _poll_ws = store.get_watch_state(_poll_sid)
             except Exception:  # noqa: BLE001
                 _poll_ws = None
+            # POLL PRE-CHECK (poll_precheck.py): when the subscription declares one, CODE calls the
+            # tool through CUGA core and decides "changed?" BEFORE any LLM runs. No change or a
+            # failed tool → log the tick and stop here (no agent run, nothing posted). A change →
+            # either post the tool's own lines (deliver=tool, no LLM at all) or wake the agent with
+            # the tool's data (deliver=agent). Either way the LLM never produces the gating value.
+            _precheck_spec = None
             if _poll_ws is not None:
+                try:
+                    _psub = store.get(_poll_sid)
+                    _precheck_spec = (
+                        (_psub.config or {}).get("precheck") if _psub is not None else None
+                    ) or None
+                except Exception:  # noqa: BLE001
+                    _precheck_spec = None
+            if _poll_ws is not None and _precheck_spec:
+                from . import cuga_door as _door
+                from . import poll_precheck as _pp
+
+                _pc_t0 = time_module.time()
+                _pc = await _pp.run(
+                    _precheck_spec, _poll_ws, base=_door.cuga_url(), token=_door._token(), now=_pc_t0
+                )
+                _pc_ms = int((time_module.time() - _pc_t0) * 1000)
+                tr(
+                    "poll.precheck",
+                    subscription=_poll_sid,
+                    outcome=_pc.status,
+                    reason=_pc.reason[:160],
+                    tool=f"{_precheck_spec.get('app')}.{_precheck_spec.get('tool')}",
+                    ms=_pc_ms,
+                )
+                if _pc.state is not None:
+                    try:
+                        store.set_watch_state(_pc.state)
+                    except Exception as e:  # noqa: BLE001
+                        tr.error("poll.state", err=str(e)[:120])
+                if _pc.status != "changed":
+                    from .principal import channel_origin as _pc_origin
+
+                    _o = _pc_origin(env.thread_id)
+                    _log_now(
+                        scope=scope,
+                        agent="precheck",
+                        channel=_o[0] if _o else "web",
+                        prompt=f"[pre-check] {_precheck_spec.get('app')}.{_precheck_spec.get('tool')}",
+                        answer=_pc.text or _pc.reason,
+                        status=("nochange" if _pc.status == "nochange" else "error"),
+                        ms=_pc_ms,
+                        meta={"agent": "precheck", "backend": "code", "mcp": [_precheck_spec.get("app")]},
+                        trace_id=tr.id,
+                        thread_id=env.thread_id,
+                        kind="fire",
+                        event_kind=str(getattr(env.event, "kind", "") or ""),
+                        db=True,
+                        mode="POLL",
+                        backend="native",
+                        subscription_id=_poll_sid,
+                    )
+                    return {
+                        "ok": _pc.status != "error",
+                        "agent": "precheck",
+                        "answer": _pc.text,
+                        "trace_id": tr.id,
+                        "poll": {"changed": False, "reason": _pc.reason, "precheck": _pc.status},
+                    }
+                _precheck_reason = _pc.reason
+                if (_precheck_spec.get("deliver") or "tool") == "tool":
+                    _precheck_answer = _pc.text
+                    runmeta.add(agent="precheck", backend="code", mcp=[_precheck_spec.get("app")])
+                    ms = _pc_ms
+                else:
+                    import json as _json
+
+                    env.text = (
+                        (env.text or "")
+                        + "\n\n[TOOL RESULT] Already fetched for you; use it as the only source. "
+                        + _pp.today_line()
+                        + "\n"
+                        + _json.dumps(_pc.data, ensure_ascii=False, default=str)[:12000]
+                    )
+            elif _poll_ws is not None:
                 from . import poll_state as _ps
 
                 env.text = (env.text or "") + _ps.augment_prompt(_poll_ws)
                 tr("poll.watch", subscription=_poll_sid, kind=_poll_ws.get("kind"))
+            # PREFETCH (poll_precheck.prefetch): the subscription lists tool calls CODE makes before
+            # the agent wakes; their unwrapped results ride in the prompt, so the agent only writes.
+            try:
+                _fsub = store.get(_poll_sid)
+                _prefetch = ((_fsub.config or {}).get("prefetch") if _fsub is not None else None) or None
+            except Exception:  # noqa: BLE001
+                _prefetch = None
+            if _prefetch and _precheck_answer is None:
+                import json as _json
+
+                from . import cuga_door as _door
+                from . import poll_precheck as _pp
+
+                _pf_t0 = time_module.time()
+                _pf = await _pp.prefetch(_prefetch, base=_door.cuga_url(), token=_door._token())
+                tr(
+                    "prefetch",
+                    subscription=_poll_sid,
+                    calls=len(_prefetch),
+                    failed=sum(1 for v in _pf.values() if isinstance(v, dict) and "error" in v),
+                    ms=int((time_module.time() - _pf_t0) * 1000),
+                )
+                env.text = (
+                    (env.text or "")
+                    + "\n\n[TOOL RESULTS] Fetched in code just now. Use ONLY these; do not call tools. "
+                    + 'A section whose value is {"error": ...} is unavailable: say so in one line. '
+                    + _pp.today_line()
+                    + "\n"
+                    + _json.dumps(_pf, ensure_ascii=False, default=str)[:24000]
+                )
         # 'concierge' is the runtime ROUTER (picks among pre-built agents / arms flows), not a
         # worker agent — inbound CHANNEL messages arm agent='concierge', so route those through
         # the router. A concrete agent id runs directly on the worker runtime.
@@ -489,7 +611,9 @@ def register_events_routes(
                 agent = _watchers[0].target_agent
                 env.agent = agent
                 env.text = f"{_watchers[0].prompt}\n\nThe watched message just arrived: {env.text}"
-        if agent == "concierge":
+        if _precheck_answer is not None:
+            answer = _precheck_answer  # the pre-check's own lines: no agent, no LLM
+        elif agent == "concierge":
             if concierge is None:
                 tr.error("error", reason="concierge not configured")
                 return JSONResponse({"ok": False, "error": "concierge not configured"}, 501)
@@ -567,7 +691,14 @@ def register_events_routes(
         # in the timeline without pinging the user. Tier 0/1/2 all resolve here.
         _poll_changed = True
         _poll_reason = ""
-        if _poll_ws is not None and isinstance(answer, str):
+        if _precheck_reason:  # the pre-check already decided "changed"; no SIGNAL gate on the answer
+            _poll_changed, _poll_reason = True, _precheck_reason
+            # The new items may all be noise for this watch (a new nav link on a news page, papers
+            # off topic). The agent then answers the bare token NOTHING_NEW: log it, post nothing.
+            if isinstance(answer, str) and answer.strip().strip("*`").strip() == "NOTHING_NEW":
+                _poll_changed, _poll_reason = False, f"{_precheck_reason}; agent: nothing worth posting"
+                tr("poll.decide", subscription=_poll_sid, changed=False, reason=_poll_reason)
+        elif _poll_ws is not None and isinstance(answer, str):
             from . import poll_state as _ps
 
             _clean, _signal = _ps.parse_signal(answer)
@@ -613,12 +744,16 @@ def register_events_routes(
                 out_text = answer
                 _flow_name = ""
                 _sid = str(body.get("subscription_id") or "")
-                if env.event.kind != "message":
+                # EVENTS_FIRE_LABEL=0 drops the label, for channels that only carry fires (a feed).
+                if env.event.kind != "message" and os.environ.get("EVENTS_FIRE_LABEL", "1") != "0":
                     if _sid and store is not None:
                         _s = store.get(_sid)
                         _flow_name = (_s.flow_name or "") if _s is not None else ""
                     _flow = f" · {_flow_name}" if _flow_name else ""
-                    _what = "cron tick" if env.event.kind == "tick" else f"{env.source.name}/{env.event.kind}"
+                    if env.event.kind == "tick":
+                        _what = "poll" if env.source.name == "poll" else "cron tick"
+                    else:
+                        _what = f"{env.source.name}/{env.event.kind}"
                     out_text = f"⚡ flow fired · {_what}{_flow}\n{answer}"
                 # locus = the in-channel anchor (Slack thread_ts / Discord message id): deliver
                 # INTO the thread the flow was armed from, not to the channel root
@@ -1192,7 +1327,7 @@ def register_events_routes(
 
         Filter with query params (all optional, AND-combined):
           ``?mode=CRON|POLL|PUSH|NOW`` · ``?backend=native|ap|direct`` · ``?agent=<name>``
-          · ``?status=SUCCEEDED|FAILED`` · ``?kind=flow|now`` · ``?source=<connector>``
+          · ``?status=SUCCEEDED|NO_CHANGE|FAILED`` · ``?kind=flow|now`` · ``?source=<connector>``
           · ``?subscription_id=<id>`` (a single watcher's run history) · ``?limit=<n>``.
         No params ⇒ ALL runs. Isolation: only THIS caller's runs.
 
@@ -1247,7 +1382,7 @@ def register_events_routes(
             out.append(
                 {
                     "id": nr["id"],
-                    "status": "SUCCEEDED" if nr.get("status") == "ok" else "FAILED",
+                    "status": _run_status_label(nr.get("status")),
                     "started_at": _iso(nr["ts"]),
                     "finished_at": _iso(nr["ts"]),
                     "agent": nr.get("agent") or "concierge",
@@ -1337,7 +1472,7 @@ def register_events_routes(
                 "ok": True,
                 "run": {
                     "id": nr["id"],
-                    "status": "SUCCEEDED" if is_ok else "FAILED",
+                    "status": _run_status_label(nr["status"]),
                     "started_at": _iso(nr["ts"]),
                     "finished_at": _iso(nr["ts"]),
                 },
@@ -2869,16 +3004,55 @@ def register_events_routes(
                         engine=engine,
                     )
             return
+        # NO SILENT WAITS, NO SILENT FAILURES. An answer can take minutes (several tool calls plus the
+        # supervisor's turn). Before this, the asker saw nothing at all until it arrived — and if
+        # /run timed out or failed, nothing ever: the error went to the log only. Now the bot says
+        # it is on it at once, shows "is typing…" while it works, and always replies — with the
+        # answer, or with a short failure note that carries the trace id.
+        import asyncio
+
+        msg_id = str(msg.get("id") or "")
+        ack = os.environ.get(
+            "EVENTS_CHAT_ACK", "👀 On it, looking into this now. Answers usually take 30 s to 2 min."
+        )
+        # a one- or two-word reply ("yes", "confirm ab12cd") is an answer to the bot, not a new task
+        if ack.strip() and len((text or "").split()) > 2:
+            await discord_direct.send_message(channel_id, ack, reply_to=msg_id)
+
+        async def _keep_typing():
+            while True:
+                await discord_direct.send_typing(channel_id)
+                await asyncio.sleep(8)
+
+        typing = asyncio.create_task(_keep_typing())
+        answer = ""
         try:
             from . import cuga_door
 
-            answer = await cuga_door.ask(text, channel="discord", native_id=channel_id, user=author)
+            answer = await cuga_door.ask(
+                text,
+                channel="discord",
+                native_id=channel_id,
+                user=author,
+                timeout=float(os.environ.get("EVENTS_CHAT_TIMEOUT", "300")),
+            )
+        except Exception as e:  # noqa: BLE001
+            tr.error("discord", err=str(e))
+        finally:
+            typing.cancel()
+        try:
             if answer:
                 # reply-to the asking message: the answer visibly attaches to its question
-                res = await discord_direct.send_message(channel_id, answer, reply_to=str(msg.get("id") or ""))
+                res = await discord_direct.send_message(channel_id, answer, reply_to=msg_id)
                 tr("discord.reply", channel=channel_id, ok=res.get("ok"))
             else:
                 tr.error("discord", reason="no answer from CUGA /run")
+                await discord_direct.send_message(
+                    channel_id,
+                    f"Sorry, I could not get an answer this time (it failed or took too long). "
+                    f"Please try again. Ref: {tr.id}",
+                    reply_to=msg_id,
+                )
         except Exception as e:  # noqa: BLE001
             tr.error("discord", err=str(e))
 

@@ -92,26 +92,78 @@ def mention_gate(msg: dict) -> tuple[bool, str]:
     return False, text
 
 
+DISCORD_MAX = 2000
+
+
+def split_message(text: str, limit: int = DISCORD_MAX) -> list[str]:
+    """Cut ``text`` into Discord-sized parts at line breaks (then spaces, then hard), never mid-line
+    when a line fits. A long digest used to be truncated at 2000 chars, mid-link. Pure."""
+    text = text or ""
+    if len(text) <= limit:
+        return [text]
+    parts: list[str] = []
+    cur = ""
+    for line in text.split("\n"):
+        while len(line) > limit:  # one line longer than a message: cut at the last space that fits
+            cut = line.rfind(" ", 0, limit)
+            cut = cut if cut > limit // 2 else limit
+            if cur:
+                parts.append(cur)
+                cur = ""
+            parts.append(line[:cut].rstrip())
+            line = line[cut:].lstrip()
+        candidate = f"{cur}\n{line}" if cur else line
+        if len(candidate) > limit:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = candidate
+    if cur.strip():
+        parts.append(cur)
+    return [p for p in parts if p.strip()]
+
+
 async def send_message(channel_id: str, text: str, reply_to: str = "") -> dict:
-    """Post to the channel via the REST API (bot token). Discord caps content at 2000 chars.
+    """Post to the channel via the REST API (bot token). Discord caps a message at 2000 chars, so a
+    longer text goes out as several messages, split at line breaks; only the first is a reply.
     ``reply_to`` (a message id) makes it a REPLY to that message — chat answers reference the
     question they answer instead of floating loose in the channel."""
     tok = bot_token()
     if not tok:
         return {"ok": False, "error": "no DISCORD_BOT_TOKEN"}
-    body: dict = {"content": (text or "")[:2000]}
-    if reply_to:
-        # fail_if_not_exists=False: if the original was deleted, post normally instead of 400ing
-        body["message_reference"] = {"message_id": str(reply_to), "fail_if_not_exists": False}
     async with httpx.AsyncClient(timeout=15) as c:
-        r = await c.post(
-            f"{API}/channels/{channel_id}/messages",
-            headers={"Authorization": f"Bot {tok}", "content-type": "application/json"},
-            json=body,
-        )
-        if r.status_code < 300:
-            return {"ok": True}
-        return {"ok": False, "error": f"HTTP {r.status_code}", "detail": r.text[:200]}
+        for i, part in enumerate(split_message(text)):
+            body: dict = {"content": part}
+            if reply_to and i == 0:
+                # fail_if_not_exists=False: if the original was deleted, post normally instead of 400ing
+                body["message_reference"] = {"message_id": str(reply_to), "fail_if_not_exists": False}
+            r = await c.post(
+                f"{API}/channels/{channel_id}/messages",
+                headers={"Authorization": f"Bot {tok}", "content-type": "application/json"},
+                json=body,
+            )
+            if r.status_code >= 300:
+                return {
+                    "ok": False,
+                    "error": f"HTTP {r.status_code}",
+                    "detail": r.text[:200],
+                    "sent_parts": i,
+                }
+    return {"ok": True}
+
+
+async def send_typing(channel_id: str) -> bool:
+    """Show "<bot> is typing…" in the channel. Discord shows it for about 10 s, so a caller that is
+    still working re-sends it. Best effort: a failure here must never block the answer."""
+    tok = bot_token()
+    if not tok or not channel_id:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.post(f"{API}/channels/{channel_id}/typing", headers={"Authorization": f"Bot {tok}"})
+        return r.status_code < 300
+    except Exception:  # noqa: BLE001
+        return False
 
 
 async def run_gateway(

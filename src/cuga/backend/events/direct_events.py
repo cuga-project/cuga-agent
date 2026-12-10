@@ -91,6 +91,13 @@ def match(
 def describe(app: str, event: str, payload: dict) -> str:
     """A compact, human-readable rendering of the event for the agent's prompt. The FULL payload
     also rides in event.payload, so nothing is lost by the summary."""
+    # A source that already rendered its event (the GitHub route sets ``_summary``) wins: GitHub
+    # payloads carry none of the chat keys below, so without this a watcher's agent received only
+    # "[github/new_pr] (see payload)" — no number, title, author or link — and the payload itself
+    # never reaches the prompt.
+    summary = (payload or {}).get("_summary")
+    if isinstance(summary, str) and summary.strip():
+        return f"[{app}/{event}] {summary.strip()}"
     bits = []
     for key in ("text", "reaction", "user", "channel", "name", "content"):
         v = payload.get(key)

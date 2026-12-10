@@ -147,6 +147,12 @@ def mentions(payload: dict, login: str) -> bool:
     return False
 
 
+def _first_timer(item: dict) -> str:
+    """GitHub marks a PR/issue author's relationship to the repo; say so when it is their first."""
+    assoc = str((item or {}).get("author_association") or "").upper()
+    return " (first-time contributor)" if assoc in ("FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR") else ""
+
+
 def summarize(gh_event: str, payload: dict) -> str:
     """A one-line, human-readable rendering of the delivery — what the agent actually runs on.
 
@@ -158,12 +164,19 @@ def summarize(gh_event: str, payload: dict) -> str:
     who = ((p.get("sender") or {}).get("login")) or "someone"
     if gh_event == "pull_request":
         pr = p.get("pull_request") or {}
-        return f"PR #{pr.get('number')} in {repo}: {pr.get('title')} — by {who}\n{pr.get('html_url', '')}"
+        return (
+            f"PR #{pr.get('number')} in {repo}: {pr.get('title')} — by {who}{_first_timer(pr)}\n"
+            f"{pr.get('html_url', '')}"
+        )
     if gh_event == "issues":
         iss = p.get("issue") or {}
         return (
-            f"Issue #{iss.get('number')} in {repo}: {iss.get('title')} — by {who}\n{iss.get('html_url', '')}"
+            f"Issue #{iss.get('number')} in {repo}: {iss.get('title')} — by {who}{_first_timer(iss)}\n"
+            f"{iss.get('html_url', '')}"
         )
+    if gh_event == "star":
+        total = (p.get("repository") or {}).get("stargazers_count")
+        return f"{who} starred {repo}" + (f" (now {total} stars)" if total is not None else "")
     if gh_event == "push":
         commits = p.get("commits") or []
         head = (commits[-1].get("message", "").splitlines() or [""])[0] if commits else ""

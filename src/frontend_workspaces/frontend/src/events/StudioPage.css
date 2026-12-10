@@ -37,6 +37,26 @@
   font-size: 0.875rem;
 }
 
+/* Sub-agent instructions: keep the prompt's own lines (rules, templates); clamp long ones. */
+.studio-instructions {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--cds-text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  margin: 0 0 0.25rem;
+}
+
+.studio-instructions--clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.studio-instructions-wrap {
+  margin-bottom: 0.5rem;
+}
+
 .studio-scope code,
 .studio-muted code {
   background: var(--cds-layer-02);

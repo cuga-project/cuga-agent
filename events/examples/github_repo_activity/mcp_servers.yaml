@@ -1,0 +1,29 @@
+# MCP registry for the github_repo_activity roster, as baked into the demo image
+# (cuga-apps build/github_demo). CUGA launches each server as a stdio subprocess inside cuga-core.
+#
+# Each child gets ONLY the env listed here, so CUGA's own credentials (LLM keys, channel tokens)
+# never reach the tools, and the tools' GitHub token never enters CUGA's environment: it is read
+# from a Code Engine secret mounted as files at MCP_SECRETS_DIR.
+
+mcpServers:
+  github:
+    # The official GitHub MCP server (github/github-mcp-server), started read-only with four
+    # toolsets by a wrapper that reads the token file and execs the binary.
+    command: /bin/sh
+    args: ["/opt/cuga-apps/mcp_servers/github_official/run_stdio.sh"]
+    transport: stdio
+    description: "Official GitHub MCP server, read-only: repos, issues, pull requests, Actions runs and logs, releases, commits, code search."
+    env: &tool_env
+      PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      HOME: /tmp/demo-tools-home
+      PYTHONPATH: /opt/cuga-apps
+      MCP_SECRETS_DIR: /run/secrets/demo-tools
+      GITHUB_TOOLSETS: repos,issues,pull_requests,actions
+
+  repo_pulse:
+    command: /app/.venv/bin/python
+    args: ["-m", "mcp_servers.repo_pulse.server", "--stdio"]
+    transport: stdio
+    cwd: /opt/cuga-apps
+    description: "A GitHub repo's recent activity in one call: stars, merged PRs and reviewers, opened PRs and issues, newcomers, top reviewers, releases, PRs waiting for review. Numbers computed in code."
+    env: *tool_env

@@ -867,6 +867,67 @@ async def run_sync(request: Request):
     }
 
 
+@router.post("/run/tool")
+async def run_tool(request: Request):
+    """Call ONE registered tool directly — no agent, no LLM — and return its result.
+
+    Body: ``{app, tool, args?}`` where ``tool`` is the registered function name (``<app>_<name>``).
+    Reply: ``{ok, result}`` or ``{ok: false, error}``.
+
+    This is the machine seam for the events layer's POLL pre-check (events/poll_precheck.py): a
+    poll asks "did anything change?" every few minutes, and that question has a deterministic answer
+    from a tool. Routing it through an agent cost one LLM run per tick and let the model decide the
+    value that gates delivery — which it sometimes invented. The tools live here (the registry and
+    its MCP servers run in this process's deployment), so the events service calls them through
+    this route. Guarded by the same shared secret as /run.
+    """
+    denied = await _run_auth_failure(request)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": "body must be JSON"}, 400)
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "body must be a JSON object"}, 400)
+    app_name = str(body.get("app") or "").strip()
+    tool = str(body.get("tool") or "").strip()
+    args = body.get("args") or {}
+    if not app_name or not tool or not isinstance(args, dict):
+        return JSONResponse({"ok": False, "error": "app and tool are required; args must be an object"}, 400)
+
+    import aiohttp
+
+    from cuga.backend.tools_env.registry.utils.api_utils import get_registry_base_url
+
+    timeout = float(body.get("timeout") or 60)
+    payload = {"function_name": tool, "app_name": app_name, "args": args}
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                f"{get_registry_base_url()}/functions/call",
+                json=payload,
+                headers={"accept": "application/json", "Content-Type": "application/json"},
+                timeout=aiohttp.ClientTimeout(total=min(max(timeout, 1.0), 300.0)),
+            ) as resp:
+                text = await resp.text()
+                if resp.status != 200:
+                    logger.warning(f"run/tool {app_name}.{tool} → registry HTTP {resp.status}: {text[:300]}")
+                    return JSONResponse(
+                        {"ok": False, "error": f"tool call failed (registry HTTP {resp.status})"}, 502
+                    )
+    except asyncio.TimeoutError:
+        return JSONResponse({"ok": False, "error": f"tool {tool} timed out after {timeout:g}s"}, 504)
+    except Exception:  # noqa: BLE001 — detail goes to the log, not the response
+        logger.exception(f"run/tool {app_name}.{tool} failed")
+        return JSONResponse({"ok": False, "error": "tool call failed — see the server log"}, 502)
+    try:
+        result = json.loads(text)
+    except ValueError:
+        result = text
+    return {"ok": True, "result": result}
+
+
 @router.get("/run/agents")
 async def run_agents(request: Request):
     """What this server has loaded — the machine-readable sibling of /run.
