@@ -1149,7 +1149,28 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
         async def _go():
             return await self._store.search(q_emb, k, filt)
 
-        rows = self._run_embedding_coro(_go())
+        return self._search_results(self._run_embedding_coro(_go()))
+
+    @property
+    def postgres_url(self) -> str:
+        """The Postgres database of this collection; empty on SQLite."""
+        return self._postgres_url
+
+    async def asearch(self, query: str, k: int = 10, *, pool: Any) -> list[tuple[Document, float]]:
+        """Postgres only: :meth:`search` awaited on the caller's event loop through the caller's
+        ``pool`` (the engine's search pool), instead of a pool opened and closed for the call.
+        The search runs no DDL: a missing table raises ``SearchTableMissing``."""
+
+        def _prepare():
+            self._ensure_store()
+            return self._store, self._embeddings.embed_query(query), dict(self._scope())
+
+        store, q_emb, filt = await asyncio.to_thread(_prepare)  # embedding is CPU or network work
+        if store is None:  # drop() ran in between
+            return []
+        return self._search_results(await store.search(q_emb, k, filt, pool=pool))
+
+    def _search_results(self, rows) -> list[tuple[Document, float]]:
         out: list[tuple[Document, float]] = []
         sim_fn = self._cosine_similarity if self._use_prod else self._l2_similarity
         for row in rows:
@@ -1242,6 +1263,6 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
         # If we reach here both legs are coming down; if the main DROP
         # raised, we've already propagated the exception and skipped this.
         self._fts_drop()
-        self._store = None
+        self._store = None  # a search still running keeps its store and finds nothing
         self._dim = None
         self._fts_ready = False
