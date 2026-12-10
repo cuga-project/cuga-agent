@@ -214,6 +214,10 @@ validators = [
     Validator("secrets.vault_kv_version", default=""),
     Validator("secrets.vault_secret_path", default=""),
     Validator("secrets.vault_write_enabled", default=False),
+    Validator("secrets.personal_keys_enabled", default=False),
+    Validator("secrets.personal_keys_vault_base", default=""),
+    Validator("secrets.personal_keys_cache_seconds", default=60),
+    Validator("secrets.personal_keys_owner_claim", default="sub"),
     Validator("secrets.aws_region", default=""),
     Validator("auth.enabled", default=False),
     # Decision 1 / Option A: with auth off, same-machine callers may reach the secrets

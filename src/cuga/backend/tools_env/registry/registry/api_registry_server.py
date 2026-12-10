@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
@@ -49,6 +50,17 @@ class FunctionCallRequest(BaseModel):
     args: Dict[str, Any]  # Arguments for the function
     # Transport credential, excluded from argument traces and repr/log output.
     knowledge_run_token: Optional[str] = Field(default=None, exclude=True, repr=False)
+    # The user's personal key for the tool's gateway server, sent by the agent after a 401
+    # personal_key_required; excluded from traces, repr and logs like knowledge_run_token.
+    personal_key: Optional[str] = Field(default=None, exclude=True, repr=False)
+    # The {gateway_instance_id, server} the agent read personal_key for; the key is used only
+    # when it is still the target of the called tool.
+    personal_key_target: Optional[dict] = Field(default=None, exclude=True, repr=False)
+    # Set by the agent when the user has no key for that server (kept out of traces too).
+    personal_key_absent: bool = Field(default=False, exclude=True)
+    # Set with personal_key_absent by the Docker/E2B sandbox, which cannot read personal keys;
+    # the "key required" result then says so. It changes only that text.
+    personal_key_sandbox: bool = Field(default=False, exclude=True)
 
 
 class FunctionCallOnboardRequest(BaseModel):
@@ -331,6 +343,132 @@ def _serving_server_config(mcp_mgr: Any, function_name: str) -> Any:
     return (getattr(mcp_mgr, "schema_urls", None) or {}).get(server)
 
 
+def _forge_tool_name(mcp_mgr: Any, function_name: str) -> str:
+    """The tool name the MCP server (the gateway) knows for ``function_name``."""
+    return (getattr(mcp_mgr, "original_tool_name_by_sanitized", None) or {}).get(function_name, function_name)
+
+
+# What the /functions/call handler does about the user's personal key (personal_key_decision).
+KEY_NOT_NEEDED = "not_needed"
+KEY_ASK = "ask"
+KEY_USE = "use"
+KEY_REQUIRED = "key_required"
+
+
+# Added to the "key required" text for a call from a Docker/E2B sandbox, where a bound key is not used.
+# In a sandboxed run the agent cannot read the key, so adding one would not help this run.
+SANDBOX_KEY_MESSAGE = (
+    "This tool needs your personal key for {server}, but personal keys are not available in "
+    "sandboxed code runs, so this tool cannot be used here."
+)
+
+
+def _key_required_result(
+    need: Dict[str, Any], function_name: str, *, sandbox: bool = False
+) -> Dict[str, Any]:
+    """A tool error (served with HTTP 200, like the rejected-call short-circuit)."""
+    server = need["server"]
+    if sandbox:
+        message = SANDBOX_KEY_MESSAGE.format(server=server)
+    else:
+        message = f"This tool needs your personal key for {server}. Add it in My keys and try again."
+    return {
+        "status": "exception",
+        "status_code": 401,
+        "message": message,
+        "error_type": "PersonalKeyRequired",
+        "function_name": function_name,
+        "gateway_instance_id": need["gateway_instance_id"],
+        "server": server,
+    }
+
+
+def _call_personal_key_need(
+    mcp_mgr: Any, serving_config: Any, function_name: str
+) -> Optional[Dict[str, Any]]:
+    """``personal_key_need`` of the called tool; None when personal keys are off (today's behavior)."""
+    from cuga.backend.secrets import personal_keys
+
+    if not personal_keys.enabled():
+        return None
+    return mcp_gateway.personal_key_need(serving_config, _forge_tool_name(mcp_mgr, function_name))
+
+
+def _same_target(target: Any, instance_id: str, server: str) -> bool:
+    return (
+        isinstance(target, dict)
+        and target.get("gateway_instance_id") == instance_id
+        and target.get("server") == server
+    )
+
+
+async def personal_key_decision(
+    need: Optional[Dict[str, Any]], request: FunctionCallRequest, secret_agent_id: Optional[str] = None
+) -> tuple[str, Any]:
+    """Decide a call's personal key from ``personal_key_need`` and the request fields.
+
+    Returns ``(KEY_NOT_NEEDED, None)``; ``(KEY_ASK, 401 body)`` when the agent has not said yet
+    or sent a key read for another target; ``(KEY_USE, (instance ID, server, wire header name,
+    header value))`` for ``CALL_UPSTREAM_AUTH``; or ``(KEY_REQUIRED, tool error)`` when the user
+    has no usable key and there is no usable shared one. A value that an HTTP header cannot carry is
+    never used, logged or returned.
+    """
+    if not need:
+        return KEY_NOT_NEEDED, None
+    instance_id, server = need["gateway_instance_id"], need["server"]
+    if request.personal_key:
+        if not _same_target(request.personal_key_target, instance_id, server):
+            # Read for another server (for example the config changed between 401 and retry).
+            return KEY_ASK, mcp_gateway.personal_key_required_body(instance_id, server)
+        key = mcp_gateway.valid_header_value(request.personal_key)
+        if key:
+            return KEY_USE, (
+                instance_id,
+                server,
+                mcp_gateway.wire_header(need["header_name"]),
+                mcp_gateway.upstream_auth_value(need["header_format"], key),
+            )
+        logger.warning(
+            f"Gateway instance {instance_id} server '{server}': the user's personal key is not a "
+            "valid header value (printable ASCII only); it is not sent"
+        )
+        return KEY_REQUIRED, _key_required_result(need, request.function_name)
+    if not request.personal_key_absent:
+        return KEY_ASK, mcp_gateway.personal_key_required_body(instance_id, server)
+    if request.personal_key_target is not None and not _same_target(
+        request.personal_key_target, instance_id, server
+    ):
+        # "No key" was found for another server: look again for this one. The sandbox sends no
+        # target, because it cannot read any key.
+        return KEY_ASK, mcp_gateway.personal_key_required_body(instance_id, server)
+    if need["credential"] == mcp_gateway.CREDENTIAL_PERSONAL_OR_SHARED and need.get("shared_ref"):
+        from cuga.backend.secrets import resolve_secret
+
+        # A saved secret is read synchronously (a database secret can wait up to 5 s).
+        shared = await asyncio.to_thread(resolve_secret, need["shared_ref"], agent_id=secret_agent_id)
+        value = mcp_gateway.valid_header_value(shared)
+        if value:
+            return KEY_USE, (
+                instance_id,
+                server,
+                mcp_gateway.wire_header(need["header_name"]),
+                mcp_gateway.upstream_auth_value(need["header_format"], value),
+            )
+        if shared:
+            logger.warning(
+                f"Gateway instance {instance_id} server '{server}': the shared secret is not a "
+                "valid header value (printable ASCII only); it is not sent"
+            )
+        else:
+            logger.warning(
+                f"Gateway instance {instance_id} server '{server}': the shared secret was not found; "
+                "the user has no personal key either"
+            )
+    return KEY_REQUIRED, _key_required_result(
+        need, request.function_name, sandbox=request.personal_key_absent and request.personal_key_sandbox
+    )
+
+
 # --- ENDPOINT for Calling Functions ---
 @app.post("/functions/call", tags=["Functions"])
 async def call_mcp_function(
@@ -407,9 +545,8 @@ async def call_mcp_function(
         # token; without it the agent gets a 401 naming the instance and retries with one.
         # The server is the one that serves function_name (MCPManager.call_tool routes by the
         # tool name, not by app_name), so a token is only ever asked for, and sent to, that server.
-        gateway_instance = mcp_gateway.user_mode_instance(
-            _serving_server_config(mcp_mgr, request.function_name)
-        )
+        serving_config = _serving_server_config(mcp_mgr, request.function_name)
+        gateway_instance = mcp_gateway.user_mode_instance(serving_config)
         user_token = (
             http_request.headers.get(mcp_gateway.USER_TOKEN_HEADER)
             if gateway_instance and http_request is not None
@@ -419,7 +556,22 @@ async def call_mcp_function(
             return JSONResponse(
                 status_code=401, content=mcp_gateway.user_token_required_body(gateway_instance)
             )
+        # A gateway server whose credential is the user's personal key: the agent (which knows
+        # the user) is asked for the key with a 401 naming the server, as for the user token.
+        key_decision, key_detail = await personal_key_decision(
+            _call_personal_key_need(mcp_mgr, serving_config, request.function_name),
+            request,
+            (getattr(serving_config, "gateway", None) or {}).get("secret_agent_id"),
+        )
+        if key_decision == KEY_ASK:
+            return JSONResponse(status_code=401, content=key_detail)
+        if key_decision == KEY_REQUIRED:
+            tracker.collect_step_external(
+                Step(name="api_response", data=json.dumps(key_detail)), full_path=trajectory_path
+            )
+            return JSONResponse(status_code=200, content=key_detail)
         token_reset = mcp_gateway.CALL_USER_TOKEN.set((gateway_instance, user_token) if user_token else None)
+        upstream_reset = mcp_gateway.CALL_UPSTREAM_AUTH.set(key_detail if key_decision == KEY_USE else None)
         try:
             result: TextContent = await reg.call_function(
                 app_name=request.app_name,
@@ -429,6 +581,7 @@ async def call_mcp_function(
                 **run_credentials,
             )
         finally:
+            mcp_gateway.CALL_UPSTREAM_AUTH.reset(upstream_reset)
             mcp_gateway.CALL_USER_TOKEN.reset(token_reset)
 
         # Check if this is an /auth/token endpoint call and update stored token

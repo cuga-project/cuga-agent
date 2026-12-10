@@ -175,6 +175,7 @@ class CallApiHelper:
 import asyncio
 import json
 import socket
+import time
 import urllib.error
 import urllib.request
 
@@ -184,50 +185,71 @@ async def call_api(app_name, api_name, args=None, *, knowledge_run_token=None):
         args = {{}}
 
     url = "{url_with_trajectory}"
-    payload = json.dumps({{
+    body = {{
         "function_name": api_name,
         "app_name": app_name,
         "args": args,
         "knowledge_run_token": knowledge_run_token if app_name == "knowledge" else None,
-    }}).encode()
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={{"Content-Type": "application/json", "accept": "application/json"}},
-        method="POST",
-    )
-    try:
-        loop = asyncio.get_event_loop()
-        def _do_request():
-            with urllib.request.urlopen(req, timeout={timeout_seconds}) as resp:
-                return resp.read().decode()
-        response_data = await loop.run_in_executor(None, _do_request)
-        try:
-            return json.loads(response_data)
-        except json.JSONDecodeError:
-            return response_data
-    except urllib.error.HTTPError as e:
-        try:
-            err_body = e.read().decode("utf-8", errors="replace")
-        except Exception:
-            err_body = ""
-        raise Exception(
-            f"HTTP {{e.code}} calling {{api_name}} (app={{app_name!r}}): {{err_body or e.reason}}"
-        ) from e
-    except socket.timeout:
-        raise Exception(
-            f"Tool call {{api_name!r}} (app={{app_name!r}}) timed out after {timeout_seconds} seconds"
-        ) from None
-    except urllib.error.URLError as e:
-        if isinstance(e.reason, socket.timeout):
+    }}
+    # At most two POSTs: a gateway tool that needs the user's personal key gets a 401
+    # personal_key_required; the sandbox cannot read the key, so the call is sent once more
+    # with personal_key_absent (the registry then uses the shared key or answers "key required",
+    # with a note that personal keys are not available in sandboxed runs: personal_key_sandbox).
+    # Both POSTs share one timeout budget.
+    deadline = time.monotonic() + {timeout_seconds}
+    for _attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise Exception(
                 f"Tool call {{api_name!r}} (app={{app_name!r}}) timed out after {timeout_seconds} seconds"
+            )
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode(),
+            headers={{"Content-Type": "application/json", "accept": "application/json"}},
+            method="POST",
+        )
+        try:
+            loop = asyncio.get_event_loop()
+            def _do_request():
+                with urllib.request.urlopen(req, timeout=remaining) as resp:
+                    return resp.read().decode()
+            response_data = await loop.run_in_executor(None, _do_request)
+            try:
+                return json.loads(response_data)
+            except json.JSONDecodeError:
+                return response_data
+        except urllib.error.HTTPError as e:
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                err_body = ""
+            if e.code == 401 and "personal_key_absent" not in body:
+                try:
+                    needs_key = json.loads(err_body).get("error") == "personal_key_required"
+                except Exception:
+                    needs_key = False
+                if needs_key:
+                    body["personal_key_absent"] = True
+                    body["personal_key_sandbox"] = True
+                    continue
+            raise Exception(
+                f"HTTP {{e.code}} calling {{api_name}} (app={{app_name!r}}): {{err_body or e.reason}}"
             ) from e
-        raise Exception(
-            f"URL error calling {{api_name}} (app={{app_name!r}}): {{e.reason!s}}"
-        ) from e
-    except Exception as e:
-        raise Exception(f"Error calling API {{api_name}}: {{str(e)}}") from e
+        except socket.timeout:
+            raise Exception(
+                f"Tool call {{api_name!r}} (app={{app_name!r}}) timed out after {timeout_seconds} seconds"
+            ) from None
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, socket.timeout):
+                raise Exception(
+                    f"Tool call {{api_name!r}} (app={{app_name!r}}) timed out after {timeout_seconds} seconds"
+                ) from e
+            raise Exception(
+                f"URL error calling {{api_name}} (app={{app_name!r}}): {{e.reason!s}}"
+            ) from e
+        except Exception as e:
+            raise Exception(f"Error calling API {{api_name}}: {{str(e)}}") from e
 """
 
     # Backwards compatibility aliases
