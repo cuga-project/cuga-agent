@@ -140,7 +140,27 @@ class SubscriptionStore:
                  reset_policy TEXT NOT NULL DEFAULT 'ratchet',
                  value_path TEXT NOT NULL DEFAULT '',
                  threshold REAL NOT NULL DEFAULT 0,
-                 updated_at REAL NOT NULL DEFAULT 0
+                 updated_at REAL NOT NULL DEFAULT 0,
+                 last_result TEXT NOT NULL DEFAULT ''
+               )"""
+        )
+        # last_result — the previous result itself, for watches that compare against it: a semantic
+        # watch keeps its check state as JSON (normalized blocks, hash, SimHash, fields, summary,
+        # ETag / Last-Modified; change_detect.py); a fuzzy watch keeps the agent's last report
+        # (shown to it verbatim next tick). Capped by the writers; '' = none.
+        if "last_result" not in self._db.columns("watch_state"):
+            self._db.execute("ALTER TABLE watch_state ADD COLUMN last_result TEXT NOT NULL DEFAULT ''")
+        # poll_check — which check ended each poll tick, counted per subscription (observability:
+        # "how many ticks ended at the hash check, how often did the agent run"). One row per
+        # (subscription, check); ``last_reason`` is the most recent reason that check gave.
+        self._db.execute(
+            """CREATE TABLE IF NOT EXISTS poll_check (
+                 subscription_id TEXT NOT NULL,
+                 check_name TEXT NOT NULL,
+                 n INTEGER NOT NULL DEFAULT 0,
+                 last_at REAL NOT NULL DEFAULT 0,
+                 last_reason TEXT NOT NULL DEFAULT '',
+                 PRIMARY KEY (subscription_id, check_name)
                )"""
         )
         # HITL arming: the half-finished arming dialogue for a thread (see arming.py). Lives here,
@@ -257,6 +277,7 @@ class SubscriptionStore:
     def delete(self, sub_id: str) -> None:
         self._db.execute("DELETE FROM subscription WHERE id=?", (sub_id,))
         self._db.execute("DELETE FROM watch_state WHERE subscription_id=?", (sub_id,))
+        self._db.execute("DELETE FROM poll_check WHERE subscription_id=?", (sub_id,))
         self._db.commit()
 
     # ---- reads -----------------------------------------------------------
@@ -324,6 +345,7 @@ class SubscriptionStore:
             return None
         d = dict(r)
         d["seen_keys"] = json.loads(d.get("seen_keys") or "[]")
+        d["last_result"] = d.get("last_result") or ""
         return d
 
     # ── HITL arming: the in-flight arming dialogue for one thread ──────────────────────────────
@@ -363,12 +385,14 @@ class SubscriptionStore:
         """Upsert a watch_state row (arm-time seed and per-fire update both call this)."""
         self._db.execute(
             """INSERT INTO watch_state
-                 (subscription_id,kind,seen_keys,baseline,reset_policy,value_path,threshold,updated_at)
-               VALUES (?,?,?,?,?,?,?,?)
+                 (subscription_id,kind,seen_keys,baseline,reset_policy,value_path,threshold,updated_at,
+                  last_result)
+               VALUES (?,?,?,?,?,?,?,?,?)
                ON CONFLICT(subscription_id) DO UPDATE SET
                  kind=excluded.kind, seen_keys=excluded.seen_keys, baseline=excluded.baseline,
                  reset_policy=excluded.reset_policy, value_path=excluded.value_path,
-                 threshold=excluded.threshold, updated_at=excluded.updated_at""",
+                 threshold=excluded.threshold, updated_at=excluded.updated_at,
+                 last_result=excluded.last_result""",
             (
                 ws["subscription_id"],
                 ws.get("kind") or "fuzzy",
@@ -378,6 +402,31 @@ class SubscriptionStore:
                 ws.get("value_path") or "",
                 float(ws.get("threshold") or 0),
                 float(ws.get("updated_at") or 0),
+                str(ws.get("last_result") or ""),
             ),
         )
         self._db.commit()
+
+    # ---- poll_check (which check ended each poll tick) -------------------
+    def bump_poll_check(self, sub_id: str, check: str, reason: str = "", now: float | None = None) -> None:
+        self._db.execute(
+            """INSERT INTO poll_check (subscription_id,check_name,n,last_at,last_reason) VALUES (?,?,1,?,?)
+               ON CONFLICT(subscription_id,check_name) DO UPDATE SET
+                 n=poll_check.n+1, last_at=excluded.last_at, last_reason=excluded.last_reason""",
+            (sub_id, check, float(now if now is not None else time.time()), str(reason or "")[:300]),
+        )
+        self._db.commit()
+
+    def poll_checks(self, sub_id: str) -> dict:
+        """``{check: {"n", "last_at", "last_reason"}}`` for one subscription."""
+        rows = self._db.execute(
+            "SELECT check_name,n,last_at,last_reason FROM poll_check WHERE subscription_id=?", (sub_id,)
+        ).fetchall()
+        return {
+            r["check_name"]: {
+                "n": int(r["n"]),
+                "last_at": float(r["last_at"]),
+                "last_reason": r["last_reason"],
+            }
+            for r in rows
+        }

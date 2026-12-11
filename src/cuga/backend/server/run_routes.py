@@ -610,9 +610,13 @@ def _run_unpack_answer(payload: Any) -> Dict[str, Any]:
 async def run_sync(request: Request):
     """Run one task to completion and return the final answer as a single JSON body.
 
-    Body: ``{query, thread_id?, agent?, user_id?, disable_history?, attachments?, action_response?}``
+    Body: ``{query, thread_id?, agent?, user_id?, disable_history?, attachments?, action_response?,
+    record_tool_calls?}``
     Reply: ``{ok, status, answer, thread_id, sources, variables, error}`` where ``status`` is
-    ``ok`` | ``error`` | ``interrupt`` (the graph paused for human input).
+    ``ok`` | ``error`` | ``interrupt`` (the graph paused for human input). With
+    ``record_tool_calls: true`` the reply also has ``tool_calls``: ``[{app, tool, args, ok}]`` for
+    every tool the run called in process (no results). The eventing service uses it to turn a
+    poll's first agent run into a code check.
 
     Knowledge bases are NOT passed here — they attach out-of-band to the ``thread_id`` (session
     scope) or to the agent, exactly as for /stream, and are picked up by identity at run time.
@@ -688,6 +692,16 @@ async def run_sync(request: Request):
     checkpoint_id = checkpoint_thread_id(thread_id, user_id, runtime_agent_id, entry="run")
     disable_history = bool(body.get("disable_history", False))
     attachments = body.get("attachments") or None
+    record_calls = body.get("record_tool_calls") is True
+    if record_calls:
+        from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import RunCallLog
+
+        RunCallLog.start()  # request-scoped: the context dies with this request
+
+    def _calls(reply: Dict[str, Any]) -> Dict[str, Any]:
+        if record_calls:
+            reply["tool_calls"] = RunCallLog.calls()
+        return reply
 
     # ── CUGA IS THE DOOR ────────────────────────────────────────────────────────────────────────
     # Every channel utterance (Slack/Telegram/Discord/web) arrives HERE, not at the eventing layer.
@@ -786,15 +800,17 @@ async def run_sync(request: Request):
                     query, thread_id=thread_id, checkpoint_thread_id=checkpoint_id, user_id=user_id
                 )
                 answer = (getattr(res, "answer", None) or getattr(res, "result", None) or "") if res else ""
-                return {
-                    "ok": bool(answer),
-                    "status": "ok" if answer else "error",
-                    "answer": answer,
-                    "thread_id": thread_id,
-                    "sources": list(getattr(res, "sources", None) or []),
-                    "variables": dict(getattr(res, "variables", None) or {}),
-                    "error": None if answer else "supervisor returned an empty answer",
-                }
+                return _calls(
+                    {
+                        "ok": bool(answer),
+                        "status": "ok" if answer else "error",
+                        "answer": answer,
+                        "thread_id": thread_id,
+                        "sources": list(getattr(res, "sources", None) or []),
+                        "variables": dict(getattr(res, "variables", None) or {}),
+                        "error": None if answer else "supervisor returned an empty answer",
+                    }
+                )
             except Exception:  # noqa: BLE001
                 logger.exception("/run supervisor invoke failed")  # detail stays here, not in the reply
                 return JSONResponse(
@@ -856,15 +872,17 @@ async def run_sync(request: Request):
         # The stream ended with no terminal frame. That is the HITL shape: the graph paused
         # awaiting an ActionResponse. Report it honestly rather than as a silent empty answer.
         status, err = "interrupt", "agent paused awaiting human input"
-    return {
-        "ok": status == "ok",
-        "status": status,
-        "answer": out.get("answer") or "",
-        "thread_id": thread_id,
-        "sources": out.get("sources") or [],
-        "variables": out.get("variables") or {},
-        "error": err or None,
-    }
+    return _calls(
+        {
+            "ok": status == "ok",
+            "status": status,
+            "answer": out.get("answer") or "",
+            "thread_id": thread_id,
+            "sources": out.get("sources") or [],
+            "variables": out.get("variables") or {},
+            "error": err or None,
+        }
+    )
 
 
 @router.post("/run/tool")

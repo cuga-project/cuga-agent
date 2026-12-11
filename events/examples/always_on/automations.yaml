@@ -16,6 +16,15 @@
 # with ONLY the new items. A quiet tick runs no LLM and shows as NO_CHANGE in Studio → Runs.
 #   identity   new keys (feed links, paper ids, repo names). The first tick only records what is there.
 #   threshold  a number moved by at least `threshold` (0.03 = 3%) since the last alert (ratchet).
+#   semantic   did the watched CONTENT change in a way that may matter (events/change_detect.py)?
+#              precheck.url (conditional GET) or app/tool; cheap checks run first and each can end
+#              the poll with no LLM: source 304 → content hash → declared fields → added/removed
+#              blocks → opt-in near_duplicate (SimHash bits) → opt-in embedding (local, 0.97).
+#              Only then the agent judges, against precheck.goal, and must quote its evidence.
+#              precheck.detect: {select: main, drop: [.promo], path: items, ignore: [fetched_at],
+#              mask: [timestamps], fields: {price: {css: .price, move_pct: 0.03}},
+#              near_duplicate: 3, embedding: true}. The fuzzy checks are off unless set: turn them
+#              on where rewording is noise (news), not on policy or pricing pages.
 # CRON = the clock wakes the agent, which calls its tools itself.
 #
 # Cron times are in UTC (the events container's clock). Comments give Eastern time: EST = UTC-5 from

@@ -174,6 +174,62 @@ def honour_channel(name: str) -> bool:
     return True
 
 
+def _poll_stats(checks: dict) -> dict:
+    """Counters by check, plus totals and the agent run rate."""
+    ticks = sum(v["n"] for v in checks.values())
+    agent = sum(v["n"] for k, v in checks.items() if k.startswith("agent:"))
+    return {
+        "ticks": ticks,
+        "agent_runs": agent,
+        "agent_run_rate": round(agent / ticks, 4) if ticks else 0.0,
+        "by_check": checks,
+    }
+
+
+def _semantic_verdict(answer, pending, pre_reason, store, sub_id, ps):
+    """A semantic watch's agent answered: NOTHING_NEW, or a post with a SIGNAL whose evidence quotes
+    must occur in the changed text. Saves the held state (with the agent's new summary) and counts
+    the outcome. Returns (changed, reason, answer to post, check name)."""
+    from . import change_detect as _cd
+
+    state, gate = pending
+    text = answer if isinstance(answer, str) else str(answer)
+    clean, sig = ps.parse_signal(text)
+    if clean.strip().strip("*`").strip() == "NOTHING_NEW":
+        changed, why, check = False, "agent: nothing that matters for the goal", "agent:nothing"
+    elif not isinstance(sig, dict):
+        changed, why, check = (
+            False,
+            "agent wrote a post without the SIGNAL line (not posted)",
+            "agent:unverified",
+        )
+    elif sig.get("changed") is not True:
+        changed, why, check = False, "agent: no meaningful change", "agent:nothing"
+    else:
+        ok = _cd.verify_evidence(sig.get("evidence"), gate.changes, gate.state.get("blocks"))
+        if ok:
+            changed, why, check = True, f"agent: changed ({len(ok)} quote(s) verified)", "agent:changed"
+        else:
+            changed, why, check = (
+                False,
+                "agent claimed a change but no quote is in the changed text",
+                "agent:unverified",
+            )
+    summary = (sig or {}).get("summary") if isinstance(sig, dict) else None
+    if isinstance(summary, str) and summary.strip() and state is not None:
+        st = _cd.load_state(state.get("last_result") or "")
+        if st:
+            st["summary"] = summary.strip()[:600]
+            state = {**state, "last_result": _cd.dump_state(st)}
+    try:
+        if state is not None:
+            store.set_watch_state(state)
+        store.bump_poll_check(sub_id, check, why)
+    except Exception:  # noqa: BLE001
+        _elog.warning("semantic poll %s: could not save state", sub_id, exc_info=True)
+    return changed, f"{pre_reason}; {why}", clean, check
+
+
 def register_events_routes(
     app,
     *,
@@ -438,6 +494,7 @@ def register_events_routes(
         _poll_ws = None
         _precheck_answer = None  # set when a POLL pre-check produced the post itself (no LLM)
         _precheck_reason = ""  # set when a POLL pre-check already decided "changed"
+        _sem_pending = None  # semantic watch: (state, gate) saved only after the agent answered
         _poll_sid = str(body.get("subscription_id") or "")
         if not is_now and _poll_sid and store is not None:
             try:
@@ -467,15 +524,53 @@ def register_events_routes(
                     _precheck_spec, _poll_ws, base=_door.cuga_url(), token=_door._token(), now=_pc_t0
                 )
                 _pc_ms = int((time_module.time() - _pc_t0) * 1000)
+                _pc_src = (
+                    str(_precheck_spec.get("url"))
+                    if _precheck_spec.get("url")
+                    else f"{_precheck_spec.get('app')}.{_precheck_spec.get('tool')}"
+                )
+                _pc_agent = (_precheck_spec.get("deliver") or "tool") == "agent"
+                # which check ended the poll (or, on a change, the last one it passed)
                 tr(
                     "poll.precheck",
                     subscription=_poll_sid,
                     outcome=_pc.status,
+                    ended_at=_pc.check if _pc.status != "changed" else ("agent" if _pc_agent else "posted"),
+                    passed=_pc.check if _pc.status == "changed" else "",
                     reason=_pc.reason[:160],
-                    tool=f"{_precheck_spec.get('app')}.{_precheck_spec.get('tool')}",
+                    tool=_pc_src,
                     ms=_pc_ms,
                 )
-                if _pc.state is not None:
+                # a pre-check compiled from a chat poll goes back to the agent path if it keeps failing
+                if ((_psub.config or {}) if _psub is not None else {}).get("compiled"):
+                    from . import poll_compile as _pcmp
+
+                    try:
+                        if _pc.status == "error":
+                            _rv = _pcmp.note_error(store, _psub, _pc_t0)
+                            if _rv:
+                                tr(
+                                    "poll.compile",
+                                    subscription=_poll_sid,
+                                    status=_rv["status"],
+                                    reason=_rv["reason"],
+                                )
+                        else:
+                            _pcmp.note_ok(store, _psub)
+                    except Exception as e:  # noqa: BLE001
+                        tr.error("poll.compile", err=str(e)[:160])
+                if _pc.status != "changed" or not _pc_agent:
+                    try:
+                        store.bump_poll_check(
+                            _poll_sid, _pc.check if _pc.status != "changed" else "posted", _pc.reason
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        tr.error("poll.stats", err=str(e)[:120])
+                if _pc.status == "changed" and _pc_agent and _poll_ws.get("kind") == _pp.SEMANTIC:
+                    # save only after the agent answered: a failed agent run leaves the old state,
+                    # so the next tick sees the same change again instead of losing it
+                    _sem_pending = (_pc.state, _pc.gate)
+                elif _pc.state is not None:
                     try:
                         store.set_watch_state(_pc.state)
                     except Exception as e:  # noqa: BLE001
@@ -488,11 +583,16 @@ def register_events_routes(
                         scope=scope,
                         agent="precheck",
                         channel=_o[0] if _o else "web",
-                        prompt=f"[pre-check] {_precheck_spec.get('app')}.{_precheck_spec.get('tool')}",
+                        prompt=f"[pre-check] {_pc_src}",
                         answer=_pc.text or _pc.reason,
                         status=("nochange" if _pc.status == "nochange" else "error"),
                         ms=_pc_ms,
-                        meta={"agent": "precheck", "backend": "code", "mcp": [_precheck_spec.get("app")]},
+                        meta={
+                            "agent": "precheck",
+                            "backend": "code",
+                            "mcp": [_precheck_spec.get("app") or "url"],
+                            "check": _pc.check,
+                        },
                         trace_id=tr.id,
                         thread_id=env.thread_id,
                         kind="fire",
@@ -507,13 +607,34 @@ def register_events_routes(
                         "agent": "precheck",
                         "answer": _pc.text,
                         "trace_id": tr.id,
-                        "poll": {"changed": False, "reason": _pc.reason, "precheck": _pc.status},
+                        "poll": {
+                            "changed": False,
+                            "reason": _pc.reason,
+                            "precheck": _pc.status,
+                            "ended_at": _pc.check,
+                        },
                     }
                 _precheck_reason = _pc.reason
                 if (_precheck_spec.get("deliver") or "tool") == "tool":
                     _precheck_answer = _pc.text
-                    runmeta.add(agent="precheck", backend="code", mcp=[_precheck_spec.get("app")])
+                    runmeta.add(agent="precheck", backend="code", mcp=[_precheck_spec.get("app") or "url"])
                     ms = _pc_ms
+                elif _sem_pending is not None:
+                    import json as _json
+
+                    from . import change_detect as _cd
+
+                    _sem_data = dict(_pc.data or {})
+                    _sem_data["goal"] = _sem_data.get("goal") or "the task above"
+                    env.text = (
+                        (env.text or "")
+                        + "\n\n[CHANGE CHECK] "
+                        + _cd.AGENT_RULES
+                        + " "
+                        + _pp.today_line()
+                        + "\n"
+                        + _json.dumps(_sem_data, ensure_ascii=False, default=str)[:16000]
+                    )
                 else:
                     import json as _json
 
@@ -685,13 +806,28 @@ def register_events_routes(
         # every channel (Telegram/Discord/…). Structured `meta` also rides in the API response.
         # Off with EVENTS_REPLY_METADATA=0.
         meta = runmeta.get() or {}
+        # the run's tool calls (app, tool, args): used below to compile a chat poll, never logged
+        _run_calls = meta.pop("tool_calls", None)
         # STATEFUL POLL delta decision (Phase 3): pull the agent's SIGNAL out of the answer, decide
         # whether anything CHANGED against the tiny durable state, and persist the next state. If
         # nothing changed we suppress delivery (below) and log the run as 'nochange' so it's visible
         # in the timeline without pinging the user. Tier 0/1/2 all resolve here.
         _poll_changed = True
         _poll_reason = ""
-        if _precheck_reason:  # the pre-check already decided "changed"; no SIGNAL gate on the answer
+        if _sem_pending is not None:  # semantic watch: the agent judged; code checks its evidence
+            from . import poll_state as _ps
+
+            _poll_changed, _poll_reason, answer, _sem_check = _semantic_verdict(
+                answer, _sem_pending, _precheck_reason, store, _poll_sid, _ps
+            )
+            tr(
+                "poll.decide",
+                subscription=_poll_sid,
+                changed=_poll_changed,
+                ended_at=_sem_check,
+                reason=_poll_reason[:160],
+            )
+        elif _precheck_reason:  # the pre-check already decided "changed"; no SIGNAL gate on the answer
             _poll_changed, _poll_reason = True, _precheck_reason
             # The new items may all be noise for this watch (a new nav link on a news page, papers
             # off topic). The agent then answers the bare token NOTHING_NEW: log it, post nothing.
@@ -706,10 +842,42 @@ def register_events_routes(
             _dec = _ps.decide(_poll_ws, _signal, time_module.time())
             _poll_changed, _poll_reason = _dec.changed, _dec.reason
             try:
-                store.set_watch_state(_dec.state)
+                # fuzzy: keep this report so the next tick compares against it verbatim
+                store.set_watch_state(_ps.remember_answer(_dec.state, _clean))
             except Exception as e:  # noqa: BLE001
                 tr.error("poll.state", err=str(e)[:120])
             tr("poll.decide", subscription=_poll_sid, changed=_poll_changed, reason=_poll_reason)
+            # CHAT POLL → CODE CHECK (poll_compile.py): after the first agent run of a poll with no
+            # pre-check, turn its single, read-only tool call into one. Tried after up to
+            # poll_compile.MAX_TRIES agent runs; the outcome (compiled / waiting / refused) is kept
+            # on the subscription. EVENTS_POLL_COMPILE=0 turns it off.
+            if os.environ.get("EVENTS_POLL_COMPILE", "1") != "0":
+                try:
+                    _csub = store.get(_poll_sid)
+                    _ccfg = (_csub.config or {}) if _csub is not None else {}
+                    from . import poll_compile as _pcmp
+
+                    if _csub is not None and _pcmp.should_try(_ccfg):
+                        from . import cuga_door as _door
+
+                        _co = await _pcmp.compile_poll(
+                            store,
+                            _csub,
+                            _dec.state,
+                            _signal,
+                            _run_calls,
+                            base=_door.cuga_url(),
+                            token=_door._token(),
+                            now=time_module.time(),
+                        )
+                        tr(
+                            "poll.compile",
+                            subscription=_poll_sid,
+                            status=_co["status"],
+                            reason=_co["reason"][:160],
+                        )
+                except Exception as e:  # noqa: BLE001 — compiling is an optimisation, never a failure
+                    tr.error("poll.compile", err=str(e)[:160])
         base_answer = answer if isinstance(answer, str) else str(answer)  # log the reply, sans footer
         if os.environ.get("EVENTS_REPLY_METADATA", "1") != "0" and isinstance(answer, str):
             foot = runmeta.footer(meta, ms=ms)
@@ -1056,6 +1224,7 @@ def register_events_routes(
                 {"ok": False, "error": f"concierge run failed (ref {tr.id})", "trace_id": tr.id}, 500
             )
         _meta = runmeta.get() or {}
+        _meta.pop("tool_calls", None)  # tool arguments stay out of the run log
         _log_now(
             scope=principal.scope,
             agent=_meta.get("agent") or "concierge",
@@ -1188,6 +1357,12 @@ def register_events_routes(
                             "baseline": ws.get("baseline"),
                             "seen": len(ws.get("seen_keys") or []),
                         }
+                        try:
+                            s["watch"]["checks"] = _poll_stats(
+                                store.poll_checks(s.get("subscription_id") or s.get("id"))
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
         summary = {
             "total": len(subs),
             "by_mode": {
@@ -1243,6 +1418,29 @@ def register_events_routes(
         store.delete(sub_id)
         Trace(new_trace_id())("sub.delete", id=sub_id, flow=sub.ap_flow_id)
         return {"ok": True, "id": sub_id, "deleted": True}
+
+    @app.get("/api/events/polls/stats")
+    async def poll_stats(request: Request):
+        """Per POLL: how many ticks ended at each check (source, hash, fields, blocks,
+        near_duplicate, embedding, value, first, error), how many were posted without an LLM, the
+        agent's verdicts (agent:changed / agent:nothing / agent:unverified), and the agent run rate
+        (agent runs / ticks). For the caller's own subscriptions only."""
+        scope = resolve_principal(headers=request.headers).scope
+        out = []
+        for s in store.as_dicts(scope=scope) if store else []:
+            if str(s.get("mode") or "").upper() != "POLL":
+                continue
+            sid = s.get("subscription_id") or s.get("id")
+            ws = store.get_watch_state(sid)
+            out.append(
+                {
+                    "subscription_id": sid,
+                    "flow_name": s.get("flow_name") or "",
+                    "kind": (ws or {}).get("kind"),
+                    **_poll_stats(store.poll_checks(sid)),
+                }
+            )
+        return {"polls": out}
 
     @app.get("/api/events/subscriptions/{sub_id}/flow")
     async def subscription_flow(sub_id: str, request: Request):

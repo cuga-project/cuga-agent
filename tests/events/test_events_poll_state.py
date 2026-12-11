@@ -170,3 +170,49 @@ def test_watch_state_store_roundtrip_and_cascade_delete():
     # deleting the subscription cascades
     st.delete("s1")
     assert st.get_watch_state("s1") is None
+
+
+@pytest.mark.unit
+def test_identity_seen_set_cap_drops_the_oldest_keys_not_arbitrary_ones(monkeypatch):
+    monkeypatch.setattr(ps, "_SEEN_CAP", 3)
+    ws = ps.spec_to_state("s", {"kind": "identity"})
+    d = ps.decide(ws, {"keys": ["k1", "k2", "k3"]}, 1.0)
+    d = ps.decide(d.state, {"keys": ["k4"]}, 2.0)
+    assert d.state["seen_keys"] == ["k2", "k3", "k4"]
+    assert ps.decide(d.state, {"keys": ["k4", "k3"]}, 3.0).changed is False
+
+
+@pytest.mark.unit
+def test_fuzzy_prompt_shows_the_previous_report_verbatim():
+    ws = ps.spec_to_state("s", {"kind": "fuzzy"})
+    assert "PREVIOUS" not in ps.augment_prompt(ws)  # first tick: nothing to compare with
+    d = ps.decide(ws, {"changed": True, "state": "sunny"}, 1.0)
+    st = ps.remember_answer(d.state, "SF: sunny, 18°C, light wind from the west.")
+    assert st["last_result"] == "SF: sunny, 18°C, light wind from the west."
+    p = ps.augment_prompt(st)
+    assert "SF: sunny, 18°C, light wind from the west." in p and "PREVIOUS>>>" in p
+    # other kinds keep their own state: no report stored
+    th = ps.spec_to_state("t", {"kind": "threshold", "threshold": 0.05})
+    assert "last_result" not in {k for k, v in ps.remember_answer(th, "x").items() if v}
+
+
+@pytest.mark.unit
+def test_watch_state_last_result_round_trips_and_old_dbs_are_migrated(tmp_path):
+    import sqlite3
+
+    db = str(tmp_path / "old.db")
+    con = sqlite3.connect(db)  # a watch_state table from before last_result existed
+    con.execute(
+        "CREATE TABLE watch_state (subscription_id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'identity', "
+        "seen_keys TEXT NOT NULL DEFAULT '[]', baseline REAL, reset_policy TEXT NOT NULL DEFAULT 'ratchet', "
+        "value_path TEXT NOT NULL DEFAULT '', threshold REAL NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0)"
+    )
+    con.execute("INSERT INTO watch_state (subscription_id, kind) VALUES ('old', 'fuzzy')")
+    con.commit()
+    con.close()
+    st = SubscriptionStore(db)
+    assert st.get_watch_state("old")["last_result"] == ""
+    ws = ps.spec_to_state("new", {"kind": "semantic"})
+    ws["last_result"] = "status: ok"
+    st.set_watch_state(ws)
+    assert st.get_watch_state("new")["last_result"] == "status: ok"

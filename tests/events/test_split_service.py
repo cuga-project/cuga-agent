@@ -81,6 +81,21 @@ async def test_run_calls_cuga_and_returns_the_answer(patch_httpx):
     assert call["body"]["thread_id"] == "sub_1"  # KB/session ride on the thread
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_run_asks_cuga_for_its_tool_calls_and_keeps_them_for_the_poll(patch_httpx):
+    """The tool calls let /invoke turn a chat poll's first run into a code check (poll_compile.py)."""
+    from cuga.backend.events import runmeta
+
+    calls = [{"app": "markets", "tool": "get_quote", "args": {"symbol": "NVDA"}, "ok": True}]
+    fake = patch_httpx(_FakeCuga((200, {"status": "ok", "answer": "x", "tool_calls": calls})))
+    runmeta.start()
+    await _rt().run("cuga", "t", "x", scope="default")
+    assert fake.calls[0]["body"]["record_tool_calls"] is True
+    assert runmeta.get()["tool_calls"] == calls
+    assert runmeta.get()["tools"] == []  # the reply footer is unchanged
+
+
 @pytest.mark.asyncio
 async def test_run_retries_a_5xx_then_succeeds(patch_httpx):
     fake = patch_httpx(

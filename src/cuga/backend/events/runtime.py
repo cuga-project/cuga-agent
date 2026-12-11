@@ -386,6 +386,9 @@ class HttpRuntime(AgentStoreRuntime):
             "user_id": scope,
             "disable_history": True,
             "agent": agent_id.split("::")[-1],
+            # which tools the run called (app, tool, args): lets a poll turn its first agent run
+            # into a code check (poll_compile.py). An older CUGA ignores the key.
+            "record_tool_calls": True,
         }
         headers = {"X-Gateway-Token": self._token} if self._token else {}
         last = None
@@ -406,6 +409,8 @@ class HttpRuntime(AgentStoreRuntime):
             if r.status_code == 200:
                 data = r.json() or {}
                 if data.get("status") == "ok" or data.get("answer"):
+                    if isinstance(data.get("tool_calls"), list):
+                        runmeta.add(tool_calls=data["tool_calls"])
                     return data.get("answer") or ""
                 raise RuntimeError(f"cuga /run: {data.get('error') or 'status=' + str(data.get('status'))}")
             if 400 <= r.status_code < 500:  # our fault (bad token/body) — retrying cannot help

@@ -7,7 +7,11 @@ scales: you store a number, a set of ids, or a short summary, never "the million
     Tier 0  always      no watch_state row → deliver every tick (plain cron; this module untouched)
     Tier 1  threshold   a scalar SIGNAL vs a baseline → fire on a fractional move ≥ threshold
     Tier 1  identity    a set of keys vs a seen-set   → fire on any NEW key (store keys, not content)
-    Tier 2  fuzzy       no deterministic signal       → trust the agent's own changed? verdict
+    Tier 1  semantic    the watched content vs its stored copy → cheap checks in code (source 304,
+                        hash, fields, added/removed blocks, opt-in SimHash and embeddings), then the
+                        agent judges what got through (pre-check only: change_detect.py)
+    Tier 2  fuzzy       no deterministic signal       → trust the agent's own changed? verdict,
+                        made against its previous report shown verbatim (``last_result``)
 
 How the comparable value gets here: the agent RAN the tool, so the agent is asked to append a
 machine-readable ``<<SIGNAL {…}>>`` line to its answer. :func:`augment_prompt` writes that
@@ -71,16 +75,44 @@ def augment_prompt(ws: dict) -> str:
             f"(ids, urls, or exact titles) for {what}. I use it to report only NEW ones, so keep "
             "each key identical across runs for the same item."
         )
-    prev = ""
-    seen = (ws or {}).get("seen_keys") or []
-    if seen:
-        prev = str(seen[0])
-    lead = f"You last saw this as: {prev!r}. " if prev else ""
+    # fuzzy: show the agent its PREVIOUS REPORT verbatim (stored by remember_answer), so it compares
+    # against what was actually said last time — not a one-line summary it wrote itself, which
+    # drifted run to run. Older rows without a stored report fall back to that summary.
+    last = str((ws or {}).get("last_result") or "").strip()
+    if last:
+        cap = _prev_chars()
+        if len(last) > cap:
+            last = last[:cap] + " …(cut)"
+        lead = (
+            "Your report from the previous check, verbatim:\n<<<PREVIOUS\n" + last + "\nPREVIOUS>>>\n"
+            "Compare what you find now with that report. "
+        )
+    else:
+        seen = (ws or {}).get("seen_keys") or []
+        prev = str(seen[0]) if seen else ""
+        lead = f"You last saw this as: {prev!r}. " if prev else ""
     return (
         "\n\n[WATCH] " + lead + "After your answer, output on a NEW final line EXACTLY "
         "`<<SIGNAL {\"changed\": true|false, \"state\": \"<short new state>\"}>>` — "
         "changed=true ONLY if it MATERIALLY differs from what you last saw."
     )
+
+
+def _prev_chars() -> int:
+    try:
+        return max(200, int(os.environ.get("EVENTS_POLL_PREV_CHARS", "4000")))
+    except ValueError:
+        return 4000
+
+
+def remember_answer(state: dict, answer: str) -> dict:
+    """Store a fuzzy poll's report (SIGNAL line already stripped) as ``last_result``, so the next
+    tick's prompt can show it verbatim. Other kinds keep their own state untouched."""
+    if (state or {}).get("kind", "fuzzy") != "fuzzy" or not isinstance(answer, str):
+        return state
+    out = dict(state)
+    out["last_result"] = answer.strip()[: _prev_chars()]
+    return out
 
 
 # ── the DECISION core (pure) ─────────────────────────────────────────────────────────────────────
@@ -128,10 +160,14 @@ def decide(ws: dict, signal: dict | None, now: float) -> Decision:
         if raw is None:
             raw = signal.get("value")
         keys = [str(k) for k in raw] if isinstance(raw, list) else ([str(raw)] if raw else [])
-        seen = set(str(k) for k in (ws.get("seen_keys") or []))
-        fresh = [k for k in keys if k not in seen]
-        merged = list(seen | set(keys))
-        if len(merged) > _SEEN_CAP:  # keep the most recent window
+        seen_list = [str(k) for k in (ws.get("seen_keys") or [])]
+        seen = set(seen_list)
+        fresh = list(dict.fromkeys(k for k in keys if k not in seen))
+        # Ordered oldest → newest, so the cap drops the OLDEST keys. (It used to merge through a
+        # set, which made "keep the most recent window" drop arbitrary keys — a long-running feed
+        # watch could then forget an item it had already posted and post it again.)
+        merged = seen_list + fresh
+        if len(merged) > _SEEN_CAP:
             merged = merged[-_SEEN_CAP:]
         state["seen_keys"] = merged
         return Decision(bool(fresh), state, f"{len(fresh)} new of {len(keys)}")
@@ -155,6 +191,7 @@ def _default_ws(sub_id: str, spec: dict) -> dict:
         "value_path": spec.get("value_path") or "",
         "threshold": float(spec.get("threshold") or 0),
         "updated_at": 0.0,
+        "last_result": "",
     }
 
 

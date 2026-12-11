@@ -280,7 +280,12 @@ def test_invoke_precheck_quiet_ticks_run_no_agent_and_a_change_posts_the_tool_li
         {"activity_cursor": 160, "lines": ["🟡 New PR #1111 by @x"]},
     )
     b = c.post("/invoke", json=TICK).json()
-    assert b["poll"] == {"changed": False, "reason": "baseline set to 100", "precheck": "nochange"}
+    assert b["poll"] == {
+        "changed": False,
+        "reason": "baseline set to 100",
+        "precheck": "nochange",
+        "ended_at": "value",
+    }
     assert c.post("/invoke", json=TICK).json()["poll"]["changed"] is False
     b = c.post("/invoke", json=TICK).json()
     assert b["poll"]["changed"] is True and b["answer"] == "🟡 New PR #1111 by @x"

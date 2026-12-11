@@ -33,6 +33,47 @@ _tracking_enabled_context: contextvars.ContextVar[bool] = contextvars.ContextVar
     "tracking_enabled", default=False
 )
 
+# RUN CALL LOG — which tools one /run request called, with their arguments (never results). Opened
+# by the /run endpoint when its caller asks (``record_tool_calls``), independent of the tracking
+# switches above: the eventing service uses it to turn a poll's first agent run into a code check.
+# A mutable list, so appends made in child tasks are visible to the request that opened it.
+_run_call_log_context: contextvars.ContextVar[Optional[List[Dict[str, Any]]]] = contextvars.ContextVar(
+    "run_call_log", default=None
+)
+_RUN_CALL_LOG_CAP = 50
+
+
+class RunCallLog:
+    """The tool calls of one /run request: ``[{"app", "tool", "args", "ok"}]``."""
+
+    @staticmethod
+    def start() -> contextvars.Token:
+        return _run_call_log_context.set([])
+
+    @staticmethod
+    def calls() -> List[Dict[str, Any]]:
+        return list(_run_call_log_context.get() or [])
+
+    @staticmethod
+    def stop(token: contextvars.Token) -> List[Dict[str, Any]]:
+        calls = RunCallLog.calls()
+        _run_call_log_context.reset(token)
+        return calls
+
+    @staticmethod
+    def add(app_name: Optional[str], tool_name: str, arguments: Any, ok: bool) -> None:
+        log = _run_call_log_context.get()
+        if log is None or len(log) >= _RUN_CALL_LOG_CAP:
+            return
+        import json
+
+        try:  # a JSON copy: the caller replays these arguments, so they must survive the wire
+            args = json.loads(json.dumps(arguments if arguments is not None else {}, default=str))
+        except (TypeError, ValueError):
+            args = None
+        log.append({"app": app_name or "", "tool": tool_name, "args": args, "ok": bool(ok)})
+
+
 _timings_only_context: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tracking_timings_only", default=False
 )
@@ -227,6 +268,7 @@ class ToolCallTracker:
             param_names: The tool's declared parameter names, when known
                 (only used to tell whether the tool paginates, see #750)
         """
+        RunCallLog.add(app_name, tool_name, arguments, error is None)
         if not ToolCallTracker.is_enabled():
             return
 

@@ -115,13 +115,20 @@ def build(spec: dict, now: float | None = None) -> list[Subscription]:
             if every < 60:
                 raise ValueError(f"automation {aid!r}: a poll needs interval_seconds >= 60")
             watch = dict(a.get("watch") or {"kind": "fuzzy"})
-            if watch.get("kind") not in ("identity", "threshold", "fuzzy"):
-                raise ValueError(f"automation {aid!r}: watch.kind must be identity, threshold or fuzzy")
+            if watch.get("kind") not in ("identity", "threshold", "semantic", "fuzzy"):
+                raise ValueError(
+                    f"automation {aid!r}: watch.kind must be identity, threshold, semantic or fuzzy"
+                )
+            if watch.get("kind") == "semantic" and a.get("precheck") is None:
+                # the cheap checks run on content CODE fetched, so a semantic watch needs its source
+                raise ValueError(
+                    f"automation {aid!r}: watch.kind semantic needs a precheck (url or app/tool)"
+                )
             config = {"watch": watch}
             # A pre-check moves the change decision into code: the tool's value gates delivery and a
             # quiet tick runs no LLM (events/poll_precheck.py). Refuse a bad spec here, not on every tick.
             if a.get("precheck") is not None:
-                problems = poll_precheck.validate(a["precheck"])
+                problems = poll_precheck.validate(a["precheck"], watch.get("kind"))
                 if problems:
                     raise ValueError(f"automation {aid!r}: {'; '.join(problems)}")
                 config["precheck"] = dict(a["precheck"])
