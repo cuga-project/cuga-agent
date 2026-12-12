@@ -136,8 +136,16 @@ class Envelope:
                 or (self.text or "(no input)")
             )
             # (webhook excluded: the hook endpoint composes its OWN one-shot instruction text —
-            # stacking this generic frame on top gave the agent two competing frames)
-            if self.source.type == "integration" and self.source.name != "webhook" and ctx:
+            # stacking this generic frame on top gave the agent two competing frames. A Box item
+            # carrying a watcher's standing instruction is the same case: "reply with the content,
+            # not a description of what you did" talked the supervisor out of delegating the
+            # actions the instruction asked for, and it answered without doing any of them.)
+            if (
+                self.source.type == "integration"
+                and self.source.name != "webhook"
+                and not pl.get("standing_instruction")
+                and ctx
+            ):
                 base = (
                     "A watched event just occurred — the [event] line below is its "
                     "authoritative data; work from it (fetching MORE detail on it is fine, "

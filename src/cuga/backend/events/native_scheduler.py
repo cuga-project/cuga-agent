@@ -112,11 +112,36 @@ def _invoke_body(sub) -> dict:
     }
 
 
+def _is_box_watch(sub) -> bool:
+    """A direct-Box watcher armed natively. Its tick is a POLL of the folder, not an agent run: the
+    poller fires the agent once per new item, so a quiet folder costs no LLM call at all."""
+    return sub.source_type == "integration" and sub.source_connector == "box"
+
+
+def _box_poll_body(sub) -> dict:
+    """The /api/events/box/poll body for one tick — the same fields the AP schedule flow posts, plus
+    the user's own instruction, which the poller hands to the agent with each new file."""
+    cfg = sub.config or {}
+    return {
+        "folder_id": str(cfg.get("folder") or "0"),
+        "file_id": str(cfg.get("file") or ""),
+        "agent": sub.target_agent,
+        "kind": sub.event or "new_file",
+        "prompt": sub.prompt,
+        "deliver_to": cfg.get("deliver_to"),
+        "deliver_target": cfg.get("deliver_target"),
+        "scope": sub.tenant,
+    }
+
+
 async def _fire_invoke(sub, *, port: str, token: str) -> None:
-    body = _invoke_body(sub)
+    if _is_box_watch(sub):
+        path, body = "/api/events/box/poll", _box_poll_body(sub)
+    else:
+        path, body = "/invoke", _invoke_body(sub)
     headers = {"X-Gateway-Token": token} if token else {}
     async with httpx.AsyncClient(timeout=200) as c:
-        r = await c.post(f"http://127.0.0.1:{port}/invoke", headers=headers, json=body)
+        r = await c.post(f"http://127.0.0.1:{port}{path}", headers=headers, json=body)
         if r.status_code != 200:
             log.warning("native fire %s → HTTP %s %s", sub.id, r.status_code, r.text[:160])
 

@@ -1,0 +1,15 @@
+# Minimal roster: one supervisor, one sub-agent. Copy this file to make your own.
+# Every sub-agent needs `name`, `special_instructions`, and `mcp_servers` — the server names must
+# match keys in the MCP servers file the container is started with (MCP_SERVERS_FILE).
+supervisor:
+  name: cuga
+  special_instructions: |
+    You are CUGA. Delegate every task to exactly ONE best-suited sub-agent and return its answer.
+    Never answer the task yourself.
+agents:
+  - name: pricebot
+    special_instructions: |
+      You answer crypto/stock price questions concisely using your tools (get_crypto_price /
+      get_stock_quote). Give the price, the 24h change, and a one-line read on the move.
+    mcp_servers:
+      - name: cuga_finance

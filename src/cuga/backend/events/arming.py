@@ -175,6 +175,21 @@ _CADENCE_STRIP = re.compile(
     r"wednesday|thursday|friday|saturday|sunday)s?\b( at [\d:apm\.]+)?",
     re.I,
 )
+# A calendar cadence ("on the 2nd Monday of every month at 9am") is the subscription's job too.
+_CALENDAR_STRIP = re.compile(
+    r"\b(on\s+)?(the\s+)?(first|1st|second|2nd|third|3rd|fourth|4th)\s+"
+    r"(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\s+(of\s+)?(every|each|the|a)\s+month"
+    r"(\s+at\s+[\d:]+\s*(am|pm)?)?",
+    re.I,
+)
+# A run's BOUND ("…for 6 minutes") is the subscription's job too (expires_at, read from the raw
+# utterance by ttl_of). Left in the instruction, each fire was told "for 6 minutes, remind…" and the
+# agent sometimes answered with a plan instead of acting.
+_BOUND_STRIP = re.compile(
+    r"\bfor (\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|half an?) "
+    r"(second|sec|minute|min|hour|hr|day|week)s?\b",
+    re.I,
+)
 _DELIVERY_STRIP = re.compile(
     r"\b(and )?(send|message|dm|post|notify|tell|ping|email) (me|us|it|them)? ?"
     r"(on|to|via|in)? ?(slack|telegram|discord|whatsapp|email|web|here|this chat)?\b",
@@ -228,9 +243,15 @@ def compose_prompt(utterance: str, kind: str = "cron") -> str:
     the deterministic text, so this never becomes a way for arming to break.
     """
     t = _one_space(utterance)  # precondition for the two STRIP patterns (single-space normal form)
-    core = _CADENCE_STRIP.sub(" ", t)
+    core = _CALENDAR_STRIP.sub(" ", t)
+    core = _CADENCE_STRIP.sub(" ", core)
+    core = _BOUND_STRIP.sub(" ", core)
     core = _DELIVERY_STRIP.sub(" ", core)
-    core = re.sub(r"\s+", " ", core).strip(" ,.;:-—and").strip()
+    # Trim leftover joiners at the ends — punctuation and a dangling WORD "and". This used
+    # str.strip(" ,.;:-—and"), which strips CHARACTERS: "…reply in the thread" lost its "ad" and
+    # "…who uploaded" became "who uploade".
+    core = re.sub(r"\s+", " ", core).strip(" ,.;:-—")
+    core = re.sub(r"^(?:and\s+)+|(?:\s+and)+$", "", core, flags=re.I).strip(" ,.;:-—").strip()
     if not core:
         core = t  # the whole utterance WAS the cadence — keep it
     core = core[0].upper() + core[1:] if core else core
@@ -320,7 +341,8 @@ def describe_trigger(parsed: dict) -> str:
                 return f"every {secs // 60} minute(s)"
             return f"every {secs} second(s)"
         if cad.get("cron"):
-            return f"on schedule `{cad['cron']}`"
+            words = classify.describe_cron(cad["cron"])
+            return words if words.startswith("`") else f"{words} (`{cad['cron']}`)"
         return "on a schedule"
     src = (parsed or {}).get("source") or "an integration"
     ev = (parsed or {}).get("event") or "a new event"

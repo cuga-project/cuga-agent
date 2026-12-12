@@ -2393,21 +2393,34 @@ def register_events_routes(
         if isinstance(body.get("data"), dict):
             body = body["data"]
         folder = str(body.get("folder_id") or "0")
+        file_id = str(body.get("file_id") or "")
+        # The watermark is per folder — or, for an edit watch, per file.
+        _k = (body.get("kind") or "").replace("-", "_")
+        wkey = f"file:{file_id}" if _k == "file_updated" else (f"changes:{folder}" if _k == "file_changed" else folder)
         # `since` in the body wins (manual/test poll); otherwise use the SERVER-tracked last-seen for
         # this folder, so a standing scheduled poll fires only on files added since the previous run.
         since = body.get("since")
         server_tracked = since is None
         if server_tracked:
-            since = box_direct.load_since(folder)
+            since = box_direct.load_since(wkey)
         agent = body.get("agent") or "resume_judge"
         deliver_to = body.get("deliver_to")  # e.g. a direct channel: "slack"
         deliver_target = body.get("deliver_target")  # the channel-native id (e.g. Slack channel id)
         # WHICH box event to poll for: new_file (default — the proven resume path), new_folder,
         # or new_box_comment. One poller, three trigger kinds (the trigger registry's box rows).
         kind = (body.get("kind") or "new_file").replace("-", "_")
+        # The user's own instruction, from a natively armed watcher ("…DM Nick who uploaded it").
+        # When present it replaces the built-in resume/summary prompt for every item.
+        prompt = (body.get("prompt") or "").strip()
         tr = Trace(new_trace_id())
         try:
-            if kind == "new_folder":
+            if kind == "file_changed":
+                items = await box_direct.folder_changes_since(folder, since)
+            elif kind == "file_updated":
+                if not file_id:
+                    return JSONResponse({"ok": False, "error": "file_updated needs file_id"}, 400)
+                items = await box_direct.file_change_since(file_id, since)
+            elif kind == "new_folder":
                 items = await box_direct.new_folders_since(folder, since)
             elif kind == "new_box_comment":
                 items = await box_direct.new_comments_since(folder, since)
@@ -2421,19 +2434,34 @@ def register_events_routes(
         processed, newest = [], since or ""
         # Resolved once per poll, not per file: a JD in a Box file would otherwise be downloaded
         # once for every resume in the folder.
-        jd = await _resume_jd(body) if kind == "new_file" else ""
+        jd = await _resume_jd(body) if kind == "new_file" and not prompt else ""
         for f in items:
-            newest = max(newest, f.get("created_at") or "")
-            if kind == "new_file":
-                await _box_dispatch(agent, f, deliver_to, body.get("scope"), deliver_target, jd=jd)
+            newest = max(newest, f.get("modified_at") or f.get("created_at") or "")
+            if kind in ("file_updated", "file_changed"):
+                await _box_dispatch(
+                    agent,
+                    f,
+                    deliver_to,
+                    body.get("scope"),
+                    deliver_target,
+                    prompt=prompt,
+                    edited=(kind == "file_updated" or bool(f.get("edited"))),
+                )
+                processed.append({"id": f["id"], "name": f.get("name"), "by": f.get("by")})
+            elif kind == "new_file":
+                await _box_dispatch(
+                    agent, f, deliver_to, body.get("scope"), deliver_target, jd=jd, prompt=prompt
+                )
                 processed.append({"id": f["id"], "name": f.get("name")})
             else:
                 # folder/comment events carry their metadata straight to the agent — there is no
                 # file body to download. Same /invoke seam, same delivery mechanics.
-                await _box_event_dispatch(agent, kind, f, deliver_to, body.get("scope"), deliver_target)
+                await _box_event_dispatch(
+                    agent, kind, f, deliver_to, body.get("scope"), deliver_target, prompt=prompt
+                )
                 processed.append({"id": f.get("id"), "name": f.get("name") or f.get("message", "")[:60]})
         if server_tracked and newest and newest != (since or ""):
-            box_direct.save_since(folder, newest)  # advance the watermark for the next poll
+            box_direct.save_since(wkey, newest)  # advance the watermark for the next poll
         return {
             "ok": True,
             "folder": folder,
@@ -2444,7 +2472,7 @@ def register_events_routes(
         }
 
     async def _box_event_dispatch(
-        agent: str, kind: str, item: dict, deliver_to, scope, deliver_target=None
+        agent: str, kind: str, item: dict, deliver_to, scope, deliver_target=None, prompt: str = ""
     ) -> None:
         """Fire one non-file Box event (a new folder / a new comment) through /invoke(agent)."""
         import httpx as _httpx
@@ -2466,6 +2494,8 @@ def register_events_routes(
                 f"{item.get('by') or 'someone'}: \"{item.get('message', '')}\". "
                 "Summarize the comment and flag any action items."
             )
+        if prompt:
+            text = text.rsplit(". ", 1)[0] + "." + _standing_instruction(prompt)
         src = (
             {"type": "channel", "name": deliver_to, "thread_id": f"gw:{deliver_to}:{deliver_target}"}
             if (direct and deliver_target)
@@ -2608,8 +2638,23 @@ def register_events_routes(
             Trace(new_trace_id()).error("box.jd", file=fid, kind=got["kind"], reason=got.get("reason", ""))
         return os.environ.get("EVENTS_RESUME_JD", "")
 
+    def _standing_instruction(prompt: str) -> str:
+        """The armed watcher's own instruction, framed so the agent applies it to THIS item."""
+        return (
+            " A standing watcher picked this up. Carry out its instruction for this item now; the "
+            "watching itself is already handled, so do not try to schedule or watch anything."
+            f"\n\n--- standing instruction ---\n{prompt}\n--- end ---"
+        )
+
     async def _box_dispatch(
-        agent: str, file: dict, deliver_to, scope, deliver_target=None, jd: str = ""
+        agent: str,
+        file: dict,
+        deliver_to,
+        scope,
+        deliver_target=None,
+        jd: str = "",
+        prompt: str = "",
+        edited: bool = False,
     ) -> None:
         """Fire one Box file through /invoke(agent). If deliver_to is a DIRECT channel the reply is
         sent CUGA-side (no AP); otherwise the answer just rides back in the /invoke response.
@@ -2657,7 +2702,12 @@ def register_events_routes(
 
         # No JD means no judgement. Say so, rather than asking a question into a channel where nobody
         # is listening — a watcher runs unattended, so "please provide the JD" is a dead end.
-        if jd:
+        if prompt:
+            # A natively armed watcher carries the user's instruction; the resume prompt is only
+            # the default for the legacy resume watcher, which has none.
+            ask = f"Its Box file id is {file['id']}." + _standing_instruction(prompt)
+            ev_payload["standing_instruction"] = True
+        elif jd:
             ask = (
                 "Judge this candidate's fit against the job description below. "
                 "Start your reply with MATCH or SKIP, then give two lines of reasoning citing the "
@@ -2676,9 +2726,14 @@ def register_events_routes(
             "agent": agent,
             "deliver": bool(direct),
             "scope": scope or "",
-            "text": f"A file '{name}' landed in Box. {ask}{excerpt}",
+            "text": (
+                f"The Box file '{name}' was edited by {file.get('by') or 'someone'}"
+                f" ({file.get('by_email') or 'no email'}) at {file.get('modified_at')}. {ask}{excerpt}"
+                if edited
+                else f"A file '{name}' landed in Box. {ask}{excerpt}"
+            ),
             "source": src,
-            "event": {"kind": "new_file", "payload": ev_payload},
+            "event": {"kind": "file_updated" if edited else "new_file", "payload": ev_payload},
         }
         try:
             async with httpx.AsyncClient(timeout=180) as c:

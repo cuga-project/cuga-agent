@@ -318,6 +318,107 @@ async def new_folders_since(folder_id: str, since_iso: str | None, tok: str | No
     return items
 
 
+# An editing session autosaves many times. Fire only once the file has been quiet this long, so
+# one session is one notification, not one per save.
+EDIT_QUIET_SECS = int(os.environ.get("EVENTS_BOX_EDIT_QUIET_SECS", "60"))
+
+
+async def file_change_since(
+    file_id: str, since_iso: str | None, tok: str | None = None, quiet_secs: int | None = None
+) -> list[dict]:
+    """The box/file_updated trigger: ONE file whose modified_at moved past ``since_iso``.
+
+    Returns [] or a one-item list ``{id, name, modified_at, by, by_email}``. A change younger than
+    the quiet period is held back (the next poll fires it), so a burst of autosaves fires once.
+    Raises on a non-200 so an expired token or a lost share is loud."""
+    from datetime import datetime, timezone
+
+    tok = tok or await access_token()
+    if not tok:
+        raise RuntimeError("no Box token (set BOX_DEV_TOKEN or EVENTS_BOX_TOKEN)")
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.get(
+            f"{API}/files/{file_id}",
+            params={"fields": "id,name,modified_at,modified_by"},
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+    if r.status_code != 200:
+        raise RuntimeError(f"Box file {file_id} failed: HTTP {r.status_code} {r.text[:200]}")
+    f = r.json() or {}
+    modified = f.get("modified_at") or ""
+    if not modified or (since_iso and modified <= since_iso):
+        return []
+    quiet = EDIT_QUIET_SECS if quiet_secs is None else quiet_secs
+    try:
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(modified)).total_seconds()
+    except ValueError:
+        age = quiet  # unparseable: don't hold it back forever
+    if age < quiet:
+        return []
+    who = f.get("modified_by") or {}
+    return [
+        {
+            "id": f.get("id") or str(file_id),
+            "name": f.get("name") or "",
+            "modified_at": modified,
+            "by": who.get("name") or "",
+            "by_email": who.get("login") or "",
+        }
+    ]
+
+
+async def folder_changes_since(
+    folder_id: str, since_iso: str | None, tok: str | None = None, quiet_secs: int | None = None
+) -> list[dict]:
+    """The box/file_changed trigger: files in ``folder_id`` added OR edited after ``since_iso``.
+
+    Each item: ``{id, name, created_at, modified_at, by, by_email, edited}``. ``edited`` is True when
+    the file existed before the watermark (an edit), False for a new file. Every change waits for
+    the quiet period, so an editing session — or an upload followed by autosaves — fires once. The
+    caller advances the watermark to the newest RETURNED item; held-back items are always younger,
+    so they fire on a later poll."""
+    from datetime import datetime, timezone
+
+    tok = tok or await access_token()
+    if not tok:
+        raise RuntimeError("no Box token (set BOX_DEV_TOKEN or EVENTS_BOX_TOKEN)")
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.get(
+            f"{API}/folders/{folder_id}/items",
+            params={"fields": "id,name,type,created_at,modified_at,modified_by", "limit": 200},
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+    if r.status_code != 200:
+        raise RuntimeError(f"Box list folder {folder_id} failed: HTTP {r.status_code} {r.text[:200]}")
+    quiet = EDIT_QUIET_SECS if quiet_secs is None else quiet_secs
+    now = datetime.now(timezone.utc)
+    out = []
+    for f in (r.json() or {}).get("entries", []) or []:
+        modified = f.get("modified_at") or ""
+        if f.get("type") != "file" or not modified or (since_iso and modified <= since_iso):
+            continue
+        try:
+            if (now - datetime.fromisoformat(modified)).total_seconds() < quiet:
+                continue  # still being edited — a later poll fires it once
+        except ValueError:
+            pass
+        who = f.get("modified_by") or {}
+        created = f.get("created_at") or ""
+        out.append(
+            {
+                "id": f.get("id"),
+                "name": f.get("name") or "",
+                "created_at": created,
+                "modified_at": modified,
+                "by": who.get("name") or "",
+                "by_email": who.get("login") or "",
+                "edited": bool(since_iso and created and created <= since_iso),
+            }
+        )
+    out.sort(key=lambda x: x["modified_at"])
+    return out
+
+
 async def file_comments(file_id: str, tok: str | None = None) -> list[dict]:
     """GET /files/{id}/comments — every comment on one file (box/new_box_comment support)."""
     tok = tok or await access_token()

@@ -56,6 +56,7 @@ SLOTS = {
     "channel": Slot("channel", "Which channel should I watch?", required=False),
     "emoji": Slot("emoji", "Which emoji reaction should trigger this (e.g. bug, bookmark)?", required=False),
     "folder": Slot("folder", "Which Box folder id should I watch?", required=False),
+    "file": Slot("file", "Which Box file id should I watch for edits? (the number at the end of its Box URL)"),
     "pattern": Slot("pattern", "What text/URL pattern should the message match?", required=False),
     "calendar": Slot("calendar", "Which Google Calendar (its id, or 'primary')?", required=False),
     "board": Slot("board", "Which Pinterest board id should I watch?"),  # required: new_pin needs board_id
@@ -600,6 +601,45 @@ _BOX = [
         # folder-CREATION verbs only: "a resume lands in my Box folder" is a new_FILE utterance
         # that merely mentions a folder — it must not route here.
         phrases=(r"\b(new|a) folder\b.{0,25}\b(appears?|created|added)\b", r"\bfolder is (created|added)\b"),
+    ),
+    _t(
+        app="box",
+        event="file_changed",
+        title="File Added or Edited",
+        backend="direct",
+        direct_kind="file_changed",
+        fire="real",
+        slots=("folder",),
+        payload={"name": None, "id": None, "modified_at": None, "by": None, "edited": None},
+        # the whole folder, both kinds of change: "when someone adds or edits a file there"
+        # Allow a couple of filler words ("adds a file or edits one", "is added or edited"). The
+        # classifier ranks longer phrases first, which also keeps these ahead of file_updated's
+        # "file … edited" when BOTH kinds of change are named.
+        phrases=(
+            r"\b(adds?|uploads?|creates?|drops?|puts?)\b(?: [\w']+){0,3} (?:or|and) (?:[\w']+ ){0,2}(edits?|changes?|updates?|modif(?:y|ies))\b",
+            r"\b(added|uploaded|created|dropped|new)\b(?: [\w']+){0,3} (?:or|and) (?:[\w']+ ){0,2}(edited|changed|updated|modified)\b",
+            r"\b(edits?|edited|changes?|changed|updates?|updated)\b(?: [\w']+){0,3} (?:or|and) (?:[\w']+ ){0,2}(adds?|added|uploads?|uploaded|new)\b",
+        ),
+        notes="direct poll of a folder's modified_at; new files and edits; one reply per edit session",
+    ),
+    _t(
+        app="box",
+        event="file_updated",
+        title="File Updated",
+        backend="direct",
+        direct_kind="file_updated",
+        fire="real",
+        slots=("file",),
+        payload={"name": None, "id": None, "modified_at": None, "by": None},
+        # an EDIT to one existing file — never a new file landing in a folder
+        phrases=(
+            r"\bfile\b.{0,40}\b(is |gets |was |has been )?(edited|changed|updated|modified)\b",
+            r"\b(edits?|changes?|updates?) (to|in|on) (the |a |this )?(box )?file\b",
+            r"\bsomeone (edits|changes|updates|modifies)\b.{0,30}\bfile\b",
+            r"\b(box ?note|note)\b.{0,90}\b(is |gets |was |has been )?(edited|changed|updated|modified)\b",
+            r"box\.com/notes/\d+",  # a Box Note is edited in place, never "uploaded"
+        ),
+        notes="direct poll of ONE file's modified_at; fires once per edit session (quiet period)",
     ),
     _t(
         app="box",

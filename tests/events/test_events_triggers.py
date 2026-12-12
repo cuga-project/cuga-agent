@@ -191,6 +191,8 @@ EVAL = [
     ("when a resume lands in my Box folder, judge it", ("box", "new_file")),
     ("when a new folder appears in box, index its contents", ("box", "new_folder")),
     ("when someone comments on a box file, summarize the thread", ("box", "new_box_comment")),
+    ("when box file 2543878139927 is edited, tell the team who changed it", ("box", "file_updated")),
+    ("when someone adds or edits a file in box folder 429994516382, tell the team", ("box", "file_changed")),
     # slack (8)
     ("when a message is posted in #incidents, triage it", ("slack", "new_channel_message")),
     ("when a message gets a :bug: reaction in slack, triage it", ("slack", "new_reaction")),

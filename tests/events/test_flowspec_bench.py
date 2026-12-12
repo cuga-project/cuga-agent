@@ -141,6 +141,18 @@ BENCH = [
     _c("when a resume lands in my Box folder, judge it", source="box", event="new_file"),
     _c("when a new folder appears in box, index its contents", source="box", event="new_folder"),
     _c("when someone comments on a box file, summarize the thread", source="box", event="new_box_comment"),
+    _c(
+        "when box file 2543878139927 is edited, tell the team who changed it",
+        source="box",
+        event="file_updated",
+        config={"file": "2543878139927"},
+    ),
+    _c(
+        "when someone adds or edits a file in box folder 429994516382, tell the team",
+        source="box",
+        event="file_changed",
+        config={"folder": "429994516382"},
+    ),
     # ── slack (8) ────────────────────────────────────────────────────────────────────────────────
     _c(
         "when a message is posted in #incidents, triage it",

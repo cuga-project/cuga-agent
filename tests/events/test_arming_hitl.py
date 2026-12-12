@@ -352,3 +352,30 @@ def test_cancel_is_the_doors_verb_only():
     _SLASH_VERBS = _door_pattern()
     assert _SLASH_VERBS.match("/cancel")
     assert _slash_parse("/cancel") is None
+
+
+def test_a_bounded_run_keeps_its_bound_through_the_yes(monkeypatch):
+    """"…for 5 minutes" is read from the raw utterance. By the time the human approves, the
+    current message is "yes" — the bound used to be read from that, dropped, and a reminder meant
+    to run for 5 minutes posted every 2 minutes forever (caught live on Code Engine)."""
+    import time
+
+    monkeypatch.setenv("EVENTS_SCHEDULER", "native")
+    c, store = _client()
+    assert _say(c, "/automate every 2 minutes for 5 minutes remind the team")["state"] == CONFIRM
+    assert _say(c, "yes")["state"] == ARMED
+    (sub,) = store.list()
+    assert sub.expires_at and 0 < sub.expires_at - time.time() <= 300
+
+
+def test_compose_prompt_strips_the_run_bound_too():
+    # the bound lives on the subscription (expires_at); in the instruction it confused the agent
+    p = compose_prompt("every 2 minutes for 6 minutes remind the reports to add their highlights", "cron")
+    assert p == "Remind the reports to add their highlights."
+
+
+def test_compose_prompt_keeps_words_that_end_in_a_n_or_d():
+    # str.strip(" ,.;:-—and") used to eat trailing CHARACTERS: "thread" → "thre", "uploaded" → "uploade"
+    assert compose_prompt("when Box file 1234567 is edited, reply in the thread", "push").endswith("in the thread.")
+    assert compose_prompt("when a new file lands, tell me who uploaded", "push").endswith("who uploaded.")
+    assert compose_prompt("every 5 minutes check the build and", "cron") == "Check the build."

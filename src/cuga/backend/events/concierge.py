@@ -185,6 +185,19 @@ def _slash_parse(text: str) -> dict | None:
     return out
 
 
+# A COMPOUND command: "<do X>, and when <Y>, <Z>" — several flows in one sentence. Split only before
+# a clause that starts a trigger or a schedule, so "X and Y" inside one instruction stays whole.
+_COMPOUND_SPLIT = re.compile(
+    r"[,;]?\s+(?:and|then|also)\s+(?=(?:when(?:ever)?|every|each|on the|once a)\b)", re.I
+)
+
+
+def _split_compound(utterance: str) -> list[str]:
+    """The clauses of a compound /automate, or [] when it is a single request."""
+    parts = [x.strip(" ,;") for x in _COMPOUND_SPLIT.split(utterance or "") if x.strip(" ,;")]
+    return parts if len(parts) > 1 else []
+
+
 def _strip_cadence(prompt: str) -> str:
     """Remove recurrence phrasing from a cron/poll prompt so the per-tick agent run doesn't try to
     implement the schedule itself (loop/sleep → execution timeout). The AP schedule owns cadence."""
@@ -626,7 +639,10 @@ def make_concierge_tools(runtime, store=None, engine=None, users=None):
                     _ap_down = not await engine.reachable()
                 except Exception:  # noqa: BLE001
                     _ap_down = True
-            if kind == "push" and trig_row is not None and trig_row.backend != "direct":
+            # Box in DIRECT mode needs no AP either: it arms a native poll (below), so it is exempt
+            # from this gate even though its registry row names AP as the default backend.
+            _box_direct = source == "box" and os.environ.get("EVENTS_BOX_BACKEND") == "direct"
+            if kind == "push" and trig_row is not None and trig_row.backend != "direct" and not _box_direct:
                 if engine is None or _ap_down:
                     return (
                         f"Watching **{source}** ({event or 'events'}) needs Activepieces, which "
@@ -711,19 +727,93 @@ def make_concierge_tools(runtime, store=None, engine=None, users=None):
                     # box-direct is a NON-AP schedule→poll optimization; it delivers to a channel and
                     # can't (yet) carry a post-agent AP action step. Rather than silently drop the
                     # action, say so — cross-piece box→gmail-action needs box in AP mode.
-                    folder = (os.environ.get("BOX_FOLDER_ID", "") or "0").split(" #", 1)[0].strip() or "0"
-                    every = every_minutes or 5
-                    # baseline the watermark so ONLY files added AFTER arming fire (not the backlog)
+                    # The folder the user named ("…Box folder 1234…") wins; BOX_FOLDER_ID is the
+                    # operator default for an utterance that names none.
+                    folder = (
+                        config.get("folder")
+                        or (os.environ.get("BOX_FOLDER_ID", "") or "0").split(" #", 1)[0].strip()
+                        or "0"
+                    )
+                    every = every_minutes or int(os.environ.get("EVENTS_BOX_POLL_MINUTES", "5") or 5)
+                    watch_file = str(config.get("file") or "") if event == "file_updated" else ""
+                    # baseline the watermark so ONLY changes AFTER arming fire (not the backlog):
+                    # for a folder, the newest existing file; for an edit watch, the file's current
+                    # modified_at (quiet_secs=0 so a fresh edit is baselined too, not fired).
                     try:
-                        from . import box_direct
+                        try:
+                            from . import box_direct
+                        except ImportError:  # flat load (offline tests)
+                            import box_direct
 
-                        seen = await box_direct.new_files_since(folder, None)
-                        box_direct.save_since(
-                            folder, max((f.get("created_at", "") for f in seen), default="")
-                        )
+                        if watch_file:
+                            cur = await box_direct.file_change_since(watch_file, None, quiet_secs=0)
+                            if cur:
+                                box_direct.save_since(f"file:{watch_file}", cur[0]["modified_at"])
+                        elif event == "file_changed":
+                            cur = await box_direct.folder_changes_since(folder, None, quiet_secs=0)
+                            box_direct.save_since(
+                                f"changes:{folder}", max((f["modified_at"] for f in cur), default="")
+                            )
+                        else:
+                            seen = await box_direct.new_files_since(folder, None)
+                            box_direct.save_since(
+                                folder, max((f.get("created_at", "") for f in seen), default="")
+                            )
                     except Exception:  # noqa: BLE001
                         pass
                     flow_name = f"box-poll-{agent}"
+                    # NO AP: the native scheduler is the clock. It fires /api/events/box/poll for
+                    # this row (not /invoke), carrying the folder and the user's own instruction —
+                    # the AP path below can only carry the built-in resume-judging prompt.
+                    try:
+                        from . import native_scheduler as _ns
+                    except ImportError:  # flat load (offline tests)
+                        import native_scheduler as _ns
+                    if engine is None and _ns.enabled():
+                        import time as _time
+
+                        sub = Subscription(
+                            id=f"{agent}-{uuid.uuid4().hex[:6]}",
+                            mode="POLL",
+                            target_agent=agent,
+                            tenant=p.scope,
+                            backend="native",
+                            source_type="integration",
+                            source_connector="box",
+                            ap_flow_id=None,
+                            deliver_to=[sink],
+                            thread_id=p.thread(origin),
+                            prompt=prompt,
+                            dedup_key=dedup_key,
+                            flow_name=flow_name,
+                            event=event or "new_file",
+                            config={
+                                "folder": folder,
+                                "file": watch_file,
+                                "deliver_to": deliver_direct_channel,
+                                "deliver_target": deliver_direct_target,
+                            },
+                            interval_seconds=every * 60,
+                            next_fire=_time.time() + every * 60,
+                        )
+                        store.upsert(sub)
+                        log.info(
+                            "concierge armed NATIVE box watcher agent=%s folder=%s every=%sm",
+                            agent,
+                            folder,
+                            every,
+                        )
+                        what = (
+                            f"file {watch_file} for edits"
+                            if watch_file
+                            else f"folder {folder} for new and edited files"
+                            if event == "file_changed"
+                            else f"folder {folder}"
+                        )
+                        return (
+                            f"ARMED box watcher for {agent} → {sink} (native · no AP). Checks Box "
+                            f"{what} every {every} min. Watch id {sub.id}."
+                        )
                     try:
                         grain = getattr(engine, "project_grain", "tenant")
                         ap_flow_id = await engine.create_box_poll_flow(
@@ -1018,9 +1108,13 @@ def make_concierge_tools(runtime, store=None, engine=None, users=None):
             # the agent try to implement the loop ITSELF (sleep + re-check) and hit the execution
             # timeout. LLM rewrite (regex fallback) + explicit one-run framing.
             task = await _single_shot_task(prompt)
+            # "check … and report" suits a POLL (read a value, report it). For a CRON it turned an
+            # action into a question: "remind the reports" became "check which reports haven't
+            # added theirs", the agent had no tool for that, and nothing was posted.
             run_prompt = (
                 "This is ONE run of a scheduled task (the schedule handles recurrence — do NOT "
-                "loop, sleep, or wait). Do the check ONCE, right now, and report:\n"
+                "loop, sleep, or wait). "
+                + ("Do this task ONCE, right now:\n" if kind == "cron" else "Do the check ONCE, right now, and report:\n")
                 + task
                 + (
                     ""
@@ -1247,6 +1341,9 @@ class Concierge:
         # more: it goes through the CONFIRM gate so the human approves the exact fire-time prompt.
         parsed = _slash_parse(text)
         if parsed is not None:
+            parts = [] if parsed.get("error") else _split_compound(parsed.get("utterance") or "")
+            if parts:
+                return await self._arm_propose_multi(thread_id, p, parsed.get("cmd") or "automate", parts)
             return await self._arm_propose(thread_id, p, parsed)
         # NL pre-router: fill-the-blanks / ask-till-legit. Arms ONLY a HIGH-confidence, registry-
         # validated PUSH spec (or asks its one missing question). Anything less confident falls
@@ -1308,6 +1405,82 @@ class Concierge:
         arming.set_state(arming.CONFIRM, summary=summary)
         return arming.render_card(summary)
 
+    async def _arm_propose_multi(self, thread_id: str, p, cmd: str, clauses: list[str]) -> str:
+        """One card for a COMPOUND command. A clause with no schedule and no trigger ("remind the
+        reports …") runs ONCE when the human says yes — first, so anything the other parts reply
+        to (a reminder thread) exists before they arm."""
+        try:
+            from . import classify
+        except ImportError:  # flat load (offline tests)
+            import classify
+        parts, lines = [], []
+        for i, clause in enumerate(clauses, 1):
+            sub = _slash_parse(f"/{cmd} {clause}")
+            if not sub or sub.get("error"):
+                return (sub or {}).get("error") or f"I couldn't read part {i}: “{clause}”."
+            # In a compound, a clause with no trigger word and no schedule is something to DO now
+            # ("remind the reports to add … to the Box folder" names Box, but watches nothing).
+            has_trigger = re.search(r"\b(when(?:ever)?|every ?time|each time|as soon as|once)\b", clause, re.I)
+            if sub.get("kind") == "push" and not has_trigger:
+                sub["kind"] = "now"
+            kind = sub["kind"]
+            prompt = arming.compose_prompt(clause, "cron" if kind == "now" else kind)
+            if kind == "now":
+                when = "right away, once"
+            else:
+                question, _field = arming.validate(sub, thread_id)
+                if question:
+                    arming.set_state(arming.CANCELLED)
+                    return f"Part {i} (“{clause}”) needs more: {question} Add it to the command and send it again."
+                when = arming.describe_trigger(sub)
+                if sub.get("source") == "box":
+                    folder = (os.environ.get("BOX_FOLDER_ID", "") or "").split(" #", 1)[0].strip()
+                    try:
+                        from . import flowspec as _fs
+                    except ImportError:  # flat load
+                        import flowspec as _fs
+                    cfg = _fs.extract_slots("box", sub.get("event") or "", clause)
+                    target = cfg.get("file") and f"file {cfg['file']}" or f"folder {cfg.get('folder') or folder or '?'}"
+                    when = f"{when} ({target})"
+            parts.append({"parsed": sub, "prompt": prompt})
+            lines.append(f"**{i}.** {when}\n   The agent will be asked: “{prompt}”")
+        tkey = p.thread(thread_id)
+        summary = {"trigger": f"{len(parts)} parts", "prompt": " / ".join(x["prompt"] for x in parts),
+                   "delivery": arming.describe_delivery(thread_id), "agent": THE_AGENT}
+        self._park_arm(tkey, arming.CONFIRM, {"parts": parts, "origin": thread_id, "agent": THE_AGENT,
+                                             "summary": summary})
+        arming.set_state(arming.CONFIRM, summary=summary)
+        return (
+            f"**Ready to arm {len(parts)} parts — check this first.**\n"
+            + "\n".join(lines)
+            + f"\n• **Results go to:** {summary['delivery']}\n• **Agent:** {THE_AGENT}\n\n"
+            "Reply **yes** to arm them all · **cancel** to drop them. (To change one part, cancel and "
+            "send the command again.)"
+        )
+
+    async def _arm_multi(self, thread_id: str, p, parts: list[dict]) -> str:
+        """Run the run-now parts first, then arm the standing ones. One line per part, in order."""
+        done: dict[int, str] = {}
+        for i, part in enumerate(parts, 1):
+            if part["parsed"].get("kind") != "now":
+                continue
+            # Same framing a scheduled run gets. Without it the bare "Remind the reports …" read as a
+            # request for a plan: the agent described the post instead of making it (caught live).
+            task = "This is ONE run of a task. Do this task ONCE, right now:\n" + part["prompt"]
+            try:
+                ans = await self._runtime.run(
+                    THE_AGENT, p.thread(f"{thread_id}:{THE_AGENT}"), task, scope=p.agent_scope
+                )
+                done[i] = f"Done now: {ans}"
+            except Exception as e:  # noqa: BLE001 — report it, still arm the rest
+                done[i] = f"Could not run it now ({e})."
+        for i, part in enumerate(parts, 1):
+            if part["parsed"].get("kind") == "now":
+                continue
+            _arm_allowed.set(True)  # each standing part was on the card the human approved
+            done[i] = await self._arm_slash(thread_id, p, part["parsed"], approved_prompt=part["prompt"])
+        return "\n".join(f"**{i}.** {done[i]}" for i in sorted(done))
+
     def _park_arm(self, tkey: str, state: str, payload: dict) -> None:
         if self._store is None:  # no store (bare unit test) → the dialogue is best-effort
             return
@@ -1355,6 +1528,20 @@ class Concierge:
                 merged["utterance"] = f"{parsed.get('utterance') or ''} {text.strip()}".strip()
             self._clear_arm(tkey)
             return await self._arm_propose(thread_id, p, merged, prompt=prompt)
+
+        if state == arming.CONFIRM and payload.get("parts"):
+            action, _field, _value = arming.read_reply(text)
+            if action == "cancel":
+                self._clear_arm(tkey)
+                arming.set_state(arming.CANCELLED)
+                return "Cancelled — nothing was armed."
+            if action == "yes":
+                self._clear_arm(tkey)
+                reply = await self._arm_multi(thread_id, p, payload["parts"])
+                arming.set_state(arming.ARMED, summary=payload.get("summary"))
+                return reply
+            arming.set_state(arming.CONFIRM, summary=payload.get("summary"))
+            return "Reply **yes** to arm all the parts, or **cancel** to drop them."
 
         if state == arming.CONFIRM:
             action, field, value = arming.read_reply(text)
@@ -1480,6 +1667,11 @@ class Concierge:
             'market brief'→market_briefer), but with the MODE FORCED so it can't mis-route or decline."""
         if parsed.get("error"):
             return parsed["error"]
+        # Arm-time qualifiers ("…for 5 minutes") are read from the RAW utterance (see ttl_of). By the
+        # time a human approves, the current message is just "yes" — so without this the bound was
+        # read from "yes", silently dropped, and a "for 5 minutes" reminder ran forever.
+        if parsed.get("utterance"):
+            _utterance.set(parsed["utterance"])
         kind = parsed["kind"]
         tool = next((t for t in self._tools if t.name == "find_or_create_flow"), None)
         if tool is None:

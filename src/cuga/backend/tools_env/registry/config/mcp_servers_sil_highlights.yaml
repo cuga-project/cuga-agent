@@ -1,0 +1,16 @@
+# SIL highlights pilot — the one MCP server the sil_highlights roster uses.
+# Point the registry at this file:
+#     MCP_SERVERS_FILE=src/cuga/backend/tools_env/registry/config/mcp_servers_sil_highlights.yaml
+#
+# cuga_workplace posts to Slack and reads Box as a bot, so unlike the cuga-apps servers it is NOT
+# open: every call carries a bearer token. The token is never written here — `env://` makes the
+# registry read WORKPLACE_MCP_TOKEN from the process environment (the Code Engine secret) at call
+# time. The server itself lives in cuga-apps: mcp_servers/workplace/.
+mcpServers:
+  cuga_workplace:
+    url: https://cuga-workplace-mcp.2co0ypehfkpn.eu-gb.codeengine.appdomain.cloud/mcp
+    transport: http
+    description: Slack post, thread replies, DM and Box file lookup (slack_post, slack_reply_in_thread, slack_reply_about_box_file, slack_dm, box_file_info)
+    auth:
+      type: bearer
+      value: env://WORKPLACE_MCP_TOKEN

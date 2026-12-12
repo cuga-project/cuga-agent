@@ -120,6 +120,16 @@ def _x_folder(t: str) -> str:
     return m.group(1) if m else ""
 
 
+def _x_file(t: str) -> str:
+    """Box file id — "file 2543…", "file id 2543…", "note 2543…", or a box.com/file|notes/<id> URL
+    (a Box Note's id is its file id)."""
+    m = (
+        re.search(r"box\.com/(?:file|notes)/(\d{6,20})", t)
+        or re.search(r"\b(?:file|note|boxnote)\s+(?:id\s+)?(\d{6,20})\b", t, re.I)
+    )
+    return m.group(1) if m else ""
+
+
 def _x_pattern(t: str) -> str:
     m = re.search(_QUOTED, t)
     return m.group(1).strip() if m else ""
@@ -163,6 +173,7 @@ _EXTRACT = {
     "channel": _x_channel,
     "emoji": _x_emoji,
     "folder": _x_folder,
+    "file": _x_file,
     "pattern": _x_pattern,
     "yt_channel": _x_yt_channel,
     "board": _x_board,

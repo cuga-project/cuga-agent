@@ -34,7 +34,8 @@ _POLL = re.compile(
 # recurring clock words → CRON
 _CRON = re.compile(
     r"\bevery\b|\bdaily\b|\bhourly\b|\bweekday\b|\beach (morning|day|week|friday|"
-    r"monday|hour)\b|\bat \d{1,2}(:\d\d)?\s*(am|pm)?\b|\bcron\b",
+    r"monday|hour)\b|\bat \d{1,2}(:\d\d)?\s*(am|pm)?\b|\bcron\b|\bmonthly\b|"
+    r"\bof (every|each|the|a) month\b|\bon (mon|tues|wednes|thurs|fri|satur|sun)days\b",
     re.I,
 )
 
@@ -197,34 +198,97 @@ def ttl_of(text: str) -> int | None:
     return n * _UNIT_SECS.get(unit, 60)
 
 
+# Calendar cadences the clock-time rule above can't express. The native scheduler requires BOTH
+# day-of-month AND day-of-week to match (see native_scheduler._matches), so "the 2nd Monday" is
+# simply "a Monday whose date is 8-14": `0 9 8-14 * 1`.
+_DAYS = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
+_DAY_RX = "(" + "|".join(_DAYS) + ")"
+_ORDINAL = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
+_NTH_WEEKDAY = re.compile(
+    rf"\b(first|1st|second|2nd|third|3rd|fourth|4th)\s+{_DAY_RX}\s+(?:of\s+)?(?:every|each|the|a)\s+month\b",
+    re.I,
+)
+# "every Monday", "each Friday", "on Mondays" — recurring. A bare "on Monday" stays one-off.
+_NAMED_DAY = re.compile(rf"\b(?:(?:every|each)\s+{_DAY_RX}s?|on\s+{_DAY_RX}s)\b", re.I)
+# a literal 5-field expression the user typed: "cron 0 9 8-14 * 1"
+_CRON_LITERAL = re.compile(r"\bcron\s+((?:[\d*/,\-]+\s+){4}[\d*/,\-]+)", re.I)
+DEFAULT_CLOCK = (9, 0)  # a calendar cadence with no time runs at 9:00
+
+
+def _clock(text: str):
+    """(hour, minute) from "at 9am" / "at 14:30"; None when absent; "bad" when impossible."""
+    at = _AT_TIME.search(text or "")
+    if not at:
+        return None
+    hour, minute = int(at.group(1)), int(at.group(2) or 0)
+    ampm = (at.group(3) or "").lower()
+    if ampm:  # 12-hour clock: 12am → 0, 12pm → 12, 9pm → 21
+        valid = 1 <= hour <= 12
+        hour = hour % 12 + (12 if ampm == "pm" else 0)
+    else:
+        valid = hour <= 23
+    return (hour, minute) if valid and minute <= 59 else "bad"
+
+
 def cadence_of(text: str) -> dict:
     """Best-effort {'interval_seconds': n} or {'cron': '...'} for CRON/POLL, else {}.
 
-    Precedence: a NUMBERED interval ("every 5 minutes", "every five minutes") wins; then an
-    anchored time ("every day at 9am" → cron — the unit-only 'every day' must NOT eat the 9am);
-    then a unit-only interval ("every hour" → 3600)."""
-    m = _INTERVAL.search(text or "")
+    Precedence: a literal cron expression; a NUMBERED interval ("every 5 minutes"); a calendar
+    cadence ("the 2nd Monday of every month", "every Monday"), at 9:00 unless a time is given; an
+    anchored time ("every day at 9am" — the unit-only 'every day' must NOT eat the 9am); then a
+    unit-only interval ("every hour" → 3600)."""
+    t = text or ""
+    lit = _CRON_LITERAL.search(t)
+    if lit:
+        return {"cron": " ".join(lit.group(1).split())}
+    m = _INTERVAL.search(t)
     if m and m.group(1):
         return {"interval_seconds": _num(m.group(1)) * _UNIT_SECS.get(m.group(2).lower(), 60)}
-    at = _AT_TIME.search(text or "")
-    if at:
-        hour = int(at.group(1))
-        minute = int(at.group(2) or 0)
-        ampm = (at.group(3) or "").lower()
-        if ampm:  # 12-hour clock: 12am → 0, 12pm → 12, 9pm → 21
-            valid = 1 <= hour <= 12
-            hour = hour % 12 + (12 if ampm == "pm" else 0)
-        else:
-            valid = hour <= 23
-        # an impossible time ("at 25:00", "at 13pm", "at 9:75") gets no cadence at all, rather
-        # than falling back to the unit-only interval and running at a time nobody asked for
-        if not valid or minute > 59:
-            return {}
-        dow = "1-5" if _WEEKDAY.search(text or "") else "*"
+    clock = _clock(t)
+    # an impossible time ("at 25:00", "at 13pm", "at 9:75") gets no cadence at all, rather than
+    # falling back to an interval and running at a time nobody asked for
+    if clock == "bad":
+        return {}
+    hour, minute = clock or DEFAULT_CLOCK
+    nth = _NTH_WEEKDAY.search(t)
+    if nth:
+        n, dow = _ORDINAL[nth.group(1).lower()], _DAYS.index(nth.group(2).lower())
+        return {"cron": f"{minute} {hour} {7 * n - 6}-{7 * n} * {dow}"}
+    day = _NAMED_DAY.search(t)
+    if day and not _WEEKDAY.search(t):
+        name = (day.group(1) or day.group(2)).lower()
+        return {"cron": f"{minute} {hour} * * {_DAYS.index(name)}"}
+    if clock:
+        dow = "1-5" if _WEEKDAY.search(t) else "*"
         return {"cron": f"{minute} {hour} * * {dow}"}
     if m:
         return {"interval_seconds": _num(None) * _UNIT_SECS.get(m.group(2).lower(), 60)}
     return {}
+
+
+def describe_cron(expr: str) -> str:
+    """Plain words for the cron shapes cadence_of produces; the raw expression otherwise.
+    Times are in the scheduler's own time zone (this process's), which is UTC on Code Engine
+    unless TZ is set on the events service."""
+    import time as _time
+
+    try:
+        mn, hr, dom, mon, dow = expr.split()
+        at = f"{int(hr):02d}:{int(mn):02d} {_time.strftime('%Z') or 'server time'}"
+    except ValueError:
+        return f"`{expr}`"
+    nths = {"1-7": "1st", "8-14": "2nd", "15-21": "3rd", "22-28": "4th"}
+    if mon == "*" and dow.isdigit() and int(dow) < 7:
+        day = _DAYS[int(dow)].capitalize()
+        if dom in nths:
+            return f"the {nths[dom]} {day} of every month at {at}"
+        if dom == "*":
+            return f"every {day} at {at}"
+    if mon == "*" and dom == "*" and dow == "*":
+        return f"every day at {at}"
+    if mon == "*" and dom == "*" and dow == "1-5":
+        return f"every weekday at {at}"
+    return f"`{expr}`"
 
 
 def decision(text: str) -> dict:

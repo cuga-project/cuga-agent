@@ -295,3 +295,18 @@ async def test_an_untouched_agent_still_self_heals_from_the_file(roster_file, tm
     cfg, _ = await config_store.load_config(None, "pricebot")
     assert "ONLY crypto" in cfg["special_instructions"]
     assert tally["updated"] >= 1 and tally["skipped"] == 0
+
+
+@pytest.mark.unit
+def test_roster_tool_include_lists_reach_the_stored_config():
+    """`mcp_servers: [{name, include}]` limits a YAML agent to those tools, as the UI's filter does."""
+    from cuga.supervisor_utils import roster_seed as rs
+
+    cfg = rs._sub_agent_config(
+        {
+            "name": "sil",
+            "special_instructions": "x",
+            "mcp_servers": [{"name": "cuga_workplace", "include": ["slack_post"]}, {"name": "cuga_text"}],
+        }
+    )
+    assert cfg["tools"] == [{"name": "cuga_workplace", "include": ["slack_post"]}, {"name": "cuga_text"}]

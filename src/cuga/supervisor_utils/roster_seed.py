@@ -103,6 +103,19 @@ def _app_names(entry: Dict[str, Any]) -> List[str]:
     return names
 
 
+def _includes(entry: Dict[str, Any]) -> Dict[str, List[str]]:
+    """Per-app tool allow-lists: ``mcp_servers: [{name: x, include: [tool, ...]}]``.
+
+    Stored configs already honour ``tools: [{name, include}]`` (the Manage UI writes it); the roster
+    just never passed it through, so a YAML agent always saw every tool its servers expose."""
+    out: Dict[str, List[str]] = {}
+    for key in ("apps", "mcp_servers"):
+        for item in entry.get(key) or []:
+            if isinstance(item, dict) and item.get("name") and isinstance(item.get("include"), list):
+                out[item["name"]] = [str(t) for t in item["include"] if t]
+    return out
+
+
 def _sub_agent_config(entry: Dict[str, Any]) -> Dict[str, Any]:
     """One roster entry → the stored config shape `create_agent` + the config editor produce."""
     name = str(entry.get("name") or "").strip()
@@ -123,7 +136,10 @@ def _sub_agent_config(entry: Dict[str, Any]) -> Dict[str, Any]:
             # file can never remove one of its own agents. See `_partition_prior`.
             ROSTER_OWNED_KEY: True,
         },
-        "tools": [{"name": n} for n in _app_names(entry)],
+        "tools": [
+            {"name": n, **({"include": inc} if (inc := _includes(entry).get(n)) else {})}
+            for n in _app_names(entry)
+        ],
         "special_instructions": instructions,
     }
 
