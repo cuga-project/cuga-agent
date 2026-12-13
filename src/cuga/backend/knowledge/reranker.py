@@ -73,7 +73,7 @@ def is_ready(model_name: str = DEFAULT_RERANK_MODEL) -> bool:
 
 
 def _build_encoder(model_name: str) -> Any:
-    from cuga.backend.knowledge.cpu_quota import onnx_threads
+    from cuga.backend.utils.cpu_quota import onnx_threads
 
     try:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
