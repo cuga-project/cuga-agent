@@ -237,11 +237,11 @@ class ChatAgent(BaseAgent):
         knowledge_instructions = ""
 
         try:
-            from cuga.backend.server.main import app as backend_app
+            from cuga.backend.server.loaded_app import loaded_server_app_state
             from cuga.backend.knowledge.awareness import assemble_system_prompt_section
             from cuga.backend.knowledge.client import KnowledgeClient
 
-            app_state = getattr(backend_app.state, "app_state", None)
+            app_state = loaded_server_app_state()
             engine = getattr(app_state, "knowledge_engine", None) if app_state else None
             agent_id = getattr(app_state, "agent_id", None) if app_state else None
             knowledge_config_hash = getattr(app_state, "knowledge_config_hash", None) if app_state else None

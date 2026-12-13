@@ -241,15 +241,26 @@ assert 'cuga.backend.server.main' not in sys.modules
 
 
 @pytest.mark.unit
-async def test_sdk_driven_subprocess_smoke_stdout_is_protocol_only_and_stderr_has_no_secrets() -> None:
+@pytest.mark.parametrize(
+    "closed_stderr",
+    [
+        False,
+        pytest.param(True, marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX fd semantics")),
+    ],
+)
+async def test_sdk_driven_subprocess_smoke_stdout_is_protocol_only_and_stderr_has_no_secrets(
+    tmp_path: Path, closed_stderr: bool
+) -> None:
     root = Path(__file__).parents[3]
     client = _Client()
     prompt_secret = "JOB3_UNIQUE_PROMPT_SECRET_4f9d"
     output_secret = "JOB3_UNIQUE_OUTPUT_SECRET_85ac"
     env = os.environ.copy()
     env["PYTHONPATH"] = str(root / "src")
+    env["CUGA_ACP_STDERR_LOG"] = str(tmp_path if closed_stderr else tmp_path / "stderr.log")
     script = f"""
 import logging
+import os
 from cuga.backend.server.acp.stdio import main
 from cuga.backend.server.agent_protocol.events import AgentStreamEvent
 class Runner:
@@ -265,13 +276,18 @@ class Runner:
         sys.stderr.write(message)
         sys.stderr.write('{output_secret}')
         yield AgentStreamEvent('final_answer', {{'text': '{output_secret}'}}, final=True)
+
+    async def shutdown(self):
+        os.write(1, b'SHUTDOWN_FD1_NOISE\\n')
+        os.write(2, b'SHUTDOWN_FD2_DIAG\\n')
 raise SystemExit(main(runner=Runner()))
 """
+    command = [sys.executable, "-c", script]
+    if closed_stderr:
+        command = ["/bin/sh", "-c", 'exec 2>&-; exec "$@"', "acp-test", *command]
     async with spawn_agent_process(
         client,
-        sys.executable,
-        "-c",
-        script,
+        *command,
         env=env,
         cwd=root,
     ) as (connection, process):

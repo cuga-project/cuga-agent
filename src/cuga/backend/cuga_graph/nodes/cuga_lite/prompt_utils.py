@@ -942,6 +942,9 @@ def create_mcp_prompt(
             "skills_enabled": skills_enabled,
             "skills_prompt_section": skills_prompt_section,
             "enable_shell_tool": enable_shell_tool,
+            "run_command_merged_output": bool(
+                getattr(settings.advanced_features, "run_command_merged_output", False)
+            ),
             "sandbox_workspace": sandbox_workspace,
             "sandbox_env_info": sandbox_env_info,
             "has_knowledge": has_knowledge,

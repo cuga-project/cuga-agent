@@ -364,12 +364,13 @@ def get_engine_from_app_state() -> KnowledgeEngine | None:
     """Try to get the knowledge engine from the FastAPI app state singleton.
 
     This avoids needing to pass the engine through LangGraph's configurable dict.
-    Returns None if not available (e.g., running outside FastAPI context).
+    Returns None if not available (e.g., running outside FastAPI context) without
+    importing ``cuga.backend.server.main``.
     """
-    try:
-        from cuga.backend.server.main import app
+    from cuga.backend.server.loaded_app import loaded_server_app_state
 
-        app_state = getattr(app.state, "app_state", None)
+    try:
+        app_state = loaded_server_app_state()
         return getattr(app_state, "knowledge_engine", None) if app_state else None
     except Exception:
         return None

@@ -1,6 +1,9 @@
 """Shared skill prompt text (load_skill output + available_skills block)."""
 
-from cuga.backend.skills.sandbox_uv import SANDBOX_UV_COMMAND_NORMALIZATION
+from cuga.backend.skills.sandbox_uv import (
+    SANDBOX_UV_COMMAND_NORMALIZATION,
+    sandbox_uv_command_normalization,
+)
 
 LOAD_SKILL_GUIDANCE = (
     "If the skill instructions below include Dependencies, Requirements, or other install/setup sections, "
@@ -30,9 +33,16 @@ LOAD_SKILL_PLAYBOOK = (
     "before final response unless technically impossible."
 )
 
-LOAD_SKILL_COMMAND_NORMALIZATION = (
-    "Command normalization override for sandbox `run_command` execution. " + SANDBOX_UV_COMMAND_NORMALIZATION
+_LOAD_SKILL_COMMAND_NORMALIZATION_PREFIX = (
+    "Command normalization override for sandbox `run_command` execution. "
 )
+LOAD_SKILL_COMMAND_NORMALIZATION = _LOAD_SKILL_COMMAND_NORMALIZATION_PREFIX + SANDBOX_UV_COMMAND_NORMALIZATION
+
+
+def load_skill_command_normalization() -> str:
+    """The command guidance for the configured ``run_command`` result shape."""
+    return _LOAD_SKILL_COMMAND_NORMALIZATION_PREFIX + sandbox_uv_command_normalization()
+
 
 AVAILABLE_SKILLS_USAGE = (
     "When a task matches a skill: call `await load_skill(\"<skill_name>\")` in its own code block, "

@@ -67,6 +67,7 @@ from cuga.backend.skills import (
     discover_skills,
     format_available_skills_block,
 )
+from cuga.backend.server.loaded_app import loaded_server_app as _loaded_server_app
 from cuga.backend.server.workspace_sandbox import get_sandbox_env_description
 from cuga.config import settings
 
@@ -568,9 +569,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         _knowledge_engine = cfg.get("knowledge_engine")
         if _knowledge_engine is None:
             try:
-                from cuga.backend.server.main import app as _app
-
-                _app_state = getattr(_app.state, "app_state", None)
+                _app = _loaded_server_app()
+                _app_state = getattr(getattr(_app, "state", None), "app_state", None) if _app else None
                 _knowledge_engine = getattr(_app_state, "knowledge_engine", None) if _app_state else None
             except Exception:
                 _knowledge_engine = None
@@ -582,9 +582,9 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
 
             provider = cfg.get("knowledge_provider")
             if provider is None:
-                from cuga.backend.server.main import app as _app
-
-                provider = getattr(getattr(_app.state, "app_state", None), "knowledge_provider", None)
+                _app = _loaded_server_app()
+                _app_state = getattr(getattr(_app, "state", None), "app_state", None) if _app else None
+                provider = getattr(_app_state, "knowledge_provider", None) if _app_state else None
             # Do this before issuing capabilities or assembling previews, and
             # outside the best-effort awareness block: authorization must not
             # be swallowed as an optional prompt-enrichment failure.
@@ -690,9 +690,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 knowledge_config_hash = cfg.get("knowledge_config_hash")
                 if knowledge_config_hash is None:
                     try:
-                        from cuga.backend.server.main import app as _app
-
-                        _as = getattr(_app.state, "app_state", None)
+                        _app = _loaded_server_app()
+                        _as = getattr(getattr(_app, "state", None), "app_state", None) if _app else None
                         knowledge_config_hash = getattr(_as, "knowledge_config_hash", None) if _as else None
                     except Exception:
                         pass
@@ -708,9 +707,12 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                     _search_cfg = engine._config
                     if agent_id and agent_id.endswith("--draft"):
                         try:
-                            from cuga.backend.server.main import app as _app
-
-                            _das = getattr(_app.state, "draft_app_state", None)
+                            _app = _loaded_server_app()
+                            _das = (
+                                getattr(getattr(_app, "state", None), "draft_app_state", None)
+                                if _app
+                                else None
+                            )
                             _draft_kc = None
                             if _das is not None:
                                 _base_aid = agent_id[: -len("--draft")]

@@ -69,17 +69,49 @@ SANDBOX_WRITE_THEN_RUN = (
     "Prefer separate code blocks for write vs run when the script is large."
 )
 
-SANDBOX_UV_COMMAND_NORMALIZATION = (
-    "Sandbox Python via `run_command`: "
-    f"install only with `{SANDBOX_UV_PIP_INSTALL}`. "
-    f"{SANDBOX_VERIFY_IMPORT} "
-    f"{SANDBOX_RUN_FALLBACK} "
-    f"{SANDBOX_RUN_COMMAND_RETURN} "
-    f"{SANDBOX_WRITE_THEN_RUN} "
-    f"{SANDBOX_WORKSPACE_PATHS} "
-    "If skill docs say `uv run python ...`, rewrite to "
-    "`uv run --no-project python ...` or `uv run --no-project ./script.py`. "
-    f"{SANDBOX_UV_FORBIDDEN} "
-    "Rewrite legacy `pip install` / `python -m pip install` → `uv pip install`. "
-    "Node/npm: plain `node ...` / `npm install ...` only — never `uv npm` or `uv run node`."
+# For advanced_features.run_command_merged_output = true.
+SANDBOX_RUN_COMMAND_RETURN_MERGED = (
+    "`run_command` returns stdout and stderr together as one plain **string**, in the order they "
+    "were written — never a dict. A non-zero exit appends `(exit code N)`; grep or rg with nothing "
+    "found returns `no matches`; a timeout appends `(command timed out after Ns)` after the output so far. "
+    "For JSON, make the script print only the JSON as its last stdout line and parse it with "
+    "`json.loads(out.strip().splitlines()[-1])`; do **not** use `out[\"raw_output\"]` "
+    "or subscript the return value. "
+    "If output contains `(exit code`, `(command timed out`, `can't open file`, `head: None`, or "
+    "`[run_command error]`, the command failed — print the full string, fix the cause, and "
+    "**stop** before the next step. Do **not** regex-parse, `json.loads`, or infer prefixes/schema "
+    "from failed output. After `uv pip install`, verify with "
+    "`python -c \"import pkg; print('ok')\"`."
 )
+
+
+def _command_normalization(run_command_return: str) -> str:
+    return (
+        "Sandbox Python via `run_command`: "
+        f"install only with `{SANDBOX_UV_PIP_INSTALL}`. "
+        f"{SANDBOX_VERIFY_IMPORT} "
+        f"{SANDBOX_RUN_FALLBACK} "
+        f"{run_command_return} "
+        f"{SANDBOX_WRITE_THEN_RUN} "
+        f"{SANDBOX_WORKSPACE_PATHS} "
+        "If skill docs say `uv run python ...`, rewrite to "
+        "`uv run --no-project python ...` or `uv run --no-project ./script.py`. "
+        f"{SANDBOX_UV_FORBIDDEN} "
+        "Rewrite legacy `pip install` / `python -m pip install` → `uv pip install`. "
+        "Node/npm: plain `node ...` / `npm install ...` only — never `uv npm` or `uv run node`."
+    )
+
+
+SANDBOX_UV_COMMAND_NORMALIZATION = _command_normalization(SANDBOX_RUN_COMMAND_RETURN)
+SANDBOX_UV_COMMAND_NORMALIZATION_MERGED = _command_normalization(SANDBOX_RUN_COMMAND_RETURN_MERGED)
+
+
+def sandbox_uv_command_normalization() -> str:
+    """The guidance for the configured ``run_command`` result shape."""
+    try:
+        from cuga.config import settings
+
+        merged = bool(getattr(settings.advanced_features, "run_command_merged_output", False))
+    except Exception:
+        merged = False
+    return SANDBOX_UV_COMMAND_NORMALIZATION_MERGED if merged else SANDBOX_UV_COMMAND_NORMALIZATION

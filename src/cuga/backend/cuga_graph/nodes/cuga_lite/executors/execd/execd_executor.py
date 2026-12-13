@@ -45,10 +45,17 @@ from loguru import logger
 from cuga.backend.cuga_graph.state.agent_state import AgentState, VariablesManager
 from cuga.config import get_tenant_id, settings
 from ..common.benchmark_mode import is_relaxed_execution
-from ..common.run_output import format_run_command_output
+from ..common.run_output import (
+    get_run_command_settings,
+    resolve_run_command_timeout,
+    run_command_merged_output_enabled,
+    run_command_output_text,
+    run_command_tool_function,
+)
 from ..base_executor import RemoteExecutor
 from ...tracking.tracker import counted_tool_call
 from . import block_runner, connection, tool_callback
+from .command_output import CommandOutput
 from .kernel_templates import (
     CHARGE_NAME,
     charged_tools_code,
@@ -807,13 +814,27 @@ del _cuga_bootstrap
         command: str,
         thread_id: Optional[str],
         extra_env: Optional[dict[str, str]] = None,
+        *,
+        timeout: Optional[float] = None,
     ) -> tuple[str, str, bool]:
+        result = await cls._run_shell_command_result(command, thread_id, extra_env, timeout=timeout)
+        return result.as_split_output()
+
+    @classmethod
+    async def _run_shell_command_result(
+        cls,
+        command: str,
+        thread_id: Optional[str],
+        extra_env: Optional[dict[str, str]] = None,
+        *,
+        timeout: Optional[float] = None,
+    ) -> CommandOutput:
         try:
-            return await cls._run_shell_command_once(command, thread_id, extra_env)
+            return await cls._run_shell_command_once(command, thread_id, extra_env, timeout=timeout)
         except _KernelGone as exc:
             logger.warning(f"[execd:ctx] Kernel gone for thread={thread_id} ({exc}); creating a new context")
             cls._forget_thread(thread_id)
-            return await cls._run_shell_command_once(command, thread_id, extra_env)
+            return await cls._run_shell_command_once(command, thread_id, extra_env, timeout=timeout)
 
     @classmethod
     async def _run_shell_command_once(
@@ -821,7 +842,9 @@ del _cuga_bootstrap
         command: str,
         thread_id: Optional[str],
         extra_env: Optional[dict[str, str]] = None,
-    ) -> tuple[str, str, bool]:
+        *,
+        timeout: Optional[float] = None,
+    ) -> CommandOutput:
         """Run one shell command in the thread's workspace via ``POST /command``.
 
         Resolving the code context first is what makes the shell and the agent's
@@ -837,7 +860,7 @@ del _cuga_bootstrap
         context_id = await cls._context_for_thread(thread_id)
         workspace = cls._workspace_path(thread_id)
         venv = f"{workspace}/.venv"
-        timeout_s = float(_block_timeout())
+        timeout_s = float(timeout) if timeout is not None else float(_block_timeout())
 
         # Log the command but not the env (may contain CUGA_FS_SRC — a full
         # Python script — which would drown the log line).
@@ -877,6 +900,9 @@ del _cuga_bootstrap
                 "VIRTUAL_ENV": venv,
                 "PATH": f"{venv}/bin:/usr/local/bin:/usr/bin:/bin",
                 "UV_PYTHON": f"{venv}/bin/python",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                # With the merged shape, Python output arrives in the order it was written.
+                **({"PYTHONUNBUFFERED": "1"} if run_command_merged_output_enabled() else {}),
             },
         }
         index_url = getattr(settings.advanced_features, "execd_package_index", "") or ""
@@ -893,20 +919,17 @@ del _cuga_bootstrap
         async with cls._client(timeout_s + 30.0, routing_id) as client:
             async with client.stream("POST", f"{cls._base_url()}/command", json=payload) as response:
                 await cls._raise_for_status(response)
-                _combined, out, err, failure = await cls._consume_stream(response)
+                combined, out, err, failure = await cls._consume_stream(response)
 
         elapsed = int((time.monotonic() - t0) * 1000)
         # Joined with newlines, unlike /code: a command emits one event per
         # output line with the terminator stripped, while a kernel sends its
         # text with the newlines already in it. Concatenating command events
         # would run every line of output together.
-        stdout = "\n".join(out)
-        stderr = "\n".join(err)
-        if failure:
-            detail = failure.get("evalue") or failure.get("ename") or "command failed"
-            stderr = f"{stderr}\n[exit] {detail}".strip()
+        result = CommandOutput("\n".join(combined), "\n".join(out), "\n".join(err), failure)
+        stdout, stderr, failed = result.as_split_output()
 
-        status = "✗" if failure else "✓"
+        status = "✗" if failed else "✓"
         if is_fs_op:
             logger.info(
                 f"[execd:fs] {status}{op_hint} "
@@ -922,7 +945,7 @@ del _cuga_bootstrap
             if stderr:
                 logger.debug(f"[execd:shell] stderr thread={thread_id}: {stderr[:300]}")
 
-        return stdout, stderr, bool(failure)
+        return result
 
     @classmethod
     def _confine_to_thread_workspace(cls, command: str, thread_id: Optional[str]) -> str:
@@ -931,16 +954,18 @@ del _cuga_bootstrap
 
     def create_run_command_tool(self, thread_id: Optional[str] = None) -> Callable:
         """Build the ``run_command`` coroutine bound to one thread."""
+        merged = run_command_merged_output_enabled()
 
-        async def run_command(cmd: str) -> str:
+        async def run(cmd: str, timeout: Optional[int]) -> str:
             try:
                 normalized = self._confine_to_thread_workspace(cmd, thread_id)
-                stdout, stderr, failed = await self._run_shell_command(normalized, thread_id)
-                return format_run_command_output(stdout, stderr, failed=failed)
+                eff_timeout = resolve_run_command_timeout(timeout)
+                result = await self._run_shell_command_result(normalized, thread_id, timeout=eff_timeout)
+                return result.format(cmd, eff_timeout, merged=merged)
             except Exception as exc:
                 return f"[run_command error] {exc}"
 
-        return run_command
+        return run_command_tool_function(run, merged=merged)
 
     def create_sandbox_tools(
         self,
@@ -960,8 +985,9 @@ del _cuga_bootstrap
                 coroutine=self.create_run_command_tool(thread_id),
                 name="run_command",
                 description=(
-                    "Run a shell command inside the sandbox and return its output. "
-                    "Commands run from the thread workspace with its virtual environment "
+                    "Run a shell command inside the sandbox. "
+                    + run_command_output_text(run_command_merged_output_enabled())
+                    + "Commands run from the thread workspace with its virtual environment "
                     "activated, alongside the Python you execute. "
                     "Install with `uv pip install <pkg>` (no --target flag — the venv is already active). "
                     "Verify with `python -c \"import pkg; print('ok')\"` "
@@ -1055,11 +1081,16 @@ del _cuga_bootstrap
                 # In-kernel tools bypass the counted wrappers; they charge through this callback.
                 remote[CHARGE_NAME] = _budget_charge()
             fs_code = filesystem_tools_code(workspace) if any(n != "run_command" for n in in_kernel) else ""
+            rc_default, rc_max, rc_grace = get_run_command_settings()
+            block_cap = max(5, _block_timeout() - 5)
             shell_code = (
                 shell_tool_code(
                     workspace,
                     getattr(settings.advanced_features, "execd_package_index", "") or "",
-                    timeout=max(5, min(120, _block_timeout() - 5)),
+                    timeout=min(rc_default, block_cap),
+                    max_timeout=min(rc_max, block_cap),
+                    kill_grace_s=rc_grace,
+                    merged_output=run_command_merged_output_enabled(),
                 )
                 if "run_command" in in_kernel
                 else ""
