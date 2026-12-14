@@ -221,7 +221,12 @@ def _gateway_block(service_name: str, config: dict) -> Optional[Dict[str, Any]]:
     block = config.get('gateway')
     if not isinstance(block, dict):
         return None
-    from cuga.backend.tools_env.registry.mcp_gateway import RUN_AS_SERVICE, RUN_AS_USER, parse_instance_url
+    from cuga.backend.tools_env.registry.mcp_gateway import (
+        RUN_AS_SERVICE,
+        RUN_AS_USER,
+        normalize_servers,
+        parse_instance_url,
+    )
 
     instance_url = block.get('instance_url') or config.get('url') or ''
     if not isinstance(instance_url, str):
@@ -239,7 +244,11 @@ def _gateway_block(service_name: str, config: dict) -> Optional[Dict[str, Any]]:
     }
     if isinstance(block.get('tools'), list):
         # User mode: tool definitions saved by Manage, served without listing the instance.
+        # Service mode: only each selected tool's name and Forge server (tools are still listed).
         normalized['tools'] = block['tools']
+    if isinstance(block.get('servers'), list):
+        # Per Forge server: which credential its tool calls use (gateway, personal key, ...).
+        normalized['servers'] = normalize_servers(block['servers'])
     return normalized
 
 

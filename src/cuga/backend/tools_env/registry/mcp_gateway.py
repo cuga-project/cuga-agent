@@ -35,6 +35,55 @@ ERROR_USER_TOKEN_REQUIRED = "gateway_user_token_required"
 # (instance ID, user's instance token) for the tool call being served (registry, task-local).
 # The instance ID is kept with the token so a token is never sent to another instance's server.
 CALL_USER_TOKEN: ContextVar[tuple[str, str] | None] = ContextVar("cuga_gateway_call_user_token", default=None)
+# (instance ID, Forge server, header name on the wire, header value) of the user's personal key for
+# the tool call being served (registry, task-local). It is sent only to that server of that instance.
+CALL_UPSTREAM_AUTH: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
+    "cuga_gateway_call_upstream_auth", default=None
+)
+# The gateway renames this header to Authorization for the upstream server of the called tool.
+UPSTREAM_AUTH_HEADER = "X-Upstream-Authorization"
+# The header a personal key goes in by default. Any other name is sent as it is.
+HEADER_AUTHORIZATION = "Authorization"
+# Letters, digits and "-", 1-64 characters. This is the rule of the gateway (Forge
+# HEADER_NAME_REGEX); it drops any other name without a message.
+_HEADER_NAME_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
+# Names (lower case) a personal key can never use: they carry the connection, the session, the
+# gateway's own credentials or the request framing.
+_BLOCKED_HEADER_NAMES = frozenset(
+    {
+        "cookie",
+        "set-cookie",
+        "host",
+        "content-type",
+        "content-length",
+        "connection",
+        "transfer-encoding",
+        "te",
+        "trailer",
+        "upgrade",
+        "keep-alive",
+        "proxy-authorization",
+        "proxy-connection",
+        "x-upstream-authorization",
+        "mcp-session-id",
+        "x-mcp-session-id",
+        "mcp-protocol-version",
+        "x-context-forge-gateway-id",
+        "accept",
+    }
+)
+# The registry's 401 body when a tool needs the user's personal key; it names the target.
+ERROR_PERSONAL_KEY_REQUIRED = "personal_key_required"
+
+# How a Forge server takes its credential: the gateway's own, the user's personal key, or the
+# personal key with a shared one as fallback.
+CREDENTIAL_GATEWAY = "gateway"
+CREDENTIAL_PERSONAL = "personal"
+CREDENTIAL_PERSONAL_OR_SHARED = "personal_or_shared"
+_CREDENTIAL_MODES = (CREDENTIAL_GATEWAY, CREDENTIAL_PERSONAL, CREDENTIAL_PERSONAL_OR_SHARED)
+HEADER_BEARER = "bearer"
+HEADER_RAW = "raw"
+_HEADER_FORMATS = (HEADER_BEARER, HEADER_RAW)
 
 # A token is renewed this long before it expires.
 RENEW_BEFORE_SECONDS = 300
@@ -149,6 +198,8 @@ def stored_tools(config: Any) -> list[dict[str, Any]] | None:
     """Tool definitions saved with a user-mode entry (Connect lists them with the admin's token).
 
     The registry serves these instead of listing the instance, so user mode needs no API key.
+    A service-mode entry saves only ``{name, server}`` per selected tool (for
+    ``forge_server_for_tool``); its tools are still listed from the gateway, so this returns None.
     """
     gateway = getattr(config, "gateway", None) or {}
     tools = gateway.get("tools")
@@ -160,10 +211,163 @@ def stored_tools(config: Any) -> list[dict[str, Any]] | None:
             "description": t.get("description") or "",
             "inputSchema": t.get("inputSchema") or {"type": "object", "properties": {}},
             "outputSchema": {},
+            **({"server": t["server"]} if isinstance(t.get("server"), str) and t["server"] else {}),
         }
         for t in tools
         if isinstance(t, dict) and t.get("name")
     ]
+
+
+def normalize_servers(servers: Any) -> list[dict[str, Any]]:
+    """The per-server credential settings of a gateway block, with unknown values defaulted.
+
+    An unknown credential becomes "gateway" and an unknown header format "bearer".
+    ``shared_ref`` is kept only for "personal_or_shared". An absent ``header_name`` becomes
+    "Authorization"; an invalid one (including None) becomes None, and no key is sent to that
+    server. The result can be normalized again with no change.
+    """
+    if not isinstance(servers, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in servers:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]:
+            continue
+        credential = item.get("credential")
+        if credential not in _CREDENTIAL_MODES:
+            if credential is not None:
+                logger.warning(
+                    "Gateway server '{}': unknown credential {!r}; using '{}' (the gateway's own credential)",
+                    item["name"],
+                    credential,
+                    CREDENTIAL_GATEWAY,
+                )
+            credential = CREDENTIAL_GATEWAY
+        header_format = item.get("header_format")
+        if header_format not in _HEADER_FORMATS:
+            if header_format is not None:
+                logger.warning(
+                    "Gateway server '{}': unknown header_format {!r}; using '{}'",
+                    item["name"],
+                    header_format,
+                    HEADER_BEARER,
+                )
+            header_format = HEADER_BEARER
+        # Only an absent key defaults. An explicit None is an invalid name kept from an earlier
+        # normalization, so normalizing twice gives the same result (fail closed).
+        header_name = HEADER_AUTHORIZATION
+        if "header_name" in item:
+            header_name = valid_header_name(item["header_name"])
+            if header_name is None and item["header_name"] is not None:
+                # The value is never logged: an admin may have pasted a key here.
+                logger.warning(
+                    "Gateway server '{}': invalid header_name ({}); no personal key is sent to it",
+                    item["name"],
+                    f"{len(item['header_name'])} characters"
+                    if isinstance(item["header_name"], str)
+                    else f"type {type(item['header_name']).__name__}",
+                )
+        shared_ref = item.get("shared_ref")
+        result.append(
+            {
+                "name": item["name"],
+                "credential": credential,
+                "shared_ref": shared_ref
+                if credential == CREDENTIAL_PERSONAL_OR_SHARED and isinstance(shared_ref, str) and shared_ref
+                else None,
+                "header_format": header_format,
+                "header_name": header_name,
+            }
+        )
+    return result
+
+
+def gateway_servers(gateway: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The normalized ``servers`` of a gateway block."""
+    return normalize_servers((gateway or {}).get("servers"))
+
+
+def forge_server_for_tool(gateway: dict[str, Any] | None, tool_name: str) -> str | None:
+    """The Forge server saved for a tool (``tools[].server`` of the gateway block), or None.
+
+    The server is never guessed from the tool name: two servers can share a prefix (for
+    example ``github`` and ``github-enterprise``), so a tool without a saved server gets no
+    personal key (fail closed).
+    """
+    for tool in (gateway or {}).get("tools") or []:
+        if isinstance(tool, dict) and tool.get("name") == tool_name:
+            server = tool.get("server")
+            return server if isinstance(server, str) and server else None
+    return None
+
+
+def personal_key_need(config: Any, tool_name: str) -> dict[str, Any] | None:
+    """What a tool call needs from the user's personal keys, or None.
+
+    Set when the tool's Forge server has the credential "personal" or "personal_or_shared".
+    """
+    gateway = getattr(config, "gateway", None) or {}
+    server = forge_server_for_tool(gateway, tool_name)
+    if not server or not gateway.get("instance_id"):
+        return None
+    for entry in gateway_servers(gateway):
+        if entry["name"] == server and entry["credential"] != CREDENTIAL_GATEWAY:
+            if entry["header_name"] is None:
+                logger.warning(
+                    "Gateway instance {} server '{}': the header name is not valid; "
+                    "the personal key is not sent",
+                    gateway["instance_id"],
+                    server,
+                )
+                return None
+            return {
+                "gateway_instance_id": str(gateway["instance_id"]),
+                "server": server,
+                "credential": entry["credential"],
+                "shared_ref": entry["shared_ref"],
+                "header_format": entry["header_format"],
+                "header_name": entry["header_name"],
+            }
+    return None
+
+
+def valid_header_value(value: Any) -> str | None:
+    """``value`` without surrounding whitespace when an HTTP header can carry it, else None.
+
+    Only printable ASCII (0x20-0x7E) and not empty. An HTTP library rejects other values with
+    an error that contains the value, so a credential must pass this before it is sent.
+    Never log or return the input.
+    """
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or any(not 0x20 <= ord(c) <= 0x7E for c in value):
+        return None
+    return value
+
+
+def valid_header_name(name: Any) -> str | None:
+    """``name`` when a personal key may use it as a header name, else None.
+
+    It must be an HTTP token of 1-64 characters and not a blocked name (compared in lower
+    case). Any case of "authorization" gives "Authorization".
+    """
+    if not isinstance(name, str) or not _HEADER_NAME_RE.fullmatch(name):
+        return None
+    lowered = name.lower()
+    if lowered in _BLOCKED_HEADER_NAMES:
+        return None
+    return HEADER_AUTHORIZATION if lowered == HEADER_AUTHORIZATION.lower() else name
+
+
+def wire_header(header_name: str) -> str:
+    """The header the registry sends for a personal key. The gateway renames
+    ``X-Upstream-Authorization`` to Authorization; any other name is sent as it is."""
+    return UPSTREAM_AUTH_HEADER if header_name == HEADER_AUTHORIZATION else header_name
+
+
+def upstream_auth_value(header_format: str, value: str) -> str:
+    """The header value for a personal key (any header)."""
+    return value if header_format == HEADER_RAW else f"Bearer {value}"
 
 
 def user_token_required_body(instance_id: str) -> dict[str, str]:
@@ -171,6 +375,15 @@ def user_token_required_body(instance_id: str) -> dict[str, str]:
         "error": ERROR_USER_TOKEN_REQUIRED,
         "instance_id": instance_id,
         "message": "This gateway tool runs as the signed-in user, and the call had no user token.",
+    }
+
+
+def personal_key_required_body(gateway_instance_id: str, server: str) -> dict[str, str]:
+    return {
+        "error": ERROR_PERSONAL_KEY_REQUIRED,
+        "gateway_instance_id": gateway_instance_id,
+        "server": server,
+        "message": f"This tool needs your personal key for {server}.",
     }
 
 
