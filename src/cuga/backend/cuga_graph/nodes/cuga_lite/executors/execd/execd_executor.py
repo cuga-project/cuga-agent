@@ -6,8 +6,8 @@ can live inside an OpenShell sandbox. Each thread gets its own execd code
 context — a separate Jupyter kernel, i.e. a separate OS process with its own
 Python state that persists across calls.
 
-Tools are not serialised into the kernel: everything except the filesystem
-tools and run_command is a stub that calls back into CUGA (``tool_callback``),
+Filesystem tools and run_command can run in the kernel when they target its
+own workspace. Other tools call back into CUGA (``tool_callback``),
 and each block reports its outcome through ``block_runner``.
 
 Logging — what you see in ``docker logs`` / ``kubectl logs``
@@ -1033,17 +1033,16 @@ del _cuga_bootstrap
             )
             workspace = self._workspace_path(thread_id)
 
-            # Filesystem tools and run_command run in the kernel itself, next to the
-            # files and the venv; every other callable is answered by CUGA. The
-            # in-kernel ones still charge the call budget through a callback.
+            # Inline workspace tools only when the kernel owns their workspace.
+            # For shared workspaces the callback runs the already-bound tool.
             _check_kernel_access(wrapped_code)
             in_kernel: dict[str, Any] = {}
             remote: dict[str, Any] = {}
             used = _names_used(wrapped_code)
             for name, value in context_locals.items():
-                if callable(value) and getattr(value, "_cuga_app_name", None) == "filesystem":
-                    in_kernel[name] = value
-                elif name == "run_command" and getattr(value, "_cuga_app_name", None) == "shell":
+                app_name = getattr(value, "_cuga_app_name", None) if callable(value) else None
+                workspace_tool = app_name == "filesystem" or (name == "run_command" and app_name == "shell")
+                if workspace_tool and getattr(value, "_cuga_workspace_thread_id", thread_id) == thread_id:
                     in_kernel[name] = value
                 elif name not in used:
                     # The callback answers only what this block names. Tool approval
