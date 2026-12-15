@@ -4,9 +4,9 @@
 #
 #   cuga-core     CUGA itself. Serves /stream, /run and the UI. It hosts NO events layer — no
 #                 triggers, no scheduler, no channel loops, and deliberately no channel secrets.
-#                 It does set events.enabled (DYNACONF_EVENTS__ENABLED), which is a different
-#                 question: not "host the events layer" but "take part in eventing", i.e. expose
-#                 /run to the service that does. Without it there is no /run and no roster.
+#                 It does set events.enabled, which is a different question: not "host the
+#                 events layer" but "take part in eventing", i.e. expose /run to the service that
+#                 does. Without it there is no /run and no roster.
 #   cuga-events   the eventing service. Owns triggers, the native scheduler, channels, the
 #                 concierge and /invoke; executes agents by calling cuga-core's /run over HTTP.
 #
@@ -63,7 +63,6 @@ _fatal=0
 for _k in GATEWAY_TOKEN; do
   has_env_key "$_k" || { echo "  ✗ $_k missing — required"; _fatal=1; }
 done
-# The model file: DYNACONF_LLM__MODEL_FILE, or its deprecated name AGENT_SETTING_CONFIG.
 has_env_key DYNACONF_LLM__MODEL_FILE || has_env_key AGENT_SETTING_CONFIG || {
   echo "  ✗ DYNACONF_LLM__MODEL_FILE missing — required"; _fatal=1; }
 case "$(grep -E '^EVENTS_DB=' "$ENV_CE_FILE" | tail -1)" in
@@ -176,10 +175,9 @@ core_args=(
 # The events layer never selects a sub-agent; it always targets the one agent, "cuga", and the
 # supervisor routes internally. One agent or twenty-seven — the events side is unchanged.
 if [[ "$CE_EVENTS_SUPERVISOR" == "1" ]]; then
-  # supervisor.config_path (DYNACONF_SUPERVISOR__CONFIG_PATH; formerly CUGA_SUPERVISOR_ROSTER) makes
-  # THIS server run as the supervisor: /run builds a CugaSupervisor from the roster and routes
-  # internally. EVENTS_SUPERVISOR would be inert here — that flag is read by the events layer's
-  # runtime, which this app deliberately does not have.
+  # supervisor.config_path makes THIS server run as the supervisor: /run builds a CugaSupervisor
+  # from the roster and routes internally. EVENTS_SUPERVISOR would be inert here — that flag is
+  # read by the events layer's runtime, which this app deliberately does not have.
   core_args+=( --env "DYNACONF_SUPERVISOR__CONFIG_PATH=$CE_ROSTER" )
   # The roster is IMPORTED into the agent config store at startup (supervisor_utils/roster_seed)
   # and /run reads the store, so the Manage UI and /run cannot disagree about what is loaded.

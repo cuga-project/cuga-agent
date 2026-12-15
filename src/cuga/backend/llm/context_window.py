@@ -287,11 +287,7 @@ _TRUE_VALUES = ("true", "1", "yes")
 
 
 def _is_set(value: Any) -> bool:
-    """Whether a disable_ssl value turns SSL verification off.
-
-    Strings come from an env:// reference (``"true"``, ``"1"``, ``"yes"``, any case); TOML and
-    published configs give booleans.
-    """
+    """Whether a disable_ssl value (bool, or a string from an env:// reference) turns SSL verification off."""
     if isinstance(value, str):
         return value.strip().lower() in _TRUE_VALUES
     return bool(value)
@@ -308,14 +304,11 @@ def resolve_ssl_verify(model_settings: Optional[Mapping], connections: Any) -> A
     """The ``verify`` value for LLM HTTP clients: False, a CA bundle path, or True.
 
     Priority:
-    1. ``disable_ssl`` in *model_settings* (model file, published agent, per-run override), or
-       ``connections.disable_ssl`` (``env://CUGA_DISABLE_SSL`` by default) → False
+    1. ``disable_ssl`` in *model_settings* or ``connections.disable_ssl`` → False
     2. ``OPENAI_SSL_VERIFY=false`` env var → False
     3. ``ssl_ca_bundle`` in *model_settings* → path
-    4. ``connections.ssl_ca_bundle`` (``env://CUGA_SSL_CA_BUNDLE`` by default) → path
+    4. ``connections.ssl_ca_bundle`` → path
     5. True
-
-    *connections* is the ``[connections]`` settings section.
     """
     model_settings = model_settings or {}
     if _is_set(model_settings.get("disable_ssl")) or _is_set(connections.disable_ssl):

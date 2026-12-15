@@ -22,10 +22,7 @@ def read_yaml_file(file_path: str, relative: bool = True) -> Union[Dict[str, Any
     - Providing a fallback for malformed encodings
     - Raising descriptive errors for invalid YAML
 
-    The text is parsed as it is: env vars are not expanded. Expanding over the raw text let an
-    env value change the YAML structure and let any field pull in any env var. The only
-    caller, the MCP servers loader (``config_loader.load_service_configs``), resolves
-    references value by value after parsing (see ``tools_env/registry/config/references.py``).
+    Env vars are not expanded; the MCP servers loader resolves references after parsing.
 
     Args:
         file_path: Path to the YAML file (relative or absolute)

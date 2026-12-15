@@ -217,8 +217,7 @@ if [ -z "$NO_TUNNEL" ]; then
 fi
 
 echo "== 1/2 CUGA server :$CUGA_PORT  (registry :$REGISTRY_PORT boots inside it) =="
-# Plain CUGA — no events layer hosted here. supervisor.config_path (DYNACONF_SUPERVISOR__CONFIG_PATH;
-# the deprecated CUGA_SUPERVISOR_ROSTER still works) preloads it AS the supervisor,
+# Plain CUGA — no events layer hosted here. supervisor.config_path preloads it AS the supervisor,
 # which is what the eventing service targets over /run, and also puts the tool registry in FILE mode.
 #
 # events.enabled is the master switch and is REQUIRED for any of that to take effect: it gates

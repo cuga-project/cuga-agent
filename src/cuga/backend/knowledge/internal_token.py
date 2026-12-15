@@ -29,10 +29,7 @@ def resolve_env(key: str, default: str) -> str:
 
 
 def resolve_env_value(key: str, val: str | None, default: str) -> str:
-    """Apply :func:`resolve_env`'s rules to a value already read (for example from settings).
-
-    ``None`` (not set) gives ``default``.
-    """
+    """Apply :func:`resolve_env`'s rules to a value already read; ``None`` gives ``default``."""
     if val is None:
         return default
     # Circular: env var value equals its own key name → unresolved, use default

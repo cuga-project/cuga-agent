@@ -1,12 +1,4 @@
-"""Read an on/off setting the way the deprecated env aliases are parsed.
-
-Dynaconf parses ``DYNACONF_*`` env values on its own: ``true`` becomes a bool, ``1`` and
-``0`` become ints, and ``TRUE``, ``yes``, ``off`` stay strings. ``setting_flag`` accepts all
-of these: bool, int 0/1, and the strings ``true/1/yes/on`` and ``false/0/no/off``
-(case-insensitive, trimmed, an inline `` #`` comment dropped), the same set
-:func:`cuga.config_refs.coerce_like` accepts for the deprecated env names. Any other
-value gives ``default``.
-"""
+"""Read an on/off setting whether Dynaconf parsed it as a bool, an int 0/1 or a string like ``yes``."""
 
 from __future__ import annotations
 

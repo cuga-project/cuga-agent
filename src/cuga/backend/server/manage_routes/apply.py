@@ -10,12 +10,9 @@ from cuga.backend.server.manage_routes.helpers import policies_list_from_config
 
 
 def llm_override_for_run(llm_cfg: Any) -> dict[str, Any] | None:
-    """LLM settings a run of an agent applies to every model it creates from settings.
+    """The task-local LLM override a run of an agent applies to models built from settings.
 
-    ``app_state.current_llm`` / ``agent.llm_config`` give the agent's main model. Roles that
-    build their own model from settings get the agent's model name and disable_ssl through this
-    override (``set_current_llm_override``), which is task-local, so it never changes what
-    another agent's run sees. None under ``secrets.force_env``.
+    None under ``secrets.force_env``.
     """
     from cuga.backend.llm.models import llm_override_for_config
 
@@ -152,11 +149,7 @@ def apply_llm_to_state(state: Any, llm_cfg: dict) -> None:
 
 
 def apply_llm_to_draft_state(state: Any, llm_cfg: dict) -> None:
-    """Apply LLM config to draft state only.
-
-    Like apply_llm_to_state / apply_published_config, this never touches os.environ,
-    so the published agent's LLM resolution is not affected.
-    """
+    """Apply LLM config to draft state only; like the published path, it never touches os.environ."""
     if not isinstance(llm_cfg, dict):
         return
     try:

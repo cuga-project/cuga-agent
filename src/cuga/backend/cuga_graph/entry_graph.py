@@ -62,8 +62,7 @@ class CugaEntryGraph:
         supervisor_interactive: bool = True,
         supervisor_id: Optional[str] = None,
     ):
-        # Roles that create their model now (final answer, browser planner/action/QA) get this
-        # agent's model from llm_config, not only the model file's.
+        # Roles that create their model now get this agent's model from llm_config.
         with llm_override_scope(llm_config):
             self.final_answer_agent = FinalAnswerNode(FinalAnswerAgent.create())
             self.browser_planner = PlannerNode(

@@ -13,8 +13,7 @@ config SOURCES meant `/run` and the Manage UI could disagree about what the rost
 
 This collapses that. The store is the only thing read at runtime; the YAML is an import format,
 exactly like the JSON import the Manage UI already has. A deployment still boots from a file it
-ships in the image — set ``supervisor.config_path`` (``DYNACONF_SUPERVISOR__CONFIG_PATH``; the
-deprecated ``CUGA_SUPERVISOR_ROSTER`` still works) and the roster is seeded before the first
+ships in the image — set ``supervisor.config_path`` and the roster is seeded before the first
 request — but nothing parses YAML to answer a request.
 
 OWNERSHIP RULE
@@ -70,15 +69,9 @@ _CONFIG_PATH_KEY = "supervisor.config_path"
 
 
 def roster_path() -> str:
-    """The configured roster file, or "" when this server is not seeding one.
+    """``supervisor.config_path`` when the operator set it, else "".
 
-    The roster is ``supervisor.config_path``, but only when the operator set it: in a user
-    settings file, through ``DYNACONF_SUPERVISOR__CONFIG_PATH`` or the deprecated
-    ``CUGA_SUPERVISOR_ROSTER`` (see :func:`cuga.config_refs.set_by_operator`). The shipped
-    default points at the CRM demo's supervisor file and is not a roster: counting it would
-    seed the demo roster on every events-enabled server. For the same reason a settings file
-    that repeats the packaged default (a full copy of settings.toml) does not count; env
-    values count whatever they are.
+    The shipped default is the CRM demo's file, not a roster, so it (or a copy of it) does not count.
     """
     from cuga.config import settings
     from cuga.config_refs import set_by_operator

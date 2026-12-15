@@ -31,7 +31,7 @@ from cuga.config_refs import (  # noqa: F401 - SecretLiteralError and referenced
 # Default HTTP timeout for OpenAI/Azure/OpenRouter LLM clients (seconds).
 # One second above common 60s gateway limits so the client fails cleanly first.
 DEFAULT_LLM_HTTP_TIMEOUT = 61
-# Model file used when llm.model_file (or the deprecated AGENT_SETTING_CONFIG) is empty.
+# Used when llm.model_file is empty.
 DEFAULT_MODEL_FILE = "settings.openai.toml"
 
 # ---------------------------------------------------------------------------
@@ -87,12 +87,7 @@ def _find_config_file(filename: str, env_var_name: str) -> str:
 
 
 def _resolve_settings_toml_path() -> str:
-    """Path of the base ``settings.toml``.
-
-    A ``settings.toml`` in the working directory still replaces the packaged one in
-    this release (it will be merged on top of it later), so warn and point to
-    ``settings.local.toml``. ``SETTINGS_TOML_PATH`` (env) is unchanged and silent.
-    """
+    """Path of the base ``settings.toml``; warns when a working-directory copy replaces the packaged one."""
     path = _find_config_file("settings.toml", "SETTINGS_TOML_PATH")
     env_path = os.getenv("SETTINGS_TOML_PATH")
     from_env = bool(env_path) and os.path.exists(env_path)
@@ -321,7 +316,6 @@ validators = [
     Validator("evolve.async_save", default=True),
     Validator("evolve.timeout", default=30.0),
     Validator("connections.llm_http_timeout", default=DEFAULT_LLM_HTTP_TIMEOUT),
-    # Model choice (phase one picks the model file from llm.model_file).
     Validator("llm.model_file", default=DEFAULT_MODEL_FILE),
     Validator("llm.model_name", default=""),
     Validator("llm.reasoning_effort", default=""),
@@ -364,22 +358,8 @@ EVAL_CONFIG_TOML_PATH = _find_config_file("eval_config.toml", "EVAL_CONFIG_TOML_
 KNOWLEDGE_DIR = os.path.join(CONFIGURATIONS_DIR, "knowledge")
 knowledge_file_path = os.path.join(KNOWLEDGE_DIR, "knowledge_settings.toml")
 
-# ---------------------------------------------------------------------------
-# Layered settings load
-#
-#   1. .env is copied into os.environ (above).
-#   2. Phase one, to choose files:
-#        settings.toml -> eval_config.toml -> settings.local.toml, then DYNACONF_* env
-#   3. Phase two, the real settings:
-#        settings.toml -> eval_config.toml -> model file -> mode file
-#          -> knowledge_settings.toml -> settings.local.toml, then DYNACONF_* env,
-#        then the POST_LOAD_STEPS.
-#
-# Tables merge key by key; scalar values and lists from a later file replace earlier
-# ones (cuga.config_layers). The files are re-read on every settings.reload().
-# The .env file is no longer passed to Dynaconf as a settings file: Dynaconf treated
-# the extension-less path as a Python module name and never loaded anything from it.
-# ---------------------------------------------------------------------------
+# Layered load: phase one (settings, eval_config, local) picks the model and mode files;
+# phase two merges settings, eval_config, model, mode, knowledge, local, then DYNACONF_* env.
 
 
 def _local_settings_layer(log: bool = False) -> Layer:
@@ -398,20 +378,18 @@ def _phase_one_layers() -> list[Layer]:
 
 
 def _is_user_layer(layer) -> bool:
-    """settings.local.toml, or a settings.toml that is not the packaged one (cwd / SETTINGS_TOML_PATH)."""
+    """settings.local.toml, or a settings.toml that is not the packaged one."""
     if layer.name == "local":
         return True
     packaged = os.path.join(PACKAGE_ROOT, "settings.toml")
     return layer.name == "settings" and os.path.abspath(layer.path) != os.path.abspath(packaged)
 
 
-# A value the user set in a file wins over a deprecated env name (see config_refs.apply_setting_aliases).
 _apply_setting_aliases = functools.partial(apply_setting_aliases, user_layer=_is_user_layer)
 
 base_settings, _phase_one_state = make_layered_settings(
     _phase_one_layers,
-    # Deprecated env names apply in phase one too, so AGENT_SETTING_CONFIG still picks the model file.
-    # Quietly: phase one does not see the later files, so phase two logs the warnings.
+    # Apply old env names quietly so AGENT_SETTING_CONFIG picks the model file; phase two warns.
     post_load=[functools.partial(_apply_setting_aliases, quiet=True)],
     root_path=PACKAGE_ROOT,
     validators=validators,
@@ -424,18 +402,13 @@ else:
 
 
 def _clean_model_file_name(raw) -> str:
-    # Remove inline comments (everything after #) and strip quotes/whitespace (Windows users
-    # sometimes include quotes). Fall back to the default when empty (e.g. a missing CI secret).
+    # Windows users sometimes include quotes; empty means a missing CI secret.
     llm_file = str(raw or "").split('#')[0].strip().strip('"').strip("'").strip()
     return llm_file or DEFAULT_MODEL_FILE
 
 
 def _select_phase_two_files() -> tuple[str, str, str]:
-    """Choose the model and mode files from phase one. Returns (model name, model path, mode path).
-
-    The model file is ``llm.model_file`` from the merged phase-one settings: settings.toml,
-    settings.local.toml, ``DYNACONF_LLM__MODEL_FILE`` and the deprecated ``AGENT_SETTING_CONFIG``.
-    """
+    """Choose the model and mode files from phase one. Returns (model name, model path, mode path)."""
     llm_file = _clean_model_file_name(base_settings.get("llm.model_file", DEFAULT_MODEL_FILE))
     logger.info("loaded llm settings *{}*".format(llm_file))
 
@@ -489,11 +462,7 @@ def _warn_unused_local_siblings() -> None:
 
 
 def _apply_sandbox_platform_fallback(obj) -> None:
-    """sandbox_mode="native" requires macOS (sandbox-exec); fall back to "local" elsewhere.
-
-    Runs after the env vars, so it sees the final value from every layer including an
-    explicit DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE. Any non-"native" value is kept.
-    """
+    """sandbox_mode="native" requires macOS (sandbox-exec); fall back to "local" elsewhere."""
     advanced = obj.get("advanced_features")
     configured = advanced.get("sandbox_mode", "opensandbox") if advanced else "opensandbox"
     if configured == "native" and platform != "darwin":
@@ -504,9 +473,7 @@ def _apply_sandbox_platform_fallback(obj) -> None:
         obj.set("advanced_features.sandbox_mode", "local")
 
 
-# Steps run after every phase-two load (startup and reload), once the DYNACONF_* env
-# vars are applied. Each receives the Dynaconf Settings object and may set values on it.
-# Order: deprecated env names first, so references and checks see their values.
+# Deprecated env names first, so references and checks see their values.
 POST_LOAD_STEPS = [_apply_setting_aliases, _apply_sandbox_platform_fallback, resolve_references]
 
 settings, _phase_two_state = make_layered_settings(
@@ -518,7 +485,7 @@ settings, _phase_two_state = make_layered_settings(
 
 
 def settings_layers() -> list:
-    """The files merged by the last phase-two load, in order (name, path, data)."""
+    """The files merged by the last phase-two load, in order."""
     return list(_phase_two_state.loaded)
 
 
@@ -527,9 +494,7 @@ def phase_one_state() -> LayerState:
     return _phase_one_state
 
 
-# The per-model enable_format validators added by _register_model_validators(). reload_settings()
-# registers them again, and Dynaconf's own duplicate check does not catch a repeat (validate_all()
-# fills in a validator's envs, so an equal new one compares unequal), so the old ones are removed first.
+# Tracked so reloads can remove them: Dynaconf's duplicate check misses validated validators.
 _model_validators: list[Validator] = []
 
 
@@ -607,12 +572,7 @@ _apply_cost_map_setting()
 
 
 def reload_settings() -> None:
-    """Re-run the whole layered load: phase one, file choice, phase two and validators.
-
-    ``settings.reload()`` keeps working and re-reads the same model and mode files
-    (re-discovering ``settings.local.toml``); this function also re-chooses them
-    from phase one and re-applies validator defaults.
-    """
+    """Re-run the whole layered load; unlike ``settings.reload()``, also re-choose model and mode files."""
     global default_llm, models_file_path, modes_file_path
     base_settings.reload()
     try:
@@ -620,12 +580,10 @@ def reload_settings() -> None:
     except dynaconf.ValidationError as e:
         logger.warning(e.details)
     default_llm, models_file_path, modes_file_path = _select_phase_two_files()
-    # Drop the per-model validators of the previous load before the first validate_all() below:
-    # their defaults were chosen for the old platforms. _validate_settings() registers new ones.
+    # Drop the per-model validators first: their defaults were computed from the previous load's platforms.
     _unregister_model_validators()
     settings.reload()
-    # Re-apply validator defaults before reading model paths: settings.reload() does not
-    # run validators, and Dynaconf's dotted lookups misbehave while some tables are missing.
+    # reload() skips validators, and dotted lookups misbehave while defaults are missing.
     try:
         settings.validators.validate_all()
     except dynaconf.ValidationError:

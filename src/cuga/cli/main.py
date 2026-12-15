@@ -48,11 +48,7 @@ The email of my assistant is jane@example.com"""
 
 
 def _write_workspace_policies(workspace_abs: str, include_email: bool = False) -> str:
-    """Write the workspace policies to this run's policies file; child processes get only its path.
-
-    Env never carries config content (config rule 2): the server reads the file named by
-    ``CUGA_INTERNAL_POLICIES_FILE`` (see ``cuga.configurations.run_policies``).
-    """
+    """Write the workspace policies to this run's policies file; child processes get only its path."""
     from cuga.config import DBS_DIR
     from cuga.configurations.run_policies import write_run_policies
 
@@ -175,18 +171,12 @@ def _uv_sync_opensandbox_extra() -> None:
 
 
 def _export_bind_host(host: str) -> None:
-    """Hand ``--host`` to the child server processes as ``server.host``.
-
-    Children inherit this env and read ``settings.server.host``. The canonical name wins over
-    a deprecated ``CUGA_HOST`` the operator may still have set.
-    """
+    """Hand ``--host`` to the child server processes as ``server.host``."""
     os.environ["DYNACONF_SERVER__HOST"] = host
 
 
 def _opensandbox_host_port() -> Tuple[str, int]:
-    # Align with OpenSandboxExecutor._get_connection_config: the domain is
-    # settings.skills.opensandbox_domain (env OPEN_SANDBOX_DOMAIN through its env:// reference,
-    # or DYNACONF_SKILLS__OPENSANDBOX_DOMAIN). Unset resolves to None -> localhost:8080.
+    # Align with OpenSandboxExecutor._get_connection_config.
     raw = (str(settings.get("skills.opensandbox_domain") or "")).strip() or "localhost:8080"
     if ":" in raw:
         host, port_s = raw.rsplit(":", 1)

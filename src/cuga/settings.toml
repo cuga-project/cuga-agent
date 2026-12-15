@@ -226,8 +226,7 @@ opensandbox_entrypoint = "/opt/opensandbox/code-interpreter.sh"
 # Python version injected via env into the code-interpreter image.
 opensandbox_python_version = "3.11"
 
-# OpenSandbox server address, read from the OPEN_SANDBOX_DOMAIN env var. When it is unset the
-# value is empty and readers use localhost:8080.
+# OpenSandbox server address; empty (unset env var) means localhost:8080.
 opensandbox_domain = "env://OPEN_SANDBOX_DOMAIN"
 
 # Sandbox lifetime in seconds.

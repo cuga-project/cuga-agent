@@ -1,29 +1,6 @@
-"""References in settings, secret-class checks and deprecated env names.
+"""Post-load steps for :mod:`cuga.config`: deprecated env names, secret-class checks, references.
 
-Post-load steps for :mod:`cuga.config`. They run after every settings load
-(startup and ``reload()``), once the files are merged and the ``DYNACONF_*`` env
-vars are applied:
-
-1. :func:`apply_setting_aliases` maps deprecated env var names to their settings
-   (table in :mod:`cuga.config_aliases`) and warns about removed env var names.
-2. :func:`resolve_references` checks the secret and connection classes
-   (:mod:`cuga.config_classes`), warns about secret-looking literals in
-   ``settings.local.toml``, then resolves references:
-
-   * a value that is exactly ``env://NAME`` becomes ``os.environ.get(NAME)`` (``None``
-     when unset). Renamed env names in ``ENV_NAME_ALIASES`` are a fallback.
-   * ``db://``, ``vault://`` and ``aws://`` values stay as they are; the secret store
-     is not available at load, so they are resolved at use by ``resolve_secret``.
-   * ``env://`` inside a longer string is not a reference: it is left as it is and
-     logged.
-
-   Every reference seen is recorded: :func:`referenced_settings` and
-   :func:`referenced_env_names`.
-
-:func:`set_by_operator` tells whether the operator set a key (a user file, its
-``DYNACONF_*`` env var or a deprecated env name), as opposed to the shipped default.
-
-This module is imported very early: keep it to stdlib, dynaconf and loguru.
+Imported very early: keep it to stdlib, dynaconf and loguru.
 """
 
 from __future__ import annotations
@@ -45,7 +22,7 @@ _REFERENCE_RE = re.compile(r"^(env|db|vault|aws)://(\S+)$")
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _BARE_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
-# Layers the literal checks skip: model files keep their api_key forms (plan assumption A3).
+# Model files keep their api_key forms, so the literal checks skip them.
 _UNCHECKED_LAYERS = frozenset({"model"})
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -54,9 +31,6 @@ _FALSE = frozenset({"0", "false", "no", "off"})
 
 class SecretLiteralError(ValueError):
     """A secret-class setting holds a literal value instead of a reference."""
-
-
-# --- references -------------------------------------------------------------
 
 
 def parse_reference(value: Any) -> tuple[str, str] | None:
@@ -80,8 +54,6 @@ def env_reference_name(ref: str) -> str | None:
     parsed = parse_reference(ref)
     return parsed[1] if parsed and parsed[0] == "env" else None
 
-
-# --- once-per-process logging ---------------------------------------------
 
 _logged: set[str] = set()
 
@@ -111,9 +83,6 @@ def lookup_env(name: str, environ: Mapping[str, str] | None = None) -> str | Non
         _warn_once(f"{old} is deprecated; set {name} instead.")
         return env.get(old)
     return value
-
-
-# --- deprecated env names -> settings -------------------------------------
 
 
 def dynaconf_env_name(key: str) -> str:
@@ -156,13 +125,7 @@ def is_local_layer(layer: LoadedLayer) -> bool:
 def winning_user_layers(
     layers: list[LoadedLayer], key: str, user_layer: Callable[[LoadedLayer], bool] = is_local_layer
 ) -> list[str]:
-    """Paths of the user layers that set ``key`` with no later shipped layer setting it.
-
-    Layers merge in order and a later file wins, so a user layer (``user_layer(layer)`` is
-    true) counts only when its value is still the merged file value: a shipped layer after
-    it (for example ``knowledge_settings.toml`` after a non-packaged ``settings.toml``)
-    replaces it.
-    """
+    """Paths of the user layers that set ``key`` with no later shipped layer overriding it."""
     paths: list[str] = []
     for layer in reversed(layers):
         if _lookup(layer.data, key) is _MISSING:
@@ -174,8 +137,7 @@ def winning_user_layers(
 
 
 def _alias_applies(key: str, current: Any, environ: Mapping[str, str]) -> bool:
-    # A deprecated name counts only when the load could apply its value; one it ignored
-    # with a warning leaves the previous value in place.
+    # An old name whose value the load ignored (could not coerce) does not count.
     for old, target in config_aliases.SETTING_ALIASES.items():
         raw = environ.get(old) if target == key else None
         value = clean_env_value(old, raw) if raw else ""
@@ -198,15 +160,9 @@ def key_set_by_operator(
     ignore_user_value: Any = None,
     ignore_user_value_set: bool = False,
 ) -> bool:
-    """Whether ``key`` was set by the operator rather than only by the shipped files.
+    """Whether a user file, ``DYNACONF_*`` env var or deprecated env name set ``key``.
 
-    True when a user layer holds the winning file value (:func:`winning_user_layers`),
-    when its ``DYNACONF_<SECTION>__<KEY>`` env var is set, or when one of its deprecated
-    env names (``SETTING_ALIASES``) is set with a value the load could apply (parsed
-    like ``current``). The value does not matter: an operator value equal to the shipped
-    default still counts, unless ``ignore_user_value_set`` is true: then a winning user
-    layer whose value equals ``ignore_user_value`` does not count (a full copy of the
-    packaged settings.toml repeats every default). Env values count regardless.
+    With ``ignore_user_value_set``, a user file value equal to ``ignore_user_value`` does not count.
     """
     live = winning_user_layers(layers, key, user_layer)
     if live:
@@ -236,13 +192,7 @@ def packaged_default(key: str) -> Any:
 def set_by_operator(
     key: str, environ: Mapping[str, str] | None = None, ignore_packaged_default: bool = False
 ) -> bool:
-    """:func:`key_set_by_operator` for the live ``cuga.config.settings`` and its last load.
-
-    User layers are the ones the load uses for alias suppression: ``settings.local.toml``
-    and a ``settings.toml`` that is not the packaged one. Env is read now, so an env var set
-    after the load is seen. With ``ignore_packaged_default``, a user file value equal to
-    the packaged ``settings.toml`` default does not count (env values still do).
-    """
+    """:func:`key_set_by_operator` for the live settings; env is read now, not at load."""
     from cuga import config as cuga_config  # imported here: cuga.config imports this module
 
     env = os.environ if environ is None else environ
@@ -259,11 +209,7 @@ def set_by_operator(
 
 
 def warn_removed_env_names(environ: Mapping[str, str] | None = None) -> None:
-    """Warn once for each removed env var that is set; its value is ignored.
-
-    Removed names are ``REMOVED_ENV_NAMES`` and the names that fully match a
-    ``REMOVED_ENV_PATTERNS`` expression (``SETTING_ALIASES`` names never match).
-    """
+    """Warn once for each removed env var that is set; its value is ignored."""
     env = os.environ if environ is None else environ
     for old, replacement in config_aliases.REMOVED_ENV_NAMES.items():
         if _set(env.get(old)):
@@ -283,18 +229,9 @@ def apply_setting_aliases(
     user_layer: Callable[[LoadedLayer], bool] = is_local_layer,
     quiet: bool = False,
 ) -> None:
-    """Post-load step: apply deprecated env names from ``SETTING_ALIASES``.
+    """Post-load step: apply deprecated env names; the new name or a user file wins over them.
 
-    The new name wins over an old env name, and the conflict is logged, when the key is
-    set by its ``DYNACONF_*`` env var or by a user file layer (``user_layer(layer)`` is true,
-    e.g. ``settings.local.toml``) whose value is the winning file value (no later shipped
-    layer sets the key, see :func:`winning_user_layers`). Shipped files (packaged
-    settings.toml, model, mode and knowledge files) still lose to the old env name, as before.
-    Removed env names (``REMOVED_ENV_NAMES``) are warned about here too.
-
-    ``quiet=True`` applies the same values without logging. The phase-one load (which
-    only chooses files) uses it: it does not see the later layers, so its conflict
-    messages could be wrong; the full load logs them.
+    ``quiet=True`` skips logging (the phase-one load cannot see later layers).
     """
     env = os.environ if environ is None else environ
     warn = (lambda _message: None) if quiet else _warn_once
@@ -336,8 +273,6 @@ def apply_setting_aliases(
         obj.set(key, coerced)
 
 
-# --- secret / connection classes ------------------------------------------
-
 _MISSING = object()
 
 
@@ -368,8 +303,7 @@ def _is_literal(value: Any) -> bool:
 
 
 def _literal_sources(obj: Settings, key: str) -> list[str]:
-    # Checks the files' own data and the DYNACONF_* env var, never the live value: after a
-    # load that value may already be a resolved reference (single-key reloads run this again).
+    # Not the live value: it may already be a resolved reference.
     sources: list[str] = []
     state = _state_of(obj)
     loaded = state.loaded if state is not None else []
@@ -464,8 +398,6 @@ def warn_secret_looking_local_values(obj: Settings) -> None:
                     "reference them, for example env://MY_API_KEY."
                 )
 
-
-# --- resolution -----------------------------------------------------------
 
 _referenced: dict[str, str] = {}
 

@@ -67,11 +67,7 @@ class InstructionsManager:
 
     @property
     def _instructions(self) -> dict[str, dict[str, str]]:
-        """Instruction sections, built from ``[final_answer]`` settings on every access.
-
-        Reading the settings here (instead of once at start-up) lets ``reload_settings()``
-        change the instruction set for the next load. The plan section has no file.
-        """
+        """Instruction sections, rebuilt from ``[final_answer]`` on every access so reloads apply."""
         return {
             "plan": {"instructions": ""},
             "answer": {"instructions": self._answer_instructions_path()},
@@ -160,9 +156,7 @@ class InstructionsManager:
             if resolved_key != key:
                 logger.debug(f"Using key mapping: '{key}' → '{resolved_key}'")
 
-            # Each section's value is a file path relative to the package (empty: no file).
-            # File content is cached per path, so a changed instruction set loads its own file;
-            # the in-memory cache only holds overrides set at runtime.
+            # File content is cached per path; the in-memory cache only holds runtime overrides.
             value = self._instructions.get(resolved_key, {}).get('instructions', "")
             return self._load_file_content(value) if value else ""
         except Exception as e:

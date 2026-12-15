@@ -1,27 +1,8 @@
-# settings.local.example.toml
-#
-# Copy this file to settings.local.toml (git-ignored) to change settings for yourself
-# without editing the shipped src/cuga/settings.toml. Put only the values you want to
-# change: tables merge key by key, so every key you leave out keeps its default.
-# Values and lists replace the default; lists are not appended.
-#
-# Where CUGA looks for it, first match wins:
-#   1. the path in the CUGA_LOCAL_SETTINGS env var
-#   2. the current folder
-#   3. the root of the git repository the current folder is in
-# No other parent folder is searched.
-#
-# Load order (later wins):
-#   settings.toml -> eval_config.toml -> model file -> mode file
-#     -> knowledge_settings.toml -> settings.local.toml -> DYNACONF_<SECTION>__<KEY> env vars
-#
-# Keep secrets in .env, not here.
+# Copy to settings.local.toml (git-ignored) and keep only the values you change; tables merge
+# key by key, values and lists replace. Found via CUGA_LOCAL_SETTINGS, the current folder,
+# or the git root. Only DYNACONF_<SECTION>__<KEY> env vars win over it. Keep secrets in .env.
 
-# Model choice: the model file under src/cuga/configurations/models/ (provider and
-# per-role settings) and the model name. Its API key and endpoint stay in .env.
-# The default below is Groq (needs GROQ_API_KEY). For OpenAI, for example:
-#   model_file = "settings.openai.toml"
-#   model_name = "gpt-4o"
+# Groq needs GROQ_API_KEY in .env. For OpenAI: model_file = "settings.openai.toml", model_name = "gpt-4o".
 [llm]
 model_file = "settings.groq.toml"
 model_name = "openai/gpt-oss-120b"

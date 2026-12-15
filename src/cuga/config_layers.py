@@ -1,25 +1,7 @@
-"""Layered settings files for :mod:`cuga.config`.
+"""Dynaconf loader that merges CUGA's layered TOML files: tables merge, later scalars and lists replace.
 
-CUGA loads several TOML files on top of each other (``settings.toml``, the model,
-mode and knowledge files, ``settings.local.toml``). This module merges them with
-one rule:
-
-* tables merge key by key, recursively;
-* scalar values and lists from a later file replace the earlier ones.
-
-Dynaconf's own behaviour is different: without ``merge_enabled`` a later file
-replaces a whole top-level table, and with it lists are appended. So CUGA does
-not hand the files to Dynaconf. Instead this module is registered as a Dynaconf
-*loader* (see :func:`make_layered_settings`). On every load, including
-``settings.reload()``, the loader:
-
-1. asks the instance's layer provider which files to read, and merges them;
-2. runs Dynaconf's env loader, so ``DYNACONF_<SECTION>__<KEY>`` env vars apply on
-   top of every file, exactly as before;
-3. runs the instance's post-load steps (for example the sandbox-mode platform
-   fallback in :mod:`cuga.config`).
-
-This module is imported very early: keep it to stdlib, dynaconf and loguru.
+Dynaconf's own merge replaces whole tables or appends lists, hence this loader.
+Imported very early: keep it to stdlib, dynaconf and loguru.
 """
 
 from __future__ import annotations
@@ -71,17 +53,12 @@ class LayerState:
     post_load: list[PostLoadStep] = field(default_factory=list)
     loaded: list[LoadedLayer] = field(default_factory=list)
     merged: dict[str, Any] = field(default_factory=dict)
-    # Set while post-load steps run for a single-key load (``settings.get(key, fresh=True)``),
-    # which reloads only that key's top-level table; ``None`` during a full load.
+    # Top-level key of a single-key load (``get(key, fresh=True)``); ``None`` for a full load.
     loading_key: str | None = None
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    """Return ``base`` with ``override`` merged in; neither input is modified.
-
-    Tables (dicts) merge key by key, recursively. Every other value, lists
-    included, is replaced by the value from ``override``.
-    """
+    """Return ``base`` with ``override`` merged in: dicts recursively, other values replaced."""
     result = copy.deepcopy(base)
     for key, value in override.items():
         current = result.get(key)
@@ -93,8 +70,7 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
 
 
 def _lower_top_level(data: dict[str, Any]) -> dict[str, Any]:
-    # Dynaconf top-level keys are case-insensitive; normalise so `[FEATURES]` and
-    # `[features]` in two files merge instead of one replacing the other.
+    # So `[FEATURES]` and `[features]` in two files merge instead of replacing.
     return {str(k).lower(): v for k, v in data.items()}
 
 
@@ -129,13 +105,7 @@ def find_git_root(start: str | os.PathLike[str]) -> Path | None:
 
 
 def find_local_settings(cwd: str | os.PathLike[str] | None = None) -> Path | None:
-    """Locate ``settings.local.toml``.
-
-    ``CUGA_LOCAL_SETTINGS`` wins when set (a missing file there means no local
-    layer). Otherwise the current folder, then the root of the git repository the
-    current folder is in. No other parent folder is searched, so a folder cannot
-    pick up a file from somewhere above the project.
-    """
+    """Locate ``settings.local.toml``: ``CUGA_LOCAL_SETTINGS``, else the cwd, else the git root."""
     explicit = os.environ.get(LOCAL_SETTINGS_ENV, "").strip()
     if explicit:
         path = Path(explicit).expanduser()
@@ -196,12 +166,9 @@ def make_layered_settings(
     post_load: list[PostLoadStep] | None = None,
     **dynaconf_kwargs: Any,
 ) -> tuple[Dynaconf, LayerState]:
-    """Build a Dynaconf instance whose files come from ``provider`` via :func:`load`.
+    """Build a Dynaconf instance whose files come from ``provider``, called on every load.
 
-    ``provider`` is called on every load (startup and ``reload()``), so it may
-    re-discover files. ``post_load`` steps run after the env vars are applied;
-    each receives the Dynaconf ``Settings`` object and may set values on it. The
-    list is kept by reference, so steps appended to it later also run.
+    ``post_load`` steps run after env vars apply; the list is kept by reference.
     """
     state = LayerState(provider=provider, post_load=post_load if post_load is not None else [])
     wrapper = type("CugaLayeredSettings", (Settings,), {"_cuga_layer_state": state})

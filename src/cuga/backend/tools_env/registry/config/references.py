@@ -1,27 +1,6 @@
-"""References to env vars and secrets in an MCP servers file, resolved after the YAML is parsed.
+"""Resolve env var references in a parsed MCP servers file, one value at a time.
 
-An MCP servers file names the env vars and secrets it needs; env or a secret store holds the
-values. The file is parsed first, then each server entry is walked one value at a time. A
-value never changes the YAML structure, so an env value that contains a newline or ``: ``
-stays a plain string.
-
-Allowed reference fields, per server entry: ``url``, ``auth.value``, every value of ``env`` /
-``environment``, ``gateway.instance_url`` and ``readiness_url``. In those fields a value that
-is exactly ``env://NAME``, ``$NAME`` or ``${NAME}`` is read from the env var when the file
-loads. A whole ``db://``, ``vault://`` or ``aws://`` value is kept as the reference and only
-recorded: the consumers resolve it through the secret resolver when it is first used (the
-auth adapter, the gateway transport and the stdio env), so a plaintext secret is never written
-into the loaded config, a rotated secret is picked up, and loading never waits on a secret store.
-
-Legacy, for one release: a ``$NAME`` / ``${NAME}`` inside a longer string, or in a field
-outside the allowed list, is still expanded with ``os.path.expandvars`` semantics and logs a
-deprecation warning. It will become an error that names the field.
-
-Changes from the old whole-text expansion:
-
-- An expanded value stays a string. Before, the expanded text was parsed again, so
-  ``ready_values: [${N}]`` with ``N=200`` gave the number ``200``; it is now ``"200"``.
-- Mapping keys (server names, env var names) are not expanded.
+Secret-store references (``db://``, ``vault://``, ``aws://``) are only recorded; consumers resolve them.
 """
 
 from __future__ import annotations
@@ -72,11 +51,7 @@ def _embedded_names(value: str) -> List[str]:
 
 
 def server_entries(data: Any) -> Iterator[Tuple[str, dict]]:
-    """Yield (server name, entry) for each entry of a parsed MCP servers file.
-
-    Covers ``mcpServers:``, legacy ``services:`` (a list of one-key mappings) and a legacy
-    list at the root, the same shapes ``load_service_configs`` reads.
-    """
+    """Yield (server name, entry) for ``mcpServers:`` and the legacy shapes ``load_service_configs`` reads."""
     legacy_items: Any = None
     if isinstance(data, dict):
         legacy_items = data.get("services")
@@ -179,13 +154,7 @@ class _Walker:
 
 
 def resolve_references(data: Any) -> Tuple[Any, List[str]]:
-    """Resolve the env var references in a parsed MCP servers file, in place.
-
-    Secret-store references (``db://``, ``vault://``, ``aws://``) are left as they are.
-
-    Returns the data and the references it uses (``env://NAME``, ``db://...``, ...), in the
-    order they first appear.
-    """
+    """Resolve env var references in place. Returns the data and the references used, in order."""
     walker = _Walker(resolve=True)
     for server, entry in server_entries(data):
         walker.walk(server, entry, ())
@@ -193,11 +162,7 @@ def resolve_references(data: Any) -> Tuple[Any, List[str]]:
 
 
 def referenced_names(data: Any) -> List[str]:
-    """Every env var and secret reference a parsed MCP servers file uses, without resolving.
-
-    Env vars are listed as ``env://NAME`` whatever form the file uses (``$NAME``,
-    ``${NAME}``, ``env://NAME`` or inside a longer string); secrets as written (``db://...``).
-    """
+    """Every reference the file uses, without resolving; env vars are listed as ``env://NAME``."""
     walker = _Walker(resolve=False)
     for server, entry in server_entries(copy.deepcopy(data)):
         walker.walk(server, entry, ())

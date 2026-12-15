@@ -412,14 +412,9 @@ _UNSET = object()
 
 
 def _settings_override(settings_obj: Any, dotted: str) -> Any:
-    """The value of ``dotted`` when the operator set it, else ``_UNSET``.
+    """The value of ``dotted`` when :func:`cuga.config_refs.set_by_operator` says so, else ``_UNSET``.
 
-    "Set by the operator" is :func:`cuga.config_refs.set_by_operator`: a user settings file
-    whose value is live, the ``DYNACONF_*`` env var, or a deprecated env name.
-
-    Such a value is an explicit operator choice, so it wins over the RAG profile, as the
-    ``CUGA_MAX_INGEST_WORKERS`` env var did before. Only the live ``cuga.config.settings``
-    has load history; any other object (for example a plain dict) gives ``_UNSET``.
+    Only the live ``cuga.config.settings`` has load history; other objects give ``_UNSET``.
     """
     import sys
 
@@ -457,8 +452,7 @@ def _profile_key(
     left no working way to lower ``embedding_batch_size`` on a
     memory-constrained deployment short of editing TOML inside the image.
 
-    Mirrors the operator override of ``knowledge.engine.max_ingest_workers``
-    used for ingest concurrency below. A bad value fails loudly at startup via the
+    Mirrors the ``max_ingest_workers`` override. A bad value fails loudly at startup via the
     cast plus the range checks in ``__post_init__``.
     """
     raw = os.environ.get(env_key)
@@ -1214,11 +1208,7 @@ class KnowledgeConfig:
             max_search_attempts=profile_search.get(
                 "max_search_attempts", search.get("max_search_attempts", 3)
             ),
-            # An operator-set knowledge.engine.max_ingest_workers (settings.local.toml,
-            # DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS or the deprecated
-            # CUGA_MAX_INGEST_WORKERS) wins over the profile, so ops can tune ingest
-            # concurrency without editing TOML. Bad value fails loudly at startup
-            # (int cast + the >=1 check in __post_init__).
+            # An operator-set value wins over the profile; a bad one fails in __post_init__.
             max_ingest_workers=int(
                 _max_ingest_workers_override
                 if _max_ingest_workers_override is not _UNSET

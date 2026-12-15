@@ -40,14 +40,9 @@ def _client_host(bind_host: object) -> str:
 
 
 def _cuga_server_base_url() -> str:
-    """Base URL of the running cuga server, which serves every route these commands call.
+    """Base URL of the cuga server: ``service_urls.api_base``, else ``server.host``:``server_ports.demo``.
 
-    ``/api/knowledge/*`` and ``/api/manage/*`` are both mounted on the main server
-    (``server/main.py``). One convention finds it: ``service_urls.api_base`` (env
-    ``CUGA_API_BASE``) when set, otherwise ``http://{server.host}:{server_ports.demo}``
-    (``DYNACONF_SERVER__HOST`` / ``DYNACONF_SERVER_PORTS__DEMO``; the deprecated
-    ``CUGA_HOST`` / ``CUGA_PORT`` still map to those keys). ``server.host`` is a bind
-    address, so a wildcard (``0.0.0.0``, ``::``) or empty host connects to ``127.0.0.1``.
+    A wildcard or empty bind host connects to ``127.0.0.1``.
     """
     from cuga.config import settings
 

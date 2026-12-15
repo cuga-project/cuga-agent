@@ -366,13 +366,7 @@ async def wait_for_saved_knowledge_config(app_state, timeout_s: float = 120.0) -
 
 
 def _mint_internal_token(app_state) -> None:
-    """Write the internal token for knowledge MCP auth (atomic) and point ``CUGA_INTERNAL_TOKEN_FILE`` at it.
-
-    The server does not publish its own address: the in-process knowledge MCP server
-    computes the same default from ``PORT`` and ``auth.require_https``
-    (``knowledge.mcp_server._default_backend_url``), and a stdio child started by the
-    registry gets ``CUGA_BACKEND_URL`` from the registry's environment.
-    """
+    """Atomically write the knowledge MCP internal token; point ``CUGA_INTERNAL_TOKEN_FILE`` at it."""
     if getattr(app_state, "internal_token", None):
         return
     import secrets
@@ -994,7 +988,6 @@ async def _app_lifespan(app: FastAPI):
     except Exception as _roster_err:  # noqa: BLE001 — seeding must never stop the server booting
         logger.warning("roster seed skipped: {}", _roster_err)
 
-    # Load the workspace policies `cuga start` wrote for this run (CUGA_INTERNAL_POLICIES_FILE).
     _load_run_policies()
 
     async def _init_policy() -> None:
@@ -1010,7 +1003,6 @@ async def _app_lifespan(app: FastAPI):
                 await app_state.policy_system.initialize()
                 logger.info("✅ Policy system initialized")
 
-                # .cuga folder: policy.cuga_folder (deprecated env CUGA_FOLDER still applies)
                 cuga_folder = settings.policy.cuga_folder
 
                 # Check if filesystem sync is enabled (can be disabled globally in settings)
@@ -2405,8 +2397,7 @@ async def event_stream(
     )
     from cuga.backend.server.manage_routes.apply import apply_run_llm_override
 
-    # Roles that build their model from settings get this agent's published (or draft) model and
-    # disable_ssl for this run only (task-local), so other agents' runs keep their own models.
+    # Task-local, so other agents' runs keep their own models.
     apply_run_llm_override(run_agent)
     agent_loop_obj = AgentLoop(
         graph=run_agent.graph,
@@ -3933,10 +3924,7 @@ async def save_model_config(
     request: Request,
     current_user: Optional[UserInfo] = Depends(require_auth),
 ):
-    """Endpoint to save model configuration for the current session only.
-
-    The model name goes to ``settings.llm.model_name`` in memory; nothing is written to env for it.
-    """
+    """Save the model configuration for the current session only (in memory, not env)."""
     try:
         data = await request.json()
         os.environ["MODEL_PROVIDER"] = data.get("provider", "anthropic")

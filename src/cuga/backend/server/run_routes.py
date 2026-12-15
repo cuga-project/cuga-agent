@@ -64,8 +64,7 @@ def run_api_enabled() -> bool:
     secret, so with nothing configured every call 401s — mounting them then only advertises an
     endpoint nobody can use. Vanilla CUGA therefore gets a 404 and no extra surface.
 
-    Requires ``events.enabled`` (env ``DYNACONF_EVENTS__ENABLED``; the deprecated
-    ``CUGA_EVENTS_ENABLED`` still maps to it) — the master switch — AND one of:
+    Requires ``events.enabled`` — the master switch — AND one of:
       * ``CUGA_RUN_TOKEN`` / ``GATEWAY_TOKEN`` — a deployment that means to use the machine seam
       * ``supervisor.config_path`` set by the operator — this server is a preloaded supervisor
       * ``CUGA_RUN_ALLOW_UNAUTHENTICATED``    — the explicit development opt-out
@@ -110,8 +109,7 @@ _RUN_ERROR_NAMES = {"Error", "error", "Stopped"}
 
 
 # ── CUGA preloaded as a supervisor ─────────────────────────────────────────────────────────────
-# supervisor.config_path=<path to supervisor_agents.yaml>, set by the operator (through
-# DYNACONF_SUPERVISOR__CONFIG_PATH, or the deprecated CUGA_SUPERVISOR_ROSTER), starts this server
+# supervisor.config_path=<path to supervisor_agents.yaml>, set by the operator, starts this server
 # AS the supervisor:
 # /run builds a CugaSupervisor from the roster once and every call routes through it, so the
 # sub-agents are a CUGA-side concern — which is where they belong.

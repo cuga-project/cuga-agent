@@ -490,9 +490,7 @@ def _resolve_max_tokens_from_llm_cfg(llm_cfg: Mapping[str, Any], toml_default: i
     return value
 
 
-# Per-run LLM settings that LLMManager.get_model merges over a role's model settings. The server
-# sets it from the running agent's llm_config, so it is task-local: one agent's run never changes
-# the model another agent's run sees.
+# Task-local, so one agent's llm_config never changes the model another agent's run sees.
 _current_llm_override: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
     "cuga_current_llm_override", default=None
 )
@@ -507,12 +505,9 @@ def set_current_llm_override(override: Optional[Dict[str, Any]]) -> None:
 
 
 def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
-    """The override an agent's ``llm_config`` gives every model built from settings.
+    """The model and disable_ssl override an agent's ``llm_config`` gives roles that build their own model.
 
-    ``create_llm_from_config`` builds the agent's main model. Roles that build their own model
-    from settings (chat, final answer, browser planner/action/QA, policy checks) get the agent's
-    model name and disable_ssl through this override. Returns None when ``secrets.force_env``
-    is set (the environment owns the model) or the config names no model and keeps SSL on.
+    Returns None when ``secrets.force_env`` is set or there is nothing to override.
     """
     if not isinstance(llm_cfg, dict):
         return None
@@ -529,11 +524,7 @@ def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
 
 @contextmanager
 def llm_override_scope(llm_cfg: Any) -> Iterator[None]:
-    """Apply an agent's ``llm_config`` override inside the block, then restore the previous one.
-
-    Used while a graph is built, so roles that create their model at construction get the
-    agent's model. A block with no override set inherits nothing from an outer one.
-    """
+    """Apply an agent's ``llm_config`` override inside the block, then restore the previous one."""
     token = _current_llm_override.set(llm_override_for_config(llm_cfg))
     try:
         yield
@@ -541,8 +532,7 @@ def llm_override_scope(llm_cfg: Any) -> Iterator[None]:
         _current_llm_override.reset(token)
 
 
-# Platforms whose model name can come from settings.llm.model_name, with the default used when
-# neither settings nor the model file names one (None: there is no default).
+# Platforms that read settings.llm.model_name -> fallback model name (None: no default).
 _DEFAULT_MODEL_NAMES: Dict[str, Optional[str]] = {
     "openai": "gpt-4o",
     "groq": "openai/gpt-oss-20b",
@@ -960,11 +950,7 @@ class LLMManager:
         return hashlib.sha256(settings_str.encode()).hexdigest()
 
     def _get_model_name(self, model_settings: Dict[str, Any], platform: str) -> str:
-        """Get the model name.
-
-        Order: the agent or UI config's ``model``, then ``settings.llm.model_name``, then the
-        model file's per-role ``model_name``, then the platform default.
-        """
+        """Model name: agent/UI ``model``, ``llm.model_name``, the model file, then the platform default."""
         config_model = model_settings.get("model")
         if config_model and str(config_model).strip():
             return str(config_model).strip()
@@ -1197,8 +1183,7 @@ class LLMManager:
     def _get_ssl_verify(self, model_settings: Dict[str, Any]) -> "bool | str":
         """Return the ssl verify value for httpx / litellm clients.
 
-        ``disable_ssl`` and ``ssl_ca_bundle`` in model_settings win over ``[connections]``; see
-        ``context_window.resolve_ssl_verify`` for the full order.
+        Order: ``context_window.resolve_ssl_verify``.
         """
         from cuga.backend.llm.context_window import resolve_ssl_verify
 
@@ -1212,8 +1197,7 @@ class LLMManager:
 
         Priority:
         1. timeout in model_settings (per-agent TOML)
-        2. settings.connections.llm_http_timeout (DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT; the
-           deprecated CUGA_LLM_HTTP_TIMEOUT and LLM_HTTP_TIMEOUT map into it at load)
+        2. settings.connections.llm_http_timeout
         3. Default (_DEFAULT_LLM_HTTP_TIMEOUT)
         """
         per_model = _parse_timeout(model_settings.get("timeout"))
@@ -1492,9 +1476,7 @@ class LLMManager:
                 keys=("frequency_penalty", "presence_penalty", "stop"),
                 include_extra=True,
             )
-            # llm.reasoning_effort (was REASONING_EFFORT) lets a run switch effort
-            # without editing the profile. Supported values differ per model —
-            # RITS rejects an unsupported level with a 400 naming the ones it accepts.
+            # Supported values differ per model; RITS rejects an unsupported level with a 400.
             configured_effort = _configured_llm_setting("reasoning_effort")
             if configured_effort:
                 rits_params["reasoning_effort"] = configured_effort

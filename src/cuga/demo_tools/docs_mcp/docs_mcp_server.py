@@ -1,14 +1,6 @@
 """MCP server for documentation search and analysis tools.
 
-Configuration is on the command line (defaults in brackets)::
-
-    python docs_mcp_server.py [--large-page-chars 100000] [--timeout 15]
-
-``--large-page-chars``: pages longer than this are summarized by the LLM.
-``--timeout``: page load timeout in seconds.
-
-The old env vars ``DOCSEARCH_LARGE_PAGE_CHARS`` and ``DOCSEARCH_TIMEOUT`` still work for one
-release when the matching argument is not given, with a deprecation warning.
+Options: ``--large-page-chars``, ``--timeout``; the old ``DOCSEARCH_*`` env vars work for one release.
 """
 
 import argparse
@@ -60,8 +52,7 @@ def _timeout_from_env() -> int:
     return _deprecated_env_int("DOCSEARCH_TIMEOUT", raw, "--timeout", DEFAULT_TIMEOUT_S)
 
 
-# Set once, when the module loads (the deprecated env vars, else the defaults); main()
-# overrides them from the command line.
+# main() overrides these from the command line.
 LARGE_PAGE_CHARS = _large_page_chars_from_env()
 TIMEOUT_S = _timeout_from_env()
 

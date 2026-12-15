@@ -1,15 +1,6 @@
-"""Settings whose value lives outside the settings files. Pure data.
+"""Settings whose default is a reference; a literal is an error for secrets, a warning for connections.
 
-Every ``settings.toml`` key whose shipped default is a reference (``env://``,
-``db://``, ``vault://``, ``aws://``) is listed here with its class and that default:
-
-* ``secret``: a key, token or password. Any layer that sets a literal value (not a
-  reference) is an error at load that names the env var to use.
-* ``connection``: an address, certificate path or per-machine connection switch. A
-  literal value works but logs a warning, because the value belongs in env.
-
-A unit test checks that this table and the references in ``settings.toml`` match.
-Keep this module free of imports: :mod:`cuga.config` loads it at import time.
+Pure data with no imports: :mod:`cuga.config` loads it at import time.
 """
 
 from __future__ import annotations

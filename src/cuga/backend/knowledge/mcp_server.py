@@ -1,14 +1,6 @@
 """Knowledge MCP server — 7 tools exposed to the agent.
 
-Supports both HTTP and stdio transports. The main server hosts it over HTTP when
-``knowledge.mcp.transport`` is ``"http"`` (the shipped value), on ``knowledge.mcp.port``.
-
-Run as ``python -m cuga.backend.knowledge.mcp_server``, it serves stdio unless given
-``--transport http`` (with ``--port``, default ``knowledge.mcp.port``). ``--transport http``
-replaces the deprecated ``CUGA_KNOWLEDGE_TRANSPORT=http``, which no longer switches this
-entry point. ``knowledge.mcp.transport`` (and ``DYNACONF_KNOWLEDGE__MCP__TRANSPORT``) does
-not apply here either: the registry starts this module as a stdio subprocess, and the
-shipped ``"http"`` would break that pipe.
+Hosted over HTTP by the main server; run as a module it serves stdio unless given ``--transport http``.
 Forwards requests to the backend via HTTP.
 Run identity is supplied through authenticated MCP request metadata.
 """
@@ -39,12 +31,7 @@ _resolve_env = resolve_env
 
 
 def _default_backend_url() -> str:
-    """The main server's address when ``CUGA_BACKEND_URL`` is not set.
-
-    ``localhost`` on ``PORT`` (default 7860), over https when ``auth.require_https`` is on
-    or ``SSL_KEYFILE``/``SSL_CERTFILE`` are set. ``server/main.py`` does not publish its
-    address in env, so the in-process HTTP server relies on this default to reach it.
-    """
+    """The main server's address (``localhost`` on ``PORT``) when ``CUGA_BACKEND_URL`` is not set."""
     from cuga.config import settings
 
     auth = settings.get("auth")
@@ -429,14 +416,7 @@ def run_http(host: str = "127.0.0.1", port: int = 8113):
 
 
 def _parse_args(argv: list[str] | None = None):
-    """Command-line options for ``python -m cuga.backend.knowledge.mcp_server``.
-
-    The registry starts this module as a stdio subprocess, so stdio is the default here.
-    ``knowledge.mcp.transport`` / ``DYNACONF_KNOWLEDGE__MCP__TRANSPORT`` do not choose it:
-    that setting says whether the main server hosts this server over HTTP, and its shipped
-    value is ``"http"``. ``--transport http`` replaces the deprecated
-    ``CUGA_KNOWLEDGE_TRANSPORT=http``.
-    """
+    """Command-line options; stdio by default because the registry starts this module as a subprocess."""
     import argparse
 
     from cuga.config import settings

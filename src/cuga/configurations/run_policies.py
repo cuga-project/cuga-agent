@@ -1,16 +1,7 @@
-"""Workspace policies that ``cuga start`` builds for one run.
+"""Per-run workspace policies that ``cuga start`` writes to a file for its child processes.
 
-The demo and manager commands build a short policy text (filesystem scope, email
-rules) for the server they start. Env never carries config content (config rule 2),
-so the CLI writes the text to a file and passes only its path to the child processes
-in ``CUGA_INTERNAL_POLICIES_FILE``. The server loads the file into the
-``InstructionsManager`` at startup, and the prompt builder uses it when the agent has
-no instructions of its own.
-
-The file replaces the removed ``CUGA_POLICIES_CONTENT`` and ``CUGA_LOAD_POLICIES``
-env vars (a deprecation warning for them is logged at settings load, see
-``cuga.config_aliases.REMOVED_ENV_NAMES``). Keep this module light: the prompt
-builder imports it.
+Env never carries config content (config rule 2), so only the path travels in env.
+Keep this module light: the prompt builder imports it.
 """
 
 from __future__ import annotations
@@ -35,12 +26,9 @@ def _warn_unreadable(path: str, exc: OSError) -> None:
 
 
 def write_run_policies(content: str, directory: str) -> str:
-    """Write ``content`` to a new policies file for this run in ``directory``; point the env var at it.
+    """Write ``content`` to a new per-run file in ``directory``, point the env var at it, return the path.
 
-    Each call creates its own file (``run_policies_<pid>_<random>.md``), so two runs on one
-    install never read each other's policies. Child processes started afterwards inherit
-    ``CUGA_INTERNAL_POLICIES_FILE``. Returns the path. Old files are left in place: a server
-    started by an earlier run may still read its file, and the files are small.
+    Old files are kept: a server from an earlier run may still read its own.
     """
     os.makedirs(directory, exist_ok=True)
     fd, path = tempfile.mkstemp(prefix=f"{POLICIES_PREFIX}{os.getpid()}_", suffix=".md", dir=directory)
