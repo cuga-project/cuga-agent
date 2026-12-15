@@ -39,11 +39,11 @@ _resolve_env = resolve_env
 
 
 def _default_backend_url() -> str:
-    """The address ``server/main.py`` gives this server when ``CUGA_BACKEND_URL`` is not set.
+    """The main server's address when ``CUGA_BACKEND_URL`` is not set.
 
-    Settings resolve ``env://CUGA_BACKEND_URL`` when they load, which is before the main
-    process sets the env var for the in-process HTTP server. This default therefore uses the
-    same scheme and port rules as ``server/main.py``, so that path reaches the same backend.
+    ``localhost`` on ``PORT`` (default 7860), over https when ``auth.require_https`` is on
+    or ``SSL_KEYFILE``/``SSL_CERTFILE`` are set. ``server/main.py`` does not publish its
+    address in env, so the in-process HTTP server relies on this default to reach it.
     """
     from cuga.config import settings
 

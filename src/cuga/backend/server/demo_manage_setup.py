@@ -148,7 +148,7 @@ def load_cuga_policy_entries_for_demo(cuga_folder: str | None = None) -> list[di
         parse_markdown_with_frontmatter,
     )
 
-    root = Path(cuga_folder or os.getenv("CUGA_FOLDER", settings.policy.cuga_folder))
+    root = Path(cuga_folder or settings.policy.cuga_folder)
     if not root.exists():
         logger.warning(
             "Demo policy preload: .cuga folder not found at %s; skipping local policy import",

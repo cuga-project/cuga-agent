@@ -2043,7 +2043,7 @@ class CugaAgent:
             enable_knowledge: If True, enable knowledge tools; False to disable; None to auto-detect from settings
             enable_citations: None = follow knowledge settings; True/False override knowledge.citations_enabled for this agent instance
             enable_skills: If True, enable agent skills (SKILL.md / load_skill). None = auto from settings.
-            skills_folder: Workspace root or `.cuga` folder containing `skills/`. Defaults to cwd / CUGA_FOLDER env var.
+            skills_folder: Workspace root or `.cuga` folder containing `skills/`. Defaults to `policy.cuga_folder`.
             shortlister: How to shrink a large tool set before the model sees it, e.g.
                 `Shortlister(strategy="hybrid")`. None = use `[shortlister]` settings
                 (default `"llm"`, i.e. unchanged behavior). Overridable per invoke()/stream().
@@ -2206,7 +2206,7 @@ class CugaAgent:
 
         # Skills configuration
         self._enable_skills = enable_skills  # None = auto from settings
-        self._skills_folder = skills_folder  # None = use CUGA_FOLDER / cwd
+        self._skills_folder = skills_folder  # None = use policy.cuga_folder
 
         # Tool shortlisting. None => [shortlister] settings, whose default ("llm")
         # is the pre-feature behavior.

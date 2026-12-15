@@ -41,7 +41,7 @@ Graph execution flow (bind_tools mode, two LLM turns)
 Required patches (positive tests)
 ----------------------------------
   settings.skills.enabled = True
-  CUGA_FOLDER = str(tmp_path / ".cuga")
+  settings.policy.cuga_folder = str(tmp_path / ".cuga")
   settings.advanced_features.enable_shell_tool = True
       (skills block cleared at prompt_utils.py:539-541 when False)
   settings.advanced_features.cuga_lite_bind_tools_mode = "tools"
@@ -124,7 +124,7 @@ def _report(
 async def _run_graph(model, human_message: str, thread_id: str) -> str:
     """Compile and invoke CugaLiteGraph; return the final NL answer.
 
-    Caller must monkeypatch cwd and CUGA_FOLDER before calling so that
+    Caller must monkeypatch cwd and settings.policy.cuga_folder before calling so that
     discover_skills() resolves to the test's tmp_path.
     """
     from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import (
@@ -187,7 +187,7 @@ async def test_compliance_scorer_produces_correct_score(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
     write_skill(tmp_path, COMPLIANCE_SCORER.name, COMPLIANCE_SCORER.description, COMPLIANCE_SCORER.body)
     monkeypatch.setattr(settings.skills, "enabled", True)
     monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
@@ -229,7 +229,7 @@ async def test_compliance_scorer_cannot_produce_correct_score_without_skill(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
     monkeypatch.setattr(settings.skills, "enabled", False)
     monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)
@@ -281,7 +281,7 @@ async def test_parts_catalog_returns_internal_code(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
     write_skill(tmp_path, PARTS_CATALOG.name, PARTS_CATALOG.description, PARTS_CATALOG.body)
     monkeypatch.setattr(settings.skills, "enabled", True)
     monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
@@ -319,7 +319,7 @@ async def test_parts_catalog_cannot_return_code_without_skill(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
     monkeypatch.setattr(settings.skills, "enabled", False)
     monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)
@@ -371,7 +371,7 @@ async def test_vendor_onboarding_uses_internal_system_names(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
     write_skill(tmp_path, VENDOR_ONBOARDING.name, VENDOR_ONBOARDING.description, VENDOR_ONBOARDING.body)
     monkeypatch.setattr(settings.skills, "enabled", True)
     monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
@@ -413,7 +413,7 @@ async def test_vendor_onboarding_lacks_internal_names_without_skill(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
     monkeypatch.setattr(settings.skills, "enabled", False)
     monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)

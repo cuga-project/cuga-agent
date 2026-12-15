@@ -174,15 +174,20 @@ def _uv_sync_opensandbox_extra() -> None:
         raise typer.Exit(1) from e
 
 
+def _export_bind_host(host: str) -> None:
+    """Hand ``--host`` to the child server processes as ``server.host``.
+
+    Children inherit this env and read ``settings.server.host``. The canonical name wins over
+    a deprecated ``CUGA_HOST`` the operator may still have set.
+    """
+    os.environ["DYNACONF_SERVER__HOST"] = host
+
+
 def _opensandbox_host_port() -> Tuple[str, int]:
-    # Align with OpenSandboxExecutor._get_connection_config: domain from settings.skills.opensandbox_domain
-    # (see opensandbox_executor.py), then env overrides used by Dynaconf/CLI.
-    raw = (
-        (getattr(settings.skills, "opensandbox_domain", None) or "").strip()
-        or (os.environ.get("OPEN_SANDBOX_DOMAIN") or "").strip()
-        or (os.environ.get("DYNACONF_SKILLS__OPENSANDBOX_DOMAIN") or "").strip()
-        or "localhost:8080"
-    )
+    # Align with OpenSandboxExecutor._get_connection_config: the domain is
+    # settings.skills.opensandbox_domain (env OPEN_SANDBOX_DOMAIN through its env:// reference,
+    # or DYNACONF_SKILLS__OPENSANDBOX_DOMAIN). Unset resolves to None -> localhost:8080.
+    raw = (str(settings.get("skills.opensandbox_domain") or "")).strip() or "localhost:8080"
     if ":" in raw:
         host, port_s = raw.rsplit(":", 1)
         try:
@@ -193,7 +198,7 @@ def _opensandbox_host_port() -> Tuple[str, int]:
 
 
 def _check_opensandbox_reachable() -> bool:
-    """TCP check to OpenSandbox (settings.skills.opensandbox_domain, then env, same host:port as the executor)."""
+    """TCP check to OpenSandbox (settings.skills.opensandbox_domain, same host:port as the executor)."""
     host, port = _opensandbox_host_port()
     try:
         with socket.create_connection((host, port), timeout=2.0):
@@ -213,8 +218,8 @@ def _check_opensandbox_reachable() -> bool:
                 "[cyan]uv pip install opensandbox-server[/cyan]\n"
                 "[cyan]opensandbox-server init-config ~/.sandbox.toml --example docker[/cyan]\n"
                 "[cyan]opensandbox-server[/cyan]\n\n"
-                "Then retry this command. Override the server address with [cyan]OPEN_SANDBOX_DOMAIN[/cyan] or "
-                "[cyan]DYNACONF_SKILLS__OPENSANDBOX_DOMAIN[/cyan] if needed.",
+                "Then retry this command. Override the server address (setting [cyan]skills.opensandbox_domain[/cyan]) "
+                "with the [cyan]OPEN_SANDBOX_DOMAIN[/cyan] env var if needed.",
                 title="[yellow]OpenSandbox not reachable[/yellow]",
                 border_style="yellow",
             )
@@ -811,7 +816,7 @@ def _start_demo_crm_services(
         logger.info("🧹 Checking for existing processes on required ports...")
         kill_processes_by_port(ports_to_clean)
 
-        os.environ["CUGA_HOST"] = host
+        _export_bind_host(host)
         if sandbox:
             logger.info(
                 f"Starting {service_label} with remote sandbox mode enabled (features.local_sandbox=false)"
@@ -1385,7 +1390,7 @@ def start(
             ports_to_kill = app_mgr.ports_for_apps(app_email, False, app_crm, app_docs, app_oak_health)
             ports_to_kill.extend([settings.server_ports.registry, settings.server_ports.demo])
             kill_processes_by_port(ports_to_kill)
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
 
             if app_filesystem or app_crm:
                 app_mgr.prepare_workspace(workspace_path)
@@ -1480,7 +1485,7 @@ def start(
             ports_to_clean.extend(app_mgr.ports_for_apps(False, False, False, app_docs, app_oak_health))
             kill_processes_by_port(ports_to_clean)
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             if sandbox:
                 logger.info("Starting demo with remote sandbox mode enabled (features.local_sandbox=false)")
                 os.environ["DYNACONF_FEATURES__LOCAL_SANDBOX"] = "false"
@@ -1606,7 +1611,7 @@ def start(
             ports_to_clean.extend(app_mgr.ports_for_apps(False, False, False, app_docs, app_oak_health))
             kill_processes_by_port(ports_to_clean)
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             if sandbox:
                 os.environ["DYNACONF_FEATURES__LOCAL_SANDBOX"] = "false"
 
@@ -1667,7 +1672,7 @@ def start(
             ports_to_clean.extend(app_mgr.ports_for_apps(False, False, False, True))
             kill_processes_by_port(ports_to_clean)
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             app_mgr.start_docs()
 
             registry_process = app_mgr.start_registry(host)
@@ -1725,7 +1730,7 @@ def start(
             ports_to_clean.extend(app_mgr.ports_for_apps(False, False, False, False, True))
             kill_processes_by_port(ports_to_clean)
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             if sandbox:
                 logger.info(
                     "Starting demo_health with remote sandbox mode enabled (features.local_sandbox=false)"
@@ -1895,7 +1900,7 @@ def start(
             logger.info("🧹 Checking for existing processes on required ports...")
             kill_processes_by_port([app_mgr.registry_port, settings.server_ports.demo])
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             if sandbox:
                 logger.info("Starting Travel Agent with remote sandbox mode enabled")
                 os.environ["DYNACONF_FEATURES__LOCAL_SANDBOX"] = "false"

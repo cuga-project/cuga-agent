@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from inspect import iscoroutinefunction
 from typing import Any, Callable, List, Optional
 
@@ -367,9 +366,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         )
         _cfg_skills = _cfg.get("skills_enabled")
         skills_cfg_on = _cfg_skills if _cfg_skills is not None else getattr(settings.skills, "enabled", False)
-        cuga_folder_for_skills = _cfg.get("skills_folder") or os.getenv(
-            "CUGA_FOLDER", settings.policy.cuga_folder
-        )
+        cuga_folder_for_skills = _cfg.get("skills_folder") or settings.policy.cuga_folder
         from cuga.backend.agent_spawn.runtime import _spawn_depth as _agent_spawn_depth
 
         _spawn_depth_now = _agent_spawn_depth.get()

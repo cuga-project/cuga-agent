@@ -62,18 +62,10 @@ async def create_agent_policy_system(
     emb_cfg = get_embedding_config()
     storage = PolicyStorage(
         collection_name=collection,
-        embedding_provider=os.getenv("STORAGE_EMBEDDING_PROVIDER")
-        or os.getenv("POLICY_EMBEDDING_PROVIDER")
-        or emb_cfg["provider"],
-        embedding_model=os.getenv("STORAGE_EMBEDDING_MODEL")
-        or os.getenv("POLICY_EMBEDDING_MODEL")
-        or emb_cfg["model"],
-        embedding_base_url=os.getenv("STORAGE_EMBEDDING_BASE_URL")
-        or os.getenv("POLICY_EMBEDDING_BASE_URL")
-        or emb_cfg["base_url"],
-        embedding_api_key=os.getenv("STORAGE_EMBEDDING_API_KEY")
-        or os.getenv("POLICY_EMBEDDING_API_KEY")
-        or emb_cfg["api_key"],
+        embedding_provider=emb_cfg["provider"],
+        embedding_model=emb_cfg["model"],
+        embedding_base_url=emb_cfg["base_url"],
+        embedding_api_key=emb_cfg["api_key"],
     )
     await storage.initialize_async()
     ps = PolicyConfigurable(storage=storage)

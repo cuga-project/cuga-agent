@@ -230,7 +230,7 @@ class TestSkillsCugaLiteIntegration:
 
     Required monkeypatches in every test:
       - settings.skills.enabled = True
-      - CUGA_FOLDER env var = str(tmp_path / ".cuga")
+      - settings.policy.cuga_folder = str(tmp_path / ".cuga")
       - settings.advanced_features.enable_shell_tool = True
           (skills block cleared at prompt_utils.py:539-541 when False)
       - settings.advanced_features.cuga_lite_nl_auto_continue = False
@@ -253,7 +253,7 @@ class TestSkillsCugaLiteIntegration:
         write_skill(tmp_path, SUMMARIZE_REPORT.name, SUMMARIZE_REPORT.description, SUMMARIZE_REPORT.body)
 
         monkeypatch.setattr(settings.skills, "enabled", True)
-        monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+        monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
         monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
         monkeypatch.setattr(settings.policy, "enabled", False)
         monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
@@ -297,7 +297,7 @@ class TestSkillsCugaLiteIntegration:
         write_skill(tmp_path, DATA_EXTRACTOR.name, DATA_EXTRACTOR.description, DATA_EXTRACTOR.body)
 
         monkeypatch.setattr(settings.skills, "enabled", True)
-        monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+        monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
         monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
         monkeypatch.setattr(settings.policy, "enabled", False)
         monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
@@ -338,7 +338,7 @@ class TestSkillsCugaLiteIntegration:
         monkeypatch.chdir(tmp_path)
 
         monkeypatch.setattr(settings.skills, "enabled", True)
-        monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+        monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
         monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
         monkeypatch.setattr(settings.policy, "enabled", False)
         monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)

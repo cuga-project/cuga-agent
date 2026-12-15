@@ -126,8 +126,8 @@ def test_backend_url_default_when_unset(stub):
 
 @pytest.mark.unit
 def test_backend_url_default_matches_main_server_port_and_scheme(stub, monkeypatch):
-    # server/main.py sets CUGA_BACKEND_URL after settings load, from PORT and auth.require_https;
-    # the in-process HTTP server must land on the same address.
+    # server/main.py does not publish CUGA_BACKEND_URL; the in-process HTTP server derives
+    # the address from PORT and auth.require_https, as the server's old env write did.
     stub({"service_urls": {"backend_url": None}, "auth": {"require_https": True}})
     monkeypatch.setenv("PORT", "8080")
     assert mcp_server._backend_url() == "https://localhost:8080"

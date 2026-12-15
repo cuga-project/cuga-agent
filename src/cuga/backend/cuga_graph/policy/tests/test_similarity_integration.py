@@ -1,7 +1,6 @@
 """Integration test for policy similarity and retrieval using embeddings."""
 
 import asyncio
-import os
 import sys
 from pathlib import Path
 
@@ -29,9 +28,12 @@ from cuga.backend.cuga_graph.policy.models import (  # noqa: E402
 @pytest_asyncio.fixture
 async def storage():
     """Create a test storage instance with embeddings."""
-    # Use environment variable or default to local
-    embedding_provider = os.getenv("POLICY_EMBEDDING_PROVIDER", "local")
-    embedding_model = os.getenv("POLICY_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
+    # [storage.embedding] (default: local, BAAI/bge-small-en-v1.5)
+    from cuga.backend.storage.embedding import get_embedding_config
+
+    emb_cfg = get_embedding_config()
+    embedding_provider = emb_cfg["provider"]
+    embedding_model = emb_cfg["model"]
 
     # Get correct embedding dimension for the model
     from cuga.backend.cuga_graph.policy.utils import get_embedding_dimension
@@ -384,9 +386,12 @@ if __name__ == "__main__":
         from cuga.backend.cuga_graph.policy.agent import PolicyAgent
         from cuga.backend.cuga_graph.policy.utils import get_embedding_dimension
 
-        # Use local embeddings by default
-        embedding_provider = os.getenv("POLICY_EMBEDDING_PROVIDER", "local")
-        embedding_model = os.getenv("POLICY_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
+        from cuga.backend.storage.embedding import get_embedding_config
+
+        # [storage.embedding] (default: local, BAAI/bge-small-en-v1.5)
+        emb_cfg = get_embedding_config()
+        embedding_provider = emb_cfg["provider"]
+        embedding_model = emb_cfg["model"]
         embedding_dim = get_embedding_dimension(embedding_provider, embedding_model)
 
         # Create storage
