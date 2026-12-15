@@ -21,8 +21,8 @@ def clean_empty_response_retry_meta(meta: Optional[Dict[str, Any]]) -> Dict[str,
 
 
 def reflection_current_task(state: Any) -> str:
-    """Get the current request used by summarization and tool shortlisting."""
-    return active_user_task_text(state.chat_messages) or (state.sub_task or "").strip()
+    """Prefer ``sub_task`` (the step a planner gave CugaLite); else the current user request."""
+    return (state.sub_task or "").strip() or active_user_task_text(state.chat_messages) or ""
 
 
 def _replay_tool_name(name: Optional[str]) -> str:
