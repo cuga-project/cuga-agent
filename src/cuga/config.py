@@ -411,7 +411,8 @@ _apply_setting_aliases = functools.partial(apply_setting_aliases, user_layer=_is
 base_settings, _phase_one_state = make_layered_settings(
     _phase_one_layers,
     # Deprecated env names apply in phase one too, so AGENT_SETTING_CONFIG still picks the model file.
-    post_load=[_apply_setting_aliases],
+    # Quietly: phase one does not see the later files, so phase two logs the warnings.
+    post_load=[functools.partial(_apply_setting_aliases, quiet=True)],
     root_path=PACKAGE_ROOT,
     validators=validators,
 )

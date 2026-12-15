@@ -176,10 +176,11 @@ core_args=(
 # The events layer never selects a sub-agent; it always targets the one agent, "cuga", and the
 # supervisor routes internally. One agent or twenty-seven — the events side is unchanged.
 if [[ "$CE_EVENTS_SUPERVISOR" == "1" ]]; then
-  # CUGA_SUPERVISOR_ROSTER makes THIS server run as the supervisor: /run builds a CugaSupervisor
-  # from the roster and routes internally. EVENTS_SUPERVISOR would be inert here — that flag is
-  # read by the events layer's runtime, which this app deliberately does not have.
-  core_args+=( --env "CUGA_SUPERVISOR_ROSTER=$CE_ROSTER" )
+  # supervisor.config_path (DYNACONF_SUPERVISOR__CONFIG_PATH; formerly CUGA_SUPERVISOR_ROSTER) makes
+  # THIS server run as the supervisor: /run builds a CugaSupervisor from the roster and routes
+  # internally. EVENTS_SUPERVISOR would be inert here — that flag is read by the events layer's
+  # runtime, which this app deliberately does not have.
+  core_args+=( --env "DYNACONF_SUPERVISOR__CONFIG_PATH=$CE_ROSTER" )
   # The roster is IMPORTED into the agent config store at startup (supervisor_utils/roster_seed)
   # and /run reads the store, so the Manage UI and /run cannot disagree about what is loaded.
   # The registry flag makes those seeded agents visible and editable there; without it

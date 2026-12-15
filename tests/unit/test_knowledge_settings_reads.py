@@ -21,7 +21,6 @@ from typer.testing import CliRunner
 import cuga.config as config
 from cuga import config_aliases, config_classes, config_refs
 from cuga.backend.knowledge import mcp_server
-from cuga.backend.knowledge import config as kb_config
 from cuga.backend.knowledge.config import KnowledgeConfig
 from cuga.cli import knowledge_cmds
 from cuga.config_layers import LOCAL_SETTINGS_ENV
@@ -59,6 +58,7 @@ def stub(monkeypatch):
 class _Layer:
     name: str
     data: dict
+    path: str = ""
 
 
 # --- knowledge.engine.max_ingest_workers: who set it ---------------------------
@@ -69,7 +69,7 @@ _SHIPPED = [_Layer("settings", {}), _Layer("knowledge", {"knowledge": {"engine":
 
 @pytest.mark.unit
 def test_shipped_value_only_is_not_an_operator_value():
-    assert not kb_config._set_by_operator(_KEY, 2, _SHIPPED, {})
+    assert not config_refs.key_set_by_operator(_KEY, _SHIPPED, {}, current=2)
 
 
 @pytest.mark.unit
@@ -81,25 +81,25 @@ def test_shipped_value_only_is_not_an_operator_value():
     ],
 )
 def test_env_value_equal_to_shipped_default_is_an_operator_value(environ):
-    assert kb_config._set_by_operator(_KEY, 2, _SHIPPED, environ)
+    assert config_refs.key_set_by_operator(_KEY, _SHIPPED, environ, current=2)
 
 
 @pytest.mark.unit
 def test_local_file_value_is_an_operator_value():
     layers = [*_SHIPPED, _Layer("local", {"knowledge": {"engine": {"max_ingest_workers": 2}}})]
-    assert kb_config._set_by_operator(_KEY, 2, layers, {})
+    assert config_refs.key_set_by_operator(_KEY, layers, {}, current=2)
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("raw", ["", "   ", "lots"])
 def test_empty_or_unusable_old_value_is_not_an_operator_value(raw):
     # The load treats an empty old value as unset and ignores one it cannot parse.
-    assert not kb_config._set_by_operator(_KEY, 2, _SHIPPED, {"CUGA_MAX_INGEST_WORKERS": raw})
+    assert not config_refs.key_set_by_operator(_KEY, _SHIPPED, {"CUGA_MAX_INGEST_WORKERS": raw}, current=2)
 
 
 @pytest.mark.unit
 def test_other_keys_env_does_not_count():
-    assert not kb_config._set_by_operator(_KEY, 2, _SHIPPED, {"CUGA_KNOWLEDGE_PORT": "9100"})
+    assert not config_refs.key_set_by_operator(_KEY, _SHIPPED, {"CUGA_KNOWLEDGE_PORT": "9100"}, current=2)
 
 
 @pytest.mark.unit

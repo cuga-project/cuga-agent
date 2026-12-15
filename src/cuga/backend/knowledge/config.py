@@ -7,7 +7,6 @@ import re
 import unicodedata
 from dataclasses import dataclass, field, fields as dc_fields
 from pathlib import Path
-from collections.abc import Mapping
 from typing import Any
 
 logger = logging.getLogger("cuga.knowledge")
@@ -412,44 +411,11 @@ def knowledge_vector_backend_for_settings(settings: Any) -> str:
 _UNSET = object()
 
 
-def _layer_value(data: Any, dotted: str) -> Any:
-    for part in dotted.split("."):
-        if not isinstance(data, dict) or part not in data:
-            return _UNSET
-        data = data[part]
-    return data
-
-
-def _set_by_operator(dotted: str, current: Any, layers: list[Any], environ: Mapping[str, str]) -> bool:
-    """Whether ``dotted`` was set by the operator rather than only by the shipped files.
-
-    True when ``settings.local.toml`` sets it, when its ``DYNACONF_<SECTION>__<KEY>`` env
-    var is set, or when one of its deprecated env names (``cuga.config_aliases``) is set
-    with a value the load could apply. The value does not matter: an operator value equal
-    to the shipped default still counts. ``layers`` are ``cuga.config.settings_layers()``.
-    """
-    from cuga import config_aliases
-    from cuga.config_refs import clean_env_value, coerce_like, dynaconf_env_name
-
-    if any(layer.name == "local" and _layer_value(layer.data, dotted) is not _UNSET for layer in layers):
-        return True
-    if (environ.get(dynaconf_env_name(dotted)) or "").strip():
-        return True
-    for old, key in config_aliases.SETTING_ALIASES.items():
-        raw = environ.get(old) if key == dotted else None
-        value = clean_env_value(old, raw) if raw else ""
-        if not value:
-            continue
-        try:
-            coerce_like(value, current)
-        except ValueError:
-            continue  # the load ignored it with a warning, so the shipped value stands
-        return True
-    return False
-
-
 def _settings_override(settings_obj: Any, dotted: str) -> Any:
-    """The value of ``dotted`` when the operator set it (see :func:`_set_by_operator`), else ``_UNSET``.
+    """The value of ``dotted`` when the operator set it, else ``_UNSET``.
+
+    "Set by the operator" is :func:`cuga.config_refs.set_by_operator`: a user settings file
+    whose value is live, the ``DYNACONF_*`` env var, or a deprecated env name.
 
     Such a value is an explicit operator choice, so it wins over the RAG profile, as the
     ``CUGA_MAX_INGEST_WORKERS`` env var did before. Only the live ``cuga.config.settings``
@@ -463,7 +429,9 @@ def _settings_override(settings_obj: Any, dotted: str) -> Any:
     current = settings_obj.get(dotted)
     if current is None:
         return _UNSET
-    if _set_by_operator(dotted, current, cuga_config.settings_layers(), os.environ):
+    from cuga.config_refs import set_by_operator
+
+    if set_by_operator(dotted):
         return current
     return _UNSET
 

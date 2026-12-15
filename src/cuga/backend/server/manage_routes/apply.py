@@ -108,7 +108,7 @@ async def reload_manager_registry() -> None:
     """Refresh manager tool connections before a replacement graph reads them."""
     from cuga.backend.tools_env.registry.utils.api_utils import get_registry_base_url
 
-    if os.getenv("CUGA_MANAGER_MODE", "").lower() in ("true", "1", "yes", "on"):
+    if os.getenv("CUGA_INTERNAL_MANAGER_MODE", "").lower() in ("true", "1", "yes", "on"):
         try:
             registry_url = get_registry_base_url()
             async with httpx.AsyncClient() as client:

@@ -145,7 +145,7 @@ _PUBLISHED = {"provider": "openai", "model": "published-model", "temperature": 0
 @pytest.mark.parametrize("force_env", [False, True])
 async def test_applying_llm_config_never_touches_env(monkeypatch, ambient, entry, force_env):
     monkeypatch.setattr(settings.secrets, "force_env", force_env)
-    monkeypatch.delenv("CUGA_MANAGER_MODE", raising=False)
+    monkeypatch.delenv("CUGA_INTERNAL_MANAGER_MODE", raising=False)
     for name in _ENV_NAMES:
         if ambient is None:
             monkeypatch.delenv(name, raising=False)

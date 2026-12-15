@@ -20,7 +20,7 @@ async def test_environment_managed_model_survives_config_apply(monkeypatch, llm,
     monkeypatch.setattr(settings.secrets, "force_env", True)
     monkeypatch.setenv("MODEL_NAME", "deployment-model")
     monkeypatch.setenv("MODEL_TEMPERATURE", "0.2")
-    monkeypatch.delenv("CUGA_MANAGER_MODE", raising=False)
+    monkeypatch.delenv("CUGA_INTERNAL_MANAGER_MODE", raising=False)
     state = SimpleNamespace(agent=None, policy_system=None)
 
     if published:

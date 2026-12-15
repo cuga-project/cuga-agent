@@ -9,7 +9,10 @@ Applied at every settings load by :mod:`cuga.config_refs`:
   ``DYNACONF_*`` value wins and the conflict is logged. When several old names map
   to the same setting, the one listed first wins (this keeps today's precedence).
 * ``ENV_NAME_ALIASES``: an old env var name that is renamed but stays in env. An
-  ``env://NEW`` reference falls back to the old name when ``NEW`` is unset.
+  ``env://NEW`` reference (and ``cuga.config_refs.lookup_env``) falls back to the old
+  name when ``NEW`` is unset.
+* ``REMOVED_ENV_NAMES``: an old env var that no longer does anything. When it is set,
+  a warning names what to use instead; its value is ignored.
 
 The bundle design (config-bundles.md, D16) reuses these tables as its rename table.
 Keep this module free of imports: :mod:`cuga.config` loads it at import time.
@@ -44,8 +47,8 @@ SETTING_ALIASES: dict[str, str] = {
     "USE_LEGACY_EXECUTION": "advanced_features.use_legacy_execution",
     "CUGA_EVOLVE_INHERIT_LLM": "evolve.inherit_llm",
     "CUGA_EVENTS_ENABLED": "events.enabled",
-    # Agent content duplicates. CUGA_LOAD_POLICIES is not an alias: it gates loading
-    # CUGA_POLICIES_CONTENT, not policy.auto_load_policies, and goes away with it.
+    # Agent content duplicates. CUGA_LOAD_POLICIES is not an alias: it gated loading
+    # CUGA_POLICIES_CONTENT, not policy.auto_load_policies, and is removed with it.
     "CUGA_SUPERVISOR_ROSTER": "supervisor.config_path",
     # Answer instruction set (old INSTRUCTIONS_ env prefix of the removed instructions file)
     "INSTRUCTIONS_INSTRUCTION_SET": "final_answer.instruction_set",
@@ -56,6 +59,18 @@ SETTING_ALIASES: dict[str, str] = {
 ENV_NAME_ALIASES: dict[str, str] = {
     "POLICY_EMBEDDING_API_KEY": "STORAGE_EMBEDDING_API_KEY",
     "POLICY_EMBEDDING_BASE_URL": "STORAGE_EMBEDDING_BASE_URL",
+    # CUGA's own plumbing moved to the reserved CUGA_INTERNAL_ prefix; CI set the old name.
+    "CUGA_THREAD_WORKSPACE_SEED": "CUGA_INTERNAL_THREAD_WORKSPACE_SEED",
+}
+
+# OLD_ENV -> what to use instead, for env vars that are removed and ignored.
+REMOVED_ENV_NAMES: dict[str, str] = {
+    # Env never carries config content (config rule 2).
+    "CUGA_POLICIES_CONTENT": "put policies in the policies folder (.cuga, policy.cuga_folder)",
+    "CUGA_LOAD_POLICIES": (
+        "put policies in the policies folder (.cuga, policy.cuga_folder); "
+        "policy.auto_load_policies loads them at startup"
+    ),
 }
 
 # Old env values that are cleaned like AGENT_SETTING_CONFIG always was: everything

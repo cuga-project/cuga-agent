@@ -586,3 +586,107 @@ def test_alias_targets_exist_in_shipped_settings(isolated):
     config.reload_settings()
     for old, key in config_aliases.SETTING_ALIASES.items():
         assert config.settings.get(key) is not None, (old, key)
+
+
+# --- who set a key: user layers that are live, set_by_operator ---------------
+
+_WORKERS = "knowledge.engine.max_ingest_workers"
+
+
+def _layer(name: str, data: dict, path: str | None = None):
+    from cuga.config_layers import LoadedLayer
+
+    return LoadedLayer(name=name, path=path or f"/{name}.toml", data=data)
+
+
+def _workers(value: int) -> dict:
+    return {"knowledge": {"engine": {"max_ingest_workers": value}}}
+
+
+def _user(layer) -> bool:
+    return layer.name in ("local", "custom_settings")
+
+
+@pytest.mark.unit
+def test_user_layer_overridden_by_a_later_shipped_layer_is_not_live():
+    layers = [_layer("custom_settings", _workers(9)), _layer("knowledge", _workers(2))]
+    assert config_refs.winning_user_layers(layers, _WORKERS, _user) == []
+    assert not config_refs.key_set_by_operator(_WORKERS, layers, {}, current=2, user_layer=_user)
+
+
+@pytest.mark.unit
+def test_user_layer_after_the_shipped_layer_is_live():
+    layers = [
+        _layer("custom_settings", _workers(9)),
+        _layer("knowledge", _workers(2)),
+        _layer("local", _workers(4)),
+    ]
+    assert config_refs.winning_user_layers(layers, _WORKERS, _user) == ["/local.toml"]
+    assert config_refs.key_set_by_operator(_WORKERS, layers, {}, current=4, user_layer=_user)
+
+
+@pytest.mark.unit
+def test_user_layers_with_no_shipped_value_are_all_live():
+    layers = [_layer("custom_settings", _workers(9)), _layer("model", {}), _layer("local", _workers(4))]
+    assert config_refs.winning_user_layers(layers, _WORKERS, _user) == [
+        "/custom_settings.toml",
+        "/local.toml",
+    ]
+
+
+@pytest.mark.unit
+def test_shipped_value_only_is_not_set_by_operator():
+    layers = [_layer("settings", {}), _layer("knowledge", _workers(2))]
+    assert not config_refs.key_set_by_operator(_WORKERS, layers, {}, current=2, user_layer=_user)
+    assert config_refs.key_set_by_operator(
+        _WORKERS, layers, {"DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS": "2"}, current=2
+    )
+    assert config_refs.key_set_by_operator(_WORKERS, layers, {"CUGA_MAX_INGEST_WORKERS": "3"}, current=2)
+
+
+@pytest.mark.unit
+def test_old_env_name_applies_when_a_shipped_layer_overrides_the_user_settings_toml(isolated, tmp_path):
+    # A non-packaged settings.toml is a user layer, but knowledge_settings.toml loads after it and
+    # sets the same key. The file value is not live, so it must not suppress the old env name.
+    mp, _ = isolated
+    packaged = Path(config.PACKAGE_ROOT, "settings.toml").read_text()
+    custom = _write(
+        tmp_path / "custom" / "settings.toml", packaged + "\n[knowledge.engine]\nmax_ingest_workers = 9\n"
+    )
+    mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    mp.setenv("CUGA_MAX_INGEST_WORKERS", "6")
+    with _warnings() as messages:
+        config.reload_settings()
+    assert config.settings.knowledge.engine.max_ingest_workers == 6
+    assert not any(str(custom) in m and "CUGA_MAX_INGEST_WORKERS" in m for m in messages)
+    assert config_refs.set_by_operator(_WORKERS)
+
+
+@pytest.mark.unit
+def test_set_by_operator_on_live_settings(isolated):
+    mp, work = isolated
+    config.reload_settings()
+    assert not config_refs.set_by_operator("supervisor.config_path")
+    mp.setenv("DYNACONF_SUPERVISOR__CONFIG_PATH", "/rosters/a.yaml")
+    assert config_refs.set_by_operator("supervisor.config_path")
+    mp.delenv("DYNACONF_SUPERVISOR__CONFIG_PATH")
+    _write(work / "settings.local.toml", '[supervisor]\nconfig_path = "/rosters/b.yaml"\n')
+    config.reload_settings()
+    assert config_refs.set_by_operator("supervisor.config_path")
+
+
+# --- removed env names ------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("old", sorted(config_aliases.REMOVED_ENV_NAMES))
+def test_removed_env_name_warns_once_and_is_ignored(isolated, old):
+    mp, _ = isolated
+    mp.setenv(old, "true")
+    with _warnings() as messages:
+        config.reload_settings()
+        config.reload_settings()
+    hits = [m for m in messages if old in m and "removed and ignored" in m]
+    assert len(hits) == 1
+    assert ".cuga" in hits[0]
+    assert old not in config_aliases.SETTING_ALIASES

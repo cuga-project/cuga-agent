@@ -444,7 +444,7 @@ async def test_replacement_loads_published_manager_tools_before_build(
     from cuga.backend.tools_env.registry.utils import api_utils
     from cuga.config import settings
 
-    monkeypatch.setenv("CUGA_MANAGER_MODE", str(manager_mode).lower())
+    monkeypatch.setenv("CUGA_INTERNAL_MANAGER_MODE", str(manager_mode).lower())
     monkeypatch.setattr(settings.advanced_features, "registry", True)
     monkeypatch.setattr(combined.tracker, "apps", [])
     monkeypatch.setattr(api_utils, "get_registry_base_url", lambda: "http://registry.test")

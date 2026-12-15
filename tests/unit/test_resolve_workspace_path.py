@@ -97,11 +97,12 @@ def test_write_and_read_bytes_under_thread_uploads(tmp_path: Path, monkeypatch: 
     assert not written.exists()
 
 
+@pytest.mark.unit
 def test_ensure_thread_workspace_seeded_copies_crm_fixtures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CUGA_THREAD_WORKSPACE_SEED", "crm")
+    monkeypatch.setenv("CUGA_INTERNAL_THREAD_WORKSPACE_SEED", "crm")
     shared = local_base_dir()
     shared.mkdir(parents=True)
     (shared / "contacts.txt").write_text("a@example.com", encoding="utf-8")

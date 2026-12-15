@@ -28,7 +28,7 @@ env:
   GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
   OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
   PYTHONUNBUFFERED: "1"
-  CUGA_THREAD_WORKSPACE_SEED: crm
+  CUGA_INTERNAL_THREAD_WORKSPACE_SEED: crm
 
 # Same directory shards as tests.yml (sequential here so the environment
 # gate is one approval). Do not add test_*.py paths; see AGENTS.md.

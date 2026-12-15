@@ -13,7 +13,8 @@ config SOURCES meant `/run` and the Manage UI could disagree about what the rost
 
 This collapses that. The store is the only thing read at runtime; the YAML is an import format,
 exactly like the JSON import the Manage UI already has. A deployment still boots from a file it
-ships in the image — set ``CUGA_SUPERVISOR_ROSTER`` and the roster is seeded before the first
+ships in the image — set ``supervisor.config_path`` (``DYNACONF_SUPERVISOR__CONFIG_PATH``; the
+deprecated ``CUGA_SUPERVISOR_ROSTER`` still works) and the roster is seeded before the first
 request — but nothing parses YAML to answer a request.
 
 OWNERSHIP RULE
@@ -51,7 +52,6 @@ rule independently, so an unpublished edit in Manage is never overwritten.
 
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
@@ -66,13 +66,26 @@ SUPERVISOR_AGENT_ID = "cuga"
 ROSTER_OWNED_KEY = "seeded_from_roster"
 
 
+_CONFIG_PATH_KEY = "supervisor.config_path"
+
+
 def roster_path() -> str:
     """The configured roster file, or "" when this server is not seeding one.
 
-    Same variable the events deployment already sets, so adopting the store path needs no
-    deployment change. ` # trailing comments` are stripped, as every other reader here does.
+    The roster is ``supervisor.config_path``, but only when the operator set it: in a user
+    settings file, through ``DYNACONF_SUPERVISOR__CONFIG_PATH`` or the deprecated
+    ``CUGA_SUPERVISOR_ROSTER`` (see :func:`cuga.config_refs.set_by_operator`). The shipped
+    default points at the CRM demo's supervisor file and is not a roster: counting it would
+    seed the demo roster on every events-enabled server. For the same reason a settings file
+    that repeats the packaged default (a full copy of settings.toml) does not count; env
+    values count whatever they are.
     """
-    return (os.environ.get("CUGA_SUPERVISOR_ROSTER", "") or "").split(" #", 1)[0].strip()
+    from cuga.config import settings
+    from cuga.config_refs import set_by_operator
+
+    if not set_by_operator(_CONFIG_PATH_KEY, ignore_packaged_default=True):
+        return ""
+    return str(settings.get(_CONFIG_PATH_KEY) or "").split(" #", 1)[0].strip()
 
 
 def _agent_id(name: str) -> str:
@@ -268,7 +281,7 @@ async def _upsert(config: Dict[str, Any], agent_id: str) -> str:
 
 
 async def seed_roster(path: Optional[str] = None) -> Tuple[int, Dict[str, int]]:
-    """Import the roster at `path` (default: $CUGA_SUPERVISOR_ROSTER) into the config store.
+    """Import the roster at `path` (default: :func:`roster_path`) into the config store.
 
     Returns ``(agents_seeded, {"created": n, "updated": n, "unchanged": n, "skipped": n})``. Never raises: a
     malformed or missing roster must not stop the server from booting — it degrades to "no

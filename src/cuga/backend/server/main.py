@@ -931,6 +931,22 @@ async def lifespan(app: FastAPI):
         await _close_checkpointer()
 
 
+def _load_run_policies() -> None:
+    """Load the run's policies file, when `cuga start` wrote one, into the InstructionsManager."""
+    try:
+        from cuga.configurations.run_policies import read_run_policies
+
+        policies_content = read_run_policies()
+        if policies_content:
+            from cuga.configurations.instructions_manager import InstructionsManager
+
+            logger.info("Loading the run's workspace policies")
+            InstructionsManager().set_instructions_from_one_file(policies_content)
+            logger.success("✅ Policies loaded successfully")
+    except Exception as e:
+        logger.error(f"Failed to load policies: {e}")
+
+
 @asynccontextmanager
 async def _app_lifespan(app: FastAPI):
     """Asynchronous context manager for application startup and shutdown."""
@@ -946,7 +962,7 @@ async def _app_lifespan(app: FastAPI):
         logger.debug("secrets seed skipped: {}", _seed_err)
 
     # Import the roster YAML into the agent config store, when one is configured. This is what makes
-    # CUGA_SUPERVISOR_ROSTER work without a second runtime path: /run reads the store like the
+    # supervisor.config_path work without a second runtime path: /run reads the store like the
     # Manage UI does, and the YAML is only ever an import format. Idempotent, so a restart that
     # changes nothing writes nothing; a missing or malformed file degrades to "no supervisor"
     # rather than blocking startup.
@@ -955,25 +971,14 @@ async def _app_lifespan(app: FastAPI):
         from cuga.supervisor_utils.roster_seed import seed_roster
 
         # Behind the master switch: importing a roster is an events-layer behaviour, and a stray
-        # CUGA_SUPERVISOR_ROSTER should not rewrite this instance's agent config store.
+        # supervisor.config_path should not rewrite this instance's agent config store.
         if _eb.events_enabled():
             await seed_roster()
     except Exception as _roster_err:  # noqa: BLE001 — seeding must never stop the server booting
         logger.warning("roster seed skipped: {}", _roster_err)
 
-    # Load hardcoded policies if configured via environment variable
-    if os.getenv("CUGA_LOAD_POLICIES", "false").lower() in ("true", "1", "yes", "on"):
-        try:
-            policies_content = os.getenv("CUGA_POLICIES_CONTENT", "")
-            if policies_content:
-                from cuga.configurations.instructions_manager import InstructionsManager
-
-                logger.info("Loading hardcoded policies")
-                instructions_manager = InstructionsManager()
-                instructions_manager.set_instructions_from_one_file(policies_content)
-                logger.success("✅ Policies loaded successfully")
-        except Exception as e:
-            logger.error(f"Failed to load policies: {e}")
+    # Load the workspace policies `cuga start` wrote for this run (CUGA_INTERNAL_POLICIES_FILE).
+    _load_run_policies()
 
     async def _init_policy() -> None:
         # Initialize policy system (only if enabled)
@@ -1225,7 +1230,7 @@ async def _app_lifespan(app: FastAPI):
 
     await asyncio.gather(_init_policy(), _init_knowledge())
 
-    if os.getenv("CUGA_MANAGER_MODE", "").lower() in ("true", "1", "yes", "on"):
+    if os.getenv("CUGA_INTERNAL_MANAGER_MODE", "").lower() in ("true", "1", "yes", "on"):
         try:
             from cuga.backend.server.config_store import load_config
             from cuga.backend.server.managed_mcp import get_managed_mcp_path, write_managed_mcp_yaml
