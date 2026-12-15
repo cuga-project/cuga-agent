@@ -527,21 +527,36 @@ def phase_one_state() -> LayerState:
     return _phase_one_state
 
 
+# The per-model enable_format validators added by _register_model_validators(). reload_settings()
+# registers them again, and Dynaconf's own duplicate check does not catch a repeat (validate_all()
+# fills in a validator's envs, so an equal new one compares unequal), so the old ones are removed first.
+_model_validators: list[Validator] = []
+
+
+def _unregister_model_validators() -> None:
+    if not _model_validators:
+        return
+    registered = {id(v) for v in _model_validators}
+    settings.validators[:] = [v for v in settings.validators if id(v) not in registered]
+    _model_validators.clear()
+
+
 def _register_model_validators() -> None:
     # Add default enable format in each model configuration
+    _unregister_model_validators()
     paths = get_all_paths(settings, "")
     platform_paths = [k for k in paths if "model.platform" in k]
     for k in platform_paths:
-        settings.validators.register(
-            Validator(
-                k.lower().replace("platform", "enable_format"),
-                default=True
-                if "watsonx" in getattr(settings, k.lower())
-                or "rits" in getattr(settings, k.lower())
-                or "groq" in getattr(settings, k.lower())
-                else False,
-            )
+        validator = Validator(
+            k.lower().replace("platform", "enable_format"),
+            default=True
+            if "watsonx" in getattr(settings, k.lower())
+            or "rits" in getattr(settings, k.lower())
+            or "groq" in getattr(settings, k.lower())
+            else False,
         )
+        settings.validators.register(validator)
+        _model_validators.append(validator)
 
 
 def _validate_settings() -> None:
@@ -605,6 +620,9 @@ def reload_settings() -> None:
     except dynaconf.ValidationError as e:
         logger.warning(e.details)
     default_llm, models_file_path, modes_file_path = _select_phase_two_files()
+    # Drop the per-model validators of the previous load before the first validate_all() below:
+    # their defaults were chosen for the old platforms. _validate_settings() registers new ones.
+    _unregister_model_validators()
     settings.reload()
     # Re-apply validator defaults before reading model paths: settings.reload() does not
     # run validators, and Dynaconf's dotted lookups misbehave while some tables are missing.
