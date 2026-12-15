@@ -35,6 +35,7 @@ from .skills_artifact import (
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.unit
 class TestSkillDiscovery:
     def test_skill_discovered_from_cuga_skills_directory(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -98,6 +99,7 @@ class TestSkillDiscovery:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.unit
 class TestSkillRegistry:
     def _make_registry(self, name: str, body: str, requirements: tuple = ()) -> SkillRegistry:
         entry = SkillEntry(
@@ -195,6 +197,7 @@ class TestSkillRegistry:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.unit
 class TestSkillToolsAndBlock:
     def test_create_skill_tools_returns_load_skill_tool(self) -> None:
         registry = SkillRegistry([SINGLE_SKILL])
@@ -225,6 +228,7 @@ class TestSkillToolsAndBlock:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.e2e
 class TestSkillsCugaLiteIntegration:
     """Runs the full compiled CugaLiteGraph with a mock LLM and asserts on LLM inputs.
 
@@ -370,6 +374,7 @@ class TestSkillsCugaLiteIntegration:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.e2e
 class TestSkillsBlockedPaths:
     @pytest.mark.skip(reason="Blocked on #199 - use_sub_agents skill execution path not yet wired")
     @pytest.mark.asyncio

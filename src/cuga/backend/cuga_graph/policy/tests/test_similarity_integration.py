@@ -24,6 +24,9 @@ from cuga.backend.cuga_graph.policy.models import (  # noqa: E402
     PolicyType,
 )
 
+# Local storage and local embeddings only: no live service, no LLM, runs in well under a second.
+pytestmark = pytest.mark.unit
+
 
 @pytest_asyncio.fixture
 async def storage():
