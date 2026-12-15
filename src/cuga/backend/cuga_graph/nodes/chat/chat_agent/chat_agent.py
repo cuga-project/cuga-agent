@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 from typing import Any, List, Literal, Optional
 
 import aiohttp
@@ -18,6 +17,7 @@ from cuga.backend.cuga_graph.utils.context_management_utils import apply_context
 
 from cuga.backend.llm.models import LLMManager
 from cuga.backend.llm.utils.helpers import load_prompt_chat
+from cuga.backend.utils.settings_flags import setting_flag
 from cuga.config import settings
 
 from langchain_core.tools import tool, BaseTool
@@ -110,7 +110,8 @@ class ChatAgent(BaseAgent):
         await self.cleanup()
 
         self.sse_available = await check_sse_availability(self.sse_url)
-        self.use_regular_chat = os.getenv('USE_LEGACY_EXECUTION', 'false').lower() == 'true'
+        # Read at each setup, as the env var was. Off unless set to a recognised true value.
+        self.use_regular_chat = setting_flag("advanced_features.use_legacy_execution", False)
 
         if not self.sse_available:
             logger.info(

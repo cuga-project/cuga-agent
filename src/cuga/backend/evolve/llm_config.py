@@ -83,14 +83,17 @@ def apply_model(model) -> None:
 
 async def configure_bundled_llm() -> None:
     """Resolve secrets using CUGA's normal published-config/TOML path once."""
-    if os.environ.get("CUGA_EVOLVE_INHERIT_LLM", "true").lower() == "false":
+    from cuga.backend.utils.settings_flags import setting_flag
+    from cuga.config import settings
+
+    # Read at each call, as the env var was. On unless set to a recognised false value.
+    if not setting_flag("evolve.inherit_llm", True):
         return
     if any(os.environ.get(name) for name in _MODEL_OVERRIDES):
         return
 
     from cuga.backend.llm.models import LLMManager, create_llm_from_config
     from cuga.backend.server.config_store import load_config
-    from cuga.config import settings
 
     try:
         config, _ = await load_config(None)

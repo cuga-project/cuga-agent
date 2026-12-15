@@ -404,12 +404,12 @@ def test_cuga_is_standalone_when_no_eventing_service_is_configured(monkeypatch):
         assert eb.forwards_to_events(q, "t1") is False, q
 
 
-def test_forward_is_enabled_only_by_events_api_url(monkeypatch):
+def test_forward_is_enabled_only_by_events_api_url(monkeypatch, events_switch):
     from cuga.backend.server import events_bridge as eb
 
     # Both halves: the master switch says this instance takes part in eventing at all, the URL says
     # where. See test_events_master_switch.py for the switch on its own.
-    monkeypatch.setenv("CUGA_EVENTS_ENABLED", "1")
+    events_switch(True)
     monkeypatch.setenv("EVENTS_API_URL", "http://events.test")
     assert eb.forwards_to_events("/automate x", "t1") is True
     assert eb.forwards_to_events("what is the weather?", "t1") is False  # chat never forwards
@@ -441,7 +441,7 @@ async def test_cuga_degrades_gracefully_when_the_eventing_service_is_down(monkey
 
 
 @pytest.mark.asyncio
-async def test_an_open_dialogue_closes_when_the_flow_arms(monkeypatch):
+async def test_an_open_dialogue_closes_when_the_flow_arms(monkeypatch, events_switch):
     """The multi-turn gate must not latch. Once the eventing service says `armed`, the thread stops
     being routed there — otherwise ordinary chat in that thread would be hijacked forever."""
     from cuga.backend.server import events_bridge as eb
@@ -469,7 +469,7 @@ async def test_an_open_dialogue_closes_when_the_flow_arms(monkeypatch):
         async def post(self, *a, **kw):
             return _Resp()
 
-    monkeypatch.setenv("CUGA_EVENTS_ENABLED", "1")  # the master switch; see test_events_master_switch
+    events_switch(True)  # the master switch; see test_events_master_switch
     monkeypatch.setenv("EVENTS_API_URL", "http://events.test")
     monkeypatch.setattr(httpx, "AsyncClient", _C)
     eb._events_open_threads.discard("t-gate")
@@ -615,21 +615,21 @@ def test_the_dev_flag_is_the_only_way_to_run_unauthenticated(monkeypatch):
     assert c.get("/run/agents").status_code == 200
 
 
-def test_run_api_is_not_mounted_without_configuration(monkeypatch):
+def test_run_api_is_not_mounted_without_configuration(monkeypatch, events_switch):
     """Vanilla CUGA has no /run at all — a 404, not a 401.
 
     /run executes an agent and requires a shared secret, so with nothing configured every call
     would 401; mounting it then serves only to advertise an endpoint nobody can use. Mirrors A2A's
     `if settings.a2a.enabled`.
 
-    Mounting now takes TWO things: CUGA_EVENTS_ENABLED (this instance takes part in eventing at all)
+    Mounting now takes TWO things: settings.events.enabled (this instance takes part in eventing at all)
     and a credential (how callers authenticate). The second half below therefore sets the switch —
     it is what the deployment does. See test_events_master_switch.py for the switch on its own.
     """
     from cuga.backend.server import run_routes as rr
 
+    events_switch(False)
     for var in (
-        "CUGA_EVENTS_ENABLED",
         "CUGA_RUN_TOKEN",
         "GATEWAY_TOKEN",
         "CUGA_SUPERVISOR_ROSTER",
@@ -638,7 +638,7 @@ def test_run_api_is_not_mounted_without_configuration(monkeypatch):
         monkeypatch.setenv(var, "")
     assert rr.run_api_enabled() is False
 
-    monkeypatch.setenv("CUGA_EVENTS_ENABLED", "1")
+    events_switch(True)
     for var, val in (
         ("CUGA_RUN_TOKEN", "s3cret"),
         ("GATEWAY_TOKEN", "s3cret"),
@@ -729,18 +729,18 @@ def test_a_broken_auth_backend_is_a_denial_not_an_admission(monkeypatch):
 
 
 # ── the master switch also gates whether /run is MOUNTED ────────────────────────────────────────
-# CUGA_EVENTS_ENABLED is tested on its own in test_events_master_switch.py. These cover the half
+# The switch (settings.events.enabled) is tested on its own in test_events_master_switch.py. These cover the half
 # that needs the real app: mounting. They live here rather than there because building a client
 # imports the whole CUGA server, and doing that from a suite that blanks the environment bakes those
 # blanks into `cuga.config`'s settings singleton and breaks unrelated tests later in the run.
 
 
-def test_a_token_alone_no_longer_mounts_run(monkeypatch):
+def test_a_token_alone_no_longer_mounts_run(monkeypatch, events_switch):
     """THE REGRESSION GUARD. GATEWAY_TOKEN is a generic shared secret; before the switch, setting it
     for any unrelated reason mounted an endpoint that executes an agent."""
     from cuga.backend.server import run_routes as rr
 
-    monkeypatch.setenv("CUGA_EVENTS_ENABLED", "")
+    events_switch(False)
     monkeypatch.setenv("GATEWAY_TOKEN", "s3cret")
     monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "")
     monkeypatch.setenv(rr.RUN_DEV_UNAUTH_ENV, "")
@@ -748,10 +748,10 @@ def test_a_token_alone_no_longer_mounts_run(monkeypatch):
     assert rr.run_api_enabled() is False
 
 
-def test_a_roster_alone_no_longer_mounts_run(monkeypatch):
+def test_a_roster_alone_no_longer_mounts_run(monkeypatch, events_switch):
     from cuga.backend.server import run_routes as rr
 
-    monkeypatch.setenv("CUGA_EVENTS_ENABLED", "")
+    events_switch(False)
     monkeypatch.setenv("GATEWAY_TOKEN", "")
     monkeypatch.setenv("CUGA_RUN_TOKEN", "")
     monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "events/examples/rosters/default.yaml")
@@ -760,13 +760,13 @@ def test_a_roster_alone_no_longer_mounts_run(monkeypatch):
     assert rr.run_api_enabled() is False
 
 
-def test_the_switch_alone_does_not_mount_run(monkeypatch):
+def test_the_switch_alone_does_not_mount_run(monkeypatch, events_switch):
     """Both halves are required. The switch says "this instance takes part"; the credential says
     "and here is how callers authenticate". Mounting on the switch alone would advertise an endpoint
     that 401s every call — the thing run_api_enabled exists to avoid."""
     from cuga.backend.server import run_routes as rr
 
-    monkeypatch.setenv("CUGA_EVENTS_ENABLED", "1")
+    events_switch(True)
     monkeypatch.setenv("GATEWAY_TOKEN", "")
     monkeypatch.setenv("CUGA_RUN_TOKEN", "")
     monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "")
@@ -775,10 +775,10 @@ def test_the_switch_alone_does_not_mount_run(monkeypatch):
     assert rr.run_api_enabled() is False
 
 
-def test_switch_plus_token_mounts_run(monkeypatch):
+def test_switch_plus_token_mounts_run(monkeypatch, events_switch):
     from cuga.backend.server import run_routes as rr
 
-    monkeypatch.setenv("CUGA_EVENTS_ENABLED", "1")
+    events_switch(True)
     monkeypatch.setenv("GATEWAY_TOKEN", "s3cret")
 
     assert rr.run_api_enabled() is True

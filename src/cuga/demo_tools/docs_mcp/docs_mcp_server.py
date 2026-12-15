@@ -1,5 +1,17 @@
-"""MCP server for documentation search and analysis tools."""
+"""MCP server for documentation search and analysis tools.
 
+Configuration is on the command line (defaults in brackets)::
+
+    python docs_mcp_server.py [--large-page-chars 100000] [--timeout 15]
+
+``--large-page-chars``: pages longer than this are summarized by the LLM.
+``--timeout``: page load timeout in seconds.
+
+The old env vars ``DOCSEARCH_LARGE_PAGE_CHARS`` and ``DOCSEARCH_TIMEOUT`` still work for one
+release when the matching argument is not given, with a deprecation warning.
+"""
+
+import argparse
 import os
 import re
 from urllib.parse import urlparse
@@ -19,7 +31,39 @@ load_dotenv()
 mcp = FastMCP("Docs MCP Server")
 
 EXCLUDED_TAGS = {"nav", "footer", "header", "aside", "form", "iframe", "noscript", "script", "style"}
-LARGE_PAGE_CHARS = int(os.getenv("DOCSEARCH_LARGE_PAGE_CHARS", "100000"))
+DEFAULT_LARGE_PAGE_CHARS = 100_000
+DEFAULT_TIMEOUT_S = 15
+
+
+def _deprecated_env_int(name: str, raw: str | None, flag: str, default: int) -> int:
+    """Value of a deprecated ``DOCSEARCH_*`` env var, or ``default`` when it is unset or invalid."""
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        logger.warning(f"Ignoring {name}={raw!r}: not an integer. Using {default}.")
+        return default
+    logger.warning(f"{name} is deprecated; pass {flag} to the docs MCP server instead.")
+    return value
+
+
+def _large_page_chars_from_env() -> int:
+    raw = os.environ.get("DOCSEARCH_LARGE_PAGE_CHARS")  # deprecated fallback, remove next release
+    return _deprecated_env_int(
+        "DOCSEARCH_LARGE_PAGE_CHARS", raw, "--large-page-chars", DEFAULT_LARGE_PAGE_CHARS
+    )
+
+
+def _timeout_from_env() -> int:
+    raw = os.environ.get("DOCSEARCH_TIMEOUT")  # deprecated fallback, remove next release
+    return _deprecated_env_int("DOCSEARCH_TIMEOUT", raw, "--timeout", DEFAULT_TIMEOUT_S)
+
+
+# Set once, when the module loads (the deprecated env vars, else the defaults); main()
+# overrides them from the command line.
+LARGE_PAGE_CHARS = _large_page_chars_from_env()
+TIMEOUT_S = _timeout_from_env()
 
 _UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -42,7 +86,7 @@ def _html_to_md(html: str) -> str:
 
 
 async def _fetch_single_page(url: str) -> str:
-    timeout_ms = int(os.getenv("DOCSEARCH_TIMEOUT", "15")) * 1000
+    timeout_ms = TIMEOUT_S * 1000
     from playwright.async_api import async_playwright
 
     async with async_playwright() as p:
@@ -285,6 +329,46 @@ def filter_grep(
 # Main entry point
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {text}")
+    return value
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Docs MCP server (demo tool).")
+    parser.add_argument(
+        "--large-page-chars",
+        type=_positive_int,
+        default=None,
+        help=f"Summarize pages longer than this many characters (default {DEFAULT_LARGE_PAGE_CHARS}).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=_positive_int,
+        default=None,
+        help=f"Page load timeout in seconds (default {DEFAULT_TIMEOUT_S}).",
+    )
+    return parser.parse_args(argv)
+
+
+def configure(large_page_chars: int | None = None, timeout: int | None = None) -> None:
+    """Apply command-line values; an omitted value keeps the deprecated env var or the default."""
+    global LARGE_PAGE_CHARS, TIMEOUT_S
+    if large_page_chars is not None:
+        LARGE_PAGE_CHARS = large_page_chars
+    if timeout is not None:
+        TIMEOUT_S = timeout
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    configure(large_page_chars=args.large_page_chars, timeout=args.timeout)
     port = getattr(settings.server_ports, "docs_mcp", 8113)
     mcp.run(transport="sse", host="127.0.0.1", port=port)
+
+
+if __name__ == "__main__":
+    main()

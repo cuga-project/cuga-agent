@@ -4,9 +4,9 @@
 #
 #   cuga-core     CUGA itself. Serves /stream, /run and the UI. It hosts NO events layer — no
 #                 triggers, no scheduler, no channel loops, and deliberately no channel secrets.
-#                 It does set CUGA_EVENTS_ENABLED, which is a different question: not "host the
-#                 events layer" but "take part in eventing", i.e. expose /run to the service that
-#                 does. Without it there is no /run and no roster.
+#                 It does set events.enabled (DYNACONF_EVENTS__ENABLED), which is a different
+#                 question: not "host the events layer" but "take part in eventing", i.e. expose
+#                 /run to the service that does. Without it there is no /run and no roster.
 #   cuga-events   the eventing service. Owns triggers, the native scheduler, channels, the
 #                 concierge and /invoke; executes agents by calling cuga-core's /run over HTTP.
 #
@@ -162,7 +162,7 @@ core_args=(
   # part in eventing at all?", and for cuga-core in the split the answer is yes: it is the worker
   # the events service calls. /run additionally requires a credential — GATEWAY_TOKEN, which
   # rides in via the secret — so both must be present before the endpoint exists.
-  --env "CUGA_EVENTS_ENABLED=true"
+  --env "DYNACONF_EVENTS__ENABLED=true"
   # Routed through the image entrypoint, which installs the managed database CA before the
   # process starts. `--command` REPLACES the image ENTRYPOINT (Knative semantics), so naming
   # `uv` directly here silently skipped it and the config store could not verify TLS.
