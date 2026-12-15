@@ -71,6 +71,9 @@ class LayerState:
     post_load: list[PostLoadStep] = field(default_factory=list)
     loaded: list[LoadedLayer] = field(default_factory=list)
     merged: dict[str, Any] = field(default_factory=dict)
+    # Set while post-load steps run for a single-key load (``settings.get(key, fresh=True)``),
+    # which reloads only that key's top-level table; ``None`` during a full load.
+    loading_key: str | None = None
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -179,8 +182,12 @@ def load(obj: Settings, env=None, silent=True, key=None, validate=False) -> None
     env_loader.load(obj, env, silent=silent, key=key, validate=validate)
 
     if state is not None:
-        for step in state.post_load:
-            step(obj)
+        state.loading_key = None if key is None else str(key).lower()
+        try:
+            for step in state.post_load:
+                step(obj)
+        finally:
+            state.loading_key = None
 
 
 def make_layered_settings(

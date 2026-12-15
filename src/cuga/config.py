@@ -1,3 +1,4 @@
+import functools
 import os
 
 # stdlib
@@ -19,10 +20,19 @@ from cuga.config_layers import (
     find_local_settings,
     make_layered_settings,
 )
+from cuga.config_refs import (  # noqa: F401 - SecretLiteralError and referenced_* are public API
+    SecretLiteralError,
+    apply_setting_aliases,
+    referenced_env_names,
+    referenced_settings,
+    resolve_references,
+)
 
 # Default HTTP timeout for OpenAI/Azure/OpenRouter LLM clients (seconds).
 # One second above common 60s gateway limits so the client fails cleanly first.
 DEFAULT_LLM_HTTP_TIMEOUT = 61
+# Model file used when llm.model_file (or the deprecated AGENT_SETTING_CONFIG) is empty.
+DEFAULT_MODEL_FILE = "settings.openai.toml"
 
 # ---------------------------------------------------------------------------
 # Package root & path helper (must be defined BEFORE first use)
@@ -311,6 +321,16 @@ validators = [
     Validator("evolve.async_save", default=True),
     Validator("evolve.timeout", default=30.0),
     Validator("connections.llm_http_timeout", default=DEFAULT_LLM_HTTP_TIMEOUT),
+    # Model choice (phase one picks the model file from llm.model_file).
+    Validator("llm.model_file", default=DEFAULT_MODEL_FILE),
+    Validator("llm.model_name", default=""),
+    Validator("llm.reasoning_effort", default=""),
+    Validator("server.host", default="127.0.0.1"),
+    Validator("advanced_features.use_legacy_execution", default=False),
+    Validator("evolve.inherit_llm", default=True),
+    Validator("events.enabled", default=False),
+    Validator("final_answer.instruction_set", default="default"),
+    Validator("final_answer.instructions_base_path", default="./configurations/instructions"),
     # LiteLLM retry resilience
     Validator("llm.resilience.deadline_s", default=120, gt=0),
     Validator("llm.resilience.max_backoff_s", default=30, gt=0),
@@ -377,8 +397,21 @@ def _phase_one_layers() -> list[Layer]:
     ]
 
 
+def _is_user_layer(layer) -> bool:
+    """settings.local.toml, or a settings.toml that is not the packaged one (cwd / SETTINGS_TOML_PATH)."""
+    if layer.name == "local":
+        return True
+    packaged = os.path.join(PACKAGE_ROOT, "settings.toml")
+    return layer.name == "settings" and os.path.abspath(layer.path) != os.path.abspath(packaged)
+
+
+# A value the user set in a file wins over a deprecated env name (see config_refs.apply_setting_aliases).
+_apply_setting_aliases = functools.partial(apply_setting_aliases, user_layer=_is_user_layer)
+
 base_settings, _phase_one_state = make_layered_settings(
     _phase_one_layers,
+    # Deprecated env names apply in phase one too, so AGENT_SETTING_CONFIG still picks the model file.
+    post_load=[_apply_setting_aliases],
     root_path=PACKAGE_ROOT,
     validators=validators,
 )
@@ -389,15 +422,20 @@ else:
     logger.warning("tracker disabled - logs and trajectory data will not be saved")
 
 
+def _clean_model_file_name(raw) -> str:
+    # Remove inline comments (everything after #) and strip quotes/whitespace (Windows users
+    # sometimes include quotes). Fall back to the default when empty (e.g. a missing CI secret).
+    llm_file = str(raw or "").split('#')[0].strip().strip('"').strip("'").strip()
+    return llm_file or DEFAULT_MODEL_FILE
+
+
 def _select_phase_two_files() -> tuple[str, str, str]:
-    """Choose the model and mode files from phase one. Returns (model name, model path, mode path)."""
-    # Read and sanitize the model settings filename (Windows users sometimes include quotes)
-    llm_file = os.environ.get("AGENT_SETTING_CONFIG", "settings.openai.toml")
-    # Remove inline comments (everything after #) and strip quotes/whitespace
-    llm_file = llm_file.split('#')[0].strip().strip('"').strip("'").strip()
-    # Fall back to default if the env var was set but empty (e.g. missing GitHub secret)
-    if not llm_file:
-        llm_file = "settings.openai.toml"
+    """Choose the model and mode files from phase one. Returns (model name, model path, mode path).
+
+    The model file is ``llm.model_file`` from the merged phase-one settings: settings.toml,
+    settings.local.toml, ``DYNACONF_LLM__MODEL_FILE`` and the deprecated ``AGENT_SETTING_CONFIG``.
+    """
+    llm_file = _clean_model_file_name(base_settings.get("llm.model_file", DEFAULT_MODEL_FILE))
     logger.info("loaded llm settings *{}*".format(llm_file))
 
     # Resolve absolute config file paths
@@ -412,8 +450,8 @@ def _select_phase_two_files() -> tuple[str, str, str]:
         if not os.path.isfile(model_path):
             raise FileNotFoundError(
                 "Could not find models configuration file: "
-                f"{model_path}. If you are on Windows and set AGENT_SETTING_CONFIG in CMD, "
-                "do not include surrounding quotes."
+                f"{model_path}. Check llm.model_file (or the deprecated AGENT_SETTING_CONFIG); "
+                "if you are on Windows and set it in CMD, do not include surrounding quotes."
             )
         if not os.path.isfile(mode_path):
             raise FileNotFoundError(f"Could not find mode configuration file: {mode_path}.")
@@ -467,7 +505,8 @@ def _apply_sandbox_platform_fallback(obj) -> None:
 
 # Steps run after every phase-two load (startup and reload), once the DYNACONF_* env
 # vars are applied. Each receives the Dynaconf Settings object and may set values on it.
-POST_LOAD_STEPS = [_apply_sandbox_platform_fallback]
+# Order: deprecated env names first, so references and checks see their values.
+POST_LOAD_STEPS = [_apply_setting_aliases, _apply_sandbox_platform_fallback, resolve_references]
 
 settings, _phase_two_state = make_layered_settings(
     _phase_two_layers,

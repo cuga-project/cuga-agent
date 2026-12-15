@@ -63,7 +63,6 @@
   "baseline_description": "Existing reads not yet moved to settings, frozen when the check was introduced. Do not add names here. Remove a name when its reads migrate (the test fails on stale entries). This includes direct reads of DYNACONF_* names (they should go through `settings`; writes are not counted) and every name the events service reads, EVENTS_* included: the events service is out of scope of config simplification and moves in a separate step, so its reads are frozen here rather than exempted by prefix. Regenerate: uv run python tests/unit/test_env_reads_guard.py --update-baseline",
   "baseline": [
     "AGENT_ID",
-    "AGENT_SETTING_CONFIG",
     "ANTHROPIC_API_KEY",
     "AP_BASE_URL",
     "AP_EMAIL",
