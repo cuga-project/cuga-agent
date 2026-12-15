@@ -111,16 +111,16 @@ uv run python src/scripts/preload_models.py
 **3. 使用千问（Qwen）**：在阿里云百炼控制台获取 API Key（参见 [OpenAI 兼容说明](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)），然后把 `.env` 中默认的 Groq 配置替换为：
 
 ```dotenv
-AGENT_SETTING_CONFIG=settings.openai.toml
+DYNACONF_LLM__MODEL_FILE=settings.openai.toml
 OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 # 百炼控制台中创建的 API Key
 OPENAI_API_KEY=your-dashscope-api-key  # pragma: allowlist secret
-MODEL_NAME=qwen-plus
+DYNACONF_LLM__MODEL_NAME=qwen-plus
 ```
 
 API Key 按地域绑定，需与 `OPENAI_BASE_URL` 的地域一致（上例为北京）。阿里云目前推荐使用业务空间专属域名 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`（业务空间 ID 见控制台“业务空间详情”）；上例中的现有域名仍可正常使用。
 
-DeepSeek 等其他兼容 OpenAI API 的服务配置方式相同：将 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL_NAME` 替换为对应服务的地址、API Key 和模型名称即可。
+DeepSeek 等其他兼容 OpenAI API 的服务配置方式相同：将 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `DYNACONF_LLM__MODEL_NAME` 替换为对应服务的地址、API Key 和模型名称即可。
 
 **4. 提问与社区**：Discord 在中国大陆可能无法访问，可以使用 [GitHub Discussions](https://github.com/cuga-project/cuga-agent/discussions)。
 

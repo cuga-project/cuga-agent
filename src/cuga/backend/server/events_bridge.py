@@ -34,9 +34,9 @@ from cuga.backend.server.error_responses import log_error_ref
 #
 # WHY A SWITCH AND NOT JUST THE INDIVIDUAL VARIABLES. Each seam used to turn itself on from
 # whichever variable it happened to need — /run mounted because GATEWAY_TOKEN was set, the roster
-# seeded because CUGA_SUPERVISOR_ROSTER was set. Both of those get set for other reasons, so
-# eventing could switch on as a side effect of unrelated configuration, and there was no single
-# place to say "not here". One explicit opt-in is answerable; four implicit ones are not.
+# seeded because a roster path (then CUGA_SUPERVISOR_ROSTER) was set. Both of those get set for
+# other reasons, so eventing could switch on as a side effect of unrelated configuration, and
+# there was no single place to say "not here". One explicit opt-in is answerable; four implicit ones are not.
 #
 # NOT the old ``EVENTS_ENABLED``. That one gated MOUNTING the events layer inside CUGA's process,
 # and it is gone with combined mode. This gates core's outward-facing seams towards a SEPARATE

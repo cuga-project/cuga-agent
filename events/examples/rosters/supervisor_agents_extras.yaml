@@ -3,7 +3,7 @@
 # research, media, travel, ops. Nothing here needs Activepieces.
 #
 # Use it to try a different agent mix without editing the core:
-#   CUGA_SUPERVISOR_ROSTER=events/examples/rosters/supervisor_agents_extras.yaml   (CUGA preloaded)
+#   DYNACONF_SUPERVISOR__CONFIG_PATH=events/examples/rosters/supervisor_agents_extras.yaml   (CUGA preloaded)
 #   EVENTS_SUPERVISOR_ROSTER=events/examples/rosters/supervisor_agents_extras.yaml (events runtime)
 # The full 27 = core + extras, kept whole at events/examples/rosters/supervisor_agents_full.yaml.
 supervisor:

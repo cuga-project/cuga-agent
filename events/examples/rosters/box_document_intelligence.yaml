@@ -3,7 +3,7 @@
 # one supervisor whose sub-agents all reason over documents & files that land in Box
 # (or arrive as email attachments). Each sub-agent does ONE meaningful thing well.
 #
-# To test: CUGA_SUPERVISOR_ROSTER=rosters/box_document_intelligence.yaml make reload
+# To test: DYNACONF_SUPERVISOR__CONFIG_PATH=events/examples/rosters/box_document_intelligence.yaml make reload
 
 supervisor:
   name: cuga

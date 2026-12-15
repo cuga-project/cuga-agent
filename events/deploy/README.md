@@ -48,7 +48,7 @@ database instance rather than provisioning a second one.
 >
 > `2_deploy.sh` also runs a **preflight** before touching the secret, because this class of failure
 > is invisible afterwards — on an existing project the merge quietly supplies whatever is missing.
-> It refuses to deploy without `GATEWAY_TOKEN`, `AGENT_SETTING_CONFIG`, or a CA for a `verify-full`
+> It refuses to deploy without `GATEWAY_TOKEN`, the model file (`DYNACONF_LLM__MODEL_FILE`, or its deprecated name `AGENT_SETTING_CONFIG`), or a CA for a `verify-full`
 > DSN, and warns on `EVENTS_WEBHOOK_KEY` / `CUGA_SECRET_KEY`.
 
 **2b. `ibmcloud ce secret get` PRINTS EVERY VALUE.** It is not a listing command — the human-readable
@@ -284,7 +284,7 @@ quietly worse, so the script asserts them while you are still watching:
   ✓ durability: PostgreSQL — an instance replace is a non-event
 ```
 
-- **roster: 1 agent** → `CUGA_SUPERVISOR_ROSTER` never reached `cuga-core`, so every fired flow runs
+- **roster: 1 agent** → `DYNACONF_SUPERVISOR__CONFIG_PATH` (setting `supervisor.config_path`) never reached `cuga-core`, so every fired flow runs
   the bare default agent with no sub-agents and no scoped tools. (`CE_EVENTS_SUPERVISOR` used to
   default to off, which caused exactly this; it now defaults to **on**.)
 - **durability: false** → armed flows will be lost on the next instance replace. Run `./4_postgres.sh`.
@@ -295,9 +295,9 @@ The container's env comes from three places, applied in this order — **last wi
 
 | # | Source | Set at | Holds | Change it by |
 |---|---|---|---|---|
-| 1 | **Dockerfile `ENV`** ([Dockerfile.events](Dockerfile.events)) | **build time** | rarely-changing non-secret defaults: `CUGA_HOST=0.0.0.0`, `DYNACONF_SERVER_PORTS__DEMO=7860`, `MCP_SERVERS_FILE`, `EVENTS_SCHEDULER=native`, the direct channel backends | edit the Dockerfile → rebuild (step 1) |
-| 2 | **CE secret** `cuga-events-secrets` via `--env-from-secret` | **deploy time** (from `.env.ce`) | credentials + config-from-.env: `AGENT_SETTING_CONFIG`, `WATSONX_*`, `LLM_*`, `GATEWAY_TOKEN`, `EVENTS_WEBHOOK_KEY`, `CUGA_SECRET_KEY`, the channel tokens — **plus** the cloud-provisioned `EVENTS_DB` + `EVENTS_DB_CA_B64`, which `make_env_ce.sh` carries forward rather than reading from `.env` | edit `.env` → `./make_env_ce.sh` → step 2 |
-| 3 | **Deploy-time `--env` literals** ([2_deploy.sh](2_deploy.sh)) | **deploy time** | per-deploy runtime knobs: `EVENTS_WORKER_BACKEND`, `EVENTS_SCHEDULER`, the backends, `MCP_SERVERS_FILE`, `CUGA_SUPERVISOR_ROSTER` (on cuga-core), `DEPLOY_REV`, and **`EVENTS_PUBLIC_URL`** (see below) | env vars on the `2_deploy.sh` command line, or edit the script |
+| 1 | **Dockerfile `ENV`** ([Dockerfile.events](Dockerfile.events)) | **build time** | rarely-changing non-secret defaults: `DYNACONF_SERVER__HOST=0.0.0.0`, `DYNACONF_SERVER_PORTS__DEMO=7860`, `MCP_SERVERS_FILE`, `EVENTS_SCHEDULER=native`, the direct channel backends | edit the Dockerfile → rebuild (step 1) |
+| 2 | **CE secret** `cuga-events-secrets` via `--env-from-secret` | **deploy time** (from `.env.ce`) | credentials + config-from-.env: `DYNACONF_LLM__MODEL_FILE`, `WATSONX_*`, `LLM_*`, `GATEWAY_TOKEN`, `EVENTS_WEBHOOK_KEY`, `CUGA_SECRET_KEY`, the channel tokens — **plus** the cloud-provisioned `EVENTS_DB` + `EVENTS_DB_CA_B64`, which `make_env_ce.sh` carries forward rather than reading from `.env` | edit `.env` → `./make_env_ce.sh` → step 2 |
+| 3 | **Deploy-time `--env` literals** ([2_deploy.sh](2_deploy.sh)) | **deploy time** | per-deploy runtime knobs: `EVENTS_WORKER_BACKEND`, `EVENTS_SCHEDULER`, the backends, `MCP_SERVERS_FILE`, `DYNACONF_SUPERVISOR__CONFIG_PATH` (on cuga-core), `DEPLOY_REV`, and **`EVENTS_PUBLIC_URL`** (see below) | env vars on the `2_deploy.sh` command line, or edit the script |
 
 Precedence: a deploy-time `--env` (source 3) **overrides** the same key baked into the
 image (source 1). That's why `2_deploy.sh` re-passes `EVENTS_SCHEDULER=native`,
@@ -402,7 +402,7 @@ CUGA_CE_ADMIN=1 CE_EVENTS_SUPERVISOR=0 ./2_deploy.sh
 `/run/agents` reported one agent, so every fired flow ran as the bare default with no sub-agents and
 no scoped tools — nothing errored, the answers were just quietly worse.
 
-`CE_ROSTER` sets `CUGA_SUPERVISOR_ROSTER` on **cuga-core** (see [2_deploy.sh](2_deploy.sh) —
+`CE_ROSTER` sets `DYNACONF_SUPERVISOR__CONFIG_PATH` (setting `supervisor.config_path`) on **cuga-core** (see [2_deploy.sh](2_deploy.sh) —
 `EVENTS_SUPERVISOR` itself is inert and is deliberately not passed). Every roster under
 `events/examples/rosters/` is baked into the image, so any of them is available without a rebuild.
 The default and every `no_ap_*.yaml` run with zero AP; the `ap_*` rosters only light up their SaaS

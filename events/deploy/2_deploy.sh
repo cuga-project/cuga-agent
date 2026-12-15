@@ -343,7 +343,7 @@ echo "== post-deploy checks =="
 _gw=$(grep -E '^GATEWAY_TOKEN=' "${SCRIPT_DIR}/.env.ce" 2>/dev/null | cut -d= -f2- | cut -d' ' -f1)
 
 # 1. The roster. /run/agents is the authority (the roster belongs to whoever EXECUTES). One agent
-#    means CUGA_SUPERVISOR_ROSTER never reached cuga-core and every fire runs the bare default.
+#    means DYNACONF_SUPERVISOR__CONFIG_PATH never reached cuga-core and every fire runs the bare default.
 _n=$(curl -s -m 90 -H "X-Gateway-Token: ${_gw}" "$CORE_URL/run/agents" 2>/dev/null \
      | python3 -c 'import sys,json;print(len((json.load(sys.stdin) or {}).get("agents",[])))' 2>/dev/null || echo 0)
 if [[ "${_n:-0}" -gt 1 ]]; then

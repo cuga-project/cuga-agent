@@ -26,7 +26,9 @@ TAIL       ?= 60
 CE_URL     := $(shell . events/deploy/.ce_urls.env 2>/dev/null; echo $$CUGA_CE_URL)
 
 # env-check: required must be present+non-empty; optional just reported.
-REQUIRED := LLM_PROVIDER LLM_MODEL AGENT_SETTING_CONFIG \
+# The model file (llm.model_file) is checked on its own: DYNACONF_LLM__MODEL_FILE, or its
+# deprecated name AGENT_SETTING_CONFIG (still works for one release).
+REQUIRED := LLM_PROVIDER LLM_MODEL \
             WATSONX_APIKEY WATSONX_URL WATSONX_PROJECT_ID \
             AP_BASE_URL AP_EMAIL AP_PASSWORD \
             EVENTS_DB GATEWAY_TOKEN
@@ -278,6 +280,9 @@ env-check: ## Check .env has the required keys (offline, no network)
 	echo "required:"; \
 	for k in $(REQUIRED); do v=$$(get $$k); \
 	  if [ -z "$$v" ]; then echo "  ✗ $$k — missing/empty"; miss=1; else echo "  ✓ $$k"; fi; done; \
+	if [ -n "$$(get DYNACONF_LLM__MODEL_FILE)" ]; then echo "  ✓ DYNACONF_LLM__MODEL_FILE"; \
+	elif [ -n "$$(get AGENT_SETTING_CONFIG)" ]; then echo "  ✓ AGENT_SETTING_CONFIG (deprecated: rename to DYNACONF_LLM__MODEL_FILE)"; \
+	else echo "  ✗ DYNACONF_LLM__MODEL_FILE — missing/empty"; miss=1; fi; \
 	echo "optional:"; \
 	for k in $(OPTIONAL); do v=$$(get $$k); \
 	  if [ -z "$$v" ]; then echo "  · $$k — not set"; else echo "  ✓ $$k"; fi; done; \

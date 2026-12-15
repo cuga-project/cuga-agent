@@ -2,6 +2,168 @@
 
 Detailed model setup, SDK usage, skills, knowledge, supervisor agents, execution modes, and testing. For the product overview and the first run, start with the [README](../../README.md).
 
+## Where settings live
+
+Every setting has one home and one name. The table shows where each kind of value goes.
+
+| Home | What goes there |
+|---|---|
+| `src/cuga/settings.toml` (shipped) | Every setting and its default. A secret or connection value appears as a reference, such as `env://CUGA_DISABLE_SSL`, that names the env var holding it. |
+| `settings.local.toml` (yours, optional, git-ignored) | Your own non-secret choices, for example the model file and model name. |
+| Env (`.env` or the process environment) | The values of secrets and connection settings, and a few switches listed below. |
+| `DYNACONF_<SECTION>__<KEY>` env vars | Override any setting, for example in a container. |
+| `.cuga/` folder (`policy.cuga_folder`) | Policies and skills. |
+
+### Loading order
+
+CUGA reads these sources in order. A later source wins.
+
+1. `.env` is copied into the process environment. Values already set in the environment win, unless `ENV_FILE` names the file to load.
+2. `settings.toml`: the packaged file. `SETTINGS_TOML_PATH` points to another file. A `settings.toml` in the current folder still **replaces** the packaged file in this release, and CUGA logs a warning: every default it does not repeat is lost. Use `settings.local.toml` instead.
+3. `eval_config.toml`: `EVAL_CONFIG_TOML_PATH`, else the current folder, else the package.
+4. The model file under `src/cuga/configurations/models/`, chosen by `llm.model_file`.
+5. The mode file under `src/cuga/configurations/modes/`, chosen by `features.cuga_mode`.
+6. `src/cuga/configurations/knowledge/knowledge_settings.toml`.
+7. `settings.local.toml`.
+8. `DYNACONF_<SECTION>__<KEY>` env vars (also when set in `.env`), for example `DYNACONF_SERVER__HOST=0.0.0.0`. Nested tables use more `__`, for example `DYNACONF_STORAGE__EMBEDDING__PROVIDER`.
+9. Deprecated env names are mapped to their settings (see the table below), then `env://` references are resolved.
+
+How files merge:
+
+- Tables merge key by key, at every depth. A key you leave out keeps its earlier value.
+- A value or a list from a later file replaces the earlier one. Lists are not appended.
+
+CUGA loads the settings twice. The first pass reads `settings.toml`, `eval_config.toml`, `settings.local.toml` and the env vars, only to choose the model file and the mode file. The second pass reads every file in the order above. `reload_settings()` reads the same files again, including a new `settings.local.toml`.
+
+Dynaconf no longer loads a `<name>.local.toml` file next to each settings file. If CUGA finds such a file, it logs a warning; move its values to `settings.local.toml`.
+
+### settings.local.toml
+
+Copy the example and keep only the values you want to change:
+
+```bash
+cp settings.local.example.toml settings.local.toml
+```
+
+```toml
+# settings.local.toml
+[llm]
+model_file = "settings.openai.toml"
+model_name = "gpt-4o"
+
+[server_ports]
+demo = 7861
+```
+
+CUGA looks for the file in this order, and uses the first match:
+
+1. The path in `CUGA_LOCAL_SETTINGS`. If the file does not exist, no local file is loaded and CUGA logs a warning.
+2. The current folder.
+3. The root of the git repository that contains the current folder.
+
+No other parent folder is searched. Keep secrets in `.env`, not in this file. A value that looks like a key or token in `settings.local.toml` logs a warning.
+
+### Choosing the model
+
+- `llm.model_file` chooses the model file, for example `settings.groq.toml`. Env: `DYNACONF_LLM__MODEL_FILE`.
+- `llm.model_name` sets the model name for every agent role. Empty means the name in the model file. Env: `DYNACONF_LLM__MODEL_NAME`.
+- `llm.reasoning_effort` sets the reasoning effort (RITS). Env: `DYNACONF_LLM__REASONING_EFFORT`.
+
+Put them in the `[llm]` table of `settings.local.toml`, or set the `DYNACONF_LLM__*` env vars. The provider's API key and endpoint (`OPENAI_API_KEY`, `GROQ_API_KEY`, `WATSONX_URL`, ...) stay in `.env`.
+
+### References: env://, db://, vault://, aws://
+
+A secret or connection setting holds a reference instead of a value:
+
+```toml
+[connections]
+disable_ssl = "env://CUGA_DISABLE_SSL"
+ssl_ca_bundle = "env://CUGA_SSL_CA_BUNDLE"
+```
+
+- A whole value `env://NAME` is replaced by the env var `NAME` when settings load. It is empty when `NAME` is unset. `env://` inside a longer string is not a reference.
+- `db://`, `vault://` and `aws://` values stay as they are at load. They are resolved by the secret resolver when first used.
+- A later layer can point a setting at another env var, for example `ssl_ca_bundle = "env://MY_CA"` in `settings.local.toml`.
+
+These settings hold references in `settings.toml`:
+
+| Setting | Class | Env var |
+|---|---|---|
+| `connections.disable_ssl` | connection | `CUGA_DISABLE_SSL` |
+| `connections.ssl_ca_bundle` | connection | `CUGA_SSL_CA_BUNDLE` |
+| `storage.embedding.api_key` | secret | `STORAGE_EMBEDDING_API_KEY` |
+| `storage.embedding.base_url` | connection | `STORAGE_EMBEDDING_BASE_URL` |
+| `skills.opensandbox_domain` | connection | `OPEN_SANDBOX_DOMAIN` |
+| `service_urls.cuga_url` | connection | `CUGA_URL` |
+| `service_urls.backend_url` | connection | `CUGA_BACKEND_URL` |
+| `service_urls.api_base` | connection | `CUGA_API_BASE` |
+
+Set the value in the env var. For a **secret** setting, a literal value in `settings.toml`, `settings.local.toml`, the mode or knowledge file, or its `DYNACONF_*` env var is an error at load; the message names the env var to use. For a **connection** setting, a literal value works but logs a warning.
+
+### Env vars that stay in env
+
+Besides secret and connection values, CUGA reads these env vars directly. They are not settings.
+
+| Group | Names |
+|---|---|
+| Break-glass switch (operator only) | `CUGA_ALLOW_UNRESTRICTED_RUN_LOCAL` |
+| Read by a library or the hosting platform | `FASTEMBED_CACHE_PATH`, `HF_HUB_OFFLINE`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SERVICE_NAME`, `DOCLING_*` (Docling's own settings), `PORT` |
+| Bootstrap paths and image facts | `CUGA_LOCAL_SETTINGS`, `SETTINGS_TOML_PATH`, `EVAL_CONFIG_TOML_PATH`, `ENV_FILE`, `ENV_FILE_PATH`, `CUGA_CONFIGURATIONS_DIR`, `CUGA_CONFIG_DIR`, `CUGA_DBS_DIR`, `CUGA_LOGGING_DIR`, `CUGA_PACKAGE_ROOT`, `CUGA_GPU_BUILD`, `CUGA_GPU_REQUIRED`, `DOCLING_WITH_CODE_FORMULA`, `DOCLING_WITH_PICTURE_CLASSIFIER`, `USE_EMBEDDED_ASSETS` |
+| Developer and debug switches | `CUGA_MOCK_LLM`, `CUGA_MOCK_LLM_LATENCY_MS`, `CUGA_STRICT_CONFIG`, `CUGA_TEST_ENV`, `KNOWLEDGE_TRACE`, `KNOWLEDGE_TRACE_FILE` |
+| Internal (`CUGA_INTERNAL_*`) | Values CUGA passes to its own child processes, for example `CUGA_INTERNAL_POLICIES_FILE` and `CUGA_INTERNAL_MANAGER_MODE`. Do not set them yourself. |
+
+Some other names are still read directly and will move to settings in later releases. The full list is in `tests/unit/env_reads_policy.json`; a unit test fails when code reads a new env var that is not allowed there. The events service reads its own `EVENTS_*` env vars, and also reads `CUGA_URL` and `CUGA_PORT` directly; its configuration is not covered here.
+
+### Deprecated env names
+
+These env names still work for one release. CUGA logs a deprecation warning that names the replacement. The new name wins: if the setting is also set in `settings.local.toml` (or a working-directory `settings.toml`) or through its `DYNACONF_*` env var, the old name is ignored and CUGA logs the conflict. The old name still wins over the shipped files (`settings.toml`, model, mode and knowledge files).
+
+| Old env var | Setting | New env var |
+|---|---|---|
+| `AGENT_SETTING_CONFIG` | `llm.model_file` | `DYNACONF_LLM__MODEL_FILE` |
+| `MODEL_NAME` | `llm.model_name` | `DYNACONF_LLM__MODEL_NAME` |
+| `REASONING_EFFORT` | `llm.reasoning_effort` | `DYNACONF_LLM__REASONING_EFFORT` |
+| `CUGA_LLM_HTTP_TIMEOUT`, `LLM_HTTP_TIMEOUT` | `connections.llm_http_timeout` | `DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT` |
+| `STORAGE_EMBEDDING_PROVIDER`, `POLICY_EMBEDDING_PROVIDER` | `storage.embedding.provider` | `DYNACONF_STORAGE__EMBEDDING__PROVIDER` |
+| `STORAGE_EMBEDDING_MODEL`, `POLICY_EMBEDDING_MODEL` | `storage.embedding.model` | `DYNACONF_STORAGE__EMBEDDING__MODEL` |
+| `CUGA_MAX_INGEST_WORKERS` | `knowledge.engine.max_ingest_workers` | `DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS` |
+| `CUGA_KNOWLEDGE_PORT` | `knowledge.mcp.port` | `DYNACONF_KNOWLEDGE__MCP__PORT` |
+| `CUGA_KNOWLEDGE_TRANSPORT` | `knowledge.mcp.transport` | `DYNACONF_KNOWLEDGE__MCP__TRANSPORT` |
+| `CUGA_HOST` | `server.host` | `DYNACONF_SERVER__HOST` |
+| `CUGA_PORT` | `server_ports.demo` | `DYNACONF_SERVER_PORTS__DEMO` |
+| `CUGA_FOLDER` | `policy.cuga_folder` | `DYNACONF_POLICY__CUGA_FOLDER` |
+| `USE_LEGACY_EXECUTION` | `advanced_features.use_legacy_execution` | `DYNACONF_ADVANCED_FEATURES__USE_LEGACY_EXECUTION` |
+| `CUGA_EVOLVE_INHERIT_LLM` | `evolve.inherit_llm` | `DYNACONF_EVOLVE__INHERIT_LLM` |
+| `CUGA_EVENTS_ENABLED` | `events.enabled` | `DYNACONF_EVENTS__ENABLED` |
+| `CUGA_SUPERVISOR_ROSTER` | `supervisor.config_path` | `DYNACONF_SUPERVISOR__CONFIG_PATH` |
+| `INSTRUCTIONS_INSTRUCTION_SET` | `final_answer.instruction_set` | `DYNACONF_FINAL_ANSWER__INSTRUCTION_SET` |
+| `INSTRUCTIONS_BASE_PATH` | `final_answer.instructions_base_path` | `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_BASE_PATH` |
+
+When two old names map to the same setting, the first one in a row wins (for example `CUGA_LLM_HTTP_TIMEOUT` over `LLM_HTTP_TIMEOUT`).
+
+These env vars are renamed but stay in env. The old name is used when the new one is unset:
+
+| Old env var | New env var |
+|---|---|
+| `POLICY_EMBEDDING_API_KEY` | `STORAGE_EMBEDDING_API_KEY` |
+| `POLICY_EMBEDDING_BASE_URL` | `STORAGE_EMBEDDING_BASE_URL` |
+| `CUGA_THREAD_WORKSPACE_SEED` | `CUGA_INTERNAL_THREAD_WORKSPACE_SEED` (internal) |
+
+The docs MCP demo server takes `--large-page-chars` and `--timeout`. Its `DOCSEARCH_LARGE_PAGE_CHARS` and `DOCSEARCH_TIMEOUT` env vars still work for one release.
+
+### Removed env names
+
+These env vars no longer do anything:
+
+| Env var | Use instead |
+|---|---|
+| `CUGA_POLICIES_CONTENT` | Put policies in the policies folder (`.cuga`, `policy.cuga_folder`). CUGA logs a warning when it is set. |
+| `CUGA_LOAD_POLICIES` | Put policies in the policies folder; `policy.auto_load_policies` loads them at startup. CUGA logs a warning when it is set. |
+| `CUGA_AGENT_NAME`, `CUGA_AGENT_DESCRIPTION`, `CUGA_MANAGER_MODE` | Internal values that the CLI no longer writes. Agent policies reach the server through `CUGA_INTERNAL_POLICIES_FILE`; manager mode through `CUGA_INTERNAL_MANAGER_MODE`. |
+| `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` (for example `INSTRUCTIONS_ANSWER__INSTRUCTIONS`) | `configurations/instructions/instructions.toml` is gone, and these overrides are ignored without a warning. Use `final_answer.instruction_set` and `final_answer.instructions_base_path` (see "Special Instructions Configuration"), or `final_answer.instructions`. |
+
+The server no longer writes `CUGA_BACKEND_URL` into its own environment. The knowledge MCP server derives the same default address; set `CUGA_BACKEND_URL` only to change it (setting `service_urls.backend_url`).
+
 <details>
 <summary> LLM Configuration - Advanced Options</summary>
 
@@ -9,7 +171,7 @@ Detailed model setup, SDK usage, skills, knowledge, supervisor agents, execution
 
 Refer to: [`.env.example`](../../.env.example) for detailed examples.
 
-CUGA supports multiple LLM providers with flexible configuration options. You can configure models through TOML files or override specific settings using environment variables.
+CUGA supports multiple LLM providers with flexible configuration options. Choose a model file with `llm.model_file` and a model name with `llm.model_name` (see [Choosing the model](#choosing-the-model)). API keys and endpoints stay in `.env`.
 
 ## Supported Platforms
 
@@ -28,9 +190,15 @@ Current presets are in [`src/cuga/configurations/models/`](../../src/cuga/config
 
 ## Configuration Priority
 
-1. **Environment Variables** (highest priority)
-2. **TOML Configuration** (medium priority)
-3. **Default Values** (lowest priority)
+A later source wins:
+
+1. The shipped files: `settings.toml`, then the model file chosen by `llm.model_file` (lowest priority)
+2. `settings.local.toml`
+3. `DYNACONF_<SECTION>__<KEY>` env vars, including those in `.env` (highest priority)
+
+API keys and endpoints stay in env (`.env`). The full order is in [Where settings live](#where-settings-live).
+
+The examples below set the model choice in `.env` with `DYNACONF_LLM__MODEL_FILE` and `DYNACONF_LLM__MODEL_NAME`. You can put `model_file` and `model_name` under `[llm]` in `settings.local.toml` instead.
 
 ### Option 1: OpenAI
 
@@ -42,10 +210,10 @@ Current presets are in [`src/cuga/configurations/models/`](../../src/cuga/config
    ```env
    # OpenAI Configuration
    OPENAI_API_KEY=sk-...your-key-here...
-   AGENT_SETTING_CONFIG="settings.openai.toml"
+   DYNACONF_LLM__MODEL_FILE="settings.openai.toml"
 
    # Optional overrides
-   MODEL_NAME=gpt-4o                    # Override model name
+   DYNACONF_LLM__MODEL_NAME=gpt-4o                    # Override model name
    OPENAI_BASE_URL=https://api.openai.com/v1  # Override base URL
    OPENAI_API_VERSION=2024-08-06        # Override API version
    ```
@@ -73,10 +241,10 @@ Current presets are in [`src/cuga/configurations/models/`](../../src/cuga/config
    WATSONX_PROJECT_ID=your-project-id
    # WATSONX_SPACE_ID=your-space-id  # Alternative to WATSONX_PROJECT_ID
    WATSONX_URL=https://us-south.ml.cloud.ibm.com  # or your region
-   AGENT_SETTING_CONFIG="settings.watsonx.toml"
+   DYNACONF_LLM__MODEL_FILE="settings.watsonx.toml"
 
    # Optional override
-   MODEL_NAME=meta-llama/llama-4-maverick-17b-128e-instruct-fp8  # Override model for all agents
+   DYNACONF_LLM__MODEL_NAME=meta-llama/llama-4-maverick-17b-128e-instruct-fp8  # Override model for all agents
    ```
 
 **Default Values:**
@@ -89,7 +257,7 @@ Current presets are in [`src/cuga/configurations/models/`](../../src/cuga/config
 
 1. Add to your `.env` file:
    ```env
-    AGENT_SETTING_CONFIG="settings.azure.toml"  # Default config uses ETE
+    DYNACONF_LLM__MODEL_FILE="settings.azure.toml"  # Default config uses ETE
     AZURE_OPENAI_API_KEY="<your azure apikey>"
     AZURE_OPENAI_ENDPOINT="<your azure endpoint>"
     OPENAI_API_VERSION="2024-08-01-preview"
@@ -104,10 +272,10 @@ CUGA supports LiteLLM through the OpenAI configuration by overriding the base UR
    ```env
    # LiteLLM Configuration (using OpenAI settings)
    OPENAI_API_KEY=your-api-key
-   AGENT_SETTING_CONFIG="settings.openai.toml"
+   DYNACONF_LLM__MODEL_FILE="settings.openai.toml"
 
    # Override for LiteLLM
-   MODEL_NAME=Azure/gpt-4o              # Override model name
+   DYNACONF_LLM__MODEL_NAME=Azure/gpt-4o              # Override model name
    OPENAI_BASE_URL=https://your-litellm-endpoint.com  # Override base URL
    OPENAI_API_VERSION=2024-08-06        # Override API version
    ```
@@ -121,10 +289,10 @@ CUGA supports LiteLLM through the OpenAI configuration by overriding the base UR
    ```env
    # Groq Configuration
    GROQ_API_KEY=your-groq-api-key-here
-   AGENT_SETTING_CONFIG="settings.groq.toml"
+   DYNACONF_LLM__MODEL_FILE="settings.groq.toml"
 
    # Optional override
-   MODEL_NAME=llama-3.1-70b-versatile  # Override model name
+   DYNACONF_LLM__MODEL_NAME=llama-3.1-70b-versatile  # Override model name
    ```
 
 **Default Values:**
@@ -140,10 +308,10 @@ CUGA supports LiteLLM through the OpenAI configuration by overriding the base UR
    ```env
    # OpenRouter Configuration
    OPENROUTER_API_KEY=your-openrouter-api-key
-   AGENT_SETTING_CONFIG="settings.openrouter.toml"
+   DYNACONF_LLM__MODEL_FILE="settings.openrouter.toml"
    OPENROUTER_BASE_URL="https://openrouter.ai/api/v1"
     # Optional override
-   MODEL_NAME=openai/gpt-4o                    # Override model name
+   DYNACONF_LLM__MODEL_NAME=openai/gpt-4o                    # Override model name
     ```
 
 ### Option 7: RITS Support
@@ -153,16 +321,16 @@ CUGA supports LiteLLM through the OpenAI configuration by overriding the base UR
    ```env
    # RITS Configuration — direct RITS endpoint (default preset)
    RITS_API_KEY=your-rits-api-key  # pragma: allowlist secret
-   AGENT_SETTING_CONFIG="settings.rits.toml"
+   DYNACONF_LLM__MODEL_FILE="settings.rits.toml"
 
-   # Optional overrides — update MODEL_NAME and RITS_BASE_URL together for
+   # Optional overrides — update DYNACONF_LLM__MODEL_NAME and RITS_BASE_URL together for
    # direct RITS setups, since each model has a model-specific URL path.
-   # Setting MODEL_NAME alone will leave you pointed at the previous model's URL.
-   MODEL_NAME=google/gemma-4-31B-it
+   # Setting DYNACONF_LLM__MODEL_NAME alone will leave you pointed at the previous model's URL.
+   DYNACONF_LLM__MODEL_NAME=google/gemma-4-31B-it
    RITS_BASE_URL="https://inference-3scale-apicast-production.apps.rits.fmaas.res.ibm.com/google-gemma-4-31b-it-a100/v1"
    ```
 
-To front RITS with a local LiteLLM proxy instead, use `AGENT_SETTING_CONFIG="settings.rits.proxy.toml"`.
+To front RITS with a local LiteLLM proxy instead, use `DYNACONF_LLM__MODEL_FILE="settings.rits.proxy.toml"`.
 
 **Default Values:**
 
@@ -185,10 +353,10 @@ guardrails, and are billed against its entitlement.
    # watsonx Orchestrate Configuration
    WXO_API_KEY=your-wxo-api-key  # pragma: allowlist secret
    WXO_INSTANCE_URL=https://api.dl.watson-orchestrate.ibm.com/instances/your-instance-id
-   AGENT_SETTING_CONFIG="settings.wxo.toml"
+   DYNACONF_LLM__MODEL_FILE="settings.wxo.toml"
 
    # Optional override — model ids are provider-prefixed per your tenant's Settings -> Models list
-   MODEL_NAME=groq/openai/gpt-oss-120b  # e.g. the Groq-hosted variant, ~25% faster than the Bedrock one
+   DYNACONF_LLM__MODEL_NAME=groq/openai/gpt-oss-120b  # e.g. the Groq-hosted variant, ~25% faster than the Bedrock one
    ```
 
 To target a local ADK dev server instead of a hosted tenant, set `WXO_INSTANCE_URL=http://localhost:4321`
@@ -217,10 +385,10 @@ CUGA does not require OpenAI: OpenAI-compatible endpoints work through the stand
 Example `.env` for Alibaba Model Studio (Qwen), replacing the default Groq lines; the key must match the endpoint's region:
 
 ```dotenv
-AGENT_SETTING_CONFIG=settings.openai.toml
+DYNACONF_LLM__MODEL_FILE=settings.openai.toml
 OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 OPENAI_API_KEY=your-dashscope-api-key  # pragma: allowlist secret
-MODEL_NAME=qwen-plus
+DYNACONF_LLM__MODEL_NAME=qwen-plus
 ```
 
 If Discord is unreachable, use [GitHub Discussions](https://github.com/cuga-project/cuga-agent/discussions). A Chinese-language summary of the README is at [README.zh-CN.md](README.zh-CN.md).
@@ -238,7 +406,7 @@ CUGA uses TOML configuration files located in `src/cuga/configurations/models/`:
 - `settings.rits.proxy.toml` - RITS configuration (local LiteLLM proxy fronting RITS)
 - `settings.wxo.toml` - watsonx Orchestrate configuration
 
-Each file contains agent-specific model settings that can be overridden by environment variables.
+Each file holds the model settings for each agent role. Choose one with `llm.model_file`. Override a value in `settings.local.toml` or with its `DYNACONF_*` env var; `llm.model_name` replaces the model name for every role.
 
 </details>
 
@@ -1214,18 +1382,20 @@ Custom instructions support `## Plan` for execution guidance and `## Answer` for
 ```
 configurations/
 └── instructions/
-    ├── instructions.toml
     ├── default/
     │   └── answer.md
     └── [other instruction sets]/
 ```
 
-Edit `configurations/instructions/instructions.toml`:
+Choose the instruction set in the `[final_answer]` table, for example in `settings.local.toml`:
 
 ```toml
-[instructions]
+[final_answer]
 instruction_set = "default"  # or any instruction set above
+instructions_base_path = "./configurations/instructions"  # relative to the cuga package
 ```
+
+The answer instructions are read from `<instructions_base_path>/<instruction_set>/answer.md`. The env vars are `DYNACONF_FINAL_ANSWER__INSTRUCTION_SET` and `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_BASE_PATH`. The old `configurations/instructions/instructions.toml` file is gone; its `INSTRUCTIONS_INSTRUCTION_SET` and `INSTRUCTIONS_BASE_PATH` env vars still work for one release.
 
 </details>
 

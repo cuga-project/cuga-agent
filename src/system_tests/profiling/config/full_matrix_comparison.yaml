@@ -32,7 +32,7 @@ experiment:
       iterations: 3
       output: "experiments/openai_balanced_{{timestamp}}.json"
       env:
-        MODEL_NAME: "Azure/gpt-4o"
+        DYNACONF_LLM__MODEL_NAME: "Azure/gpt-4o"
     
     
     - name: "azure_balanced"
@@ -40,7 +40,7 @@ experiment:
       iterations: 3
       output: "experiments/azure_balanced_{{timestamp}}.json"
       env:
-        MODEL_NAME: null
+        DYNACONF_LLM__MODEL_NAME: null
 
 
     - name: "groq_balanced"
@@ -48,7 +48,7 @@ experiment:
       iterations: 3
       output: "experiments/groq_balanced_{{timestamp}}.json"
       env:
-        MODEL_NAME: openai/gpt-oss-20b
+        DYNACONF_LLM__MODEL_NAME: openai/gpt-oss-20b
   
   comparison:
     generate_html: true

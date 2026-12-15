@@ -149,11 +149,13 @@ For the configuration UI, open `/manage` on the same server. Connect tools, conf
 Point the OpenAI-compatible configuration at your private inference service:
 
 ```dotenv
-AGENT_SETTING_CONFIG=settings.openai.toml
+DYNACONF_LLM__MODEL_FILE=settings.openai.toml
 OPENAI_BASE_URL=http://your-inference-service:8000/v1
 OPENAI_API_KEY=your-endpoint-key
-MODEL_NAME=your-served-model-name
+DYNACONF_LLM__MODEL_NAME=your-served-model-name
 ```
+
+The two `DYNACONF_LLM__*` lines can instead go in `settings.local.toml` as `model_file` and `model_name` under `[llm]`.
 
 Use the model identifier exposed by your server. Hosted providers and private endpoints share the same harness; model capability, task complexity, and your configuration determine accuracy and inference spending.
 
