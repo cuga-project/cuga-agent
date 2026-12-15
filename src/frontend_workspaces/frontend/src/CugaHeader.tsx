@@ -14,8 +14,9 @@ import {
   Theme,
   Button,
 } from "@carbon/react";
-import { Logout, Password, User } from "@carbon/icons-react";
+import { Logout, Password, User, Key } from "@carbon/icons-react";
 import { useAuth } from "./AuthContext";
+import { MyKeysModal } from "./MyKeysModal";
 import * as api from "./api";
 import * as auth from "./auth";
 import "./CugaHeader.css";
@@ -75,13 +76,14 @@ export function CugaHeader({
   linkComponent: LinkComponent,
   onOpenSecrets,
 }: CugaHeaderProps) {
-  const { user: userInfo, isLoading: authLoading, authorizationEnabled } = useAuth();
+  const { user: userInfo, isLoading: authLoading, authorizationEnabled, personalKeysEnabled } = useAuth();
   const pathname = window.location.pathname;
   const [navigationOpen, setNavigationOpen] = useState(false);
   const navigationRef = useRef<HTMLElement>(null);
   const profileButtonRef = useRef<HTMLButtonElement>(null);
   const [authEnabled, setAuthEnabled] = useState(false);
   const [userPanelOpen, setUserPanelOpen] = useState(false);
+  const [myKeysOpen, setMyKeysOpen] = useState(false);
   const [hideLogo, setHideLogo] = useState(true);
   const [memoryEnabled, setMemoryEnabled] = useState(false);
   const [studioEnabled, setStudioEnabled] = useState(false);
@@ -149,6 +151,9 @@ export function CugaHeader({
     if (navigationOpen) navigationRef.current?.querySelector<HTMLAnchorElement>("a")?.focus();
   }, [navigationOpen]);
 
+  // Personal keys belong to a signed-in user, so the item needs a user from the token.
+  const showMyKeys = personalKeysEnabled && authEnabled && userInfo !== null;
+
   const displayTitle = brandName ?? title;
 
   const displayName = userInfo?.name ?? "";
@@ -183,6 +188,7 @@ export function CugaHeader({
   };
 
   return (
+    <>
     <Theme theme="g100" className="cuga-header-wrapper">
       <Header aria-label="CUGA">
         {navigationItems.length > 0 && <HeaderMenuButton
@@ -314,6 +320,18 @@ export function CugaHeader({
                   </div>
                 </div>
                 <ul className="cuga-user-menu-list">
+                  {showMyKeys && (
+                    <li>
+                      <Button
+                        kind="ghost"
+                        className="cuga-user-menu-item"
+                        onClick={() => { setMyKeysOpen(true); setUserPanelOpen(false); }}
+                      >
+                        <Key size={16} />
+                        My keys
+                      </Button>
+                    </li>
+                  )}
                   {onOpenSecrets && (
                     <li>
                       <Button
@@ -343,5 +361,12 @@ export function CugaHeader({
             </HeaderPanel>
           </div>
         </Theme>
+    {showMyKeys && (
+      <MyKeysModal
+        open={myKeysOpen}
+        onClose={() => { setMyKeysOpen(false); profileButtonRef.current?.focus(); }}
+      />
+    )}
+    </>
   );
 }

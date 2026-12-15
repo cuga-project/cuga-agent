@@ -5,8 +5,9 @@ app.commandLine.appendSwitch('enable-accelerated-2d-canvas');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.disableHardwareAcceleration && void 0; // keep hardware accel enabled (default)
 const { spawn } = require('child_process');
-const path = require('path');
 const http = require('http');
+const os = require('os');
+const path = require('path');
 
 const BACKEND_URL = 'http://127.0.0.1:7860';
 const POLL_INTERVAL_MS = 1000;
@@ -19,7 +20,7 @@ function resolveUv() {
     if (process.env.UV_PATH) return process.env.UV_PATH;
     // Common install locations when Electron strips PATH down to /usr/bin:/bin
     const candidates = [
-        '/Users/' + require('os').userInfo().username + '/.local/bin/uv',
+        path.join(os.homedir(), '.local', 'bin', 'uv'),
         '/usr/local/bin/uv',
         '/opt/homebrew/bin/uv',
         'uv',
@@ -36,7 +37,16 @@ function spawnBackend() {
         cwd: repoRoot,
         env: {
             ...process.env,
-            PATH: `/Users/${require('os').userInfo().username}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:${process.env.PATH || ''}`,
+            PATH: [
+                path.join(os.homedir(), '.local', 'bin'),
+                '/usr/local/bin',
+                '/opt/homebrew/bin',
+                '/usr/bin',
+                '/bin',
+                process.env.PATH || '',
+            ]
+                .filter(Boolean)
+                .join(path.delimiter),
         },
         stdio: 'inherit',
         detached: false,

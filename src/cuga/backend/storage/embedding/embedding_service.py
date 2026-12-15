@@ -146,10 +146,18 @@ def get_shared_text_embedding(model_name: str) -> Any:
 
     from fastembed import TextEmbedding
 
+    from cuga.backend.utils.cpu_quota import onnx_threads
+
     logger.info(f"Loading local embedding model: {model_name}")
     cache_dir = os.environ.get("FASTEMBED_CACHE_PATH")
     local_files_only = os.environ.get("HF_HUB_OFFLINE", "0") == "1"
-    model = TextEmbedding(model_name, cache_dir=cache_dir, local_files_only=local_files_only)
+    kwargs: dict[str, Any] = {"cache_dir": cache_dir, "local_files_only": local_files_only}
+    # One thread per CPU the container may use; unset (ONNX Runtime's default) without a CPU
+    # limit. Otherwise ONNX Runtime starts a thread per core of the node. See cpu_quota.
+    threads = onnx_threads()
+    if threads is not None:
+        kwargs["threads"] = threads
+    model = TextEmbedding(model_name, **kwargs)
     _embedding_model_cache[model_name] = model
     return model
 

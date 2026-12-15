@@ -40,6 +40,7 @@ async def test_collector_accumulates_usage_metadata_per_model():
     assert collector.llm_time_s > 0
 
 
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_collector_falls_back_to_legacy_llm_output():
     collector = RunMetricsCollector()
@@ -56,6 +57,7 @@ async def test_collector_falls_back_to_legacy_llm_output():
         "output_tokens": 10,
         "total_tokens": 60,
         "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
         "reasoning_tokens": 0,
     }
 
@@ -94,6 +96,59 @@ async def test_collector_accumulates_cache_read_tokens():
     receipt = build_run_receipt(collector, [], wall_time_s=1.0)
     assert receipt.cache_read_tokens == 160
     assert "80% cached" in str(receipt)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_collector_accumulates_cache_write_tokens_per_model_and_total():
+    collector = RunMetricsCollector()
+    usage_a = {
+        "input_tokens": 1000,
+        "output_tokens": 50,
+        "total_tokens": 1050,
+        "input_token_details": {"cache_creation": 800, "cache_read": 0},
+    }
+    usage_b = {
+        "input_tokens": 1000,
+        "output_tokens": 50,
+        "total_tokens": 1050,
+        "input_token_details": {"cache_creation": 200, "cache_read": 800},
+    }
+    await _run_call(collector, usage_metadata=usage_a, model_name="anthropic/claude-sonnet-4-5")
+    await _run_call(collector, usage_metadata=usage_b, model_name="bedrock/anthropic.claude-3-5-sonnet")
+
+    assert collector.usage_by_model["anthropic/claude-sonnet-4-5"]["cache_write_tokens"] == 800
+    assert collector.usage_by_model["bedrock/anthropic.claude-3-5-sonnet"]["cache_write_tokens"] == 200
+
+    receipt = build_run_receipt(collector, [], wall_time_s=2.0)
+    assert receipt is not None
+    assert receipt.cache_write_tokens == 1000
+    assert receipt.usage_by_model["anthropic/claude-sonnet-4-5"]["cache_write_tokens"] == 800
+    assert receipt.usage_by_model["bedrock/anthropic.claude-3-5-sonnet"]["cache_write_tokens"] == 200
+    assert "1,000 cache write" in str(receipt)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_collector_reads_cache_write_tokens_from_legacy_llm_output():
+    collector = RunMetricsCollector()
+    await _run_call(
+        collector,
+        llm_output={
+            "token_usage": {
+                "prompt_tokens": 500,
+                "completion_tokens": 20,
+                "total_tokens": 520,
+                "cache_creation_input_tokens": 350,
+            },
+            "model_name": "anthropic/claude-sonnet-4-5",
+        },
+    )
+
+    receipt = build_run_receipt(collector, [], wall_time_s=1.0)
+    assert receipt is not None
+    assert receipt.cache_write_tokens == 350
+    assert receipt.usage_by_model["anthropic/claude-sonnet-4-5"]["cache_write_tokens"] == 350
 
 
 @pytest.mark.asyncio

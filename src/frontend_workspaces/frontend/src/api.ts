@@ -2,6 +2,13 @@
  * Central API client. All backend requests go through this module so auth (cookies, 401 handling) is consistent.
  */
 
+import type {
+  BindPersonalKeyTargetBody,
+  CreatePersonalKeyBody,
+  UnbindPersonalKeyTargetBody,
+  UpdatePersonalKeyBody,
+} from "./types/personalKeys";
+
 export function getApiBaseUrl(): string {
   if (typeof window === "undefined") return "http://localhost:7860";
   const { origin, protocol } = window.location;
@@ -14,16 +21,19 @@ export function getApiBaseUrl(): string {
   return "http://localhost:7860";
 }
 
-let authConfigCache: { enabled: boolean; authorization_enabled: boolean } | null = null;
+export type AuthConfig = { enabled: boolean; authorization_enabled: boolean; personal_keys_enabled: boolean };
 
-export async function getAuthConfig(): Promise<{ enabled: boolean; authorization_enabled: boolean }> {
+let authConfigCache: AuthConfig | null = null;
+
+export async function getAuthConfig(): Promise<AuthConfig> {
   if (authConfigCache !== null) return authConfigCache;
   const base = getApiBaseUrl();
   const res = await fetch(`${base}/api/auth/config`, { credentials: "include" });
   const data = await res.json().catch(() => ({ enabled: false, authorization_enabled: false }));
   authConfigCache = {
     enabled: !!data.enabled,
-    authorization_enabled: !!data.authorization_enabled
+    authorization_enabled: !!data.authorization_enabled,
+    personal_keys_enabled: data.personal_keys_enabled === true,
   };
   return authConfigCache;
 }
@@ -601,6 +611,44 @@ export async function deleteSecret(id: string): Promise<Response> {
   return apiFetch(`/api/secrets/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+}
+
+// ---------------------------------------------------------------------------
+// Personal API keys ("My keys"). The user is always taken from the token; values are write-only.
+// ---------------------------------------------------------------------------
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+export async function getMyKeys(): Promise<Response> {
+  return apiFetch("/api/me/keys");
+}
+
+export async function createMyKey(body: CreatePersonalKeyBody): Promise<Response> {
+  return apiFetch("/api/me/keys", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
+}
+
+export async function updateMyKey(id: string, body: UpdatePersonalKeyBody): Promise<Response> {
+  return apiFetch(`/api/me/keys/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(body),
+  });
+}
+
+export async function deleteMyKey(id: string): Promise<Response> {
+  return apiFetch(`/api/me/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function getMyKeyTargets(): Promise<Response> {
+  return apiFetch("/api/me/key-targets");
+}
+
+export async function bindMyKeyTarget(body: BindPersonalKeyTargetBody): Promise<Response> {
+  return apiFetch("/api/me/key-targets", { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(body) });
+}
+
+export async function unbindMyKeyTarget(body: UnbindPersonalKeyTargetBody): Promise<Response> {
+  return apiFetch("/api/me/key-targets", { method: "DELETE", headers: JSON_HEADERS, body: JSON.stringify(body) });
 }
 
 // ---------------------------------------------------------------------------

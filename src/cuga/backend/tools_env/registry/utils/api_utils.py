@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+import time
 from typing import List, Optional
 
 import aiohttp
@@ -104,6 +106,33 @@ async def get_apis(app_name: str, agent_id: Optional[str] = None):
 
 
 _CALL_HEADERS = {"accept": "application/json", "Content-Type": "application/json"}
+# One call, plus a retry with the user's gateway token, plus one with the personal key.
+_MAX_REGISTRY_POSTS = 3
+
+
+def _registry_ask(status: int, text: str) -> Optional[tuple[str, ...]]:
+    """What a 401 from the registry asks for: the user token of an instance, or the personal
+    key for one server of an instance. None for any other answer."""
+    from cuga.backend.tools_env.registry import mcp_gateway
+
+    if status != 401:
+        return None
+    try:
+        body = json.loads(text)
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
+    if body.get("error") == mcp_gateway.ERROR_USER_TOKEN_REQUIRED:
+        return ("user_token", str(body.get("instance_id") or ""))
+    if body.get("error") == mcp_gateway.ERROR_PERSONAL_KEY_REQUIRED:
+        server = body.get("server")
+        return (
+            "personal_key",
+            str(body.get("gateway_instance_id") or ""),
+            server if isinstance(server, str) else "",
+        )
+    return None
 
 
 async def post_registry_call(
@@ -111,28 +140,71 @@ async def post_registry_call(
 ) -> tuple[int, str]:
     """POST a tool call to the registry; returns (status, body text).
 
-    When the registry asks for the signed-in user's token of an MCP gateway instance (a
-    user-mode gateway tool), the call is sent once more with that instance's token only.
-    A GatewayAccessError (no user, no role) becomes the call's error text.
+    The registry can answer 401 with what the call still needs; the call is sent again with
+    only that, at most three POSTs in all, and never twice for the same need:
+
+    - the signed-in user's token of an MCP gateway instance (a user-mode gateway tool), sent
+      as a header for that instance only. A GatewayAccessError (no user, no role) becomes the
+      call's error text.
+    - the user's personal key for one server of a gateway instance, sent as ``personal_key``
+      with the ``personal_key_target`` it was read for, or ``personal_key_absent`` (with the
+      same target) when the user has none. The body is never logged.
+
+    ``timeout_seconds`` covers the whole exchange: all POSTs and the lookups between them.
     """
+    from cuga.backend.secrets import personal_keys
     from cuga.backend.server.auth import gateway_tokens
     from cuga.backend.tools_env.registry import mcp_gateway
 
-    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-    async with session.post(url, json=payload, headers=_CALL_HEADERS, timeout=timeout) as response:
-        status, text = response.status, await response.text()
-    try:
-        extra = await gateway_tokens.retry_headers(status, text)
-    except gateway_tokens.GatewayAccessError as e:
-        return 403, str(e)
-    except mcp_gateway.GatewayError as e:  # the IAM cannot be reached or answered badly
-        return 502, str(e)
-    if not extra:
-        return status, text
-    async with session.post(
-        url, json=payload, headers={**_CALL_HEADERS, **extra}, timeout=timeout
-    ) as response:
-        return response.status, await response.text()
+    deadline = time.monotonic() + timeout_seconds
+    body = dict(payload)
+    headers = dict(_CALL_HEADERS)
+    asked: set[tuple[str, ...]] = set()
+    for attempt in range(_MAX_REGISTRY_POSTS):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise asyncio.TimeoutError()
+        timeout = aiohttp.ClientTimeout(total=remaining)
+        async with session.post(url, json=body, headers=headers, timeout=timeout) as response:
+            status, text = response.status, await response.text()
+        ask = _registry_ask(status, text)
+        if ask is None or ask in asked or attempt == _MAX_REGISTRY_POSTS - 1:
+            return status, text
+        asked.add(ask)
+        if ask[0] == "user_token":
+            try:
+                extra = await gateway_tokens.retry_headers(status, text)
+            except gateway_tokens.GatewayAccessError as e:
+                return 403, str(e)
+            except mcp_gateway.GatewayError as e:  # the IAM cannot be reached or answered badly
+                return 502, str(e)
+            if not extra:
+                return status, text
+            headers.update(extra)
+            continue
+        _kind, instance_id, server = ask
+        if not mcp_gateway.valid_instance_id(instance_id) or not server:
+            logger.warning("personal keys: the registry named an invalid target; the call is not retried")
+            return status, text
+        try:
+            key = await personal_keys.resolve_for_call(instance_id, server)
+        except Exception as e:
+            logger.warning(
+                "Reading the personal key for gateway instance {} server {} failed: {}",
+                instance_id,
+                server,
+                type(e).__name__,
+            )
+            return 502, f"Your personal key for {server} could not be read ({type(e).__name__}). Try again."
+        for field in ("personal_key", "personal_key_target", "personal_key_absent"):
+            body.pop(field, None)
+        # The registry uses the answer only while this is still the called tool's target.
+        body["personal_key_target"] = {"gateway_instance_id": instance_id, "server": server}
+        if key:
+            body["personal_key"] = key
+        else:
+            body["personal_key_absent"] = True
+    return status, text
 
 
 async def get_apps(agent_id: Optional[str] = None) -> List[AppDefinition]:

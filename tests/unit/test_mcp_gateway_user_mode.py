@@ -270,10 +270,10 @@ def test_run_as_is_normalized():
 def test_user_mode_call_transport_uses_the_call_token():
     mgr = MCPManager({"team_tools": _config("user")})
     with pytest.raises(Exception, match="runs as the signed-in user"):
-        mgr._call_transport("team_tools")
+        mgr._call_transport("team_tools", "get_time")
     reset = mcp_gateway.CALL_USER_TOKEN.set((INSTANCE, "instance-token-9"))
     try:
-        transport = mgr._call_transport("team_tools")
+        transport = mgr._call_transport("team_tools", "get_time")
     finally:
         mcp_gateway.CALL_USER_TOKEN.reset(reset)
     assert transport.url == "https://gw.example.com/mcp/"
@@ -283,7 +283,7 @@ def test_user_mode_call_transport_uses_the_call_token():
 def test_service_mode_call_transport_is_the_stored_one():
     mgr = MCPManager({"team_tools": _config("service")})
     mgr.mcp_transports["team_tools"] = stored = object()
-    assert mgr._call_transport("team_tools") is stored
+    assert mgr._call_transport("team_tools", "get_time") is stored
 
 
 # --- user mode without an API key --------------------------------------------------------
@@ -380,7 +380,7 @@ def test_a_token_of_another_instance_is_never_sent_to_this_server():
     reset = mcp_gateway.CALL_USER_TOKEN.set(("8a1b2c3d-0000-4b8a-9c61-0e4f2a7b8d93", "token-of-b"))
     try:
         with pytest.raises(Exception, match="runs as the signed-in user"):
-            mgr._call_transport("team_tools")
+            mgr._call_transport("team_tools", "get_time")
     finally:
         mcp_gateway.CALL_USER_TOKEN.reset(reset)
 
