@@ -28,7 +28,9 @@ from cuga.backend.cuga_graph.utils.message_utils import (
 from cuga.backend.cuga_graph.utils.surrogates import remove_raw_tool_call_updates
 from cuga.backend.llm.finish_reason import extract_finish_reason, is_length_finish_reason
 
-PRESERVED_TOOL_NAMES = frozenset({"load_skill", "get_agent_result"})
+# Tools whose result is a collected sub-agent answer: it cannot be fetched again once dropped.
+COLLECTED_RESULT_TOOL_NAMES = frozenset({"get_agent_result", "spawn_agent"})
+PRESERVED_TOOL_NAMES = frozenset({"load_skill"}) | COLLECTED_RESULT_TOOL_NAMES
 DEFAULT_PRESERVED_RESULTS_MAX_CHARS = 24000
 _MAX_SUMMARY_MESSAGE_CHARS = 100000
 
@@ -43,7 +45,12 @@ _PLACEHOLDER_SUMMARIES = frozenset(
     }
 )
 _REFETCH_NOTE_PREFIX = "[Earlier "
-_AGENT_RESULT_EXCERPT_PREFIX = "[Earlier get_agent_result output was shortened during summarization"
+
+
+def _agent_result_excerpt_prefix(tool_name: str) -> str:
+    return f"[Earlier {tool_name} output was shortened during summarization"
+
+
 _AGENT_RESULT_EXCERPT_MAX_CHARS = 256
 _AGENT_RESULT_EXCERPT_TOTAL_CHARS = 2048
 
@@ -630,7 +637,7 @@ class ContextSummarizer:
 
         Preserves from the summarized prefix:
         - The active user request, verbatim.
-        - Every ``load_skill`` and ``get_agent_result`` call/result pair, capped by
+        - Every ``load_skill``, ``get_agent_result`` and ``spawn_agent`` call/result pair, capped by
           ``preserved_results_max_chars``. Older results become a skill re-fetch note
           or a bounded excerpt of the consumed sub-agent result.
 
@@ -722,7 +729,7 @@ class ContextSummarizer:
     def _extract_preserved_tool_messages(
         prefix_messages: List[BaseMessage], *, max_chars: int
     ) -> List[BaseMessage]:
-        """Extract verbatim ``load_skill`` / ``get_agent_result`` call+result pairs from prefix.
+        """Extract verbatim ``load_skill``, ``get_agent_result`` and ``spawn_agent`` call+result pairs.
 
         Only keeps calls with replies in the same assistant batch. Enforces *max_chars*
         across kept tool results from newest to oldest, storing a bounded excerpt for
@@ -768,11 +775,12 @@ class ContextSummarizer:
                 call, tmsg = pairs[pair_index]
                 content_str = str(tmsg.content or "")
                 tool_name = str(call.get("name") or tmsg.name or "")
-                if tool_name == "get_agent_result":
-                    if content_str.startswith(_AGENT_RESULT_EXCERPT_PREFIX):
+                if tool_name in COLLECTED_RESULT_TOOL_NAMES:
+                    excerpt_prefix = _agent_result_excerpt_prefix(tool_name)
+                    if content_str.startswith(excerpt_prefix):
                         _, _, excerpt = content_str.partition("\n")
                         excerpt = excerpt[:excerpt_chars]
-                    elif content_str.startswith("[Earlier get_agent_result"):
+                    elif content_str.startswith(f"{_REFETCH_NOTE_PREFIX}{tool_name}"):
                         # Older checkpoints may already contain a re-fetch note
                         # for an output that was discarded by a prior summary.
                         excerpt = ""
@@ -783,9 +791,9 @@ class ContextSummarizer:
                         excerpt = content_str[: min(_AGENT_RESULT_EXCERPT_MAX_CHARS, excerpt_chars)]
                     excerpt_chars -= len(excerpt)
                     note = (
-                        f"{_AGENT_RESULT_EXCERPT_PREFIX}; this call did not collect a result.]"
+                        f"{excerpt_prefix}; this call did not collect a result.]"
                         if tmsg.status == "error"
-                        else f"{_AGENT_RESULT_EXCERPT_PREFIX}; the result was already collected.]"
+                        else f"{excerpt_prefix}; the result was already collected.]"
                     )
                     if excerpt:
                         note = f"{note}\n{excerpt}"

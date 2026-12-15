@@ -329,7 +329,11 @@ def test_preserved_results_pair_within_their_assistant_batch():
 
 
 @pytest.mark.unit
-async def test_evicted_agent_result_excerpt_survives_repeated_summarization():
+@pytest.mark.parametrize(
+    ("tool_name", "args"),
+    [("get_agent_result", {"future_id": "future_1"}), ("spawn_agent", {"task": "find anomalies"})],
+)
+async def test_evicted_agent_result_excerpt_survives_repeated_summarization(tool_name, args):
     cfg = _make_config(keep_last_n_messages=2, preserved_results_max_chars=0)
     model = _MetadataChatModel(responses=["unused"], reply_text="Earlier result summarized.")
     task, *turns = _build_fc_history(num_tool_turns=4)
@@ -337,12 +341,12 @@ async def test_evicted_agent_result_excerpt_survives_repeated_summarization():
         task,
         AIMessage(
             content="",
-            tool_calls=[{"name": "get_agent_result", "args": {"future_id": "future_1"}, "id": "agent"}],
+            tool_calls=[{"name": tool_name, "args": args, "id": "agent"}],
         ),
         ToolMessage(
             content="Sub-agent found 3 anomalies. " + "x" * 1000,
             tool_call_id="agent",
-            name="get_agent_result",
+            name=tool_name,
         ),
         *turns,
     ]
@@ -359,6 +363,7 @@ async def test_evicted_agent_result_excerpt_survives_repeated_summarization():
         for result in (first, second)
     ]
     assert excerpts[0] == excerpts[1]
+    assert excerpts[0].startswith(f"[Earlier {tool_name} output was shortened")
     assert "already collected" in excerpts[0]
     assert "Sub-agent found 3 anomalies." in excerpts[0]
     assert len(excerpts[0].split("\n", 1)[1]) <= 256
@@ -461,3 +466,25 @@ async def test_call_model_passes_bound_tools_to_summarization():
     assert result == "FC_SENTINEL_CMD"
     assert captured_tools["tools"] == tool_schemas
     assert captured_tools["model"] is base_model
+
+
+@pytest.mark.unit
+async def test_sync_spawn_agent_result_is_kept_verbatim_within_the_cap():
+    cfg = _make_config(keep_last_n_messages=2, preserved_results_max_chars=24000)
+    model = _MetadataChatModel(responses=["unused"], reply_text="Earlier work summarized.")
+    task, *turns = _build_fc_history(num_tool_turns=4)
+    answer = "Sub-agent report: 3 overdue invoices, total 4,210 USD."
+    history = [
+        task,
+        AIMessage(content="", tool_calls=[{"name": "spawn_agent", "args": {"task": "check"}, "id": "spawn"}]),
+        ToolMessage(content=answer, tool_call_id="spawn", name="spawn_agent"),
+        *turns,
+    ]
+    with patch(
+        "cuga.backend.cuga_graph.utils.context_summarizer.settings",
+        SimpleNamespace(context_summarization=cfg),
+    ):
+        result, _ = await ContextSummarizer(model, "gpt-4o").summarize_messages(history)
+
+    kept = [msg for msg in result if isinstance(msg, ToolMessage) and msg.tool_call_id == "spawn"]
+    assert [msg.content for msg in kept] == [answer]
