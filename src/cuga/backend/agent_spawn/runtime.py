@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional, Set
 from uuid import uuid4
 
@@ -51,6 +54,33 @@ _SUBAGENT_SPECIAL_INSTRUCTIONS = (
 
 SPAWN_EMPTY_REPLY = "[SpawnEmpty] the sub-agent finished without an answer"
 DEFAULT_COLLECT_BLOCK_TIMEOUT = 120.0
+SUBAGENT_RESULT_GRACE_SECONDS = 1.0
+_subagent_wait_deadline: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "_subagent_wait_deadline", default=None
+)
+
+
+def subagent_wait_deadline(block_timeout: float) -> float:
+    # Part of the extra second lets the caller reach the tool. Reserve the
+    # rest for cancellation and the result to return to the block.
+    return time.monotonic() + block_timeout - SUBAGENT_RESULT_GRACE_SECONDS / 2
+
+
+@contextmanager
+def use_subagent_wait_deadline(deadline: Optional[float]) -> Iterator[None]:
+    token = _subagent_wait_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _subagent_wait_deadline.reset(token)
+
+
+def bound_subagent_wait_timeout(requested: float) -> float:
+    """Leave time for the tool's result to return before its parent block stops."""
+    deadline = _subagent_wait_deadline.get()
+    if deadline is None:
+        return requested
+    return min(requested, max(0.0, deadline - time.monotonic()))
 
 
 def collect_block_timeout_seconds() -> float:

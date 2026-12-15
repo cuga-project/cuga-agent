@@ -130,34 +130,75 @@ def test_resolve_sandbox_block_timeout_uses_collect_timeout_only_for_subagent_bl
 
 
 @pytest.mark.unit
-async def test_spawn_timeout_reaches_the_block_before_outer_deadline(monkeypatch):
+@pytest.mark.parametrize(
+    ("timeout_arg", "expected"),
+    [
+        ("", "[SpawnTimeout] sync spawn_agent did not complete within 0.01s"),
+        (", timeout=0.05", "[SpawnTimeout] sync spawn_agent did not complete within 0.05s"),
+        (", timeout=requested", "[SpawnTimeout] sync spawn_agent exceeded the remaining sandbox block time"),
+    ],
+)
+async def test_spawn_timeout_reaches_the_block_before_outer_deadline(monkeypatch, timeout_arg, expected):
     monkeypatch.setattr(settings.agent_spawn, "collect_block_timeout", 0.01)
+    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 0.1)
 
     async def slow_child(self, task, *, share_workspace=False):
         await asyncio.sleep(2)
 
     monkeypatch.setattr(SpawnAgentRuntime, "execute", slow_child)
     spawn, _ = create_spawn_tools({})
-    script = 'result = await spawn_agent(task="wait")'
+    script = f'result = await spawn_agent(task="wait"{timeout_arg})'
     timeout, is_subagent_block = resolve_sandbox_block_timeout(None, script)
     assert is_subagent_block
     output, variables = await CodeExecutor.eval_with_tools_async(
         code=script,
-        _locals={"spawn_agent": spawn.coroutine},
+        _locals={"spawn_agent": spawn.coroutine, "requested": 2.0},
         state=CugaLiteState(),
         mode="local",
         execution_timeout=timeout,
         raise_on_timeout=False,
+        subagent_only=True,
     )
 
     assert "Execution timed out" not in output
-    assert variables["result"] == "[SpawnTimeout] sync spawn_agent did not complete within 0.01s"
+    assert variables["result"] == expected
 
 
 @pytest.mark.unit
-async def test_execd_uses_subagent_deadline_for_runner_and_transport(monkeypatch):
-    monkeypatch.setattr(settings.agent_spawn, "collect_block_timeout", 120.5)
-    monkeypatch.setattr(settings.advanced_features, "execd_execution_timeout", 30)
+async def test_get_agent_result_uses_the_remaining_block_budget(monkeypatch):
+    monkeypatch.setattr(settings.agent_spawn, "collect_block_timeout", 0.01)
+    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 0.1)
+    futures = {"future_1": {"status": "running"}}
+    _, collect = create_spawn_tools(futures)
+    script = 'result = await get_agent_result("future_1", timeout=2.0)'
+    timeout, subagent_only = resolve_sandbox_block_timeout(None, script)
+    assert subagent_only
+
+    output, variables = await CodeExecutor.eval_with_tools_async(
+        code=script,
+        _locals={"get_agent_result": collect.coroutine},
+        state=CugaLiteState(),
+        mode="local",
+        execution_timeout=timeout,
+        raise_on_timeout=False,
+        subagent_only=True,
+    )
+
+    assert "Execution timed out" not in output
+    assert variables["result"] == "[SpawnTimeout] Agent 'future_1' exceeded the remaining sandbox block time"
+    assert not futures
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("collect_timeout", "execd_timeout", "expected"), [(120.5, 30, 122), (60, 120, 120), (0.01, 2, 2)]
+)
+async def test_execd_uses_subagent_deadline_for_runner_and_transport(
+    monkeypatch, collect_timeout, execd_timeout, expected
+):
+    monkeypatch.setattr(settings.agent_spawn, "collect_block_timeout", collect_timeout)
+    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 30)
+    monkeypatch.setattr(settings.advanced_features, "execd_execution_timeout", execd_timeout)
     monkeypatch.setattr(tool_callback, "callback_url", lambda: "http://cuga.test")
     received = {}
 
@@ -169,7 +210,7 @@ async def test_execd_uses_subagent_deadline_for_runner_and_transport(monkeypatch
     monkeypatch.setattr(ExecdExecutor, "_execute", staticmethod(fake_execute))
     spawn, _ = create_spawn_tools({})
     script = 'result = await spawn_agent(task="wait")'
-    timeout, is_subagent_block = resolve_sandbox_block_timeout(None, script)
+    timeout, is_subagent_block = resolve_sandbox_block_timeout(None, script, use_execd=True)
     assert is_subagent_block
     await CodeExecutor.eval_with_tools_async(
         code=script,
@@ -178,7 +219,57 @@ async def test_execd_uses_subagent_deadline_for_runner_and_transport(monkeypatch
         mode="execd",
         execution_timeout=timeout,
         raise_on_timeout=False,
+        subagent_only=True,
     )
 
-    assert received["timeout"] == 122
-    assert "timeout=122" in received["code"]
+    assert received["timeout"] == expected
+    assert f"timeout={expected}" in received["code"]
+
+
+@pytest.mark.unit
+async def test_execd_callback_returns_spawn_timeout_before_the_runner_deadline(monkeypatch):
+    monkeypatch.setattr(settings.agent_spawn, "collect_block_timeout", 0.01)
+    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 0.1)
+    monkeypatch.setattr(settings.advanced_features, "execd_execution_timeout", 1)
+    monkeypatch.setattr(tool_callback, "callback_url", lambda: "http://cuga.test")
+
+    async def slow_child(self, task, *, share_workspace=False):
+        await asyncio.sleep(3)
+
+    monkeypatch.setattr(SpawnAgentRuntime, "execute", slow_child)
+
+    async def fake_execute(context_id, code, *, block_timeout):
+        (block_id,) = tool_callback._blocks
+        callback = {
+            "block": block_id,
+            "token": tool_callback._sign(block_id),
+            "name": "spawn_agent",
+            "kwargs": {"task": "wait", "timeout": 3.0},
+        }
+        status, reply = await asyncio.wait_for(tool_callback.handle_call(callback), timeout=block_timeout)
+        assert status == 200
+        assert reply == {
+            "ok": True,
+            "result": "[SpawnTimeout] sync spawn_agent exceeded the remaining sandbox block time",
+        }
+        received.append(reply["result"])
+        return ""
+
+    received = []
+    monkeypatch.setattr(ExecdExecutor, "_context_for_thread", AsyncMock(return_value="context"))
+    monkeypatch.setattr(ExecdExecutor, "_execute", staticmethod(fake_execute))
+    spawn, _ = create_spawn_tools({})
+    script = 'result = await spawn_agent(task="wait", timeout=3.0)'
+    timeout, is_subagent_block = resolve_sandbox_block_timeout(None, script, use_execd=True)
+    assert is_subagent_block
+    await CodeExecutor.eval_with_tools_async(
+        code=script,
+        _locals={"spawn_agent": spawn.coroutine},
+        state=CugaLiteState(),
+        mode="execd",
+        execution_timeout=timeout,
+        raise_on_timeout=False,
+        subagent_only=True,
+    )
+
+    assert received == ["[SpawnTimeout] sync spawn_agent exceeded the remaining sandbox block time"]

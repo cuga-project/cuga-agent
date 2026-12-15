@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_openai.chat_models.base import _convert_message_to_dict
+from langchain_openai.chat_models.base import _construct_responses_api_input, _convert_message_to_dict
 from langgraph.graph import END
 
 from cuga.backend.agent_spawn.runtime import _spawn_depth
@@ -35,6 +35,7 @@ pytestmark = pytest.mark.unit
 
 _UNBOUND = object()
 _FC = {"cuga_lite_execution_mode": "function_calling"}
+_RESPONSES_CUTOFF = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
 
 
 class _SequenceModel:
@@ -100,6 +101,12 @@ async def _turn(
         ({"stop_reason": "max_tokens"}, "max_tokens", True),
         ({"finish_reason": "MAX_TOKENS"}, "MAX_TOKENS", True),
         ({"stopReason": "max_tokens"}, "max_tokens", True),
+        (_RESPONSES_CUTOFF, "max_output_tokens", True),
+        (
+            {"status": "incomplete", "incomplete_details": {"reason": "content_filter"}},
+            "content_filter",
+            False,
+        ),
         ({"finish_reason": "stop"}, "stop", False),
         ({"stop_reason": "end_turn"}, "end_turn", False),
         ({}, None, False),
@@ -153,6 +160,21 @@ async def test_structured_text_continuation_preserves_chunk_boundaries(initial, 
 
     assert cmd.goto == END
     assert cmd.update["final_answer"] == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("space_chunk", [" ", [{"type": "text", "text": " "}]])
+async def test_whitespace_only_cutoff_chunk_is_kept_until_text_continues(space_chunk):
+    initial = AIMessage(content="Hello", response_metadata=_RESPONSES_CUTOFF)
+    recovery = _SequenceModel(
+        [
+            AIMessage(content=space_chunk, response_metadata=_RESPONSES_CUTOFF),
+            AIMessage(content="world", response_metadata={"status": "completed"}),
+        ]
+    )
+    cmd = await _turn(_adapter(), _SequenceModel([initial]), _state(), active_model=recovery)
+
+    assert cmd.update["final_answer"] == "Hello world"
 
 
 @pytest.mark.unit
@@ -270,6 +292,75 @@ async def test_cutoff_tool_call_is_refused_without_execution():
     assert assistant["tool_calls"][1]["function"]["arguments"] == "{}"
     assert [msg["tool_call_id"] for msg in replay if msg["role"] == "tool"] == ["call_1", "call_2"]
     assert resp.invalid_tool_calls[0]["args"] == '{"content": "unterminated'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("malformed", [False, True])
+async def test_responses_cutoff_refuses_calls_and_rebuilds_only_sanitized_native_blocks(malformed):
+    args = '{"content":' if malformed else '{"content":"part"}'
+    call = {"name": "write_doc", "args": args if malformed else {"content": "part"}, "id": "call_doc"}
+    raw = {
+        "type": "function_call",
+        "id": "fc_original",
+        "call_id": "call_doc",
+        "name": "write_doc",
+        "arguments": args,
+        "status": "incomplete",
+    }
+    response = AIMessage(
+        content=[raw],
+        tool_calls=[] if malformed else [call],
+        invalid_tool_calls=[call] if malformed else [],
+        response_metadata=_RESPONSES_CUTOFF,
+    )
+    cmd = await _turn(_adapter(), _SequenceModel([response]), _state())
+    assert cmd.goto == "call_model"
+    assert cmd.update["script"] is None
+    assert cmd.update["chat_messages"][-1].content == FC_TRUNCATED_TOOL_CALL_REPLY
+
+    wire = _construct_responses_api_input(_normalize_history_for_replay(cmd.update["chat_messages"]))
+    calls = [item for item in wire if item["type"] == "function_call"]
+    assert len(calls) == 1
+    assert calls[0]["arguments"] == ("{}" if malformed else '{"content": "part"}')
+    assert "status" not in calls[0]
+    assert [item["call_id"] for item in wire if item["type"] == "function_call_output"] == ["call_doc"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("malformed_id", [None, "invalid_0"])
+async def test_cutoff_replay_pairs_colliding_and_missing_ids(legacy, malformed_id):
+    message = AIMessage(
+        content="",
+        tool_calls=[{"name": "write_doc", "args": {}, "id": "invalid_0"}],
+        invalid_tool_calls=[{"name": "other_tool", "args": '{"bad":', "id": malformed_id}],
+        response_metadata={"finish_reason": "length"},
+    )
+    if legacy:
+        history = [
+            _state().chat_messages[0],
+            message,
+            ToolMessage(content="first error", tool_call_id="invalid_0", name="write_doc"),
+            ToolMessage(content="second error", tool_call_id="invalid_0", name="other_tool"),
+        ]
+    else:
+        cmd = await _turn(_adapter(), _SequenceModel([message]), _state())
+        history = cmd.update["chat_messages"]
+        assert len({msg.tool_call_id for msg in history if isinstance(msg, ToolMessage)}) == 2
+
+    replay = _normalize_history_for_replay(history)
+    assistant = next(msg for msg in replay if isinstance(msg, AIMessage))
+    replies = [msg for msg in replay if isinstance(msg, ToolMessage)]
+    assert [(call["id"], call["name"]) for call in assistant.tool_calls] == [
+        ("invalid_0", "write_doc"),
+        ("invalid_0_1", "other_tool"),
+    ]
+    assert [(msg.tool_call_id, msg.name) for msg in replies] == [
+        ("invalid_0", "write_doc"),
+        ("invalid_0_1", "other_tool"),
+    ]
+    if legacy:
+        assert [msg.content for msg in replies] == ["first error", "second error"]
 
 
 @pytest.mark.unit

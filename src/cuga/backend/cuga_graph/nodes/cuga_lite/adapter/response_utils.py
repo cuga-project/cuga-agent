@@ -5,15 +5,13 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage
 
-from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
-    EMPTY_RESPONSE_CORRECTION,
-    EMPTY_RESPONSE_CORRECTION_KEY,
-    EXECUTION_OUTPUT_PREFIX,
-)
+from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import EMPTY_RESPONSE_CORRECTION_KEY
 from cuga.backend.cuga_graph.nodes.cuga_lite.bind_tools.tool_names import PROVIDER_TOOL_NAME_RE
-from cuga.backend.cuga_graph.nodes.cuga_lite.reflection.verify_result import VERIFY_BLOCKED_PREFIX
+from cuga.backend.cuga_graph.utils.message_utils import active_user_task_text
+from cuga.backend.cuga_graph.utils.surrogates import remove_raw_tool_call_updates
+from cuga.backend.llm.finish_reason import is_response_truncated
 
 
 def clean_empty_response_retry_meta(meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -23,66 +21,72 @@ def clean_empty_response_retry_meta(meta: Optional[Dict[str, Any]]) -> Dict[str,
 
 
 def reflection_current_task(state: Any) -> str:
-    """Prefer ``sub_task``; else last user message that is not sandbox or VERIFY feedback."""
-    if (state.sub_task or "").strip():
-        return state.sub_task.strip()
-    if state.chat_messages:
-        feedback_prefixes = (
-            EXECUTION_OUTPUT_PREFIX,
-            VERIFY_BLOCKED_PREFIX,
-            EMPTY_RESPONSE_CORRECTION,
-        )
-        for msg in reversed(state.chat_messages):
-            if isinstance(msg, HumanMessage):
-                content = (msg.content or "").strip()
-                if content and not content.startswith(feedback_prefixes):
-                    return content
-    return ""
+    """Get the current request used by summarization and tool shortlisting."""
+    return active_user_task_text(state.chat_messages) or (state.sub_task or "").strip()
 
 
 def _replay_tool_name(name: Optional[str]) -> str:
     return name if name and PROVIDER_TOOL_NAME_RE.fullmatch(name) else "unknown"
 
 
-def replay_tool_call_updates(message: AIMessage) -> dict[str, Any]:
-    """Get provider-safe call fields while retaining IDs for their paired replies."""
+def tool_call_id_updates(message: AIMessage) -> tuple[dict[str, Any], list[str]]:
+    """Assign unique call IDs and return the IDs used by existing replies in call order."""
+    reserved = {call["id"] for call in [*message.tool_calls, *message.invalid_tool_calls] if call.get("id")}
+    seen: set[str] = set()
+    updates: dict[str, Any] = {}
+    original_ids: list[str] = []
+    for field, prefix in (("tool_calls", "call"), ("invalid_tool_calls", "invalid")):
+        original = getattr(message, field)
+        calls = []
+        for index, call in enumerate(original):
+            issued_id = call.get("id")
+            fallback = f"{prefix}_{index}"
+            call_id = issued_id or fallback
+            original_ids.append(call_id)
+            if call_id in seen or (not issued_id and call_id in reserved):
+                call_id = fallback
+                suffix = 1
+                while call_id in seen or call_id in reserved:
+                    call_id = f"{fallback}_{suffix}"
+                    suffix += 1
+            seen.add(call_id)
+            calls.append(call if call_id == issued_id else {**call, "id": call_id})
+        if calls != original:
+            updates[field] = calls
+    return updates, original_ids
+
+
+def replay_tool_call_updates(message: AIMessage) -> tuple[dict[str, Any], list[str]]:
+    """Get provider-safe call fields and IDs for matching any persisted replies."""
+    id_updates, original_ids = tool_call_id_updates(message)
     calls: list[dict[str, Any]] = []
-    changed = bool(message.invalid_tool_calls)
-    for index, call in enumerate(message.tool_calls):
+    changed = bool(id_updates or message.invalid_tool_calls)
+    for call in id_updates.get("tool_calls", message.tool_calls):
         name = _replay_tool_name(call.get("name"))
-        if call.get("id") and name == call.get("name"):
+        if name == call.get("name"):
             calls.append(call)
         else:
-            calls.append({**call, "id": call.get("id") or f"call_{index}", "name": name})
+            calls.append({**call, "name": name})
             changed = True
 
     # Malformed arguments are replaced for replay only. Their error replies
     # still match the original call IDs.
-    for index, call in enumerate(message.invalid_tool_calls):
+    for call in id_updates.get("invalid_tool_calls", message.invalid_tool_calls):
         calls.append(
             {
-                "id": call.get("id") or f"invalid_{index}",
+                "id": call["id"],
                 "name": _replay_tool_name(call.get("name")),
                 "args": {},
                 "type": "tool_call",
             }
         )
 
-    if not changed:
-        return {}
+    if not changed and not (calls and is_response_truncated(message)):
+        return {}, original_ids
 
     updates: dict[str, Any] = {"tool_calls": calls, "invalid_tool_calls": []}
-    if "tool_calls" in message.additional_kwargs:
-        updates["additional_kwargs"] = {
-            key: value for key, value in message.additional_kwargs.items() if key != "tool_calls"
-        }
-    if isinstance(message.content, list):
-        updates["content"] = [
-            block
-            for block in message.content
-            if not (isinstance(block, dict) and block.get("type") in {"tool_use", "tool_call"})
-        ]
-    return updates
+    updates.update(remove_raw_tool_call_updates(message))
+    return updates, original_ids
 
 
 def tool_call_kwarg_literal(value: Any) -> str:

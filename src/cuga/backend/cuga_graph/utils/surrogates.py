@@ -101,6 +101,24 @@ def _cap_nesting_iterative(value: Any, max_depth: int = MAX_TOOL_ARG_DEPTH) -> t
     return root_slot[0], True
 
 
+def remove_raw_tool_call_updates(message: Any) -> dict[str, Any]:
+    """Remove provider payloads that would override sanitized LangChain calls on replay."""
+    update: dict[str, Any] = {}
+    kwargs = getattr(message, "additional_kwargs", None) or {}
+    if "tool_calls" in kwargs:
+        update["additional_kwargs"] = {key: value for key, value in kwargs.items() if key != "tool_calls"}
+    content = getattr(message, "content", None)
+    if isinstance(content, list):
+        update["content"] = [
+            block
+            for block in content
+            if not (
+                isinstance(block, dict) and block.get("type") in {"tool_use", "tool_call", "function_call"}
+            )
+        ]
+    return update
+
+
 def cap_tool_call_nesting(message: Any, max_depth: int = MAX_TOOL_ARG_DEPTH) -> tuple[Any, set[int]]:
     """Cap tool-call argument nesting depth on *message* before reply repair or serialization.
 
@@ -150,16 +168,7 @@ def cap_tool_call_nesting(message: Any, max_depth: int = MAX_TOOL_ARG_DEPTH) -> 
 
     # Some providers keep a second copy of the same deeply nested arguments
     # in their raw tool-call payload or as structured content blocks.
-    kwargs = getattr(message, "additional_kwargs", None) or {}
-    if "tool_calls" in kwargs:
-        update["additional_kwargs"] = {key: value for key, value in kwargs.items() if key != "tool_calls"}
-    content = getattr(message, "content", None)
-    if isinstance(content, list):
-        update["content"] = [
-            block
-            for block in content
-            if not (isinstance(block, dict) and block.get("type") in {"tool_use", "tool_call"})
-        ]
+    update.update(remove_raw_tool_call_updates(message))
     if hasattr(message, "model_copy"):
         return message.model_copy(update=update), capped_calls
     copied = copy.copy(message)

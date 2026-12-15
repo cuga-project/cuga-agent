@@ -14,7 +14,8 @@ def extract_finish_reason(response: Any) -> Optional[str]:
 
     Checks ``response_metadata`` first (OpenAI/LiteLLM ``finish_reason``,
     Anthropic ``stop_reason``, Bedrock ``stopReason``, Gemini ``finish_reason``,
-    WatsonX ``finish_reason``), then falls back to ``additional_kwargs``.
+    WatsonX ``finish_reason``, OpenAI Responses ``incomplete_details.reason``),
+    then falls back to ``additional_kwargs``.
     """
     for attr in ("response_metadata", "additional_kwargs"):
         container = getattr(response, attr, None)
@@ -24,6 +25,11 @@ def extract_finish_reason(response: Any) -> Optional[str]:
             value = container.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
+        details = container.get("incomplete_details")
+        if container.get("status") == "incomplete" and isinstance(details, Mapping):
+            reason = details.get("reason")
+            if isinstance(reason, str) and reason.strip():
+                return reason.strip()
     return None
 
 

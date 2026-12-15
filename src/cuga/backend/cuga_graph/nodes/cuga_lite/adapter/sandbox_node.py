@@ -59,14 +59,13 @@ from cuga.backend.cuga_graph.utils.context_management_utils import (
     rendered_prompt_chars,
 )
 from cuga.backend.cuga_graph.utils.token_counter import clamp_watsonx_completion_for_messages
-from cuga.backend.agent_spawn.runtime import collect_block_timeout_seconds
+from cuga.backend.agent_spawn.runtime import SUBAGENT_RESULT_GRACE_SECONDS, collect_block_timeout_seconds
 from cuga.backend.llm.models import LLMManager
 from cuga.config import settings
 
 _llm_manager = LLMManager()
 
 SUBAGENT_TOOL_NAMES = frozenset({"spawn_agent", "get_agent_result"})
-_SUBAGENT_RESULT_GRACE_SECONDS = 1.0
 _SUBAGENT_BLOCK_ALLOWED_BUILTINS = frozenset(
     {
         "print",
@@ -139,13 +138,19 @@ def is_subagent_only_block(fc_plan: Optional[list], code: Optional[str]) -> bool
     return found_subagent_call
 
 
-def resolve_sandbox_block_timeout(fc_plan: Optional[list], code: Optional[str]) -> tuple[float, bool]:
+def resolve_sandbox_block_timeout(
+    fc_plan: Optional[list], code: Optional[str], *, use_execd: bool = False
+) -> tuple[float, bool]:
     """Return ``(timeout_seconds, is_subagent_only)`` for a sandbox block."""
+    advanced = settings.advanced_features
+    sandbox_timeout = float(advanced.sandbox_execution_timeout)
+    if use_execd:
+        sandbox_timeout = int(getattr(advanced, "execd_execution_timeout", 0) or sandbox_timeout)
     if is_subagent_only_block(fc_plan, code):
         # The block starts before the child deadline. Allow cancellation and
         # the [SpawnTimeout] string to propagate back through the tool wrapper.
-        return collect_block_timeout_seconds() + _SUBAGENT_RESULT_GRACE_SECONDS, True
-    return float(settings.advanced_features.sandbox_execution_timeout), False
+        return max(sandbox_timeout, collect_block_timeout_seconds() + SUBAGENT_RESULT_GRACE_SECONDS), True
+    return sandbox_timeout, False
 
 
 def _describe_observed_shape(result: Any) -> str:
@@ -414,7 +419,9 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                 == STEP_DISCIPLINE_ONE_TOOL_PER_STEP
             )
             cap_token = ToolCallTracker.set_block_cap_override(1) if one_tool_per_step else None
-            block_timeout, subagent_only_block = resolve_sandbox_block_timeout(fc_plan, state.script)
+            block_timeout, subagent_only_block = resolve_sandbox_block_timeout(
+                fc_plan, state.script, use_execd=not fc_plan and _exec_plan.python_backend == "execd"
+            )
             try:
                 output, new_vars = await CodeExecutor.eval_with_tools_async(
                     code=state.script,
@@ -430,6 +437,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     keep_listing_vars=bool(fc_plan),
                     execution_timeout=block_timeout if subagent_only_block else None,
                     raise_on_timeout=False if subagent_only_block else None,
+                    subagent_only=subagent_only_block,
                 )
             finally:
                 if cap_token is not None:

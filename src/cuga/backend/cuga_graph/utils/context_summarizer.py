@@ -21,9 +21,11 @@ from cuga.backend.cuga_graph.utils.token_counter import (
     resolve_model_identifier,
 )
 from cuga.backend.cuga_graph.utils.message_utils import (
-    ACTIVE_USER_REQUEST,
+    active_user_task_index,
     convert_to_proper_message_type,
+    is_summary_message,
 )
+from cuga.backend.cuga_graph.utils.surrogates import remove_raw_tool_call_updates
 from cuga.backend.llm.finish_reason import extract_finish_reason, is_length_finish_reason
 
 PRESERVED_TOOL_NAMES = frozenset({"load_skill", "get_agent_result"})
@@ -378,7 +380,7 @@ class ContextSummarizer:
         """
         last_summary_idx = -1
         for i, msg in enumerate(messages):
-            if self._is_summary_message(msg):
+            if is_summary_message(msg):
                 last_summary_idx = i
 
         # Count messages after the last summary (or all if no summary found)
@@ -413,7 +415,7 @@ class ContextSummarizer:
             "token_count": self.token_counter.count_message_tokens(messages),
         }
 
-        request_index = self._active_request_index(messages)
+        request_index = active_user_task_index(messages)
         try:
             typed_messages = self._convert_messages_to_typed(messages)
             finish_token = _last_summary_finish_reason.set(None)
@@ -638,7 +640,7 @@ class ContextSummarizer:
         """
         summary_msg: Optional[BaseMessage] = None
         recent_messages: List[BaseMessage] = list(raw_new_messages)
-        if recent_messages and self._is_summary_message(recent_messages[0]):
+        if recent_messages and is_summary_message(recent_messages[0]):
             summary_msg = recent_messages[0]
             recent_messages = recent_messages[1:]
 
@@ -716,61 +718,41 @@ class ContextSummarizer:
         )
         return reframed, None
 
-    @classmethod
-    def _active_request_index(cls, messages: List[BaseMessage]) -> Optional[int]:
-        """Find the task boundary, with a fallback for older unmarked message histories."""
-        from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
-            EMPTY_RESPONSE_CORRECTION,
-            EXECUTION_OUTPUT_PREFIX,
-        )
-
-        fallback = None
-        for i in range(len(messages) - 1, -1, -1):
-            msg = messages[i]
-            if msg.type not in {"human", "HumanMessage", "user"} or not str(msg.content).strip():
-                continue
-            if msg.additional_kwargs.get(ACTIVE_USER_REQUEST):
-                return i
-            if fallback is None and not cls._is_summary_message(msg):
-                if not str(msg.content).startswith((EMPTY_RESPONSE_CORRECTION, EXECUTION_OUTPUT_PREFIX)):
-                    fallback = i
-        return fallback
-
     @staticmethod
     def _extract_preserved_tool_messages(
         prefix_messages: List[BaseMessage], *, max_chars: int
     ) -> List[BaseMessage]:
         """Extract verbatim ``load_skill`` / ``get_agent_result`` call+result pairs from prefix.
 
-        Only keeps calls that have a matching ``ToolMessage`` in *prefix_messages*, and
-        filters mixed ``AIMessage.tool_calls`` down to the kept calls so every ``tool_call_id``
-        remains paired. Enforces *max_chars* across kept tool results from newest to oldest,
-        storing a bounded excerpt for consumed agent results and a re-fetch note
-        for skills when over the cap.
+        Only keeps calls with replies in the same assistant batch. Enforces *max_chars*
+        across kept tool results from newest to oldest, storing a bounded excerpt for
+        consumed agent results and a re-fetch note for skills when over the cap.
         """
-        tool_msgs_by_id: Dict[str, ToolMessage] = {}
-        for msg in prefix_messages:
-            if isinstance(msg, ToolMessage) and getattr(msg, "tool_call_id", None):
-                tool_msgs_by_id[msg.tool_call_id] = msg
-
-        # Collect chronological (AIMessage, [(call_dict, ToolMessage), ...]) groups.
         groups: List[Tuple[AIMessage, List[Tuple[Dict[str, Any], ToolMessage]]]] = []
-        for msg in prefix_messages:
-            if not isinstance(msg, AIMessage) or not getattr(msg, "tool_calls", None):
+        for index, msg in enumerate(prefix_messages):
+            if not isinstance(msg, AIMessage) or not msg.tool_calls:
                 continue
-            matched_calls: List[Dict[str, Any]] = []
+            tool_msgs_by_id: Dict[str, ToolMessage] = {}
+            for reply_index in range(index + 1, len(prefix_messages)):
+                reply = prefix_messages[reply_index]
+                if not isinstance(reply, ToolMessage):
+                    break
+                tool_msgs_by_id.setdefault(reply.tool_call_id, reply)
+
             matched_pairs: List[Tuple[Dict[str, Any], ToolMessage]] = []
             for call in msg.tool_calls:
-                if not isinstance(call, dict):
-                    continue
-                name = str(call.get("name") or "")
-                call_id = str(call.get("id") or "")
-                if name in PRESERVED_TOOL_NAMES and call_id and call_id in tool_msgs_by_id:
-                    matched_calls.append(call)
-                    matched_pairs.append((call, tool_msgs_by_id[call_id]))
+                if isinstance(call, dict) and call.get("name") in PRESERVED_TOOL_NAMES:
+                    reply = tool_msgs_by_id.pop(call.get("id") or "", None)
+                    if reply is not None:
+                        matched_pairs.append((call, reply))
             if matched_pairs:
                 ai_copy = msg.model_copy(
-                    update={"content": "", "tool_calls": matched_calls, "invalid_tool_calls": []}
+                    update={
+                        **remove_raw_tool_call_updates(msg),
+                        "content": "",
+                        "tool_calls": [call for call, _ in matched_pairs],
+                        "invalid_tool_calls": [],
+                    }
                 )
                 groups.append((ai_copy, matched_pairs))
 
@@ -781,9 +763,9 @@ class ContextSummarizer:
         # excerpt budget for results that cannot be retrieved again.
         used_chars = 0
         excerpt_chars = _AGENT_RESULT_EXCERPT_TOTAL_CHARS
-        updated_tool_msgs: Dict[str, ToolMessage] = {}
         for _, pairs in reversed(groups):
-            for call, tmsg in reversed(pairs):
+            for pair_index in range(len(pairs) - 1, -1, -1):
+                call, tmsg = pairs[pair_index]
                 content_str = str(tmsg.content or "")
                 tool_name = str(call.get("name") or tmsg.name or "")
                 if tool_name == "get_agent_result":
@@ -796,30 +778,31 @@ class ContextSummarizer:
                         excerpt = ""
                     elif used_chars + len(content_str) <= max_chars:
                         used_chars += len(content_str)
-                        updated_tool_msgs[tmsg.tool_call_id] = tmsg
                         continue
                     else:
                         excerpt = content_str[: min(_AGENT_RESULT_EXCERPT_MAX_CHARS, excerpt_chars)]
                     excerpt_chars -= len(excerpt)
-                    note = f"{_AGENT_RESULT_EXCERPT_PREFIX}; the result was already collected.]"
+                    note = (
+                        f"{_AGENT_RESULT_EXCERPT_PREFIX}; this call did not collect a result.]"
+                        if tmsg.status == "error"
+                        else f"{_AGENT_RESULT_EXCERPT_PREFIX}; the result was already collected.]"
+                    )
                     if excerpt:
                         note = f"{note}\n{excerpt}"
-                    updated_tool_msgs[tmsg.tool_call_id] = tmsg.model_copy(update={"content": note})
+                    pairs[pair_index] = (call, tmsg.model_copy(update={"content": note}))
                 elif (
                     content_str.startswith(_REFETCH_NOTE_PREFIX) or used_chars + len(content_str) <= max_chars
                 ):
                     if not content_str.startswith(_REFETCH_NOTE_PREFIX):
                         used_chars += len(content_str)
-                    updated_tool_msgs[tmsg.tool_call_id] = tmsg
                 else:
                     note = _build_refetch_note(tool_name, call.get("args"))
-                    updated_tool_msgs[tmsg.tool_call_id] = tmsg.model_copy(update={"content": note})
+                    pairs[pair_index] = (call, tmsg.model_copy(update={"content": note}))
 
         out: List[BaseMessage] = []
         for ai_copy, pairs in groups:
             out.append(ai_copy)
-            for _, tmsg in pairs:
-                out.append(updated_tool_msgs[tmsg.tool_call_id])
+            out.extend(tmsg for _, tmsg in pairs)
         return out
 
     def _calculate_summary_metrics(
@@ -865,33 +848,3 @@ class ContextSummarizer:
         )
 
         return summary_metrics
-
-    @staticmethod
-    def _is_summary_message(message: BaseMessage) -> bool:
-        """
-        Check if a message is a summary message created by the middleware.
-
-        Summary messages typically:
-        - Carry ``additional_kwargs["lc_source"] == "summarization"``
-        - Or contain phrases like "Summary of previous messages" / our reference header
-        """
-        additional_kwargs = getattr(message, "additional_kwargs", None)
-        if isinstance(additional_kwargs, dict) and additional_kwargs.get("lc_source") == "summarization":
-            return True
-
-        if not hasattr(message, 'content'):
-            return False
-
-        content = str(message.content).lower()
-
-        # Check for common summary indicators
-        summary_indicators = [
-            'summary of previous',
-            'summary of the previous',
-            'summarizing the previous',
-            'here is a summary',
-            'previous conversation summary',
-            'reference summary of earlier conversation',
-        ]
-
-        return any(indicator in content for indicator in summary_indicators)

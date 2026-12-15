@@ -12,6 +12,7 @@ from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id
 from cuga.backend.agent_spawn.runtime import (
     DEFAULT_COLLECT_BLOCK_TIMEOUT,
     SpawnAgentRuntime,
+    bound_subagent_wait_timeout,
     cancel_spawn_future,
     collect_block_timeout_seconds,
     pop_spawn_future,
@@ -95,7 +96,7 @@ def create_spawn_tools(
         share_workspace: bool = False,
         timeout: Optional[float] = None,
     ) -> str:
-        effective_timeout = default_sync_timeout if timeout is None else timeout
+        requested_timeout = default_sync_timeout if timeout is None else timeout
         rt = SpawnAgentRuntime.from_parent(
             parent_config,
             spawn_futures_ref=spawn_futures,
@@ -104,20 +105,24 @@ def create_spawn_tools(
 
         if mode == "async":
             return await rt.execute_async(task, share_workspace=share_workspace)
+        effective_timeout = bound_subagent_wait_timeout(requested_timeout)
         try:
             return await asyncio.wait_for(
                 rt.execute(task, share_workspace=share_workspace),
                 timeout=effective_timeout,
             )
         except asyncio.TimeoutError:
+            if effective_timeout < requested_timeout:
+                return "[SpawnTimeout] sync spawn_agent exceeded the remaining sandbox block time"
             return f"[SpawnTimeout] sync spawn_agent did not complete within {effective_timeout}s"
 
     async def get_agent_result(future_id: str, timeout: float = 60.0) -> str:
         if future_id not in spawn_futures:
             return f"Unknown future_id: {future_id!r}"
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
-        while loop.time() < deadline:
+        effective_timeout = bound_subagent_wait_timeout(timeout)
+        deadline = loop.time() + effective_timeout
+        while (remaining := deadline - loop.time()) > 0:
             entry = spawn_futures[future_id]
             if entry["status"] == "done":
                 result = entry.get("result") or ""
@@ -134,10 +139,12 @@ def create_spawn_tools(
                 pop_spawn_future(parent_thread_id, future_id)
                 spawn_futures.pop(future_id, None)
                 return err
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(min(0.5, remaining))
         cancel_spawn_future(parent_thread_id, future_id)
         pop_spawn_future(parent_thread_id, future_id)
         spawn_futures.pop(future_id, None)
+        if effective_timeout < timeout:
+            return f"[SpawnTimeout] Agent {future_id!r} exceeded the remaining sandbox block time"
         return f"[SpawnTimeout] Agent {future_id!r} did not complete within {timeout}s"
 
     spawn_tool = StructuredTool.from_function(

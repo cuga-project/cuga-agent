@@ -3297,6 +3297,8 @@ class CugaAgent:
 
         # Normal invocation case
         # Convert message to list of BaseMessage
+        from cuga.backend.cuga_graph.utils.message_utils import mark_active_user_task
+
         if isinstance(message, str):
             from langchain_core.messages import HumanMessage
 
@@ -3310,6 +3312,9 @@ class CugaAgent:
                 new_messages = [HumanMessage(content=message)]
         else:
             new_messages = message
+
+        if new_messages:
+            new_messages = mark_active_user_task(new_messages)
 
         # Auto-generate thread_id if not provided (required for checkpointer)
         if not thread_id:
@@ -3863,12 +3868,17 @@ class CugaAgent:
 
         # Normal streaming case
         # Convert message to list of BaseMessage
+        from cuga.backend.cuga_graph.utils.message_utils import mark_active_user_task
+
         if isinstance(message, str):
             from langchain_core.messages import HumanMessage
 
             messages = [HumanMessage(content=message)]
         else:
             messages = message
+
+        if messages:
+            messages = mark_active_user_task(messages)
 
         # Auto-generate thread_id if not provided (required for checkpointer)
         if not thread_id:

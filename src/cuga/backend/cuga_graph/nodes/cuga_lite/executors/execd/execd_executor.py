@@ -666,17 +666,30 @@ del _cuga_bootstrap
 
     @classmethod
     async def _run_remote(
-        cls, code: str, thread_id: Optional[str], *, block_timeout: Optional[int] = None
+        cls,
+        code: str,
+        thread_id: Optional[str],
+        *,
+        block_timeout: Optional[int] = None,
+        subagent_block: Optional[tool_callback.BlockHandle] = None,
     ) -> str:
         """Resolve the thread's context and execute code in it."""
         context_id = await cls._context_for_thread(thread_id)
         timeout_override = {"block_timeout": block_timeout} if block_timeout is not None else {}
+
+        async def execute_in_context(kernel_id: str) -> str:
+            if subagent_block is not None:
+                subagent_block.start_subagent_waits(
+                    block_timeout if block_timeout is not None else _block_timeout()
+                )
+            return await cls._execute(kernel_id, code, **timeout_override)
+
         try:
-            return await cls._execute(context_id, code, **timeout_override)
+            return await execute_in_context(context_id)
         except _KernelGone as exc:
             logger.warning(f"[execd:ctx] Kernel gone for thread={thread_id} ({exc}); creating a new context")
             cls._forget_thread(thread_id)
-            return await cls._execute(await cls._context_for_thread(thread_id), code, **timeout_override)
+            return await execute_in_context(await cls._context_for_thread(thread_id))
 
     @classmethod
     def has_context(cls, thread_id: Optional[str]) -> bool:
@@ -1021,6 +1034,7 @@ del _cuga_bootstrap
         apps_list: Optional[List[str]] = None,
         *,
         execution_timeout: Optional[float] = None,
+        subagent_only: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         if context_locals is None:
             context_locals = {}
@@ -1075,6 +1089,8 @@ del _cuga_bootstrap
             # The runner uses whole seconds. Round up so fractional sub-agent
             # deadlines retain their complete result-propagation allowance.
             sandbox_timeout = _block_timeout() if execution_timeout is None else math.ceil(execution_timeout)
+            if subagent_only:
+                sandbox_timeout = max(sandbox_timeout, _block_timeout())
             tool_timeout = float(getattr(settings.advanced_features, "tool_call_timeout", 30) or 30)
 
             async with tool_callback.registered_block(remote, thread_id, sandbox_timeout) as block:
@@ -1117,6 +1133,8 @@ import asyncio
 
                 t0 = time.monotonic()
                 timeout_override = {"block_timeout": sandbox_timeout} if execution_timeout is not None else {}
+                if subagent_only:
+                    timeout_override["subagent_block"] = block
                 try:
                     raw = await self._run_remote(complete_code, thread_id, **timeout_override)
                 finally:

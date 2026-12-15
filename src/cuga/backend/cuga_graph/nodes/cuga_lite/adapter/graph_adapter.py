@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import defaultdict, deque
 from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -30,7 +31,13 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
     enforce_step_limit,
 )
 from cuga.backend.cuga_graph.utils.harmony import contains_harmony_tokens, strip_harmony_tokens
-from cuga.backend.cuga_graph.utils.surrogates import cap_tool_call_nesting, repair_message, repair_surrogates
+from cuga.backend.cuga_graph.utils.message_utils import FC_MODE_VIOLATION_CORRECTION, active_user_task_text
+from cuga.backend.cuga_graph.utils.surrogates import (
+    cap_tool_call_nesting,
+    remove_raw_tool_call_updates,
+    repair_message,
+    repair_surrogates,
+)
 from cuga.backend.llm.finish_reason import extract_finish_reason, is_length_finish_reason
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     FC_PENDING_KEY,
@@ -42,6 +49,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.response_utils import (
     clean_empty_response_retry_meta,
     extract_code_from_response_tool_calls,
     replay_tool_call_updates,
+    tool_call_id_updates,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.sandbox_node import create_sandbox_node
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.bind_tools import (
@@ -56,7 +64,6 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import (
     resolved_runtime_model_name,
     runtime_defaults_for_model,
 )
-from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.find_tools import _first_user_message_text
 from cuga.backend.cuga_graph.nodes.cuga_lite.bind_tools.tool_names import resolve_tool_names
 from cuga.backend.cuga_graph.nodes.cuga_lite.nl_auto_continue_classifier import (
     BLOCKED_CLAIM_CORRECTION,
@@ -75,11 +82,6 @@ from cuga.config import settings
 
 
 _REASONING_KEYS = ("reasoning_content", "reasoning")
-
-FC_MODE_VIOLATION_CORRECTION = (
-    "You wrote a code block, but this session executes tools through native function-calling only. "
-    "Code is never run here. Issue the tool call natively instead, or give the final answer as plain text."
-)
 
 FC_BIND_FAILED = (
     "Function-calling mode could not advertise any tool natively (bind_tools failed or is unsupported "
@@ -147,17 +149,12 @@ def _unanswered_call_replies(calls: List[Any], invalid: List[Any], reason: str) 
     providers reject the next replay of the thread, so every id is answered even
     when the run ends here (step limit, spent budget).
     """
-    out: List[ToolMessage] = []
-    for prefix, group in (("call", calls), ("invalid", invalid)):
-        for index, call in enumerate(group):
-            call_id = str(call.get("id") or "") if isinstance(call, dict) else ""
-            name = str(call.get("name") or "unknown") if isinstance(call, dict) else "unknown"
-            out.append(
-                ToolMessage(
-                    content=reason, tool_call_id=call_id or f"{prefix}_{index}", name=name, status="error"
-                )
-            )
-    return out
+    return [
+        ToolMessage(
+            content=reason, tool_call_id=call["id"], name=call.get("name") or "unknown", status="error"
+        )
+        for call in [*calls, *invalid]
+    ]
 
 
 def _normalize_history_for_replay(messages: List[Any]) -> List[BaseMessage]:
@@ -181,6 +178,7 @@ def _normalize_history_for_replay(messages: List[Any]) -> List[BaseMessage]:
     """
     out: List[BaseMessage] = []
     pending: Dict[str, str] = {}  # call id -> tool name, from the last assistant turn
+    reply_ids: dict[str, deque[str]] = defaultdict(deque)  # historical id -> replay ids, in call order
 
     def close_pending() -> None:
         for call_id, name in pending.items():
@@ -193,19 +191,22 @@ def _normalize_history_for_replay(messages: List[Any]) -> List[BaseMessage]:
                 )
             )
         pending.clear()
+        reply_ids.clear()
 
     for m in messages or []:
         if isinstance(m, ToolMessage):
-            if m.tool_call_id in pending:
-                name = pending.pop(m.tool_call_id)
-                out.append(m.model_copy(update={"name": name}) if m.name != name else m)
+            if ids := reply_ids.get(m.tool_call_id):
+                call_id = ids.popleft()
+                name = pending.pop(call_id)
+                update = {"tool_call_id": call_id, "name": name}
+                out.append(m.model_copy(update=update) if (m.tool_call_id, m.name) != (call_id, name) else m)
             else:
                 close_pending()
                 out.append(HumanMessage(content=_tool_result_as_text(m.name, _message_text(m))))
             continue
         close_pending()
         if isinstance(m, AIMessage):
-            update = replay_tool_call_updates(m)
+            update, original_ids = replay_tool_call_updates(m)
             ak = update.get("additional_kwargs", m.additional_kwargs)
             if any(k in ak for k in _REASONING_KEYS):
                 update["additional_kwargs"] = {k: v for k, v in ak.items() if k not in _REASONING_KEYS}
@@ -213,8 +214,10 @@ def _normalize_history_for_replay(messages: List[Any]) -> List[BaseMessage]:
                 update["content"] = strip_harmony_tokens(m.content)
             msg = m.model_copy(update=update) if update else m
             if msg.tool_calls:
-                for call in msg.tool_calls:
-                    pending[str(call["id"])] = str(call.get("name") or "")
+                for call, original_id in zip(msg.tool_calls, original_ids):
+                    call_id = call["id"]
+                    pending[call_id] = call["name"]
+                    reply_ids[original_id].append(call_id)
                 out.append(msg)
             elif _message_text(msg).strip():
                 out.append(msg)
@@ -439,7 +442,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 configurable=configurable,
                 tools_context_ref=self._tools_context_ref,
                 tool_provider=self._base_tool_provider,
-                query=_first_user_message_text(getattr(state, "chat_messages", None)),
+                query=active_user_task_text(getattr(state, "chat_messages", None)),
                 run_config=config,
             )
         except RuntimeError:
@@ -689,14 +692,20 @@ class AgentGraphAdapter(CoreGraphAdapter):
         response = repair_message(response)
         finish_reason = extract_finish_reason(response)
         truncated = is_length_finish_reason(finish_reason)
-        tool_calls = list(getattr(response, "tool_calls", None) or [])
-        invalid_tool_calls = list(getattr(response, "invalid_tool_calls", None) or [])
         content = strip_harmony_tokens(normalize_assistant_text(getattr(response, "content", "")) or "")
         _ak = getattr(response, "additional_kwargs", None) or {}
         # Both spellings, same as normalize_response: WatsonX reports "reasoning" (#796).
         reasoning = normalize_assistant_text(_ak.get("reasoning_content") or _ak.get("reasoning"))
         if not isinstance(response, AIMessage):
-            response = AIMessage(content=content, tool_calls=tool_calls)
+            response = AIMessage(
+                content=content,
+                tool_calls=getattr(response, "tool_calls", None) or [],
+                invalid_tool_calls=getattr(response, "invalid_tool_calls", None) or [],
+            )
+        id_updates, _ = tool_call_id_updates(response)
+        if id_updates:
+            response = response.model_copy(update={**id_updates, **remove_raw_tool_call_updates(response)})
+        tool_calls, invalid_tool_calls = response.tool_calls, response.invalid_tool_calls
 
         max_steps = self.resolve_max_steps(state, cfg.get("cuga_lite_max_steps"))
         new_step_count: int = state.step_count + 1
@@ -857,11 +866,15 @@ class AgentGraphAdapter(CoreGraphAdapter):
                     continue
                 cont_text = normalize_assistant_text(getattr(cont_resp, "content", ""), strip_outer=False)
                 cont_text = strip_harmony_tokens(repair_surrogates(cont_text))
+                cont_reason = extract_finish_reason(cont_resp)
+                cont_truncated = is_length_finish_reason(cont_reason)
                 if not cont_text.strip():
+                    if cont_text and cont_truncated:
+                        parts.append(cont_text)
                     continue
                 parts.append(cont_text)
-                finish_reason = extract_finish_reason(cont_resp)
-                still_truncated = is_length_finish_reason(finish_reason)
+                finish_reason = cont_reason
+                still_truncated = cont_truncated
                 if not still_truncated:
                     break
 
