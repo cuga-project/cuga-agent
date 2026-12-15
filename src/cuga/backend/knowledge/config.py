@@ -7,6 +7,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field, fields as dc_fields
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 logger = logging.getLogger("cuga.knowledge")
@@ -408,6 +409,65 @@ def knowledge_vector_backend_for_settings(settings: Any) -> str:
     return "storage_local"
 
 
+_UNSET = object()
+
+
+def _layer_value(data: Any, dotted: str) -> Any:
+    for part in dotted.split("."):
+        if not isinstance(data, dict) or part not in data:
+            return _UNSET
+        data = data[part]
+    return data
+
+
+def _set_by_operator(dotted: str, current: Any, layers: list[Any], environ: Mapping[str, str]) -> bool:
+    """Whether ``dotted`` was set by the operator rather than only by the shipped files.
+
+    True when ``settings.local.toml`` sets it, when its ``DYNACONF_<SECTION>__<KEY>`` env
+    var is set, or when one of its deprecated env names (``cuga.config_aliases``) is set
+    with a value the load could apply. The value does not matter: an operator value equal
+    to the shipped default still counts. ``layers`` are ``cuga.config.settings_layers()``.
+    """
+    from cuga import config_aliases
+    from cuga.config_refs import clean_env_value, coerce_like, dynaconf_env_name
+
+    if any(layer.name == "local" and _layer_value(layer.data, dotted) is not _UNSET for layer in layers):
+        return True
+    if (environ.get(dynaconf_env_name(dotted)) or "").strip():
+        return True
+    for old, key in config_aliases.SETTING_ALIASES.items():
+        raw = environ.get(old) if key == dotted else None
+        value = clean_env_value(old, raw) if raw else ""
+        if not value:
+            continue
+        try:
+            coerce_like(value, current)
+        except ValueError:
+            continue  # the load ignored it with a warning, so the shipped value stands
+        return True
+    return False
+
+
+def _settings_override(settings_obj: Any, dotted: str) -> Any:
+    """The value of ``dotted`` when the operator set it (see :func:`_set_by_operator`), else ``_UNSET``.
+
+    Such a value is an explicit operator choice, so it wins over the RAG profile, as the
+    ``CUGA_MAX_INGEST_WORKERS`` env var did before. Only the live ``cuga.config.settings``
+    has load history; any other object (for example a plain dict) gives ``_UNSET``.
+    """
+    import sys
+
+    cuga_config = sys.modules.get("cuga.config")
+    if cuga_config is None or settings_obj is not getattr(cuga_config, "settings", None):
+        return _UNSET
+    current = settings_obj.get(dotted)
+    if current is None:
+        return _UNSET
+    if _set_by_operator(dotted, current, cuga_config.settings_layers(), os.environ):
+        return current
+    return _UNSET
+
+
 def _profile_key(
     env_key: str,
     profile: dict[str, Any],
@@ -429,8 +489,8 @@ def _profile_key(
     left no working way to lower ``embedding_batch_size`` on a
     memory-constrained deployment short of editing TOML inside the image.
 
-    Mirrors the ``CUGA_MAX_INGEST_WORKERS`` escape hatch already used for
-    ingest concurrency below. A bad value fails loudly at startup via the
+    Mirrors the operator override of ``knowledge.engine.max_ingest_workers``
+    used for ingest concurrency below. A bad value fails loudly at startup via the
     cast plus the range checks in ``__post_init__``.
     """
     raw = os.environ.get(env_key)
@@ -1102,6 +1162,7 @@ class KnowledgeConfig:
         docling = kb.get("docling", {})
         adaptation = kb.get("client_adaptation", {})
 
+        _max_ingest_workers_override = _settings_override(settings, "knowledge.engine.max_ingest_workers")
         persist_dir_str = kb.get("persist_dir", "")
         persist_dir = Path(persist_dir_str) if persist_dir_str else Path.cwd() / ".cuga" / "knowledge"
 
@@ -1185,12 +1246,15 @@ class KnowledgeConfig:
             max_search_attempts=profile_search.get(
                 "max_search_attempts", search.get("max_search_attempts", 3)
             ),
-            # CUGA_MAX_INGEST_WORKERS env wins so CLI/container ops can tune
-            # ingest concurrency without editing TOML. Bad value fails loudly
-            # at startup (int cast + the >=1 check in __post_init__).
+            # An operator-set knowledge.engine.max_ingest_workers (settings.local.toml,
+            # DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS or the deprecated
+            # CUGA_MAX_INGEST_WORKERS) wins over the profile, so ops can tune ingest
+            # concurrency without editing TOML. Bad value fails loudly at startup
+            # (int cast + the >=1 check in __post_init__).
             max_ingest_workers=int(
-                os.environ.get("CUGA_MAX_INGEST_WORKERS")
-                or profile_engine.get("max_ingest_workers", engine.get("max_ingest_workers", 2))
+                _max_ingest_workers_override
+                if _max_ingest_workers_override is not _UNSET
+                else profile_engine.get("max_ingest_workers", engine.get("max_ingest_workers", 2))
             ),
             max_pending_tasks=engine.get("max_pending_tasks", 10),
             embedding_batch_size=_profile_key(

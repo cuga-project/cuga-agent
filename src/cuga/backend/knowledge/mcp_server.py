@@ -1,6 +1,14 @@
 """Knowledge MCP server — 7 tools exposed to the agent.
 
-Supports both HTTP and stdio transports (configurable via knowledge_settings.toml).
+Supports both HTTP and stdio transports. The main server hosts it over HTTP when
+``knowledge.mcp.transport`` is ``"http"`` (the shipped value), on ``knowledge.mcp.port``.
+
+Run as ``python -m cuga.backend.knowledge.mcp_server``, it serves stdio unless given
+``--transport http`` (with ``--port``, default ``knowledge.mcp.port``). ``--transport http``
+replaces the deprecated ``CUGA_KNOWLEDGE_TRANSPORT=http``, which no longer switches this
+entry point. ``knowledge.mcp.transport`` (and ``DYNACONF_KNOWLEDGE__MCP__TRANSPORT``) does
+not apply here either: the registry starts this module as a stdio subprocess, and the
+shipped ``"http"`` would break that pipe.
 Forwards requests to the backend via HTTP.
 Run identity is supplied through authenticated MCP request metadata.
 """
@@ -20,7 +28,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.executors.filesystem.paths import (
     VIRTUAL_WORKSPACE_ROOT,
     resolve_workspace_path,
 )
-from cuga.backend.knowledge.internal_token import read_token_file, resolve_env
+from cuga.backend.knowledge.internal_token import read_token_file, resolve_env, resolve_env_value
 
 logger = logging.getLogger("cuga.knowledge")
 
@@ -31,13 +39,31 @@ _resolve_env = resolve_env
 
 
 def _default_backend_url() -> str:
-    require_https = os.getenv("DYNACONF_AUTH__REQUIRE_HTTPS", "").lower() in ("true", "1", "yes", "on")
+    """The address ``server/main.py`` gives this server when ``CUGA_BACKEND_URL`` is not set.
+
+    Settings resolve ``env://CUGA_BACKEND_URL`` when they load, which is before the main
+    process sets the env var for the in-process HTTP server. This default therefore uses the
+    same scheme and port rules as ``server/main.py``, so that path reaches the same backend.
+    """
+    from cuga.config import settings
+
+    auth = settings.get("auth")
+    require_https = bool(auth.get("require_https", False)) if auth else False
     ssl_enabled = bool(os.getenv("SSL_KEYFILE", "").strip() and os.getenv("SSL_CERTFILE", "").strip())
     scheme = "https" if require_https or ssl_enabled else "http"
-    return f"{scheme}://localhost:7860"
+    return f"{scheme}://localhost:{os.getenv('PORT', '7860')}"
 
 
-CUGA_BACKEND_URL = _resolve_env("CUGA_BACKEND_URL", _default_backend_url()).rstrip("/")
+def _backend_url() -> str:
+    """``service_urls.backend_url`` (env ``CUGA_BACKEND_URL``), or the main server's address."""
+    from cuga.config import settings
+
+    service_urls = settings.get("service_urls")
+    configured = service_urls.get("backend_url") if service_urls else None
+    return resolve_env_value("CUGA_BACKEND_URL", configured, _default_backend_url()).rstrip("/")
+
+
+CUGA_BACKEND_URL = _backend_url()
 CUGA_INTERNAL_TOKEN_FILE = _resolve_env(
     "CUGA_INTERNAL_TOKEN_FILE", str(Path.cwd() / ".cuga" / ".internal_token")
 )
@@ -402,10 +428,46 @@ def run_http(host: str = "127.0.0.1", port: int = 8113):
     )
 
 
-if __name__ == "__main__":
-    transport = os.getenv("CUGA_KNOWLEDGE_TRANSPORT", "stdio")
-    if transport == "http":
-        port = int(os.getenv("CUGA_KNOWLEDGE_PORT", "8113"))
-        run_http(host="127.0.0.1", port=port)
+def _parse_args(argv: list[str] | None = None):
+    """Command-line options for ``python -m cuga.backend.knowledge.mcp_server``.
+
+    The registry starts this module as a stdio subprocess, so stdio is the default here.
+    ``knowledge.mcp.transport`` / ``DYNACONF_KNOWLEDGE__MCP__TRANSPORT`` do not choose it:
+    that setting says whether the main server hosts this server over HTTP, and its shipped
+    value is ``"http"``. ``--transport http`` replaces the deprecated
+    ``CUGA_KNOWLEDGE_TRANSPORT=http``.
+    """
+    import argparse
+
+    from cuga.config import settings
+
+    parser = argparse.ArgumentParser(description="CUGA knowledge MCP server")
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "http"),
+        default="stdio",
+        help=(
+            "stdio (default) or http. Replaces the deprecated CUGA_KNOWLEDGE_TRANSPORT env var; "
+            "knowledge.mcp.transport (DYNACONF_KNOWLEDGE__MCP__TRANSPORT) does not apply here, "
+            "because the registry runs this module over stdio and that setting ships as http."
+        ),
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(settings.get("knowledge.mcp.port", 8113)),
+        help="HTTP port (default: knowledge.mcp.port)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_args(argv)
+    if args.transport == "http":
+        run_http(host="127.0.0.1", port=args.port)
     else:
         mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()
