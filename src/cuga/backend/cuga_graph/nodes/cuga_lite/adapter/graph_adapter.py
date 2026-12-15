@@ -895,7 +895,20 @@ class AgentGraphAdapter(CoreGraphAdapter):
                     AIMessage(content="".join(parts)),
                     HumanMessage(content=FC_TRUNCATED_CONTINUE_PROMPT),
                 ]
-                cont_resp, _ = await self._invoke_fc_model(continuation_model, cont_msgs, invoke_config)
+                try:
+                    # Same context-overflow recovery as the first call of the turn.
+                    (cont_resp, _), _, _ = await ainvoke_with_overflow_recovery(
+                        continuation_model,
+                        cont_msgs,
+                        ainvoke_fn=lambda payload: self._invoke_fc_model(
+                            continuation_model, payload, invoke_config
+                        ),
+                        history_start=history_start,
+                        active_task_index=history_start + task_index if task_index is not None else None,
+                    )
+                except ContextWindowOverflowError:
+                    logger.warning("[fc] continuation exceeded the context window after the recovery retry")
+                    break
                 if cont_resp is None:
                     break
                 if getattr(cont_resp, "tool_calls", None) or getattr(cont_resp, "invalid_tool_calls", None):

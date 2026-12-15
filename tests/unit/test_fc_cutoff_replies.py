@@ -47,7 +47,10 @@ class _SequenceModel:
 
     async def ainvoke(self, messages, config=None, **kwargs):
         self.calls.append(list(messages))
-        return self._responses.pop(0)
+        response = self._responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
 
 
 async def _write_doc(content: str = "") -> str:
@@ -489,3 +492,31 @@ async def test_capped_call_cannot_enter_script_alongside_valid_call():
     capped, valid = cmd.update["cuga_lite_metadata"]["fc_pending"]
     assert capped["id"] == "capped" and capped["reply"]["status"] == "error"
     assert valid["id"] == "safe" and valid["var"]
+
+
+class ContextWindowExceededError(Exception):
+    """Named like the provider error that overflow recovery recognizes by type."""
+
+
+@pytest.mark.unit
+async def test_text_continuation_uses_context_overflow_recovery():
+    """A continuation that overflows the context window is compacted and retried once."""
+    initial = AIMessage(content="First part ", response_metadata={"finish_reason": "length"})
+    rest = AIMessage(content="and the rest.", response_metadata={"finish_reason": "stop"})
+    unbound = _SequenceModel([ContextWindowExceededError("too long"), rest])
+    cmd = await _turn(_adapter(), _SequenceModel([initial]), _state(), active_model=unbound)
+
+    assert cmd.goto == END
+    assert cmd.update["final_answer"] == "First part and the rest."
+    assert len(unbound.calls) == 2
+
+
+@pytest.mark.unit
+async def test_text_continuation_that_still_overflows_ends_as_cut_off():
+    """When the recovery retry also overflows, the reply is handled as still cut off."""
+    initial = AIMessage(content="First part.", response_metadata={"finish_reason": "length"})
+    unbound = _SequenceModel([ContextWindowExceededError("too long"), ContextWindowExceededError("still")])
+    cmd = await _turn(_adapter(), _SequenceModel([initial]), _state(), active_model=unbound)
+
+    assert cmd.goto == END
+    assert cmd.update["error"] == FC_TRUNCATED_TEXT_ERROR
