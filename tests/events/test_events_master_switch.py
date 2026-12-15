@@ -33,16 +33,11 @@ pytestmark = pytest.mark.unit
 # blanks the environment poisoned unrelated tests further down the run — the singleton captures
 # whatever the environment looked like at first import. The /run mounting half of the switch is
 # therefore tested in test_split_service.py, which already builds a real client properly.
-# `events_switch` (conftest.py) imports `cuga.config` BEFORE `gates` blanks anything, so the
-# singleton never loads from a blanked environment.
 
 
 @pytest.fixture
 def gates(monkeypatch, events_switch):
-    """Turn the switch off and neutralise every gate variable for ONE test.
-
-    Hands back a setter: ``gates.switch(value)`` sets ``settings.events.enabled`` (restored after
-    the test by ``events_switch``), ``gates.setenv`` sets an env var.
+    """Turn the switch off and neutralise every gate variable for ONE test; ``gates.switch`` sets it.
 
     Two deliberate choices here, both learned the hard way:
 
@@ -53,9 +48,6 @@ def gates(monkeypatch, events_switch):
     * Opt-in, not autouse. Blanking six variables for every test in the file leaked into unrelated
       suites that ran afterwards and failed three of them. A fixture each test asks for keeps the
       blast radius to the test that wants it.
-
-    The switch is set to False explicitly, because a developer's `.env` may have turned it on
-    through the deprecated CUGA_EVENTS_ENABLED when settings loaded.
     """
     events_switch(False)
     for var in (
@@ -76,17 +68,8 @@ def test_off_by_default(gates):
     assert events_bridge.events_enabled() is False
 
 
-def test_the_old_env_name_alone_does_nothing_at_runtime(gates):
-    """The switch is read from settings. CUGA_EVENTS_ENABLED is mapped into settings at LOAD
-    (tests/unit/test_behavior_switch_settings.py covers that); setting it later changes nothing."""
-    gates.setenv("CUGA_EVENTS_ENABLED", "true")
-    assert events_bridge.events_enabled() is False
-
-
 @pytest.mark.parametrize("value", [True, 1, "1", "true", "TRUE", "yes", "On", " true "])
 def test_accepts_the_usual_spellings(gates, value):
-    """A bool from settings.toml, an int or a string from a DYNACONF_ value (Dynaconf parses
-    `1` to int 1 and leaves `TRUE`/`yes` as strings)."""
     gates.switch(value)
     assert events_bridge.events_enabled() is True
 

@@ -100,24 +100,17 @@ async def test_published_config_uses_cuga_secret_resolution(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_explicit_evolve_model_is_preserved(monkeypatch):
-    from cuga.backend.server import config_store
-
-    load = AsyncMock()
-    monkeypatch.setattr(config_store, "load_config", load)
-    monkeypatch.setenv("EVOLVE_MODEL_NAME", "custom-model")
-    await llm_config.configure_bundled_llm()
-    load.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_inherit_llm_off_in_settings_skips_inheritance(monkeypatch):
+@pytest.mark.parametrize("explicit", ["model", "no_inherit"])
+async def test_explicit_evolve_configuration_is_preserved(monkeypatch, explicit):
     from cuga.backend.server import config_store
     from cuga.config import settings
 
     load = AsyncMock()
     monkeypatch.setattr(config_store, "load_config", load)
-    monkeypatch.setitem(settings.evolve, "inherit_llm", False)
+    if explicit == "model":
+        monkeypatch.setenv("EVOLVE_MODEL_NAME", "custom-model")
+    else:
+        monkeypatch.setitem(settings.evolve, "inherit_llm", False)
     await llm_config.configure_bundled_llm()
     load.assert_not_called()
 

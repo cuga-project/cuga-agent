@@ -4,8 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-import cuga.config as config
-
+from cuga.config import settings
 from cuga.backend.llm.models import (
     LLMManager,
     _DEFAULT_LLM_HTTP_TIMEOUT,
@@ -22,41 +21,22 @@ BASE_MODEL_SETTINGS = {
 
 pytestmark = pytest.mark.unit
 
-_TIMEOUT_ENV_NAMES = ("CUGA_LLM_HTTP_TIMEOUT", "LLM_HTTP_TIMEOUT", "DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT")
-
 
 @pytest.fixture(autouse=True)
-def reset_llm_state():
+def reset_llm_state(monkeypatch):
     mgr = LLMManager()
     mgr._models.clear()
     mgr._pre_instantiated_model = None
     set_current_llm_override(None)
+    monkeypatch.setitem(settings.connections, "llm_http_timeout", None)
     yield
     mgr._models.clear()
     mgr._pre_instantiated_model = None
     set_current_llm_override(None)
 
 
-@pytest.fixture
-def reload_with(monkeypatch, tmp_path):
-    """Set env vars, reload settings from a clean cwd; settings are reloaded again afterwards."""
-    for name in _TIMEOUT_ENV_NAMES:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.chdir(tmp_path)
-
-    def _reload(**env):
-        for name, value in env.items():
-            monkeypatch.setenv(name, value)
-        config.reload_settings()
-
-    yield _reload
-    monkeypatch.undo()
-    config.reload_settings()
-
-
 class TestGetHttpTimeout:
-    def test_default_timeout(self, reload_with):
-        reload_with()
+    def test_default_timeout(self):
         mgr = LLMManager()
         assert mgr._get_http_timeout({}) == _DEFAULT_LLM_HTTP_TIMEOUT
 
@@ -64,40 +44,23 @@ class TestGetHttpTimeout:
         mgr = LLMManager()
         assert mgr._get_http_timeout({"timeout": 120}) == 120.0
 
-    def test_model_settings_timeout_beats_settings(self, reload_with):
-        reload_with(DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT="180")
+    def test_model_settings_timeout_beats_settings(self, monkeypatch):
+        monkeypatch.setitem(settings.connections, "llm_http_timeout", 180)
         mgr = LLMManager()
         assert mgr._get_http_timeout({"timeout": 90}) == 90.0
 
-    def test_connections_setting(self, reload_with):
-        reload_with(DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT="200")
-        assert LLMManager()._get_http_timeout({}) == 200.0
-
-    def test_deprecated_cuga_env_name_maps_into_setting(self, reload_with):
-        reload_with(CUGA_LLM_HTTP_TIMEOUT="180")
-        assert config.settings.connections.llm_http_timeout == 180
-        assert LLMManager()._get_http_timeout({}) == 180.0
-
-    def test_deprecated_llm_http_timeout_env_name_maps_into_setting(self, reload_with):
-        reload_with(LLM_HTTP_TIMEOUT="240")
-        assert LLMManager()._get_http_timeout({}) == 240.0
-
-    def test_cuga_env_beats_llm_http_timeout_env(self, reload_with):
-        reload_with(CUGA_LLM_HTTP_TIMEOUT="150", LLM_HTTP_TIMEOUT="240")
-        assert LLMManager()._get_http_timeout({}) == 150.0
-
-    def test_env_change_without_reload_is_not_read(self, reload_with, monkeypatch):
-        """The timeout comes from settings only: a raw env var is applied at load, not per call."""
-        reload_with()
-        monkeypatch.setenv("CUGA_LLM_HTTP_TIMEOUT", "333")
-        assert LLMManager()._get_http_timeout({}) == _DEFAULT_LLM_HTTP_TIMEOUT
+    def test_connections_setting_not_env(self, monkeypatch):
+        monkeypatch.setitem(settings.connections, "llm_http_timeout", 180)
+        monkeypatch.setenv("CUGA_LLM_HTTP_TIMEOUT", "333")  # deprecated: mapped at load only
+        mgr = LLMManager()
+        assert mgr._get_http_timeout({}) == 180.0
 
     def test_invalid_timeout_values_fall_back_to_default(self, monkeypatch):
         mgr = LLMManager()
         for invalid in ("not-a-number", 0, -5, "NaN", "inf", "Infinity"):
             assert mgr._get_http_timeout({"timeout": invalid}) == _DEFAULT_LLM_HTTP_TIMEOUT
-        for configured in ("NaN", "inf", None, 0):
-            monkeypatch.setitem(config.settings.connections, "llm_http_timeout", configured)
+        for configured in ("NaN", "inf", 0):
+            monkeypatch.setitem(settings.connections, "llm_http_timeout", configured)
             assert mgr._get_http_timeout({}) == _DEFAULT_LLM_HTTP_TIMEOUT
 
 

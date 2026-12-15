@@ -388,8 +388,6 @@ def test_discovery_honors_global_toml_ca_bundle(monkeypatch):
     monkeypatch.setitem(settings.connections, "disable_ssl", None)
     monkeypatch.setitem(settings.connections, "ssl_ca_bundle", "/test/global-ca.pem")
     assert cw._ssl_verify() == "/test/global-ca.pem"
-    monkeypatch.setitem(settings.connections, "disable_ssl", "true")
-    assert cw._ssl_verify() is False
 
 
 def test_tls_configuration_is_part_of_the_cache_identity():

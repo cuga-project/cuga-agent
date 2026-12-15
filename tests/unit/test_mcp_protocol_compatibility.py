@@ -93,8 +93,6 @@ async def test_chat_agent_reuses_live_session_and_cleans_up(monkeypatch):
         """Greet a user."""
         return f"hello {name}"
 
-    from cuga.config import settings
-
     monkeypatch.setitem(settings.advanced_features, "use_legacy_execution", False)
     monkeypatch.setattr(
         "cuga.backend.cuga_graph.nodes.chat.chat_agent.chat_agent.check_sse_availability",
@@ -241,8 +239,6 @@ async def test_chat_setup_cancellation_closes_owned_adapter(monkeypatch):
     async def wait_for_cancellation(self):
         started.set()
         await asyncio.Event().wait()
-
-    from cuga.config import settings
 
     monkeypatch.setitem(settings.advanced_features, "use_legacy_execution", False)
     monkeypatch.setattr(

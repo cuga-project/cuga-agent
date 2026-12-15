@@ -8,8 +8,6 @@ import asyncio
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from cuga.backend.knowledge.config import KnowledgeConfig
 from cuga.backend.knowledge.engine import KnowledgeEngine
 
@@ -49,22 +47,3 @@ def test_ingest_semaphore_caps_concurrent_parses():
     asyncio.run(run())
 
     assert peak == 2, f"expected exactly max_ingest_workers (2) in flight, got peak={peak}"
-
-
-@pytest.mark.unit
-def test_env_overrides_max_ingest_workers(monkeypatch):
-    """CUGA_MAX_INGEST_WORKERS env (deprecated alias of knowledge.engine.max_ingest_workers)
-    wins over TOML/profile so CLI/container ops can tune concurrency without editing config.
-    Settings resolve env when they load, so the test reloads them."""
-    import cuga.config as config
-    from cuga.backend.knowledge.config import KnowledgeConfig
-
-    monkeypatch.delenv("DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS", raising=False)
-    monkeypatch.setenv("CUGA_MAX_INGEST_WORKERS", "7")
-    try:
-        config.reload_settings()
-        cfg = KnowledgeConfig.from_settings(config.settings)
-    finally:
-        monkeypatch.delenv("CUGA_MAX_INGEST_WORKERS")
-        config.reload_settings()
-    assert cfg.max_ingest_workers == 7

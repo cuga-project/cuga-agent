@@ -24,19 +24,16 @@ from cuga.backend.cuga_graph.policy.models import (  # noqa: E402
     PolicyType,
 )
 
-# Local storage and local embeddings only: no live service, no LLM, runs in well under a second.
 pytestmark = pytest.mark.unit
 
 
 @pytest_asyncio.fixture
 async def storage():
     """Create a test storage instance with embeddings."""
-    # [storage.embedding] (default: local, BAAI/bge-small-en-v1.5)
     from cuga.backend.storage.embedding import get_embedding_config
 
-    emb_cfg = get_embedding_config()
-    embedding_provider = emb_cfg["provider"]
-    embedding_model = emb_cfg["model"]
+    emb = get_embedding_config()
+    embedding_provider, embedding_model = emb["provider"], emb["model"]
 
     # Get correct embedding dimension for the model
     from cuga.backend.cuga_graph.policy.utils import get_embedding_dimension
@@ -388,13 +385,10 @@ if __name__ == "__main__":
         from cuga.backend.cuga_graph.policy.storage import PolicyStorage
         from cuga.backend.cuga_graph.policy.agent import PolicyAgent
         from cuga.backend.cuga_graph.policy.utils import get_embedding_dimension
-
         from cuga.backend.storage.embedding import get_embedding_config
 
-        # [storage.embedding] (default: local, BAAI/bge-small-en-v1.5)
-        emb_cfg = get_embedding_config()
-        embedding_provider = emb_cfg["provider"]
-        embedding_model = emb_cfg["model"]
+        emb = get_embedding_config()
+        embedding_provider, embedding_model = emb["provider"], emb["model"]
         embedding_dim = get_embedding_dimension(embedding_provider, embedding_model)
 
         # Create storage

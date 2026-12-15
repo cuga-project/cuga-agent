@@ -16,7 +16,6 @@ from fastapi.testclient import TestClient
 from cuga.backend.events.agent_store import AgentStore
 from cuga.backend.events.runtime import AgentSpec, HttpRuntime, make_runtime
 
-# In-process: a fake CUGA over httpx.MockTransport and TestClient apps, no live service.
 pytestmark = pytest.mark.unit
 
 

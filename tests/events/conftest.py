@@ -96,18 +96,8 @@ def closed_gates(monkeypatch):
 
 
 @pytest.fixture
-def events_switch():
-    """Set ``settings.events.enabled`` (the master switch, was env CUGA_EVENTS_ENABLED) for ONE test.
-
-    The switch is a setting now, read through ``settings`` at each call, so a test sets the
-    setting rather than an env var. The value at the start of the test is restored afterwards.
-    """
+def events_switch(monkeypatch):
+    """Set ``settings.events.enabled`` (the master switch) for ONE test; restored afterwards."""
     from cuga.config import settings
 
-    original = settings.get("events.enabled", False)
-
-    def set_switch(value) -> None:
-        settings.set("events.enabled", value)
-
-    yield set_switch
-    settings.set("events.enabled", original)
+    return lambda value: monkeypatch.setitem(settings.events, "enabled", value)

@@ -32,8 +32,6 @@ def reset_llm_state(monkeypatch):
     set_current_llm_override(None)
     for key in ("MINIMAX_BASE_URL", "MINIMAX_REGION"):
         monkeypatch.delenv(key, raising=False)
-    # The model name comes from settings (llm.model_name), loaded once; a developer's or CI's
-    # DYNACONF_LLM__MODEL_NAME / MODEL_NAME must not leak into these defaults.
     monkeypatch.setitem(settings.llm, "model_name", "")
     yield
     mgr._models.clear()

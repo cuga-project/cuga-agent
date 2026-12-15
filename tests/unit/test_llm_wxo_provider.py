@@ -88,8 +88,6 @@ def reset_llm_state(monkeypatch):
     FakeChatWxO.instances.clear()
     for key in ("WXO_API_KEY", "WXO_INSTANCE_URL"):
         monkeypatch.delenv(key, raising=False)
-    # The model name comes from settings (llm.model_name), loaded once; a developer's or CI's
-    # DYNACONF_LLM__MODEL_NAME / MODEL_NAME must not leak into these defaults.
     monkeypatch.setitem(settings.llm, "model_name", "")
     yield
     mgr._models.clear()
@@ -455,10 +453,7 @@ class TestWxoContextProfile:
 
 
 def _stub_active_platform(platform, model_name=""):
-    """Settings stub exposing what resolve_llm_api_key_ref reads.
-
-    agent.code.model.platform (the active platform) and llm.model_name (the fallback hint).
-    """
+    """Settings stub exposing what resolve_llm_api_key_ref reads: the platform and llm.model_name."""
     return SimpleNamespace(
         agent=SimpleNamespace(code=SimpleNamespace(model={"platform": platform})),
         llm={"model_name": model_name},
@@ -505,7 +500,6 @@ class TestWxoSecretHint:
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
         monkeypatch.delenv("WXO_API_KEY", raising=False)
-        # The stub serves a misleading llm.model_name hint (contains "watsonx/").
         with patch("cuga.config.settings", _stub_active_platform("wxo", WXO_DEFAULT_MODEL_NAME)):
             assert resolve_llm_api_key_ref() == "db://wxo-api-key"
 
@@ -513,7 +507,6 @@ class TestWxoSecretHint:
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
         monkeypatch.delenv("WXO_API_KEY", raising=False)
-        # The stub serves a misleading llm.model_name hint (contains "openai").
         with patch("cuga.config.settings", _stub_active_platform("wxo", "groq/openai/gpt-oss-120b")):
             assert resolve_llm_api_key_ref() == "db://wxo-api-key"
 
@@ -523,7 +516,6 @@ class TestWxoSecretHint:
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
         monkeypatch.delenv("GROQ_API_KEY", raising=False)
-        # The stub serves a misleading llm.model_name hint (groq's own default id).
         with patch("cuga.config.settings", _stub_active_platform("groq", "openai/gpt-oss-120b")):
             assert resolve_llm_api_key_ref() == "db://groq-api-key"
 
