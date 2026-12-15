@@ -1357,7 +1357,10 @@ def start(
             managed_path = ensure_managed_mcp_file_exists(get_managed_mcp_path())
             os.environ["MCP_SERVERS_FILE"] = "none"
             _apply_local_demo_workspace_env()
-            logger.info(f"Manager mode: policy filesystem sync disabled, MCP_SERVERS_FILE={managed_path}")
+            logger.info(
+                "Manager mode: policy filesystem sync disabled, MCP_SERVERS_FILE=none (database mode), "
+                f"managed file {managed_path}"
+            )
             setup_demo_manage_config(
                 "manager",
                 tools=resolved_tools,
