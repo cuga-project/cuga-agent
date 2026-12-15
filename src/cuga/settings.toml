@@ -201,6 +201,8 @@ forward_sync_subagent_events = true
 # Seconds; default sync timeout for spawn_agent. A code block that calls spawn_agent or get_agent_result
 # uses at least this limit plus one second and keeps any larger backend block timeout. Tool waits are
 # bounded by the remaining block time. Blocks that call no sub-agent tool keep their backend timeout.
+# The local and execd backends apply this limit. The e2b backend does not: its blocks always stop at
+# advanced_features.sandbox_execution_timeout.
 # Env: DYNACONF_AGENT_SPAWN__COLLECT_BLOCK_TIMEOUT
 collect_block_timeout = 120
 # Maximum character length for spawn_agent task descriptions. 0 = no limit (default).

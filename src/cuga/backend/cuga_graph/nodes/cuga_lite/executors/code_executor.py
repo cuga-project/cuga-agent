@@ -295,6 +295,8 @@ class CodeExecutor:
         try:
             if mode in ('e2b', 'execd'):
                 executor = cls._get_e2b_executor() if mode == 'e2b' else cls._get_execd_executor()
+                # Only execd accepts a per-block deadline. e2b always applies
+                # advanced_features.sandbox_execution_timeout, also to sub-agent blocks.
                 timeout_override = (
                     {"execution_timeout": execution_timeout}
                     if mode == 'execd' and execution_timeout is not None
