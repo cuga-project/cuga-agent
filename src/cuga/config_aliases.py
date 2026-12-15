@@ -13,6 +13,8 @@ Applied at every settings load by :mod:`cuga.config_refs`:
   name when ``NEW`` is unset.
 * ``REMOVED_ENV_NAMES``: an old env var that no longer does anything. When it is set,
   a warning names what to use instead; its value is ignored.
+* ``REMOVED_ENV_PATTERNS``: like ``REMOVED_ENV_NAMES``, for a family of old env vars
+  matched by a regular expression (one warning per matching name that is set).
 
 The bundle design (config-bundles.md, D16) reuses these tables as its rename table.
 Keep this module free of imports: :mod:`cuga.config` loads it at import time.
@@ -70,6 +72,23 @@ REMOVED_ENV_NAMES: dict[str, str] = {
     "CUGA_LOAD_POLICIES": (
         "put policies in the policies folder (.cuga, policy.cuga_folder); "
         "policy.auto_load_policies loads them at startup"
+    ),
+    # Internal values the CLI no longer writes.
+    "CUGA_MANAGER_MODE": "nothing to set by hand: `cuga start manager` sets manager mode itself",
+    "CUGA_AGENT_NAME": "nothing replaces it; the agent name is no longer used",
+    "CUGA_AGENT_DESCRIPTION": "nothing replaces it; the agent description is no longer used",
+}
+
+# Regular expression (full match, case-sensitive) -> what to use instead, for families
+# of removed env vars. Names in SETTING_ALIASES never count as a match.
+REMOVED_ENV_PATTERNS: dict[str, str] = {
+    # Per-section overrides of the removed instructions.toml (Dynaconf env prefix
+    # INSTRUCTIONS, e.g. INSTRUCTIONS_ANSWER__INSTRUCTIONS).
+    r"INSTRUCTIONS_(?i:[a-z0-9_]+__instructions)": (
+        "the answer instructions file is <final_answer.instructions_base_path>/"
+        "<final_answer.instruction_set>/answer.md (DYNACONF_FINAL_ANSWER__INSTRUCTION_SET, "
+        "DYNACONF_FINAL_ANSWER__INSTRUCTIONS_BASE_PATH); composer guidance is "
+        "final_answer.instructions (DYNACONF_FINAL_ANSWER__INSTRUCTIONS)"
     ),
 }
 

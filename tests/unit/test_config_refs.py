@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import textwrap
 import tomllib
 from contextlib import contextmanager
@@ -29,7 +30,12 @@ def _managed_env_names() -> set[str]:
     names |= set(config_aliases.ENV_NAME_ALIASES.values())
     for _kind, ref in config_classes.SETTING_CLASSES.values():
         names.add(ref.split("://", 1)[1])
+    names |= set(config_aliases.REMOVED_ENV_NAMES)
     return names | {LOCAL_SETTINGS_ENV}
+
+
+def _matches_removed_pattern(name: str) -> bool:
+    return any(re.fullmatch(p, name) for p in config_aliases.REMOVED_ENV_PATTERNS)
 
 
 @pytest.fixture
@@ -40,7 +46,7 @@ def isolated(tmp_path):
     work.mkdir()
     managed = _managed_env_names()
     for name in list(os.environ):
-        if name.startswith("DYNACONF_") or name in managed:
+        if name.startswith("DYNACONF_") or name in managed or _matches_removed_pattern(name):
             mp.delenv(name)
     mp.chdir(work)
     mp.setattr(config_refs, "_logged", set())
@@ -682,11 +688,74 @@ def test_set_by_operator_on_live_settings(isolated):
 @pytest.mark.parametrize("old", sorted(config_aliases.REMOVED_ENV_NAMES))
 def test_removed_env_name_warns_once_and_is_ignored(isolated, old):
     mp, _ = isolated
+    config.reload_settings()
+    before = config.settings.as_dict()
     mp.setenv(old, "true")
     with _warnings() as messages:
         config.reload_settings()
         config.reload_settings()
     hits = [m for m in messages if old in m and "removed and ignored" in m]
     assert len(hits) == 1
-    assert ".cuga" in hits[0]
+    assert config_aliases.REMOVED_ENV_NAMES[old] in hits[0]
+    if old in {"CUGA_POLICIES_CONTENT", "CUGA_LOAD_POLICIES"}:
+        assert ".cuga" in hits[0]
     assert old not in config_aliases.SETTING_ALIASES
+    assert config.settings.as_dict() == before
+
+
+@pytest.mark.unit
+def test_removed_internal_names_say_what_replaces_them():
+    hints = config_aliases.REMOVED_ENV_NAMES
+    assert "cuga start manager" in hints["CUGA_MANAGER_MODE"]
+    assert "no longer used" in hints["CUGA_AGENT_NAME"]
+    assert "no longer used" in hints["CUGA_AGENT_DESCRIPTION"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["INSTRUCTIONS_ANSWER__INSTRUCTIONS", "INSTRUCTIONS_PLAN__INSTRUCTIONS"])
+def test_old_instructions_section_override_warns_once_and_is_ignored(isolated, name):
+    mp, _ = isolated
+    config.reload_settings()
+    before = config.settings.as_dict()
+    mp.setenv(name, "./somewhere/answer.md")
+    with _warnings() as messages:
+        config.reload_settings()
+        config.reload_settings()
+    hits = [m for m in messages if name in m and "removed and ignored" in m]
+    assert len(hits) == 1
+    assert "final_answer.instruction_set" in hits[0]
+    assert "final_answer.instructions_base_path" in hits[0]
+    assert config.settings.as_dict() == before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["INSTRUCTIONS_INSTRUCTION_SET", "INSTRUCTIONS_BASE_PATH"])
+def test_instructions_aliases_are_not_reported_as_removed(isolated, name):
+    mp, _ = isolated
+    mp.setenv(name, "custom")
+    with _warnings() as messages:
+        config.reload_settings()
+    assert not [m for m in messages if "removed and ignored" in m]
+    assert name in config_aliases.SETTING_ALIASES
+
+
+@pytest.mark.unit
+def test_nothing_warns_about_removed_names_when_none_is_set(isolated):
+    with _warnings() as messages:
+        config.reload_settings()
+    assert not [m for m in messages if "removed and ignored" in m]
+
+
+@pytest.mark.unit
+def test_removed_env_name_pattern_matches_only_whole_section_overrides():
+    (pattern,) = [p for p in config_aliases.REMOVED_ENV_PATTERNS if p.startswith("INSTRUCTIONS_")]
+    assert re.fullmatch(pattern, "INSTRUCTIONS_ANSWER__INSTRUCTIONS")
+    assert re.fullmatch(pattern, "INSTRUCTIONS_answer__instructions")
+    for name in (
+        "INSTRUCTIONS_INSTRUCTION_SET",
+        "INSTRUCTIONS_BASE_PATH",
+        "MY_INSTRUCTIONS_ANSWER__INSTRUCTIONS",
+        "INSTRUCTIONS_ANSWER__INSTRUCTIONS_X",
+        "DYNACONF_FINAL_ANSWER__INSTRUCTIONS",
+    ):
+        assert not re.fullmatch(pattern, name), name

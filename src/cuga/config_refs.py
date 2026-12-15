@@ -259,11 +259,22 @@ def set_by_operator(
 
 
 def warn_removed_env_names(environ: Mapping[str, str] | None = None) -> None:
-    """Warn once for each removed env var (``REMOVED_ENV_NAMES``) that is set; its value is ignored."""
+    """Warn once for each removed env var that is set; its value is ignored.
+
+    Removed names are ``REMOVED_ENV_NAMES`` and the names that fully match a
+    ``REMOVED_ENV_PATTERNS`` expression (``SETTING_ALIASES`` names never match).
+    """
     env = os.environ if environ is None else environ
     for old, replacement in config_aliases.REMOVED_ENV_NAMES.items():
         if _set(env.get(old)):
             _warn_once(f"{old} is removed and ignored; {replacement}.")
+    for pattern, replacement in config_aliases.REMOVED_ENV_PATTERNS.items():
+        regex = re.compile(pattern)
+        for name in sorted(env):
+            if name in config_aliases.SETTING_ALIASES or not regex.fullmatch(name):
+                continue
+            if _set(env.get(name)):
+                _warn_once(f"{name} is removed and ignored; {replacement}.")
 
 
 def apply_setting_aliases(

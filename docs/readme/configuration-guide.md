@@ -19,6 +19,7 @@ Every setting has one home and one name. The table shows where each kind of valu
 CUGA reads these sources in order. A later source wins.
 
 1. `.env` is copied into the process environment. Values already set in the environment win, unless `ENV_FILE` names the file to load.
+   The bootstrap paths `SETTINGS_TOML_PATH`, `CUGA_PACKAGE_ROOT`, `CUGA_LOGGING_DIR`, `CUGA_DBS_DIR`, `ENV_FILE_PATH`, `CUGA_CONFIGURATIONS_DIR` and `FASTEMBED_CACHE_PATH` (and `ENV_FILE` itself) are read before `.env` is loaded: set them in the real process environment, not in `.env`.
 2. `settings.toml`: the packaged file. `SETTINGS_TOML_PATH` points to another file. A `settings.toml` in the current folder still **replaces** the packaged file in this release, and CUGA logs a warning: every default it does not repeat is lost. Use `settings.local.toml` instead.
 3. `eval_config.toml`: `EVAL_CONFIG_TOML_PATH`, else the current folder, else the package.
 4. The model file under `src/cuga/configurations/models/`, chosen by `llm.model_file`.
@@ -98,7 +99,7 @@ These settings hold references in `settings.toml`:
 | `service_urls.backend_url` | connection | `CUGA_BACKEND_URL` |
 | `service_urls.api_base` | connection | `CUGA_API_BASE` |
 
-Set the value in the env var. For a **secret** setting, a literal value in `settings.toml`, `settings.local.toml`, the mode or knowledge file, or its `DYNACONF_*` env var is an error at load; the message names the env var to use. For a **connection** setting, a literal value works but logs a warning.
+Set the value in the env var. For a **secret** setting, a literal value in `settings.toml`, `eval_config.toml`, `settings.local.toml`, the mode or knowledge file, or its `DYNACONF_*` env var is an error at load (only model files are not checked); the message names the env var to use. For a **connection** setting, a literal value works but logs a warning.
 
 ### Env vars that stay in env
 
@@ -108,7 +109,7 @@ Besides secret and connection values, CUGA reads these env vars directly. They a
 |---|---|
 | Break-glass switch (operator only) | `CUGA_ALLOW_UNRESTRICTED_RUN_LOCAL` |
 | Read by a library or the hosting platform | `FASTEMBED_CACHE_PATH`, `HF_HUB_OFFLINE`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SERVICE_NAME`, `DOCLING_*` (Docling's own settings), `PORT` |
-| Bootstrap paths and image facts | `CUGA_LOCAL_SETTINGS`, `SETTINGS_TOML_PATH`, `EVAL_CONFIG_TOML_PATH`, `ENV_FILE`, `ENV_FILE_PATH`, `CUGA_CONFIGURATIONS_DIR`, `CUGA_CONFIG_DIR`, `CUGA_DBS_DIR`, `CUGA_LOGGING_DIR`, `CUGA_PACKAGE_ROOT`, `CUGA_GPU_BUILD`, `CUGA_GPU_REQUIRED`, `DOCLING_WITH_CODE_FORMULA`, `DOCLING_WITH_PICTURE_CLASSIFIER`, `USE_EMBEDDED_ASSETS` |
+| Bootstrap paths and image facts | `CUGA_LOCAL_SETTINGS`, `SETTINGS_TOML_PATH`, `EVAL_CONFIG_TOML_PATH`, `ENV_FILE`, `ENV_FILE_PATH`, `CUGA_CONFIGURATIONS_DIR`, `CUGA_DBS_DIR`, `CUGA_LOGGING_DIR`, `CUGA_PACKAGE_ROOT`, `CUGA_GPU_BUILD`, `CUGA_GPU_REQUIRED`, `DOCLING_WITH_CODE_FORMULA`, `DOCLING_WITH_PICTURE_CLASSIFIER`, `USE_EMBEDDED_ASSETS` |
 | Developer and debug switches | `CUGA_MOCK_LLM`, `CUGA_MOCK_LLM_LATENCY_MS`, `CUGA_STRICT_CONFIG`, `CUGA_TEST_ENV`, `KNOWLEDGE_TRACE`, `KNOWLEDGE_TRACE_FILE` |
 | Internal (`CUGA_INTERNAL_*`) | Values CUGA passes to its own child processes, for example `CUGA_INTERNAL_POLICIES_FILE` and `CUGA_INTERNAL_MANAGER_MODE`. Do not set them yourself. |
 
@@ -116,7 +117,7 @@ Some other names are still read directly and will move to settings in later rele
 
 ### Deprecated env names
 
-These env names still work for one release. CUGA logs a deprecation warning that names the replacement. The new name wins: if the setting is also set in `settings.local.toml` (or a working-directory `settings.toml`) or through its `DYNACONF_*` env var, the old name is ignored and CUGA logs the conflict. The old name still wins over the shipped files (`settings.toml`, model, mode and knowledge files).
+These env names still work for one release. CUGA logs a deprecation warning that names the replacement. The new name wins: if the setting is also set in `settings.local.toml` (or a `settings.toml` that is not the packaged one: a working-directory file or the file `SETTINGS_TOML_PATH` names) or through its `DYNACONF_*` env var, the old name is ignored and CUGA logs the conflict. The old name still wins over the shipped files (`settings.toml`, model, mode and knowledge files).
 
 | Old env var | Setting | New env var |
 |---|---|---|
@@ -159,8 +160,9 @@ These env vars no longer do anything:
 |---|---|
 | `CUGA_POLICIES_CONTENT` | Put policies in the policies folder (`.cuga`, `policy.cuga_folder`). CUGA logs a warning when it is set. |
 | `CUGA_LOAD_POLICIES` | Put policies in the policies folder; `policy.auto_load_policies` loads them at startup. CUGA logs a warning when it is set. |
-| `CUGA_AGENT_NAME`, `CUGA_AGENT_DESCRIPTION`, `CUGA_MANAGER_MODE` | Internal values that the CLI no longer writes. Agent policies reach the server through `CUGA_INTERNAL_POLICIES_FILE`; manager mode through `CUGA_INTERNAL_MANAGER_MODE`. |
-| `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` (for example `INSTRUCTIONS_ANSWER__INSTRUCTIONS`) | `configurations/instructions/instructions.toml` is gone, and these overrides are ignored without a warning. Use `final_answer.instruction_set` and `final_answer.instructions_base_path` (see "Special Instructions Configuration"), or `final_answer.instructions`. |
+| `CUGA_MANAGER_MODE` | Nothing to set by hand: `cuga start manager` sets manager mode itself (internal `CUGA_INTERNAL_MANAGER_MODE`). CUGA logs a warning when it is set. |
+| `CUGA_AGENT_NAME`, `CUGA_AGENT_DESCRIPTION` | Nothing; they are no longer used. Agent policies reach the server through `CUGA_INTERNAL_POLICIES_FILE`. CUGA logs a warning when one is set. |
+| `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` (for example `INSTRUCTIONS_ANSWER__INSTRUCTIONS`) | `configurations/instructions/instructions.toml` is gone, and these overrides are ignored; CUGA logs a warning when one is set. Use `final_answer.instruction_set` and `final_answer.instructions_base_path` (see "Special Instructions Configuration"), or `final_answer.instructions`. |
 
 The server no longer writes `CUGA_BACKEND_URL` into its own environment. The knowledge MCP server derives the same default address; set `CUGA_BACKEND_URL` only to change it (setting `service_urls.backend_url`).
 
