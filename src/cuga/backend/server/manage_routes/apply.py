@@ -9,6 +9,28 @@ from loguru import logger
 from cuga.backend.server.manage_routes.helpers import policies_list_from_config
 
 
+def llm_override_for_run(llm_cfg: Any) -> dict[str, Any] | None:
+    """LLM settings a run of an agent applies to every model it creates from settings.
+
+    ``app_state.current_llm`` / ``agent.llm_config`` give the agent's main model. Roles that
+    build their own model from settings get the agent's model name and disable_ssl through this
+    override (``set_current_llm_override``), which is task-local, so it never changes what
+    another agent's run sees. None under ``secrets.force_env``.
+    """
+    from cuga.backend.llm.models import llm_override_for_config
+
+    return llm_override_for_config(llm_cfg)
+
+
+def apply_run_llm_override(run_agent: Any) -> dict[str, Any] | None:
+    """Set the task-local LLM override for a run of *run_agent* (from its ``llm_config``)."""
+    from cuga.backend.llm.models import set_current_llm_override
+
+    override = llm_override_for_run(getattr(run_agent, "llm_config", None))
+    set_current_llm_override(override)
+    return override
+
+
 async def apply_published_config(app_state: Any, config: dict[str, Any]) -> None:
     tools_list = (config or {}).get("tools") or []
     app_state.tools_include_by_app = {
@@ -56,18 +78,6 @@ async def apply_published_config(app_state: Any, config: dict[str, Any]) -> None
                     _e,
                 )
                 app_state.current_llm = None
-            if llm_cfg.get("model"):
-                os.environ["MODEL_NAME"] = str(llm_cfg["model"])
-            else:
-                os.environ.pop("MODEL_NAME", None)
-            if llm_cfg.get("temperature") is not None:
-                os.environ["MODEL_TEMPERATURE"] = str(llm_cfg["temperature"])
-            else:
-                os.environ.pop("MODEL_TEMPERATURE", None)
-            if llm_cfg.get("disable_ssl"):
-                os.environ["CUGA_DISABLE_SSL"] = "true"
-            else:
-                os.environ.pop("CUGA_DISABLE_SSL", None)
     from cuga.backend.server.agent_registry import agent_special_instructions
 
     special_instructions = agent_special_instructions(config or {})
@@ -109,7 +119,7 @@ async def reload_manager_registry() -> None:
 
 
 def apply_llm_to_state(state: Any, llm_cfg: dict) -> None:
-    """Apply only LLM config to app state (current_llm, env vars). No tools or policies."""
+    """Apply only LLM config to app state (current_llm). No tools or policies, no env vars."""
     if not isinstance(llm_cfg, dict):
         return
     try:
@@ -139,25 +149,13 @@ def apply_llm_to_state(state: Any, llm_cfg: dict) -> None:
         except Exception as _e:
             logger.warning(f"Failed to create LLM from PATCH: {_e}")
             state.current_llm = None
-        if llm_cfg.get("model"):
-            os.environ["MODEL_NAME"] = str(llm_cfg["model"])
-        else:
-            os.environ.pop("MODEL_NAME", None)
-        if llm_cfg.get("temperature") is not None:
-            os.environ["MODEL_TEMPERATURE"] = str(llm_cfg["temperature"])
-        else:
-            os.environ.pop("MODEL_TEMPERATURE", None)
-        if llm_cfg.get("disable_ssl"):
-            os.environ["CUGA_DISABLE_SSL"] = "true"
-        else:
-            os.environ.pop("CUGA_DISABLE_SSL", None)
 
 
 def apply_llm_to_draft_state(state: Any, llm_cfg: dict) -> None:
-    """Apply LLM config to draft state only — no os.environ mutation.
+    """Apply LLM config to draft state only.
 
-    Unlike _apply_llm_to_state / _apply_published_config, this never touches
-    os.environ so the published agent's LLM resolution is not affected.
+    Like apply_llm_to_state / apply_published_config, this never touches os.environ,
+    so the published agent's LLM resolution is not affected.
     """
     if not isinstance(llm_cfg, dict):
         return

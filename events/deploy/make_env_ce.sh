@@ -38,11 +38,11 @@ OUT="$SCRIPT_DIR/.env.ce"
 
 # ---- COPIED from .env ------------------------------------------------------
 # Model profile + LLM creds + gateway + the events secrets + the four channels.
-# NOTHING Activepieces. AGENT_SETTING_CONFIG picks the model profile
-# (settings.watsonx.toml); without it CUGA falls back to settings.openai.toml
-# and crashes on a missing OPENAI_API_KEY.
+# NOTHING Activepieces. DYNACONF_LLM__MODEL_FILE (deprecated name: AGENT_SETTING_CONFIG,
+# still copied) picks the model profile (settings.watsonx.toml); without it CUGA falls back
+# to settings.openai.toml and crashes on a missing OPENAI_API_KEY.
 KEYS=(
-  AGENT_SETTING_CONFIG
+  DYNACONF_LLM__MODEL_FILE AGENT_SETTING_CONFIG
   WATSONX_APIKEY WATSONX_URL WATSONX_PROJECT_ID WATSONX_SPACE_ID
   OPENAI_API_KEY
   LLM_PROVIDER LLM_MODEL

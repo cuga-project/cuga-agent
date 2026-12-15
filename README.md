@@ -30,11 +30,12 @@ git clone https://github.com/cuga-project/cuga-agent.git
 cd cuga-agent
 uv sync --python 3.12
 test -f .env || cp .env.example .env
+test -f settings.local.toml || cp settings.local.example.toml settings.local.toml
 ```
 
 <a id="llm-configuration---advanced-options"></a>
 
-Set your provider, model, and credentials in `.env`. See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for supported providers.
+Set your credentials in `.env`, and your provider and model in the `[llm]` table of `settings.local.toml`. See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for supported providers.
 
 ```bash
 uv run cuga start manager --crm
@@ -108,14 +109,21 @@ git clone https://github.com/cuga-project/cuga-agent.git
 cd cuga-agent
 uv sync --python 3.12
 test -f .env || cp .env.example .env
+test -f settings.local.toml || cp settings.local.example.toml settings.local.toml
 ```
 
-Edit `.env` to choose a model provider and set its credentials. For an OpenAI endpoint:
+Choose the model in the `[llm]` table of `settings.local.toml`, and set the provider's credentials in `.env`. For an OpenAI endpoint:
+
+```toml
+# settings.local.toml
+[llm]
+model_file = "settings.openai.toml"
+model_name = "your-model-name"
+```
 
 ```dotenv
-AGENT_SETTING_CONFIG=settings.openai.toml
+# .env
 OPENAI_API_KEY=your-api-key
-MODEL_NAME=your-model-name
 ```
 
 ```bash

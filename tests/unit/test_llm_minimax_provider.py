@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from cuga.backend.llm.models import LLMManager, set_current_llm_override
+from cuga.config import settings
 
 pytestmark = pytest.mark.unit
 
@@ -29,8 +30,11 @@ def reset_llm_state(monkeypatch):
     mgr._models.clear()
     mgr._pre_instantiated_model = None
     set_current_llm_override(None)
-    for key in ("MINIMAX_BASE_URL", "MINIMAX_REGION", "MODEL_NAME"):
+    for key in ("MINIMAX_BASE_URL", "MINIMAX_REGION"):
         monkeypatch.delenv(key, raising=False)
+    # The model name comes from settings (llm.model_name), loaded once; a developer's or CI's
+    # DYNACONF_LLM__MODEL_NAME / MODEL_NAME must not leak into these defaults.
+    monkeypatch.setitem(settings.llm, "model_name", "")
     yield
     mgr._models.clear()
     mgr._pre_instantiated_model = None

@@ -17,6 +17,15 @@
 #
 # Keep secrets in .env, not here.
 
+# Model choice: the model file under src/cuga/configurations/models/ (provider and
+# per-role settings) and the model name. Its API key and endpoint stay in .env.
+# The default below is Groq (needs GROQ_API_KEY). For OpenAI, for example:
+#   model_file = "settings.openai.toml"
+#   model_name = "gpt-4o"
+[llm]
+model_file = "settings.groq.toml"
+model_name = "openai/gpt-oss-120b"
+
 # [advanced_features]
 # cuga_lite_max_steps = 40
 

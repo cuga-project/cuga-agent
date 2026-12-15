@@ -162,11 +162,21 @@ def _active_platform() -> str | None:
         return None
 
 
+def _configured_model_name() -> str:
+    """Return ``settings.llm.model_name`` (was the MODEL_NAME env var), or '' if unset."""
+    try:
+        from cuga.config import settings
+
+        return str(settings.llm.get("model_name") or "")
+    except Exception:
+        return ""
+
+
 def resolve_llm_api_key_ref() -> str:
     """Return the db:// reference for the active LLM provider's API key, or ''.
 
     Checks the actively configured platform first (e.g. TOML `platform = "wxo"`), before
-    falling back to guessing from the MODEL_NAME env var. The guess is a substring match
+    falling back to guessing from ``settings.llm.model_name``. The guess is a substring match
     that can misfire when one provider's model id embeds another provider's name (e.g. a
     wxO model override like "groq/openai/gpt-oss-120b" contains "openai" as a substring),
     so it is only a fallback for when the active platform can't be determined.
@@ -177,7 +187,7 @@ def resolve_llm_api_key_ref() -> str:
         if slug:
             return f"db://{slug}"
 
-    model_name = os.environ.get("MODEL_NAME", "").lower()
+    model_name = _configured_model_name().lower()
     provider_hints = {
         "groq": "groq-api-key",
         "openai": "openai-api-key",

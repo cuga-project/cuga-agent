@@ -6,7 +6,7 @@
 # workload (empty-content completions), use settings.openai.reasoning-high-32k.toml,
 # which pairs high effort with enlarged budgets.
 #
-# Use with:  AGENT_SETTING_CONFIG="settings.openai.reasoning-high.toml"
+# Use with:  DYNACONF_LLM__MODEL_FILE="settings.openai.reasoning-high.toml"
 #
 # Works with any model served over an OpenAI-compatible endpoint (including LiteLLM
 # gateways via OPENAI_BASE_URL). What differs by model is how models.py reads it:

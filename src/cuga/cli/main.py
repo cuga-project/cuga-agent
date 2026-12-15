@@ -1871,7 +1871,7 @@ def start(
                 except Exception:
                     pass
 
-                llm_cfg = {"model": os.environ.get("MODEL_NAME", "")}
+                llm_cfg = {"model": str(settings.llm.get("model_name") or "")}
                 if llm_api_key_ref:
                     llm_cfg["api_key"] = llm_api_key_ref
 

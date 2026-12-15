@@ -2404,6 +2404,11 @@ async def event_stream(
         if handle is not None and entry == "web" and claim_owner
         else None
     )
+    from cuga.backend.server.manage_routes.apply import apply_run_llm_override
+
+    # Roles that build their model from settings get this agent's published (or draft) model and
+    # disable_ssl for this run only (task-local), so other agents' runs keep their own models.
+    apply_run_llm_override(run_agent)
     agent_loop_obj = AgentLoop(
         graph=run_agent.graph,
         langfuse_handler=langfuse_handler,
@@ -3929,12 +3934,14 @@ async def save_model_config(
     request: Request,
     current_user: Optional[UserInfo] = Depends(require_auth),
 ):
-    """Endpoint to save model configuration (note: this updates environment variables for current session only)."""
+    """Endpoint to save model configuration for the current session only.
+
+    The model name goes to ``settings.llm.model_name`` in memory; nothing is written to env for it.
+    """
     try:
         data = await request.json()
         os.environ["MODEL_PROVIDER"] = data.get("provider", "anthropic")
-        os.environ["MODEL_NAME"] = data.get("model", "claude-3-5-sonnet-20241022")
-        os.environ["MODEL_TEMPERATURE"] = str(data.get("temperature", 0.7))
+        settings.llm["model_name"] = data.get("model", "claude-3-5-sonnet-20241022")
         os.environ["MODEL_MAX_TOKENS"] = str(data.get("maxTokens", 4096))
         os.environ["MODEL_TOP_P"] = str(data.get("topP", 1.0))
         logger.info("Model configuration updated (session only)")

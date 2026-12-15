@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pytest
 
 from cuga.backend.llm.models import LLMManager, set_current_llm_override
+from cuga.config import settings
 from cuga.backend.utils.consts import LOCAL_ORCHESTRATE_URL
 
 pytestmark = pytest.mark.unit
@@ -85,8 +86,11 @@ def reset_llm_state(monkeypatch):
     mgr._pre_instantiated_model = None
     set_current_llm_override(None)
     FakeChatWxO.instances.clear()
-    for key in ("WXO_API_KEY", "WXO_INSTANCE_URL", "MODEL_NAME"):
+    for key in ("WXO_API_KEY", "WXO_INSTANCE_URL"):
         monkeypatch.delenv(key, raising=False)
+    # The model name comes from settings (llm.model_name), loaded once; a developer's or CI's
+    # DYNACONF_LLM__MODEL_NAME / MODEL_NAME must not leak into these defaults.
+    monkeypatch.setitem(settings.llm, "model_name", "")
     yield
     mgr._models.clear()
     mgr._pre_instantiated_model = None
@@ -110,8 +114,8 @@ class TestWxoModelName:
         settings = {"model": "groq/openai/gpt-oss-120b", "model_name": "watsonx/openai/gpt-oss-120b"}
         assert mgr._get_model_name(settings, "wxo") == "groq/openai/gpt-oss-120b"
 
-    def test_env_model_name_wins_over_toml(self, monkeypatch):
-        monkeypatch.setenv("MODEL_NAME", "groq/openai/gpt-oss-120b")
+    def test_settings_model_name_wins_over_toml(self, monkeypatch):
+        monkeypatch.setitem(settings.llm, "model_name", "groq/openai/gpt-oss-120b")
         mgr = LLMManager()
         assert mgr._get_model_name({"model_name": "watsonx/openai/gpt-oss-120b"}, "wxo") == (
             "groq/openai/gpt-oss-120b"
@@ -450,9 +454,15 @@ class TestWxoContextProfile:
         assert llm.profile["max_input_tokens"] == DEFAULT_CONTEXT_SIZE
 
 
-def _stub_active_platform(platform):
-    """Settings stub exposing only what _active_platform reads: agent.code.model.platform."""
-    return SimpleNamespace(agent=SimpleNamespace(code=SimpleNamespace(model={"platform": platform})))
+def _stub_active_platform(platform, model_name=""):
+    """Settings stub exposing what resolve_llm_api_key_ref reads.
+
+    agent.code.model.platform (the active platform) and llm.model_name (the fallback hint).
+    """
+    return SimpleNamespace(
+        agent=SimpleNamespace(code=SimpleNamespace(model={"platform": platform})),
+        llm={"model_name": model_name},
+    )
 
 
 def _clear_sibling_provider_keys(monkeypatch):
@@ -474,7 +484,7 @@ def _clear_sibling_provider_keys(monkeypatch):
 
 class TestWxoSecretHint:
     """resolve_llm_api_key_ref must key off the *actively configured platform*
-    (settings.agent.code.model.platform), not guess from MODEL_NAME — a model
+    (settings.agent.code.model.platform), not guess from llm.model_name — a model
     id string can embed another provider's name as a substring (the wxO
     default id contains "watsonx/"; the documented groq-hosted override
     contains "openai"), and an ambient sibling key (e.g. GROQ_API_KEY, present
@@ -485,7 +495,7 @@ class TestWxoSecretHint:
     def test_active_wxo_platform_wins_over_ambient_sibling_key(self, monkeypatch):
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
-        monkeypatch.delenv("MODEL_NAME", raising=False)
+        monkeypatch.setitem(settings.llm, "model_name", "")
         monkeypatch.setenv("GROQ_API_KEY", "ambient-groq-key")
         monkeypatch.setenv("WXO_API_KEY", "test-key")
         with patch("cuga.config.settings", _stub_active_platform("wxo")):
@@ -495,40 +505,40 @@ class TestWxoSecretHint:
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
         monkeypatch.delenv("WXO_API_KEY", raising=False)
-        monkeypatch.setenv("MODEL_NAME", WXO_DEFAULT_MODEL_NAME)  # contains "watsonx/"
-        with patch("cuga.config.settings", _stub_active_platform("wxo")):
+        # The stub serves a misleading llm.model_name hint (contains "watsonx/").
+        with patch("cuga.config.settings", _stub_active_platform("wxo", WXO_DEFAULT_MODEL_NAME)):
             assert resolve_llm_api_key_ref() == "db://wxo-api-key"
 
     def test_active_wxo_platform_ignores_groq_override_hint(self, monkeypatch):
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
         monkeypatch.delenv("WXO_API_KEY", raising=False)
-        monkeypatch.setenv("MODEL_NAME", "groq/openai/gpt-oss-120b")  # contains "openai"
-        with patch("cuga.config.settings", _stub_active_platform("wxo")):
+        # The stub serves a misleading llm.model_name hint (contains "openai").
+        with patch("cuga.config.settings", _stub_active_platform("wxo", "groq/openai/gpt-oss-120b")):
             assert resolve_llm_api_key_ref() == "db://wxo-api-key"
 
     def test_active_platform_other_than_wxo_still_resolves_correctly(self, monkeypatch):
-        """The fix is general: a stale MODEL_NAME hint never overrides the
+        """The fix is general: a stale llm.model_name hint never overrides the
         actually-configured platform, for any provider — not just wxo."""
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
         monkeypatch.delenv("GROQ_API_KEY", raising=False)
-        monkeypatch.setenv("MODEL_NAME", "openai/gpt-oss-120b")  # groq's own default id
-        with patch("cuga.config.settings", _stub_active_platform("groq")):
+        # The stub serves a misleading llm.model_name hint (groq's own default id).
+        with patch("cuga.config.settings", _stub_active_platform("groq", "openai/gpt-oss-120b")):
             assert resolve_llm_api_key_ref() == "db://groq-api-key"
 
     def test_unknown_active_platform_falls_back_to_model_name_hint(self, monkeypatch):
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
         monkeypatch.delenv("WXO_API_KEY", raising=False)
-        monkeypatch.setenv("MODEL_NAME", "claude-opus-4-6")
+        monkeypatch.setitem(settings.llm, "model_name", "claude-opus-4-6")
         with patch("cuga.backend.secrets.seed._active_platform", return_value=None):
             assert resolve_llm_api_key_ref() == "db://anthropic-api-key"
 
     def test_unknown_active_platform_falls_back_to_ambient_env_scan(self, monkeypatch):
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
-        monkeypatch.delenv("MODEL_NAME", raising=False)
+        monkeypatch.setitem(settings.llm, "model_name", "")
         _clear_sibling_provider_keys(monkeypatch)
         monkeypatch.setenv("WXO_API_KEY", "test-key")
         with patch("cuga.backend.secrets.seed._active_platform", return_value=None):
@@ -539,7 +549,7 @@ class TestWxoSecretHint:
         importable in some embedding) must fall back, not propagate."""
         from cuga.backend.secrets.seed import resolve_llm_api_key_ref
 
-        monkeypatch.delenv("MODEL_NAME", raising=False)
+        monkeypatch.setitem(settings.llm, "model_name", "")
         _clear_sibling_provider_keys(monkeypatch)
         monkeypatch.setenv("WXO_API_KEY", "test-key")
         # An object with no `.agent` attribute makes `settings.agent...` raise

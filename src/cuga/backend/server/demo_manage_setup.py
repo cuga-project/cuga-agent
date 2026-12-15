@@ -692,7 +692,7 @@ def setup_demo_manage_config(
         llm_api_key_ref = resolve_llm_api_key_ref()
     except Exception:
         pass
-    llm_cfg: dict[str, Any] = {"model": os.environ.get("MODEL_NAME", "")}
+    llm_cfg: dict[str, Any] = {"model": str(settings.llm.get("model_name") or "")}
     if llm_api_key_ref:
         llm_cfg["api_key"] = llm_api_key_ref
     # Include knowledge config so the server knows the intended state on restart.

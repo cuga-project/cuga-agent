@@ -13,7 +13,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       echo "Usage: $0 [-c|--agent-config CONFIG]"
-      echo "  -c, --agent-config  Override AGENT_SETTING_CONFIG (e.g. settings.groq.toml, settings.openai.toml)"
+      echo "  -c, --agent-config  Override DYNACONF_LLM__MODEL_FILE (e.g. settings.groq.toml, settings.openai.toml)"
       exit 0
       ;;
     *)
@@ -74,13 +74,15 @@ SECRET_ARGS=()
 
 kubectl create secret generic "$SECRET_NAME" "${SECRET_ARGS[@]}"
 
-AGENT_SETTING="${AGENT_CONFIG:-${AGENT_SETTING_CONFIG:-$DEFAULT_AGENT_CONFIG}}"
-echo "==> Deploying (AGENT_SETTING_CONFIG=$AGENT_SETTING)..."
+# AGENT_SETTING_CONFIG and MODEL_NAME are the deprecated names of the same settings.
+AGENT_SETTING="${AGENT_CONFIG:-${DYNACONF_LLM__MODEL_FILE:-${AGENT_SETTING_CONFIG:-$DEFAULT_AGENT_CONFIG}}}"
+MODEL="${DYNACONF_LLM__MODEL_NAME:-${MODEL_NAME:-openai/gpt-oss-120b}}"
+echo "==> Deploying (DYNACONF_LLM__MODEL_FILE=$AGENT_SETTING)..."
 helm install "$RELEASE_NAME" "$SCRIPT_DIR/helm/cuga" \
   --set image.pullPolicy=Never \
   --set existingSecret="$SECRET_NAME" \
-  --set env.MODEL_NAME="${MODEL_NAME:-openai/gpt-oss-120b}" \
-  --set env.AGENT_SETTING_CONFIG="$AGENT_SETTING" \
+  --set env.DYNACONF_LLM__MODEL_NAME="$MODEL" \
+  --set env.DYNACONF_LLM__MODEL_FILE="$AGENT_SETTING" \
   --set persistence.dbs.enabled=true
 
 echo ""

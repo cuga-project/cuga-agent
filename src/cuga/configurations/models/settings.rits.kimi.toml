@@ -11,8 +11,8 @@
 # Note temperature 1.0 differs from every other profile here, which sit at 0.1.
 # That is deliberate and vendor-specified; lowering it degrades Kimi's reasoning.
 #
-# Use with:  AGENT_SETTING_CONFIG="settings.rits.kimi.toml"
-#            MODEL_NAME / RITS_BASE_URL still override model and endpoint.
+# Use with:  DYNACONF_LLM__MODEL_FILE="settings.rits.kimi.toml"
+#            DYNACONF_LLM__MODEL_NAME / RITS_BASE_URL still override model and endpoint.
 
 [agent.planner.model]
 platform = "rits"

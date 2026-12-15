@@ -60,9 +60,12 @@ echo "== preflight: $ENV_CE_FILE =="
 has_env_key() { grep -qE "^$1=." "$ENV_CE_FILE"; }
 _fatal=0
 # Fatal — each of these produces a deployment that comes up and does not work.
-for _k in GATEWAY_TOKEN AGENT_SETTING_CONFIG; do
+for _k in GATEWAY_TOKEN; do
   has_env_key "$_k" || { echo "  ✗ $_k missing — required"; _fatal=1; }
 done
+# The model file: DYNACONF_LLM__MODEL_FILE, or its deprecated name AGENT_SETTING_CONFIG.
+has_env_key DYNACONF_LLM__MODEL_FILE || has_env_key AGENT_SETTING_CONFIG || {
+  echo "  ✗ DYNACONF_LLM__MODEL_FILE missing — required"; _fatal=1; }
 case "$(grep -E '^EVENTS_DB=' "$ENV_CE_FILE" | tail -1)" in
   *verify-full*)
     # verify-full means libpq MUST have the CA. Not having it is not a downgrade to a weaker

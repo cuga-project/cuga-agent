@@ -11,12 +11,11 @@ the setting was simply ignored, so a run looked configured when it was not:
    Mistral on RITS returns ``reasoning``.
 """
 
-import os
 from unittest.mock import patch
 
 import pytest
 
-from cuga.backend.llm.models import _merge_optional_sampling
+from cuga.backend.llm.models import LLMManager, _merge_optional_sampling
 
 pytestmark = pytest.mark.unit
 
@@ -53,14 +52,17 @@ def test_include_extra_false_drops_extra_params():
     assert "reasoning_effort" not in target
 
 
-def test_reasoning_env_override_is_read():
-    """REASONING_EFFORT mirrors the MODEL_NAME / RITS_BASE_URL override pattern."""
-    # Assert restoration, not absence: patch.dict puts back whatever the test
-    # process inherited, so `is None` passes only on a machine without the var.
-    before = os.environ.get("REASONING_EFFORT")
-    with patch.dict(os.environ, {"REASONING_EFFORT": "high"}):
-        assert os.environ.get("REASONING_EFFORT") == "high"
-    assert os.environ.get("REASONING_EFFORT") == before
+def test_reasoning_effort_setting_reaches_the_rits_client(monkeypatch):
+    """llm.reasoning_effort (was REASONING_EFFORT) is sent to RITS without editing the profile."""
+    from cuga.config import settings
+
+    monkeypatch.setitem(settings.llm, "reasoning_effort", "high")
+    with patch("cuga.backend.llm.models._get_reasoning_chat_openai") as factory:
+        factory.return_value.return_value = object()
+        LLMManager()._create_llm_instance(
+            {"platform": "rits", "model_name": "m", "max_tokens": 10, "url": "http://rits.test/v1"}
+        )
+    assert factory.return_value.call_args.kwargs["reasoning_effort"] == "high"
 
 
 @pytest.mark.parametrize(

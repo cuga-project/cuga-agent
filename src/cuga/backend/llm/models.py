@@ -3,8 +3,10 @@ import math
 import re
 import threading
 import weakref
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
-from typing import Dict, Any, Optional, Mapping, TYPE_CHECKING
+from typing import Dict, Any, Iterator, Optional, Mapping, TYPE_CHECKING
 from urllib.parse import urlsplit
 import hashlib
 import json
@@ -488,16 +490,81 @@ def _resolve_max_tokens_from_llm_cfg(llm_cfg: Mapping[str, Any], toml_default: i
     return value
 
 
-_current_llm_override: Optional[Dict[str, Any]] = None
+# Per-run LLM settings that LLMManager.get_model merges over a role's model settings. The server
+# sets it from the running agent's llm_config, so it is task-local: one agent's run never changes
+# the model another agent's run sees.
+_current_llm_override: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
+    "cuga_current_llm_override", default=None
+)
 
 
 def get_current_llm_override() -> Optional[Dict[str, Any]]:
-    return _current_llm_override
+    return _current_llm_override.get()
 
 
 def set_current_llm_override(override: Optional[Dict[str, Any]]) -> None:
-    global _current_llm_override
-    _current_llm_override = override
+    _current_llm_override.set(override)
+
+
+def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
+    """The override an agent's ``llm_config`` gives every model built from settings.
+
+    ``create_llm_from_config`` builds the agent's main model. Roles that build their own model
+    from settings (chat, final answer, browser planner/action/QA, policy checks) get the agent's
+    model name and disable_ssl through this override. Returns None when ``secrets.force_env``
+    is set (the environment owns the model) or the config names no model and keeps SSL on.
+    """
+    if not isinstance(llm_cfg, dict):
+        return None
+    if bool(getattr(getattr(settings, "secrets", None), "force_env", False)):
+        return None
+    override: Dict[str, Any] = {}
+    model = str(llm_cfg.get("model") or "").strip()
+    if model:
+        override["model"] = model
+    if llm_cfg.get("disable_ssl"):
+        override["disable_ssl"] = True
+    return override or None
+
+
+@contextmanager
+def llm_override_scope(llm_cfg: Any) -> Iterator[None]:
+    """Apply an agent's ``llm_config`` override inside the block, then restore the previous one.
+
+    Used while a graph is built, so roles that create their model at construction get the
+    agent's model. A block with no override set inherits nothing from an outer one.
+    """
+    token = _current_llm_override.set(llm_override_for_config(llm_cfg))
+    try:
+        yield
+    finally:
+        _current_llm_override.reset(token)
+
+
+# Platforms whose model name can come from settings.llm.model_name, with the default used when
+# neither settings nor the model file names one (None: there is no default).
+_DEFAULT_MODEL_NAMES: Dict[str, Optional[str]] = {
+    "openai": "gpt-4o",
+    "groq": "openai/gpt-oss-20b",
+    "wxo": "watsonx/openai/gpt-oss-120b",
+    "watsonx": "meta-llama/llama-4-maverick-17b-128e-instruct-fp8",
+    "azure": "gpt-4o",
+    "google-genai": "gemini-1.5-pro",
+    "openrouter": "anthropic/claude-3.5-sonnet",
+    "minimax": "MiniMax-M3",
+    "litellm": "gpt-4o",
+    "rits": None,
+}
+_PLATFORMS_USING_LLM_MODEL_NAME = frozenset(_DEFAULT_MODEL_NAMES)
+
+
+def _configured_llm_setting(key: str) -> str:
+    """Return ``settings.llm.<key>`` as a stripped string; empty when unset."""
+    try:
+        value = settings.llm.get(key)
+    except Exception:
+        return ""
+    return str(value).strip() if value else ""
 
 
 class _ModelSettingsWrap:
@@ -893,151 +960,37 @@ class LLMManager:
         return hashlib.sha256(settings_str.encode()).hexdigest()
 
     def _get_model_name(self, model_settings: Dict[str, Any], platform: str) -> str:
-        """Get model name: config (JSON) first, then env, then TOML."""
+        """Get the model name.
+
+        Order: the agent or UI config's ``model``, then ``settings.llm.model_name``, then the
+        model file's per-role ``model_name``, then the platform default.
+        """
         config_model = model_settings.get("model")
         if config_model and str(config_model).strip():
             return str(config_model).strip()
         toml_model_name = model_settings.get('model_name')
 
-        if platform == "openai":
-            # For OpenAI, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback
-                default_model = "gpt-4o"
-                logger.info(f"No model_name specified, using default: {default_model}")
-                return default_model
-        elif platform == "groq":
-            # For Groq, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for Groq: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback
-                default_model = "openai/gpt-oss-20b"
-                logger.info(f"No model_name specified, using default: {default_model}")
-                return default_model
-        elif platform == "wxo":
-            # For watsonx Orchestrate, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for wxO: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback
-                default_model = "watsonx/openai/gpt-oss-120b"
-                logger.info(f"No model_name specified, using default: {default_model}")
-                return default_model
-        elif platform == "watsonx":
-            # For WatsonX, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for WatsonX: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback for WatsonX
-                default_model = "meta-llama/llama-4-maverick-17b-128e-instruct-fp8"
-                logger.info(f"No model_name specified for WatsonX, using default: {default_model}")
-                return default_model
-        elif platform == "azure":
-            # For Azure, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for Azure: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback for Azure
-                default_model = "gpt-4o"
-                logger.info(f"No model_name specified for Azure, using default: {default_model}")
-                return default_model
-        elif platform == "google-genai":
-            # For Google GenAI, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for Google GenAI: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback for Google GenAI
-                default_model = "gemini-1.5-pro"
-                logger.info(f"No model_name specified for Google GenAI, using default: {default_model}")
-                return default_model
-        elif platform == "openrouter":
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for OpenRouter: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                default_model = "anthropic/claude-3.5-sonnet"
-                logger.info(f"No model_name specified for OpenRouter, using default: {default_model}")
-                return default_model
-        elif platform == "minimax":
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for MiniMax: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                default_model = "MiniMax-M3"
-                logger.info(f"No model_name specified for MiniMax, using default: {default_model}")
-                return default_model
-        elif platform == "litellm":
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for LiteLLM: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                default_model = "gpt-4o"
-                logger.info(f"No model_name specified for LiteLLM, using default: {default_model}")
-                return default_model
-        elif platform == "rits":
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for RITS: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML for RITS: {toml_model_name}")
-                return toml_model_name
-            else:
-                raise ValueError(
-                    "model_name must be specified for platform rits "
-                    "(set MODEL_NAME env var or model_name in the TOML)"
-                )
-        else:
+        if platform not in _PLATFORMS_USING_LLM_MODEL_NAME:
             # For other platforms, use TOML or default
             if toml_model_name:
                 return toml_model_name
-            else:
-                raise ValueError(f"model_name must be specified for platform: {platform}")
+            raise ValueError(f"model_name must be specified for platform: {platform}")
+
+        configured_model_name = _configured_llm_setting("model_name")
+        if configured_model_name:
+            logger.debug(f"Using llm.model_name from settings for {platform}: {configured_model_name}")
+            return configured_model_name
+        if toml_model_name:
+            logger.debug(f"Using model_name from TOML for {platform}: {toml_model_name}")
+            return toml_model_name
+        default_model = _DEFAULT_MODEL_NAMES.get(platform)
+        if default_model is None:
+            raise ValueError(
+                f"model_name must be specified for platform {platform} "
+                "(set llm.model_name in settings or model_name in the model file)"
+            )
+        logger.info(f"No model_name specified for {platform}, using default: {default_model}")
+        return default_model
 
     def _get_api_version(self, model_settings: Dict[str, Any], platform: str) -> str:
         """Get API version with environment variable override support"""
@@ -1584,14 +1537,13 @@ class LLMManager:
                 keys=("frequency_penalty", "presence_penalty", "stop"),
                 include_extra=True,
             )
-            # REASONING_EFFORT env override, mirroring MODEL_NAME/RITS_BASE_URL:
-            # lets a run switch effort without editing the profile. Supported
-            # values differ per model — RITS rejects an unsupported level with a
-            # 400 naming the ones it accepts.
-            env_effort = os.environ.get("REASONING_EFFORT")
-            if env_effort:
-                rits_params["reasoning_effort"] = env_effort
-                logger.info(f"Using REASONING_EFFORT from environment: {env_effort}")
+            # llm.reasoning_effort (was REASONING_EFFORT) lets a run switch effort
+            # without editing the profile. Supported values differ per model —
+            # RITS rejects an unsupported level with a 400 naming the ones it accepts.
+            configured_effort = _configured_llm_setting("reasoning_effort")
+            if configured_effort:
+                rits_params["reasoning_effort"] = configured_effort
+                logger.info(f"Using llm.reasoning_effort from settings: {configured_effort}")
             # Reasoning-preserving subclass, as the openai/openrouter/minimax
             # branches use: plain ChatOpenAI discards the provider's reasoning
             # field during message conversion.

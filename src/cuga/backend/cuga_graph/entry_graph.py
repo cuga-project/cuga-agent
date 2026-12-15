@@ -31,7 +31,7 @@ from cuga.backend.cuga_graph.nodes.shared.interrupt_tool_node import InterruptTo
 from cuga.backend.cuga_graph.policy.configurable import PolicyConfigurable
 from cuga.backend.cuga_graph.state.agent_state import AgentState
 from cuga.backend.cuga_graph.utils.nodes_names import NodeNames
-from cuga.backend.llm.models import LLMManager, create_llm_from_config
+from cuga.backend.llm.models import LLMManager, create_llm_from_config, llm_override_scope
 from cuga.config import settings
 
 if TYPE_CHECKING:
@@ -62,7 +62,15 @@ class CugaEntryGraph:
         supervisor_interactive: bool = True,
         supervisor_id: Optional[str] = None,
     ):
-        self.final_answer_agent = FinalAnswerNode(FinalAnswerAgent.create())
+        # Roles that create their model now (final answer, browser planner/action/QA) get this
+        # agent's model from llm_config, not only the model file's.
+        with llm_override_scope(llm_config):
+            self.final_answer_agent = FinalAnswerNode(FinalAnswerAgent.create())
+            self.browser_planner = PlannerNode(
+                BrowserPlannerAgent.create(), conclude_target="CugaBrowserCallback"
+            )
+            self.browser_action = ActionNode(ActionAgent.create())
+            self.browser_qa = QaNode(QaAgent.create())
         self.followup = SuggestHumanActions()
         self.followup_response = WaitForResponse()
         self.chat: Optional[ChatNode] = None
@@ -71,11 +79,6 @@ class CugaEntryGraph:
         self.cuga_lite = CugaLiteNode(langfuse_handler=langfuse_handler)
         self.cuga_supervisor = CugaSupervisorNode(langfuse_handler=langfuse_handler)
         self.cuga_browser = CugaBrowserNode()
-        self.browser_planner = PlannerNode(
-            BrowserPlannerAgent.create(), conclude_target="CugaBrowserCallback"
-        )
-        self.browser_action = ActionNode(ActionAgent.create())
-        self.browser_qa = QaNode(QaAgent.create())
         self.langfuse_handler = langfuse_handler
         self.policy_system = policy_system or PolicyConfigurable.get_instance()
         self.tool_provider = tool_provider
@@ -111,7 +114,9 @@ class CugaEntryGraph:
         graph = StateGraph(AgentState)
         # Store the checkpointer so add_nodes can pass it to YAML supervisor children.
         self._build_checkpointer = checkpointer
-        await self.add_nodes(graph)
+        # Roles built in add_nodes (chat, supervisor) get this agent's model, as at run time.
+        with llm_override_scope(self.llm_config):
+            await self.add_nodes(graph)
         self.add_edges(graph)
 
         self.graph = graph.compile(
