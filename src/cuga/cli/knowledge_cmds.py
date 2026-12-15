@@ -163,7 +163,7 @@ def knowledge_snapshot_export(
     knowledge = config.get("knowledge", {})
     if not knowledge:
         logger.warning(
-            "No 'knowledge' section in published config for agent_id=%s — "
+            "No 'knowledge' section in published config for agent_id={} — "
             "exporting an empty snapshot. This usually means knowledge has "
             "never been configured for this agent.",
             agent_id,
@@ -227,7 +227,7 @@ def knowledge_snapshot_import(
     schema = snapshot.get("schema")
     if schema and schema != "cuga.knowledge.snapshot.v1":
         logger.error(
-            "Unknown snapshot schema %r — expected 'cuga.knowledge.snapshot.v1'. "
+            "Unknown snapshot schema {!r} — expected 'cuga.knowledge.snapshot.v1'. "
             "Was this file produced by a different cuga version?",
             schema,
         )
@@ -236,7 +236,7 @@ def knowledge_snapshot_import(
     knowledge = snapshot.get("knowledge")
     if not isinstance(knowledge, dict) or not knowledge:
         logger.error(
-            "Snapshot at %s has no 'knowledge' section to import.",
+            "Snapshot at {} has no 'knowledge' section to import.",
             input,
         )
         raise typer.Exit(code=1)

@@ -78,7 +78,7 @@ def normalize_memory_scope(value: Any) -> str:
     if scope in _VALID_SCOPES:
         return scope
     logger.warning(
-        "Unknown sub_agent_memory_scope %r; using call-scoped isolation so history is not retained",
+        "Unknown sub_agent_memory_scope {!r}; using call-scoped isolation so history is not retained",
         value,
     )
     return MEMORY_SCOPE_CALL

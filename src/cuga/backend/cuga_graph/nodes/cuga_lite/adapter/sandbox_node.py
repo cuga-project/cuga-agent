@@ -309,7 +309,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
             _exec_plan = ExecutionRouter.resolve(settings)
             if _exec_plan.split_execution_active:
                 logger.info(
-                    "Split execution: python=%s shell=%s fs=%s",
+                    "Split execution: python={} shell={} fs={}",
                     _exec_plan.python_backend,
                     _exec_plan.shell_backend,
                     _exec_plan.filesystem_backend,

@@ -398,7 +398,7 @@ class ToolGuardingToolProvider(ToolProviderInterface):
                     setattr(target, attr, value)
                 except Exception:
                     logger.debug(
-                        "Could not copy metadata attribute %s to %s",
+                        "Could not copy metadata attribute {} to {}",
                         attr,
                         type(target).__name__,
                     )
