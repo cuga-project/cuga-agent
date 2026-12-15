@@ -321,6 +321,8 @@ _ALIAS_SAMPLES = {
     "CUGA_EVOLVE_INHERIT_LLM": ("false", False, "true", True),
     "CUGA_EVENTS_ENABLED": ("yes # comment", True, "false", False),
     "CUGA_SUPERVISOR_ROSTER": ("old.yaml", "old.yaml", "new.yaml", "new.yaml"),
+    "INSTRUCTIONS_INSTRUCTION_SET": ("old-set", "old-set", "new-set", "new-set"),
+    "INSTRUCTIONS_BASE_PATH": ("./old/instructions", "./old/instructions", "./new/i", "./new/i"),
 }
 
 

@@ -1,11 +1,15 @@
-from dynaconf import Dynaconf
 from pathlib import Path
 from loguru import logger
+import cuga.config as config
 from cuga.backend.activity_tracker.tracker import ActivityTracker
 from cuga.backend.cuga_graph.utils.nodes_names import NodeNames
 from cuga.configurations.set_from_one_file import parse_markdown_sections
 
 root_dir = Path(__file__).parent.parent.absolute()
+
+# Used when [final_answer] lacks the keys (settings.toml ships the same values).
+_DEFAULT_BASE_PATH = "./configurations/instructions"
+_DEFAULT_INSTRUCTION_SET = "default"
 
 tracker = ActivityTracker()
 
@@ -58,101 +62,41 @@ class InstructionsManager:
         return None
 
     def _load_configuration(self):
-        """Load configuration once during initialization"""
-        # Initialize dynaconf with TOML support (dotenv disabled)
-        self._instructions_settings = Dynaconf(
-            envvar_prefix="TOML_TEST",
-            settings_files=["./configurations/instructions/instructions.toml"],
-            environments=True,
-            root_path=root_dir,
-            load_dotenv=False,  # Disable dotenv loading
-            core_loaders=["TOML"],
-        )
+        """Reset the per-path file cache; the instruction sources are read from settings when used."""
+        self._file_cache: dict[Path, str] = {}
 
-        # Load TOML data directly
-        self._instructions = self._load_toml_config()
+    @property
+    def _instructions(self) -> dict[str, dict[str, str]]:
+        """Instruction sections, built from ``[final_answer]`` settings on every access.
 
-    def _load_toml_config(self):
-        """Load TOML configuration using Dynaconf"""
-        try:
-            config_path = root_dir / Path("./configurations/instructions")
+        Reading the settings here (instead of once at start-up) lets ``reload_settings()``
+        change the instruction set for the next load. The plan section has no file.
+        """
+        return {
+            "plan": {"instructions": ""},
+            "answer": {"instructions": self._answer_instructions_path()},
+        }
 
-            settings = Dynaconf(
-                settings_files=[str(config_path / "instructions.toml")],
-                load_dotenv=False,  # Optional: also load .env files
-                envvar_prefix="INSTRUCTIONS",  # Optional: prefix for env vars
-            )
-
-            return settings
-
-        except Exception as e:
-            logger.error(f"Error loading TOML configuration: {e}")
-            return Dynaconf()  # Return empty Dynaconf instance
+    @staticmethod
+    def _answer_instructions_path() -> str:
+        """``<instructions_base_path>/<instruction_set>/answer.md``, relative to the cuga package."""
+        final_answer = config.settings.get("final_answer") or {}
+        base_path = str(final_answer.get("instructions_base_path") or _DEFAULT_BASE_PATH)
+        instruction_set = str(final_answer.get("instruction_set") or _DEFAULT_INSTRUCTION_SET)
+        return f"{base_path.rstrip('/')}/{instruction_set}/answer.md"
 
     def _log_initialization_summary(self):
-        """Log a nice summary of what configuration was loaded"""
+        """Log which instruction sources are configured"""
         try:
-            config_path = root_dir / Path("./configurations/instructions/instructions.toml")
+            logger.success("📋 Instructions configuration loaded successfully")
+            logger.info(f"   📁 Answer instructions: {self._answer_instructions_path()}")
 
-            # Basic file info
-            if config_path.exists():
-                file_size = config_path.stat().st_size
-                logger.success("📋 Instructions configuration loaded successfully")
-                logger.info(f"   📁 Config file: {config_path.relative_to(root_dir)}")
-                logger.info(f"   📏 File size: {file_size:,} bytes")
-            else:
-                logger.warning(f"   ⚠️  Config file not found: {config_path}")
-                return
-
-            # Count instruction keys
             instruction_keys = self.get_all_instruction_keys()
             logger.info(f"   🔑 Instruction sections: {len(instruction_keys)}")
 
-            # Log key mappings info
             if self._key_mappings:
-                logger.info(f"   🔗 Key mappings available: {len(self._key_mappings)}")
-                if len(self._key_mappings) <= 5:
-                    mapping_str = ", ".join([f"{k}→{v}" for k, v in self._key_mappings.items()])
-                    logger.info(f"   🏷️  Mappings: {mapping_str}")
-                else:
-                    sample_mappings = dict(list(self._key_mappings.items())[:3])
-                    mapping_str = ", ".join([f"{k}→{v}" for k, v in sample_mappings.items()])
-                    logger.info(
-                        f"   🏷️  Sample mappings: {mapping_str}... (+{len(self._key_mappings) - 3} more)"
-                    )
-
-            if instruction_keys:
-                # Count file-based vs inline instructions
-                file_based_count = 0
-                inline_count = 0
-                total_chars = 0
-
-                for key in instruction_keys:
-                    raw_value = self._instructions.get(key, {}).get('instructions', "")
-                    if raw_value.startswith("./"):
-                        file_based_count += 1
-                        # Try to get actual content length
-                        content = self._load_file_content(raw_value)
-                        total_chars += len(content)
-                    else:
-                        inline_count += 1
-                        total_chars += len(raw_value)
-
-                logger.info(f"   📝 Inline instructions: {inline_count}")
-                logger.info(f"   📄 File-based instructions: {file_based_count}")
-                logger.info(f"   📊 Total content length: {total_chars:,} characters")
-
-                # Show available instruction keys (limited to avoid spam)
-                if len(instruction_keys) <= 10:
-                    keys_str = ", ".join(instruction_keys)
-                    logger.info(f"   🏷️  Available keys: {keys_str}")
-                else:
-                    sample_keys = instruction_keys[:8]
-                    keys_str = ", ".join(sample_keys)
-                    logger.info(f"   🏷️  Available keys: {keys_str}... (+{len(instruction_keys) - 8} more)")
-            else:
-                logger.warning("   ⚠️  No instruction sections found in configuration")
-
+                mapping_str = ", ".join([f"{k}→{v}" for k, v in self._key_mappings.items()])
+                logger.info(f"   🔗 Key mappings: {mapping_str}")
         except Exception as e:
             logger.error(f"Error generating initialization summary: {e}")
 
@@ -162,27 +106,31 @@ class InstructionsManager:
         if file_path.startswith("./"):
             file_path = file_path[2:]
 
-        # Get the absolute path of the current config.py file
-        config_dir = Path(__file__).parent.parent.absolute()
-        full_path = config_dir / file_path
+        # Paths are relative to the cuga package and must stay inside it.
+        full_path = root_dir / file_path
 
-        # Validate that the path is within the config directory for security
+        # Validate that the path is within the package directory for security
         try:
             full_path = full_path.resolve()
-            if not str(full_path).startswith(str(config_dir)):
+            if not full_path.is_relative_to(root_dir.resolve()):
                 logger.warning(f"Security warning: Path {file_path} is outside config directory")
                 return ""
         except Exception as e:
             logger.error(f"Error resolving path {file_path}: {e}")
             return ""
 
+        if full_path in self._file_cache:
+            return self._file_cache[full_path]
+
         if full_path.exists():
             try:
                 with open(full_path, 'r', encoding='utf-8') as f:
-                    return f.read().strip()
+                    content = f.read().strip()
             except Exception as e:
                 logger.error(f"Error reading file {full_path}: {e}")
                 return ""
+            self._file_cache[full_path] = content
+            return content
         else:
             logger.warning(f"File not found: {full_path}")
             return ""
@@ -212,16 +160,11 @@ class InstructionsManager:
             if resolved_key != key:
                 logger.debug(f"Using key mapping: '{key}' → '{resolved_key}'")
 
+            # Each section's value is a file path relative to the package (empty: no file).
+            # File content is cached per path, so a changed instruction set loads its own file;
+            # the in-memory cache only holds overrides set at runtime.
             value = self._instructions.get(resolved_key, {}).get('instructions', "")
-            if value.startswith("./"):
-                content = self._load_file_content(value)
-            else:
-                content = value
-
-            # Store in cache with uppercase key for consistency
-            if cache_key:
-                self._in_memory_cache[cache_key] = content
-            return content
+            return self._load_file_content(value) if value else ""
         except Exception as e:
             logger.error(f"Error getting instructions for key '{key}': {e}")
             return ""
@@ -341,13 +284,8 @@ class InstructionsManager:
         logger.success("✅ Configuration reloaded successfully")
 
     @property
-    def instructions_settings(self):
-        """Access to the dynaconf settings object"""
-        return self._instructions_settings
-
-    @property
     def raw_instructions(self):
-        """Access to the raw instructions dictionary"""
+        """The instruction sections, built from the current settings"""
         return self._instructions
 
     @property

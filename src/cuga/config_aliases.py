@@ -47,6 +47,9 @@ SETTING_ALIASES: dict[str, str] = {
     # Agent content duplicates. CUGA_LOAD_POLICIES is not an alias: it gates loading
     # CUGA_POLICIES_CONTENT, not policy.auto_load_policies, and goes away with it.
     "CUGA_SUPERVISOR_ROSTER": "supervisor.config_path",
+    # Answer instruction set (old INSTRUCTIONS_ env prefix of the removed instructions file)
+    "INSTRUCTIONS_INSTRUCTION_SET": "final_answer.instruction_set",
+    "INSTRUCTIONS_BASE_PATH": "final_answer.instructions_base_path",
 }
 
 # OLD_ENV -> NEW_ENV, for env names that are renamed but stay in env.
