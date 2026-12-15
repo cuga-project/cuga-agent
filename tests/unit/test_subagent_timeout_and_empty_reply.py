@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import AsyncMock
 
 import pytest
 
-from cuga.backend.agent_spawn.runtime import SPAWN_EMPTY_REPLY, SpawnAgentRuntime
+from cuga.backend.agent_spawn.runtime import (
+    SPAWN_EMPTY_REPLY,
+    SpawnAgentRuntime,
+    use_subagent_wait_deadline,
+)
 from cuga.backend.agent_spawn.tools import SpawnAgentInput, create_spawn_tools
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.sandbox_node import (
     is_subagent_only_block,
@@ -273,3 +278,16 @@ async def test_execd_callback_returns_spawn_timeout_before_the_runner_deadline(m
     )
 
     assert received == ["[SpawnTimeout] sync spawn_agent exceeded the remaining sandbox block time"]
+
+
+@pytest.mark.unit
+async def test_get_agent_result_returns_a_finished_result_when_no_block_time_is_left():
+    """A result that is already done is returned, not cancelled, after the block deadline has passed."""
+    futures = {"future_1": {"status": "done", "result": "report ready"}}
+    _, collect = create_spawn_tools(futures)
+
+    with use_subagent_wait_deadline(time.monotonic() - 1.0):
+        result = await collect.coroutine("future_1", timeout=60.0)
+
+    assert result == "report ready"
+    assert not futures

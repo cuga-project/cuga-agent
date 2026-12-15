@@ -159,7 +159,9 @@ def create_spawn_tools(
         loop = asyncio.get_running_loop()
         effective_timeout = bound_subagent_wait_timeout(timeout)
         deadline = loop.time() + effective_timeout
-        while (remaining := deadline - loop.time()) > 0:
+        while True:
+            # Check before waiting: with no block time left, a finished result is still returned.
+            remaining = deadline - loop.time()
             entry = spawn_futures[future_id]
             if entry["status"] == "done":
                 result = entry.get("result") or ""
@@ -176,6 +178,8 @@ def create_spawn_tools(
                 pop_spawn_future(parent_thread_id, future_id)
                 spawn_futures.pop(future_id, None)
                 return err
+            if remaining <= 0:
+                break
             await asyncio.sleep(min(0.5, remaining))
         cancel_spawn_future(parent_thread_id, future_id)
         pop_spawn_future(parent_thread_id, future_id)
