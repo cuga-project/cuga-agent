@@ -129,7 +129,7 @@ class CodeExecutor:
         execution_timeout: Optional[float] = None,
         raise_on_timeout: Optional[bool] = None,
         *,
-        subagent_only: bool = False,
+        calls_subagent: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         """Execute code with async tools available in the local namespace.
 
@@ -150,7 +150,7 @@ class CodeExecutor:
                 strips it, as before.
             execution_timeout: Optional local or execd block deadline, independent
                 of the child agent's Python block deadline.
-            subagent_only: Reserve time within the block for sub-agent timeout replies.
+            calls_subagent: Reserve time within the block for sub-agent timeout replies.
 
         Returns:
             Tuple of (execution result, new variables dictionary)
@@ -196,7 +196,7 @@ class CodeExecutor:
             keep_listing_vars=keep_listing_vars,
             execution_timeout=execution_timeout,
             raise_on_timeout=raise_on_timeout,
-            subagent_only=subagent_only,
+            calls_subagent=calls_subagent,
         )
 
     @classmethod
@@ -216,7 +216,7 @@ class CodeExecutor:
         keep_listing_vars: bool = False,
         execution_timeout: Optional[float] = None,
         raise_on_timeout: Optional[bool] = None,
-        subagent_only: bool = False,
+        calls_subagent: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         result = ""
 
@@ -300,8 +300,8 @@ class CodeExecutor:
                     if mode == 'execd' and execution_timeout is not None
                     else {}
                 )
-                if mode == 'execd' and subagent_only:
-                    timeout_override["subagent_only"] = True
+                if mode == 'execd' and calls_subagent:
+                    timeout_override["calls_subagent"] = True
                 result, parsed_locals = await executor.execute_for_cuga_lite(
                     wrapped_code=wrapped_code,
                     context_locals=_locals,
@@ -319,7 +319,7 @@ class CodeExecutor:
                     else settings.advanced_features.sandbox_execution_timeout
                 )
                 with use_subagent_wait_deadline(
-                    subagent_wait_deadline(block_timeout) if subagent_only else None
+                    subagent_wait_deadline(block_timeout) if calls_subagent else None
                 ):
                     result = await executor.execute(
                         wrapped_code=wrapped_code,

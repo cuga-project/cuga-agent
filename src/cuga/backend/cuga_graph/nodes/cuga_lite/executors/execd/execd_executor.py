@@ -1034,7 +1034,7 @@ del _cuga_bootstrap
         apps_list: Optional[List[str]] = None,
         *,
         execution_timeout: Optional[float] = None,
-        subagent_only: bool = False,
+        calls_subagent: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         if context_locals is None:
             context_locals = {}
@@ -1088,7 +1088,7 @@ del _cuga_bootstrap
             # The runner uses whole seconds. Round up so fractional sub-agent
             # deadlines retain their complete result-propagation allowance.
             sandbox_timeout = _block_timeout() if execution_timeout is None else math.ceil(execution_timeout)
-            if subagent_only:
+            if calls_subagent:
                 sandbox_timeout = max(sandbox_timeout, _block_timeout())
             tool_timeout = float(getattr(settings.advanced_features, "tool_call_timeout", 30) or 30)
 
@@ -1132,7 +1132,7 @@ import asyncio
 
                 t0 = time.monotonic()
                 timeout_override = {"block_timeout": sandbox_timeout} if execution_timeout is not None else {}
-                if subagent_only:
+                if calls_subagent:
                     timeout_override["subagent_block"] = block
                 try:
                     raw = await self._run_remote(complete_code, thread_id, **timeout_override)

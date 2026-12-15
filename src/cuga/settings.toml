@@ -198,9 +198,9 @@ embedding_model = "BAAI/bge-small-en-v1.5"  # same weights policies load — one
 enabled = false
 max_spawn_depth = 2
 forward_sync_subagent_events = true
-# Seconds; default sync timeout for spawn_agent. Sub-agent-only blocks use at least this limit plus one
-# second and keep any larger backend block timeout. Tool waits are bounded by the remaining block time.
-# Mixed blocks keep their configured backend timeout.
+# Seconds; default sync timeout for spawn_agent. A code block that calls spawn_agent or get_agent_result
+# uses at least this limit plus one second and keeps any larger backend block timeout. Tool waits are
+# bounded by the remaining block time. Blocks that call no sub-agent tool keep their backend timeout.
 # Env: DYNACONF_AGENT_SPAWN__COLLECT_BLOCK_TIMEOUT
 collect_block_timeout = 120
 # Maximum character length for spawn_agent task descriptions. 0 = no limit (default).

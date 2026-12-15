@@ -15,7 +15,7 @@ from cuga.backend.agent_spawn.runtime import (
 )
 from cuga.backend.agent_spawn.tools import SpawnAgentInput, create_spawn_tools
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.sandbox_node import (
-    is_subagent_only_block,
+    calls_subagent_tool,
     resolve_sandbox_block_timeout,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import CugaLiteState
@@ -88,7 +88,7 @@ def test_spawn_agent_timeout_default_matches_collect_block_timeout(monkeypatch):
                 {"target": "search_docs", "var": "tool_result_2"},
             ],
             None,
-            False,
+            True,
         ),
         ([{"target": "search_docs", "var": "tool_result_1"}], None, False),
         ([{"target": "spawn_agent", "var": None}], None, False),
@@ -99,21 +99,23 @@ def test_spawn_agent_timeout_default_matches_collect_block_timeout(monkeypatch):
             'r1, r2 = await asyncio.gather(get_agent_result(f1), get_agent_result(f2))\nprint(json.dumps([r1, r2]))',
             True,
         ),
-        (None, 'x = await fetch_data()\nres = await spawn_agent(task=str(x))', False),
-        (None, 'await asyncio.sleep(5)\nres = await spawn_agent(task="x")', False),
+        (None, 'x = await fetch_data()\nres = await spawn_agent(task=str(x))', True),
+        (None, 'await asyncio.sleep(5)\nres = await spawn_agent(task="x")', True),
+        (None, 'r = []\nr.append(await get_agent_result(future_id="a"))\nprint(r)', True),
+        (None, 'a = await get_agent_result(future_id="a")\nprint("\\n".join([a]))', True),
         (None, 'x = await fetch_data()\nprint(x)', False),
         (None, "def broken(:", False),
         (None, "", False),
     ],
 )
-def test_is_subagent_only_block(fc_plan, code, expected):
-    """Sub-agent-only detection covers FC, CodeAct, and mixed blocks."""
-    assert is_subagent_only_block(fc_plan, code) is expected
+def test_calls_subagent_tool(fc_plan, code, expected):
+    """Any block that calls a sub-agent tool is detected, in FC and CodeAct, mixed blocks included."""
+    assert calls_subagent_tool(fc_plan, code) is expected
 
 
 @pytest.mark.unit
-def test_resolve_sandbox_block_timeout_uses_collect_timeout_only_for_subagent_blocks(monkeypatch):
-    """Sub-agent-only blocks use agent_spawn.collect_block_timeout; mixed/other blocks use sandbox_execution_timeout."""
+def test_resolve_sandbox_block_timeout_uses_collect_timeout_for_blocks_that_call_subagents(monkeypatch):
+    """Blocks that call a sub-agent tool, mixed ones included, use agent_spawn.collect_block_timeout."""
     monkeypatch.setattr(settings.agent_spawn, "collect_block_timeout", 120, raising=False)
     monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 30, raising=False)
 
@@ -130,8 +132,12 @@ def test_resolve_sandbox_block_timeout_uses_collect_timeout_only_for_subagent_bl
     timeout_mixed, is_sub_mixed = resolve_sandbox_block_timeout(
         None, 'a = await other_tool()\nb = await spawn_agent(task=a)'
     )
-    assert is_sub_mixed is False
-    assert timeout_mixed == 30.0
+    assert is_sub_mixed is True
+    assert timeout_mixed == 121.0
+
+    timeout_other, is_sub_other = resolve_sandbox_block_timeout(None, "a = await other_tool()\nprint(a)")
+    assert is_sub_other is False
+    assert timeout_other == 30.0
 
 
 @pytest.mark.unit
@@ -162,7 +168,7 @@ async def test_spawn_timeout_reaches_the_block_before_outer_deadline(monkeypatch
         mode="local",
         execution_timeout=timeout,
         raise_on_timeout=False,
-        subagent_only=True,
+        calls_subagent=True,
     )
 
     assert "Execution timed out" not in output
@@ -176,8 +182,8 @@ async def test_get_agent_result_uses_the_remaining_block_budget(monkeypatch):
     futures = {"future_1": {"status": "running"}}
     _, collect = create_spawn_tools(futures)
     script = 'result = await get_agent_result("future_1", timeout=2.0)'
-    timeout, subagent_only = resolve_sandbox_block_timeout(None, script)
-    assert subagent_only
+    timeout, calls_subagent = resolve_sandbox_block_timeout(None, script)
+    assert calls_subagent
 
     output, variables = await CodeExecutor.eval_with_tools_async(
         code=script,
@@ -186,7 +192,7 @@ async def test_get_agent_result_uses_the_remaining_block_budget(monkeypatch):
         mode="local",
         execution_timeout=timeout,
         raise_on_timeout=False,
-        subagent_only=True,
+        calls_subagent=True,
     )
 
     assert "Execution timed out" not in output
@@ -224,7 +230,7 @@ async def test_execd_uses_subagent_deadline_for_runner_and_transport(
         mode="execd",
         execution_timeout=timeout,
         raise_on_timeout=False,
-        subagent_only=True,
+        calls_subagent=True,
     )
 
     assert received["timeout"] == expected
@@ -274,7 +280,7 @@ async def test_execd_callback_returns_spawn_timeout_before_the_runner_deadline(m
         mode="execd",
         execution_timeout=timeout,
         raise_on_timeout=False,
-        subagent_only=True,
+        calls_subagent=True,
     )
 
     assert received == ["[SpawnTimeout] sync spawn_agent exceeded the remaining sandbox block time"]
