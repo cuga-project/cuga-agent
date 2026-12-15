@@ -62,7 +62,7 @@ def _vault_settings_module_stub():
     return SimpleNamespace(
         secrets=SimpleNamespace(mode="vault", force_env=False),
         agent=SimpleNamespace(code=SimpleNamespace(model={"platform": "wxo", "max_tokens": 16000})),
-        connections=SimpleNamespace(ssl_ca_bundle=None, llm_http_timeout=None),
+        connections=SimpleNamespace(disable_ssl=None, ssl_ca_bundle=None, llm_http_timeout=None),
     )
 
 

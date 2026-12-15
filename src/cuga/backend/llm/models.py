@@ -1197,45 +1197,12 @@ class LLMManager:
     def _get_ssl_verify(self, model_settings: Dict[str, Any]) -> "bool | str":
         """Return the ssl verify value for httpx / litellm clients.
 
-        Priority:
-        1. disable_ssl flag (model_settings or CUGA_DISABLE_SSL env) → False
-        2. ssl_ca_bundle in model_settings → cert path string
-        3. CUGA_SSL_CA_BUNDLE env var → cert path string
-        4. settings.connections.ssl_ca_bundle (TOML) → cert path string
-        5. OPENAI_SSL_VERIFY=false env var → False
-        6. Default → True
+        ``disable_ssl`` and ``ssl_ca_bundle`` in model_settings win over ``[connections]``; see
+        ``context_window.resolve_ssl_verify`` for the full order.
         """
-        disable_ssl = model_settings.get("disable_ssl") or os.environ.get("CUGA_DISABLE_SSL", "").lower() in (
-            "true",
-            "1",
-            "yes",
-        )
-        if disable_ssl:
-            return False
+        from cuga.backend.llm.context_window import resolve_ssl_verify
 
-        # Explicit verify=false via legacy env var
-        if os.environ.get("OPENAI_SSL_VERIFY", "true").lower() in ("false", "0", "no"):
-            return False
-
-        # Per-model CA bundle from config dict
-        ca_bundle = model_settings.get("ssl_ca_bundle")
-        if ca_bundle and str(ca_bundle).strip():
-            return str(ca_bundle).strip()
-
-        # Global env var override
-        env_bundle = os.environ.get("CUGA_SSL_CA_BUNDLE", "").strip()
-        if env_bundle:
-            return env_bundle
-
-        # Global TOML setting via dynaconf
-        try:
-            toml_bundle = settings.connections.ssl_ca_bundle
-            if toml_bundle and str(toml_bundle).strip():
-                return str(toml_bundle).strip()
-        except Exception:
-            pass
-
-        return True
+        return resolve_ssl_verify(model_settings, settings.connections)
 
     def _get_http_timeout(self, model_settings: Dict[str, Any]) -> float:
         """Return HTTP timeout (seconds) for OpenAI, Azure, OpenRouter, and LiteLLM clients.
@@ -1245,28 +1212,16 @@ class LLMManager:
 
         Priority:
         1. timeout in model_settings (per-agent TOML)
-        2. CUGA_LLM_HTTP_TIMEOUT env var
-        3. LLM_HTTP_TIMEOUT env var
-        4. settings.connections.llm_http_timeout (TOML)
-        5. Default (_DEFAULT_LLM_HTTP_TIMEOUT)
+        2. settings.connections.llm_http_timeout (DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT; the
+           deprecated CUGA_LLM_HTTP_TIMEOUT and LLM_HTTP_TIMEOUT map into it at load)
+        3. Default (_DEFAULT_LLM_HTTP_TIMEOUT)
         """
         per_model = _parse_timeout(model_settings.get("timeout"))
         if per_model is not None:
             return per_model
-
-        for env_var in ("CUGA_LLM_HTTP_TIMEOUT", "LLM_HTTP_TIMEOUT"):
-            env_val = _parse_timeout(os.environ.get(env_var))
-            if env_val is not None:
-                logger.debug(f"Using {env_var} from environment: {env_val}")
-                return env_val
-
-        try:
-            toml_timeout = _parse_timeout(settings.connections.llm_http_timeout)
-            if toml_timeout is not None:
-                return toml_timeout
-        except (AttributeError, TypeError) as exc:
-            logger.debug(f"Could not read connections.llm_http_timeout from settings: {exc}")
-
+        configured = _parse_timeout(settings.connections.llm_http_timeout)
+        if configured is not None:
+            return configured
         return _DEFAULT_LLM_HTTP_TIMEOUT
 
     def _is_reasoning_model(self, model_name: str) -> bool:

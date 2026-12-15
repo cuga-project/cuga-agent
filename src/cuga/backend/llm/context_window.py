@@ -283,23 +283,52 @@ def _discovery_enabled() -> bool:
     return bool(value)
 
 
-def _ssl_verify() -> Any:
-    if os.environ.get("CUGA_DISABLE_SSL", "").lower() in ("true", "1", "yes"):
+_TRUE_VALUES = ("true", "1", "yes")
+
+
+def _is_set(value: Any) -> bool:
+    """Whether a disable_ssl value turns SSL verification off.
+
+    Strings come from an env:// reference (``"true"``, ``"1"``, ``"yes"``, any case); TOML and
+    published configs give booleans.
+    """
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUE_VALUES
+    return bool(value)
+
+
+def _bundle(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def resolve_ssl_verify(model_settings: Optional[Mapping], connections: Any) -> Any:
+    """The ``verify`` value for LLM HTTP clients: False, a CA bundle path, or True.
+
+    Priority:
+    1. ``disable_ssl`` in *model_settings* (model file, published agent, per-run override), or
+       ``connections.disable_ssl`` (``env://CUGA_DISABLE_SSL`` by default) → False
+    2. ``OPENAI_SSL_VERIFY=false`` env var → False
+    3. ``ssl_ca_bundle`` in *model_settings* → path
+    4. ``connections.ssl_ca_bundle`` (``env://CUGA_SSL_CA_BUNDLE`` by default) → path
+    5. True
+
+    *connections* is the ``[connections]`` settings section.
+    """
+    model_settings = model_settings or {}
+    if _is_set(model_settings.get("disable_ssl")) or _is_set(connections.disable_ssl):
         return False
     if os.environ.get("OPENAI_SSL_VERIFY", "true").lower() in ("false", "0", "no"):
         return False
-    bundle = os.environ.get("CUGA_SSL_CA_BUNDLE", "").strip()
-    if bundle:
-        return bundle
-    try:
-        from cuga.config import settings
+    return _bundle(model_settings.get("ssl_ca_bundle")) or _bundle(connections.ssl_ca_bundle) or True
 
-        bundle = settings.connections.ssl_ca_bundle
-        if bundle and str(bundle).strip():
-            return str(bundle).strip()
-    except Exception:
-        pass
-    return True
+
+def _ssl_verify() -> Any:
+    from cuga.config import settings
+
+    return resolve_ssl_verify(None, settings.connections)
 
 
 def _auth_scope(headers: Mapping) -> str:
