@@ -226,8 +226,15 @@ def normalize_assistant_text(content: Any, *, strip_outer: bool = True) -> str:
                     parts.append(normalize_assistant_text(t, strip_outer=strip_outer))
             else:
                 parts.append(str(block))
-        separator = "\n" if strip_outer else ""
-        content = separator.join(p for p in parts if p)
+        parts = [p for p in parts if p]
+        if strip_outer:
+            content = "\n".join(parts)
+        else:
+            # Keep boundary whitespace. Add a newline only where neither block has whitespace at
+            # the join, so streamed chunks stay as they are and separate paragraphs do not merge.
+            content = parts[0] if parts else ""
+            for part in parts[1:]:
+                content += part if content[-1:].isspace() or part[:1].isspace() else f"\n{part}"
     text = str(content)
     return text.strip() if strip_outer else text
 

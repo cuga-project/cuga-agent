@@ -520,3 +520,11 @@ async def test_text_continuation_that_still_overflows_ends_as_cut_off():
 
     assert cmd.goto == END
     assert cmd.update["error"] == FC_TRUNCATED_TEXT_ERROR
+
+
+@pytest.mark.unit
+def test_structured_text_blocks_stay_separated_when_outer_whitespace_is_kept():
+    from cuga.backend.cuga_graph.nodes.cuga_lite.nl_auto_continue_classifier import normalize_assistant_text
+
+    blocks = [{"type": "text", "text": "Para 1."}, {"type": "text", "text": "Para 2. "}]
+    assert normalize_assistant_text(blocks, strip_outer=False) == "Para 1.\nPara 2. "
