@@ -282,7 +282,8 @@ env-check: ## Check .env has the required keys (offline, no network)
 	  if [ -z "$$v" ]; then echo "  ✗ $$k — missing/empty"; miss=1; else echo "  ✓ $$k"; fi; done; \
 	if [ -n "$$(get DYNACONF_LLM__MODEL_FILE)" ]; then echo "  ✓ DYNACONF_LLM__MODEL_FILE"; \
 	elif [ -n "$$(get AGENT_SETTING_CONFIG)" ]; then echo "  ✓ AGENT_SETTING_CONFIG (deprecated: rename to DYNACONF_LLM__MODEL_FILE)"; \
-	else echo "  ✗ DYNACONF_LLM__MODEL_FILE — missing/empty"; miss=1; fi; \
+	elif [ -f settings.local.toml ] && awk '/^\[/{t=($$0 ~ /^\[llm\]/)} t && /^[[:space:]]*model_file[[:space:]]*=[[:space:]]*"[^"]+"/{f=1} END{exit !f}' settings.local.toml; then echo "  ✓ llm.model_file (settings.local.toml)"; \
+	else echo "  ✗ DYNACONF_LLM__MODEL_FILE — missing/empty (or model_file in settings.local.toml [llm])"; miss=1; fi; \
 	echo "optional:"; \
 	for k in $(OPTIONAL); do v=$$(get $$k); \
 	  if [ -z "$$v" ]; then echo "  · $$k — not set"; else echo "  ✓ $$k"; fi; done; \

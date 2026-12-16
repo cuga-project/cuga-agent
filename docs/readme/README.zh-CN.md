@@ -39,9 +39,10 @@ git clone https://github.com/cuga-project/cuga-agent.git
 cd cuga-agent
 uv sync --python 3.12
 test -f .env || cp .env.example .env
+test -f settings.local.toml || cp settings.local.example.toml settings.local.toml
 ```
 
-在 `.env` 中设置模型提供商、模型名称和 API Key（参见英文文档：[模型配置](configuration-guide.md#supported-platforms)），然后启动：
+在 `.env` 中设置 API Key，在 `settings.local.toml` 的 `[llm]` 表中设置模型提供商和模型名称（参见英文文档：[模型配置](configuration-guide.md#supported-platforms)），然后启动：
 
 ```bash
 uv run cuga start manager --crm
@@ -108,19 +109,28 @@ uv run python src/scripts/preload_models.py
 
 设置 `FASTEMBED_CACHE_PATH` 是为了让脚本把模型存入 CUGA 读取的缓存目录；不设置时，模型会下载到临时目录，CUGA 首次使用时还会重新下载。下载失败的模型会被跳过而不报错，请确认输出中没有 fastembed 相关的 `preload skipped` 提示。
 
-**3. 使用千问（Qwen）**：在阿里云百炼控制台获取 API Key（参见 [OpenAI 兼容说明](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)），然后把 `.env` 中默认的 Groq 配置替换为：
+**3. 使用千问（Qwen）**：在阿里云百炼控制台获取 API Key（参见 [OpenAI 兼容说明](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)），然后在 `settings.local.toml` 的 `[llm]` 表中选择模型：
+
+```toml
+# settings.local.toml
+[llm]
+model_file = "settings.openai.toml"
+model_name = "qwen-plus"
+```
+
+并在 `.env` 中设置地址和 API Key：
 
 ```dotenv
-DYNACONF_LLM__MODEL_FILE=settings.openai.toml
 OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 # 百炼控制台中创建的 API Key
 OPENAI_API_KEY=your-dashscope-api-key  # pragma: allowlist secret
-DYNACONF_LLM__MODEL_NAME=qwen-plus
 ```
+
+也可以不改 `settings.local.toml`，改为在 `.env` 中设置 `DYNACONF_LLM__MODEL_FILE=settings.openai.toml` 和 `DYNACONF_LLM__MODEL_NAME=qwen-plus`。
 
 API Key 按地域绑定，需与 `OPENAI_BASE_URL` 的地域一致（上例为北京）。阿里云目前推荐使用业务空间专属域名 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`（业务空间 ID 见控制台“业务空间详情”）；上例中的现有域名仍可正常使用。
 
-DeepSeek 等其他兼容 OpenAI API 的服务配置方式相同：将 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `DYNACONF_LLM__MODEL_NAME` 替换为对应服务的地址、API Key 和模型名称即可。
+DeepSeek 等其他兼容 OpenAI API 的服务配置方式相同：将 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `[llm]` 中的 `model_name` 替换为对应服务的地址、API Key 和模型名称即可。
 
 **4. 提问与社区**：Discord 在中国大陆可能无法访问，可以使用 [GitHub Discussions](https://github.com/cuga-project/cuga-agent/discussions)。
 
