@@ -26,8 +26,8 @@ TAIL       ?= 60
 CE_URL     := $(shell . events/deploy/.ce_urls.env 2>/dev/null; echo $$CUGA_CE_URL)
 
 # env-check: required must be present+non-empty; optional just reported.
-# The model file (llm.model_file) is checked on its own: DYNACONF_LLM__MODEL_FILE, or its
-# deprecated name AGENT_SETTING_CONFIG (still works for one release).
+# The model file (llm.model_file) is checked on its own: DYNACONF_LLM__MODEL_FILE, or
+# model_file under [llm] in settings.local.toml.
 REQUIRED := LLM_PROVIDER LLM_MODEL \
             WATSONX_APIKEY WATSONX_URL WATSONX_PROJECT_ID \
             AP_BASE_URL AP_EMAIL AP_PASSWORD \
@@ -281,7 +281,6 @@ env-check: ## Check .env has the required keys (offline, no network)
 	for k in $(REQUIRED); do v=$$(get $$k); \
 	  if [ -z "$$v" ]; then echo "  ✗ $$k — missing/empty"; miss=1; else echo "  ✓ $$k"; fi; done; \
 	if [ -n "$$(get DYNACONF_LLM__MODEL_FILE)" ]; then echo "  ✓ DYNACONF_LLM__MODEL_FILE"; \
-	elif [ -n "$$(get AGENT_SETTING_CONFIG)" ]; then echo "  ✓ AGENT_SETTING_CONFIG (deprecated: rename to DYNACONF_LLM__MODEL_FILE)"; \
 	elif [ -f settings.local.toml ] && awk '/^\[/{t=($$0 ~ /^\[llm\]/)} t && /^[[:space:]]*model_file[[:space:]]*=[[:space:]]*"[^"]+"/{f=1} END{exit !f}' settings.local.toml; then echo "  ✓ llm.model_file (settings.local.toml)"; \
 	else echo "  ✗ DYNACONF_LLM__MODEL_FILE — missing/empty (or model_file in settings.local.toml [llm])"; miss=1; fi; \
 	echo "optional:"; \

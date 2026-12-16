@@ -20,14 +20,14 @@ CUGA reads these sources in order. A later source wins.
 
 1. `.env` is copied into the process environment. Values already set in the environment win, unless `ENV_FILE` names the file to load.
    The bootstrap paths `SETTINGS_TOML_PATH`, `CUGA_PACKAGE_ROOT`, `CUGA_LOGGING_DIR`, `CUGA_DBS_DIR`, `ENV_FILE_PATH`, `CUGA_CONFIGURATIONS_DIR` and `FASTEMBED_CACHE_PATH` (and `ENV_FILE` itself) are read before `.env` is loaded: set them in the real process environment, not in `.env`.
-2. `settings.toml`: the packaged file. `SETTINGS_TOML_PATH` points to another file. A `settings.toml` in the current folder still **replaces** the packaged file in this release, and CUGA logs a warning: every default it does not repeat is lost (a missing reference setting from the table below still gets its `env://` default). Use `settings.local.toml` instead.
+2. `settings.toml`: the packaged file. `SETTINGS_TOML_PATH` points to another file. A `settings.toml` in the current folder **replaces** the packaged file, and CUGA logs a warning: every default it does not repeat is lost. Use `settings.local.toml` instead.
 3. `eval_config.toml`: `EVAL_CONFIG_TOML_PATH`, else the current folder, else the package.
 4. The model file under `src/cuga/configurations/models/`, chosen by `llm.model_file`.
 5. The mode file under `src/cuga/configurations/modes/`, chosen by `features.cuga_mode`.
 6. `src/cuga/configurations/knowledge/knowledge_settings.toml`.
 7. `settings.local.toml`.
 8. `DYNACONF_<SECTION>__<KEY>` env vars (also when set in `.env`), for example `DYNACONF_SERVER__HOST=0.0.0.0`. Nested tables use more `__`, for example `DYNACONF_STORAGE__EMBEDDING__PROVIDER`.
-9. Deprecated env names are mapped to their settings (see the table below), then `env://` references are resolved.
+9. `env://` references are resolved.
 
 How files merge:
 
@@ -40,7 +40,7 @@ Dynaconf no longer loads a `<name>.local.toml` file next to each settings file. 
 
 ### settings.local.toml
 
-Copy the example and keep only the values you want to change. The example sets a model in `[llm]`, which replaces a model you set in `.env` (`MODEL_NAME`, `AGENT_SETTING_CONFIG`); remove those lines from the copy to keep the `.env` model:
+Copy the example and keep only the values you want to change. `.env` does not choose the model; set it in `[llm]` here or with the `DYNACONF_LLM__*` env vars:
 
 ```bash
 cp settings.local.example.toml settings.local.toml
@@ -84,6 +84,7 @@ ssl_ca_bundle = "env://CUGA_SSL_CA_BUNDLE"
 - A whole value `env://NAME` is replaced by the env var `NAME` when settings load. It is `None` when `NAME` is unset. `env://` inside a longer string is not a reference.
 - `db://`, `vault://` and `aws://` values stay as they are at load. They are resolved by the secret resolver when first used.
 - A later layer can point a setting at another env var, for example `ssl_ca_bundle = "env://MY_CA"` in `settings.local.toml`.
+- In an MCP servers file, `url`, `readiness_url`, `auth.value`, `gateway.instance_url` and the values under `env` accept a whole-value `env://NAME`. `$NAME`, `${NAME}` and (on Windows) `%NAME%` are not expanded; CUGA logs a warning and keeps the text.
 
 These settings hold references in `settings.toml`:
 
@@ -98,7 +99,7 @@ These settings hold references in `settings.toml`:
 | `service_urls.backend_url` | connection | `CUGA_BACKEND_URL` |
 | `service_urls.api_base` | connection | `CUGA_API_BASE` |
 
-Set the value in the env var; its `DYNACONF_*` env var also works. A literal value in `settings.toml`, `eval_config.toml`, `settings.local.toml`, or the mode or knowledge file works in this release but logs a warning that names the env var to use (model files are not checked). For a **secret** setting this will become an error in a later release. An empty value, or a setting missing from an older `settings.toml`, gets the default reference from the table.
+Set the value in the env var; its `DYNACONF_*` env var also works. A literal value for a **secret** setting in `settings.toml`, `eval_config.toml`, `settings.local.toml`, or the mode or knowledge file stops startup with an error that names the file, the setting and the env var to use (model files are not checked; an empty value is not a literal). A literal **connection** value logs a warning that names the env var.
 
 ### Env vars that stay in env
 
@@ -114,52 +115,37 @@ Besides secret and connection values, CUGA reads these env vars directly. They a
 
 Some other names are still read directly and will move to settings in later releases. The full list is in `tests/unit/env_reads_policy.json`; a unit test fails when code reads a new env var that is not allowed there. The events service reads its own `EVENTS_*` env vars, and also reads `CUGA_URL` and `CUGA_PORT` directly; its configuration is not covered here.
 
-### Deprecated env names
-
-These env names still work for one release. CUGA logs a deprecation warning that names the replacement. The new name wins: if the setting is also set in `settings.local.toml` (or a `settings.toml` that is not the packaged one: a working-directory file or the file `SETTINGS_TOML_PATH` names) or through its `DYNACONF_*` env var, the old name is ignored and CUGA logs the conflict. The old name still wins over the shipped files (`settings.toml`, model, mode and knowledge files).
-
-| Old env var | Setting | New env var |
-|---|---|---|
-| `AGENT_SETTING_CONFIG` | `llm.model_file` | `DYNACONF_LLM__MODEL_FILE` |
-| `MODEL_NAME` | `llm.model_name` | `DYNACONF_LLM__MODEL_NAME` |
-| `REASONING_EFFORT` | `llm.reasoning_effort` | `DYNACONF_LLM__REASONING_EFFORT` |
-| `CUGA_LLM_HTTP_TIMEOUT`, `LLM_HTTP_TIMEOUT` | `connections.llm_http_timeout` | `DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT` |
-| `STORAGE_EMBEDDING_PROVIDER`, `POLICY_EMBEDDING_PROVIDER` | `storage.embedding.provider` | `DYNACONF_STORAGE__EMBEDDING__PROVIDER` |
-| `STORAGE_EMBEDDING_MODEL`, `POLICY_EMBEDDING_MODEL` | `storage.embedding.model` | `DYNACONF_STORAGE__EMBEDDING__MODEL` |
-| `CUGA_MAX_INGEST_WORKERS` | `knowledge.engine.max_ingest_workers` | `DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS` |
-| `CUGA_KNOWLEDGE_PORT` | `knowledge.mcp.port` | `DYNACONF_KNOWLEDGE__MCP__PORT` |
-| `CUGA_HOST` | `server.host` | `DYNACONF_SERVER__HOST` |
-| `CUGA_FOLDER` | `policy.cuga_folder` | `DYNACONF_POLICY__CUGA_FOLDER` |
-| `USE_LEGACY_EXECUTION` | `advanced_features.use_legacy_execution` | `DYNACONF_ADVANCED_FEATURES__USE_LEGACY_EXECUTION` |
-| `CUGA_EVOLVE_INHERIT_LLM` | `evolve.inherit_llm` | `DYNACONF_EVOLVE__INHERIT_LLM` |
-| `CUGA_EVENTS_ENABLED` | `events.enabled` | `DYNACONF_EVENTS__ENABLED` |
-| `CUGA_SUPERVISOR_ROSTER` | `supervisor.roster_path` (the events roster, not `supervisor.config_path`) | `DYNACONF_SUPERVISOR__ROSTER_PATH` |
-| `INSTRUCTIONS_INSTRUCTION_SET` | `final_answer.instruction_set` | `DYNACONF_FINAL_ANSWER__INSTRUCTION_SET` |
-| `INSTRUCTIONS_BASE_PATH` | `final_answer.instructions_base_path` | `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_BASE_PATH` |
-
-When two old names map to the same setting, the first one in a row wins (for example `CUGA_LLM_HTTP_TIMEOUT` over `LLM_HTTP_TIMEOUT`).
-
-These env vars are renamed but stay in env. The old name is used when the new one is unset:
-
-| Old env var | New env var |
-|---|---|
-| `POLICY_EMBEDDING_API_KEY` | `STORAGE_EMBEDDING_API_KEY` |
-| `POLICY_EMBEDDING_BASE_URL` | `STORAGE_EMBEDDING_BASE_URL` |
-| `CUGA_THREAD_WORKSPACE_SEED` | `CUGA_INTERNAL_THREAD_WORKSPACE_SEED` (internal) |
-
-The docs MCP demo server takes `--large-page-chars` and `--timeout`. Its `DOCSEARCH_LARGE_PAGE_CHARS` and `DOCSEARCH_TIMEOUT` env vars still work for one release. The same holds for the knowledge MCP server's `--transport` and `CUGA_KNOWLEDGE_TRANSPORT` (it does not change `knowledge.mcp.transport`), and for `CUGA_PORT` as the port the `cuga knowledge` CLI connects to (use `CUGA_API_BASE`; it does not move the server).
-
 ### Removed env names
 
-These env vars no longer do anything:
+These env vars were removed. CUGA ignores their values and logs one warning for each one that is set, naming the replacement.
 
-| Env var | Use instead |
+| Old env var | Use instead |
 |---|---|
-| `CUGA_POLICIES_CONTENT` | Put policies in the policies folder (`.cuga`, `policy.cuga_folder`). CUGA logs a warning when it is set. |
-| `CUGA_LOAD_POLICIES` | Put policies in the policies folder; `policy.auto_load_policies` loads them at startup. CUGA logs a warning when it is set. |
-| `CUGA_MANAGER_MODE` | Nothing to set by hand: `cuga start manager` sets manager mode itself (internal `CUGA_INTERNAL_MANAGER_MODE`). CUGA logs a warning when it is set. |
-| `CUGA_AGENT_NAME`, `CUGA_AGENT_DESCRIPTION` | Nothing; they are no longer used. Agent policies reach the server through `CUGA_INTERNAL_POLICIES_FILE`. CUGA logs a warning when one is set. |
-| `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` (for example `INSTRUCTIONS_ANSWER__INSTRUCTIONS`) | `configurations/instructions/instructions.toml` is gone, and these overrides are ignored; CUGA logs a warning when one is set. Use `final_answer.instruction_set` and `final_answer.instructions_base_path` (see "Special Instructions Configuration"), or `final_answer.instructions`. |
+| `AGENT_SETTING_CONFIG` | `llm.model_file` (`DYNACONF_LLM__MODEL_FILE`) |
+| `MODEL_NAME` | `llm.model_name` (`DYNACONF_LLM__MODEL_NAME`) |
+| `REASONING_EFFORT` | `llm.reasoning_effort` (`DYNACONF_LLM__REASONING_EFFORT`) |
+| `CUGA_LLM_HTTP_TIMEOUT`, `LLM_HTTP_TIMEOUT` | `connections.llm_http_timeout` (`DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT`) |
+| `STORAGE_EMBEDDING_PROVIDER`, `POLICY_EMBEDDING_PROVIDER` | `storage.embedding.provider` (`DYNACONF_STORAGE__EMBEDDING__PROVIDER`) |
+| `STORAGE_EMBEDDING_MODEL`, `POLICY_EMBEDDING_MODEL` | `storage.embedding.model` (`DYNACONF_STORAGE__EMBEDDING__MODEL`) |
+| `POLICY_EMBEDDING_API_KEY`, `POLICY_EMBEDDING_BASE_URL` | `STORAGE_EMBEDDING_API_KEY`, `STORAGE_EMBEDDING_BASE_URL` |
+| `CUGA_MAX_INGEST_WORKERS` | `knowledge.engine.max_ingest_workers` (`DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS`) |
+| `CUGA_KNOWLEDGE_PORT` | `knowledge.mcp.port` (`DYNACONF_KNOWLEDGE__MCP__PORT`) |
+| `CUGA_KNOWLEDGE_TRANSPORT` | `--transport` on the knowledge MCP server |
+| `CUGA_HOST` | `server.host` (`DYNACONF_SERVER__HOST`) |
+| `CUGA_FOLDER` | `policy.cuga_folder` (`DYNACONF_POLICY__CUGA_FOLDER`) |
+| `USE_LEGACY_EXECUTION` | `advanced_features.use_legacy_execution` (`DYNACONF_ADVANCED_FEATURES__USE_LEGACY_EXECUTION`) |
+| `CUGA_EVOLVE_INHERIT_LLM` | `evolve.inherit_llm` (`DYNACONF_EVOLVE__INHERIT_LLM`) |
+| `CUGA_EVENTS_ENABLED` | `events.enabled` (`DYNACONF_EVENTS__ENABLED`) |
+| `CUGA_SUPERVISOR_ROSTER` | `supervisor.roster_path` (`DYNACONF_SUPERVISOR__ROSTER_PATH`), the events roster, not `supervisor.config_path` |
+| `INSTRUCTIONS_INSTRUCTION_SET`, `INSTRUCTIONS_BASE_PATH` | `final_answer.instruction_set`, `final_answer.instructions_base_path` |
+| `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` | `<instructions_base_path>/<instruction_set>/answer.md`, or `final_answer.instructions` |
+| `CUGA_THREAD_WORKSPACE_SEED` | `CUGA_INTERNAL_THREAD_WORKSPACE_SEED` (internal) |
+| `DOCSEARCH_LARGE_PAGE_CHARS`, `DOCSEARCH_TIMEOUT` | `--large-page-chars`, `--timeout` on the docs MCP demo server |
+| `CUGA_POLICIES_CONTENT`, `CUGA_LOAD_POLICIES` | The policies folder (`.cuga`, `policy.cuga_folder`); `policy.auto_load_policies` loads it at startup |
+| `CUGA_MANAGER_MODE` | Nothing: `cuga start manager` sets manager mode itself |
+| `CUGA_AGENT_NAME`, `CUGA_AGENT_DESCRIPTION` | Nothing; they are no longer used |
+
+The `cuga knowledge` CLI no longer reads `CUGA_PORT`; set `CUGA_API_BASE` to point it at another server.
 
 The server no longer writes `CUGA_BACKEND_URL` into its own environment. The knowledge MCP server derives the same default address; set `CUGA_BACKEND_URL` only to change it (setting `service_urls.backend_url`).
 
@@ -1394,7 +1380,7 @@ instruction_set = "default"  # or any instruction set above
 instructions_base_path = "./configurations/instructions"  # relative to the cuga package
 ```
 
-The answer instructions are read from `<instructions_base_path>/<instruction_set>/answer.md`. The env vars are `DYNACONF_FINAL_ANSWER__INSTRUCTION_SET` and `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_BASE_PATH`. The old `configurations/instructions/instructions.toml` file is gone; its `INSTRUCTIONS_INSTRUCTION_SET` and `INSTRUCTIONS_BASE_PATH` env vars still work for one release.
+The answer instructions are read from `<instructions_base_path>/<instruction_set>/answer.md`. The env vars are `DYNACONF_FINAL_ANSWER__INSTRUCTION_SET` and `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_BASE_PATH`. The old `configurations/instructions/instructions.toml` file and its `INSTRUCTIONS_*` env vars are gone (see [Removed env names](#removed-env-names)).
 
 </details>
 

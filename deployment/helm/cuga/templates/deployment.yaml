@@ -41,13 +41,8 @@ spec:
               value: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "cuga.fullname" .) .Release.Namespace .Values.service.port) (get (.Values.env | default dict) $callbackKey) | quote }}
             {{- $secret := .Values.existingSecret }}
             {{- $sensitiveKeys := list "GROQ_API_KEY" "OIDC_CLIENT_SECRET" "OIDC_CLIENT_ID" "OIDC_DISCOVERY_URL" "OIDC_REDIRECT_URI" "DYNACONF_STORAGE__POSTGRES_URL" "VAULT_TOKEN" }}
-            {{- /* Deprecated MODEL_NAME / AGENT_SETTING_CONFIG still win for one release: drop the chart default they replace. */}}
-            {{- $envValues := .Values.env | default dict }}
-            {{- $skipKeys := list $callbackKey }}
-            {{- if get $envValues "MODEL_NAME" }}{{- $skipKeys = append $skipKeys "DYNACONF_LLM__MODEL_NAME" }}{{- end }}
-            {{- if get $envValues "AGENT_SETTING_CONFIG" }}{{- $skipKeys = append $skipKeys "DYNACONF_LLM__MODEL_FILE" }}{{- end }}
             {{- range $key, $value := .Values.env }}
-            {{- if not (has $key $skipKeys) }}
+            {{- if ne $key $callbackKey }}
             - name: {{ $key }}
               {{- if and $secret (has $key $sensitiveKeys) }}
               valueFrom:

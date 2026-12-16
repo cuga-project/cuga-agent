@@ -48,7 +48,7 @@ database instance rather than provisioning a second one.
 >
 > `2_deploy.sh` also runs a **preflight** before touching the secret, because this class of failure
 > is invisible afterwards — on an existing project the merge quietly supplies whatever is missing.
-> It refuses to deploy without `GATEWAY_TOKEN`, the model file (`DYNACONF_LLM__MODEL_FILE`, or its deprecated name `AGENT_SETTING_CONFIG`), or a CA for a `verify-full`
+> It refuses to deploy without `GATEWAY_TOKEN`, the model file (`DYNACONF_LLM__MODEL_FILE`), or a CA for a `verify-full`
 > DSN, and warns on `EVENTS_WEBHOOK_KEY` / `CUGA_SECRET_KEY`.
 
 **2b. `ibmcloud ce secret get` PRINTS EVERY VALUE.** It is not a listing command — the human-readable

@@ -20,8 +20,7 @@ route:
 env:
   UV_CACHE_DIR: "/tmp/uv-cache"
   GROQ_API_KEY: ""
-  # Model choice (settings llm.model_name / llm.model_file; were MODEL_NAME / AGENT_SETTING_CONFIG).
-  # Setting an old name drops the matching default here. If you pass both names, the old one wins.
+  # Model choice (settings llm.model_name / llm.model_file).
   DYNACONF_LLM__MODEL_NAME: "openai/gpt-oss-120b"
   DYNACONF_LLM__MODEL_FILE: "settings.groq.toml"
   DYNACONF_SERVICE__INSTANCE_ID: ""

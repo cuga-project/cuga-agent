@@ -41,7 +41,7 @@ OUT="$SCRIPT_DIR/.env.ce"
 # NOTHING Activepieces. DYNACONF_LLM__MODEL_FILE picks the model profile (settings.watsonx.toml);
 # without it CUGA falls back to settings.openai.toml and crashes on a missing OPENAI_API_KEY.
 KEYS=(
-  DYNACONF_LLM__MODEL_FILE AGENT_SETTING_CONFIG
+  DYNACONF_LLM__MODEL_FILE
   WATSONX_APIKEY WATSONX_URL WATSONX_PROJECT_ID WATSONX_SPACE_ID
   OPENAI_API_KEY
   LLM_PROVIDER LLM_MODEL

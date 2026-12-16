@@ -98,7 +98,7 @@ helm install cuga ./deployment/helm/cuga \
   --set env.DYNACONF_LLM__MODEL_FILE=settings.groq.toml
 ```
 
-The secret can contain `OPENAI_API_KEY`, `GROQ_API_KEY`, `OPENAI_BASE_URL`, or any combination. The model choice (`DYNACONF_LLM__MODEL_NAME`, `DYNACONF_LLM__MODEL_FILE`) comes from `values.yaml` or `--set`. The old names `MODEL_NAME` and `AGENT_SETTING_CONFIG` still work for one release, with a deprecation warning. If you pass both an old and a new name, the chart renders only the old one, so pass only the new names.
+The secret can contain `OPENAI_API_KEY`, `GROQ_API_KEY`, `OPENAI_BASE_URL`, or any combination. The model choice (`DYNACONF_LLM__MODEL_NAME`, `DYNACONF_LLM__MODEL_FILE`) comes from `values.yaml` or `--set`.
 
 ### Alternative: inline env (not recommended)
 

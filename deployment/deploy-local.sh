@@ -74,9 +74,8 @@ SECRET_ARGS=()
 
 kubectl create secret generic "$SECRET_NAME" "${SECRET_ARGS[@]}"
 
-# AGENT_SETTING_CONFIG and MODEL_NAME are the deprecated names of the same settings.
-AGENT_SETTING="${AGENT_CONFIG:-${DYNACONF_LLM__MODEL_FILE:-${AGENT_SETTING_CONFIG:-$DEFAULT_AGENT_CONFIG}}}"
-MODEL="${DYNACONF_LLM__MODEL_NAME:-${MODEL_NAME:-openai/gpt-oss-120b}}"
+AGENT_SETTING="${AGENT_CONFIG:-${DYNACONF_LLM__MODEL_FILE:-$DEFAULT_AGENT_CONFIG}}"
+MODEL="${DYNACONF_LLM__MODEL_NAME:-openai/gpt-oss-120b}"
 echo "==> Deploying (DYNACONF_LLM__MODEL_FILE=$AGENT_SETTING)..."
 helm install "$RELEASE_NAME" "$SCRIPT_DIR/helm/cuga" \
   --set image.pullPolicy=Never \

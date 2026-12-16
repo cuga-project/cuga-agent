@@ -27,8 +27,8 @@ COPY pyproject.toml uv.lock LICENSE NOTICE ./
 COPY src/ ./src/
 COPY docs/ ./docs/
 
-# The rosters the deployed supervisor loads. DYNACONF_SUPERVISOR__ROSTER_PATH (supervisor.roster_path,
-# formerly CUGA_SUPERVISOR_ROSTER) points into here — the default
+# The rosters the deployed supervisor loads. DYNACONF_SUPERVISOR__ROSTER_PATH (supervisor.roster_path)
+# points into here — the default
 # is events/examples/rosters/default.yaml — so if this COPY goes missing the server boots, answers,
 # and quietly runs as ONE bare agent with no sub-agents and no scoped tools.
 COPY events/examples/ ./events/examples/

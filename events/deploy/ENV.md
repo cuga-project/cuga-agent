@@ -14,7 +14,7 @@ the SaaS push triggers still on it (Gmail, Outlook, Box-OAuth, Google-Calendar, 
 
 | Variable | Purpose |
 |---|---|
-| `DYNACONF_LLM__MODEL_FILE` | Model file (setting `llm.model_file`), e.g. `settings.watsonx.toml`. The deprecated name `AGENT_SETTING_CONFIG` still works for one release. Without it CUGA falls back to `settings.openai.toml` and crashes on a missing `OPENAI_API_KEY`. |
+| `DYNACONF_LLM__MODEL_FILE` | Model file (setting `llm.model_file`), e.g. `settings.watsonx.toml`. Without it CUGA falls back to `settings.openai.toml` and crashes on a missing `OPENAI_API_KEY`. |
 | `LLM_PROVIDER` / `LLM_MODEL` | The provider + model (e.g. `watsonx` / `openai/gpt-oss-120b`). |
 | `WATSONX_APIKEY` · `WATSONX_URL` · `WATSONX_PROJECT_ID` (or `WATSONX_SPACE_ID`) | watsonx creds. (Or `OPENAI_API_KEY` for the OpenAI profile.) |
 | `GATEWAY_TOKEN` | Shared secret for `/invoke` + `/run`. Both fail closed (401) without it. |

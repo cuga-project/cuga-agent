@@ -63,7 +63,7 @@ _fatal=0
 for _k in GATEWAY_TOKEN; do
   has_env_key "$_k" || { echo "  ✗ $_k missing — required"; _fatal=1; }
 done
-has_env_key DYNACONF_LLM__MODEL_FILE || has_env_key AGENT_SETTING_CONFIG || {
+has_env_key DYNACONF_LLM__MODEL_FILE || {
   echo "  ✗ DYNACONF_LLM__MODEL_FILE missing — required"; _fatal=1; }
 case "$(grep -E '^EVENTS_DB=' "$ENV_CE_FILE" | tail -1)" in
   *verify-full*)

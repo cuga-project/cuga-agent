@@ -8,7 +8,7 @@ checkout:
    in this script's own output so the run scripts can see them.
 
    The model name is ``DYNACONF_LLM__MODEL_NAME`` (setting ``llm.model_name``);
-   the deprecated ``MODEL_NAME`` and then ``OPENAI_MODEL`` are fallbacks.
+   ``OPENAI_MODEL`` is the fallback.
 
 2. ``cuga.db`` saved config — at lifespan startup, ``_apply_published_config``
    reads the saved row in the ``agent_configs`` table; an empty
@@ -100,8 +100,8 @@ def _patch_saved_llm_model(model_name: str) -> None:
 
 
 def _model_name() -> str:
-    """``DYNACONF_LLM__MODEL_NAME``, else the deprecated ``MODEL_NAME``, else ``OPENAI_MODEL``."""
-    for name in ("DYNACONF_LLM__MODEL_NAME", "MODEL_NAME", "OPENAI_MODEL"):
+    """``DYNACONF_LLM__MODEL_NAME``, else ``OPENAI_MODEL``."""
+    for name in ("DYNACONF_LLM__MODEL_NAME", "OPENAI_MODEL"):
         value = os.environ.get(name, "").strip()
         if value:
             return value

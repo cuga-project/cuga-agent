@@ -50,16 +50,6 @@ set +a
 # Validate required variables
 # ---------------------------------------------------------------------------
 
-# MODEL_NAME and AGENT_SETTING_CONFIG are the deprecated names of the same settings.
-if [[ -z "${DYNACONF_LLM__MODEL_NAME:-}" && -n "${MODEL_NAME:-}" ]]; then
-  echo "WARNING: MODEL_NAME is deprecated; set DYNACONF_LLM__MODEL_NAME instead."
-fi
-if [[ -z "${DYNACONF_LLM__MODEL_FILE:-}" && -n "${AGENT_SETTING_CONFIG:-}" ]]; then
-  echo "WARNING: AGENT_SETTING_CONFIG is deprecated; set DYNACONF_LLM__MODEL_FILE instead."
-fi
-DYNACONF_LLM__MODEL_NAME="${DYNACONF_LLM__MODEL_NAME:-${MODEL_NAME:-}}"
-DYNACONF_LLM__MODEL_FILE="${DYNACONF_LLM__MODEL_FILE:-${AGENT_SETTING_CONFIG:-}}"
-
 REQUIRED_VARS=(
   INSTANCE_ID
   NAMESPACE
