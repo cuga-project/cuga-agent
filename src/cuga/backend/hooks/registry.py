@@ -13,6 +13,8 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.tools import BaseTool, StructuredTool
 from loguru import logger
 
+from cuga.backend.observability.langfuse_sdk import hook_observation, tool_observation
+
 HOOK_NAMES = (
     "session_start",
     "on_user_message",
@@ -96,6 +98,60 @@ OUTCOME_WHEN_MESSAGE = {
     "before_tool_call": "block",
     "before_reply": "followup",
 }
+
+
+# The argument names of each hook, for the input of its trace observation.
+HOOK_ARGS = {
+    "session_start": ("thread_id",),
+    "on_user_message": ("message", "thread_id"),
+    "before_llm_call": ("thread_id",),
+    "after_llm_call": ("text",),
+    "after_plan": ("code",),
+    "before_tool_call": ("tool", "args"),
+    "after_tool_call": ("tool", "args", "result"),
+    "before_reply": ("answer",),
+    "on_task_end": ("answer",),
+}
+
+
+def _outcome(name: str, message: Optional[str], answer: Optional[str]) -> str:
+    if message:
+        return OUTCOME_WHEN_MESSAGE.get(name, "observe")
+    if answer is not None:
+        return "answer" if name == "on_user_message" else "rewrite"
+    return "observe"
+
+
+def _implements(hook: Any, name: str) -> bool:
+    """The hook has its own ``name`` method, not the default of the base class, which does nothing. The base class is
+    ``AgentHooks``, or a host's class of that name with the same defaults (a policy library that has its own copy)."""
+    owner = next((cls for cls in type(hook).__mro__ if name in vars(cls)), None)
+    return owner is not None and owner.__name__ != "AgentHooks"
+
+
+@contextmanager
+def _traced(hook: Any, name: str, args: tuple) -> Iterator[Any]:
+    """One trace observation for one hook call, current while the hook runs: what the hook records is nested under
+    it. A hook that does not implement ``name`` gets none."""
+    if not _implements(hook, name):
+        yield None
+        return
+    with hook_observation(name, hook, dict(zip(HOOK_ARGS.get(name, ()), args))) as span:
+        yield span
+
+
+def _trace_result(span: Any, name: str, res: HookResult) -> None:
+    if not span:
+        return
+    answer = res.answer if name in ("on_user_message", "before_reply") else None
+    output = {"outcome": _outcome(name, res.message, answer)}
+    if res.message:
+        output["message"] = res.message
+    if answer is not None:
+        output["answer"] = answer
+    if res.details:
+        output["details"] = res.details
+    span.update(output=output)
 
 
 def _norm(value: Union[None, str, HookResult]) -> HookResult:
@@ -225,29 +281,30 @@ class HookRegistry:
         answer: Optional[str] = None
         for hook in self.hooks:
             call_args = (answer, *args[1:]) if name == "before_reply" and answer is not None else args
-            try:
-                res = _norm(getattr(hook, name)(*call_args))
-            except Exception as exc:  # a broken hook must not break the agent
-                if isinstance(exc, HookBlocked) and name == "before_tool_call":
-                    # a before_tool_call hook may also block the call by raising HookBlocked: the block is an event too
-                    block = "\n\n".join(messages + [str(exc)]) or None
-                    self._emit(HookEvent(name, self._run().thread_id, summary, "block", block, details))
-                    raise
-                logger.warning("hook {}.{} failed: {}", type(hook).__name__, name, exc)
-                _report_failure(hook, name, call_args, exc)
-                continue
+            with _traced(hook, name, call_args) as span:
+                try:
+                    res = _norm(getattr(hook, name)(*call_args))
+                except Exception as exc:  # a broken hook must not break the agent
+                    if isinstance(exc, HookBlocked) and name == "before_tool_call":
+                        # a before_tool_call hook may also block the call by raising HookBlocked: the block is an
+                        # event too
+                        block = "\n\n".join(messages + [str(exc)]) or None
+                        self._emit(HookEvent(name, self._run().thread_id, summary, "block", block, details))
+                        _trace_result(span, name, HookResult(message=str(exc) or "blocked"))
+                        raise
+                    logger.warning("hook {}.{} failed: {}", type(hook).__name__, name, exc)
+                    if span:
+                        span.update(error=f"{type(exc).__name__}: {exc}")
+                    _report_failure(hook, name, call_args, exc)
+                    continue
+                _trace_result(span, name, res)
             if res.message:
                 messages.append(res.message)
             details.extend(res.details)
             if res.answer is not None and name in ("on_user_message", "before_reply"):
                 answer = res.answer  # before_reply: the next hook sees the rewritten answer
         message = "\n\n".join(messages) if messages else None
-        if message:
-            outcome = OUTCOME_WHEN_MESSAGE.get(name, "observe")
-        elif answer is not None:
-            outcome = "answer" if name == "on_user_message" else "rewrite"
-        else:
-            outcome = "observe"
+        outcome = _outcome(name, message, answer)
         self._emit(HookEvent(name, self._run().thread_id, summary, outcome, message, details, answer=answer))
         return HookResult(message=message, details=details, answer=answer)
 
@@ -371,7 +428,9 @@ def wrap_tools_with_hooks(
         schema = tool.args_schema
         order = list(getattr(schema, "model_fields", {}) or {}) if isinstance(schema, type) else []
 
-        def _before(pos: tuple, kwargs: Dict[str, Any]) -> tuple:
+        app_name = (tool.metadata or {}).get("app_name")
+
+        def _bind(pos: tuple, kwargs: Dict[str, Any]) -> tuple:
             # CodeAct calls the coroutine directly, so positional arguments arrive here; map them to
             # the schema fields in signature order (an unwrapped tool accepts them the same way).
             if len(pos) > len(order):
@@ -381,11 +440,12 @@ def wrap_tools_with_hooks(
             kwargs = {**dict(zip(order, pos)), **kwargs}
             # Hooks see the call without None values (mostly schema defaults); the tool gets the call as made,
             # so an explicit None for a required or non-None-default field still reaches it.
-            args = {k: v for k, v in kwargs.items() if v is not None}
+            return kwargs, {k: v for k, v in kwargs.items() if v is not None}
+
+        def _before(args: Dict[str, Any]) -> None:
             blocked = registry.before_tool_call(tool.name, args)
             if blocked:
                 raise HookBlocked(blocked)
-            return kwargs, args
 
         def _record(args: Dict[str, Any], started: float, result: Any, error: Optional[str]) -> None:
             if not record:
@@ -396,7 +456,7 @@ def wrap_tools_with_hooks(
                 tool_name=tool.name,
                 arguments=args,
                 result=result,
-                app_name=(tool.metadata or {}).get("app_name"),
+                app_name=app_name,
                 operation_id=tool.name,
                 duration_ms=(time.time() - started) * 1000,
                 error=error,
@@ -416,32 +476,44 @@ def wrap_tools_with_hooks(
             note = registry.after_tool_call(tool.name, args, result)
             return registry.attach_note(result, note) if note else result
 
+        def _traced_result(span: Any, result: Any) -> None:
+            if span and not span.recorded:  # nothing recorded this call yet: the wrapper knows its result
+                span.update(output=result)
+
+        # The tool observation of the trace is opened before the hooks and closed after them, so the hooks'
+        # observations and what the hooks record are nested under the call they are about.
         async def _hooked(*pos: Any, **kwargs: Any) -> Any:
-            kwargs, args = _before(pos, kwargs)
-            started, result, error = time.time(), None, None
-            try:
-                result = await tool.ainvoke(kwargs)
-            except BaseException as exc:
-                error = _failed(args, exc)
-                raise
-            finally:
-                _record(args, started, result, error)
-            return _done(args, result)
-
-        func = None
-        if getattr(tool, "func", None) is not None:  # keep sync calls possible, and hooked
-
-            def _hooked_sync(*pos: Any, **kwargs: Any) -> Any:
-                kwargs, args = _before(pos, kwargs)
+            kwargs, args = _bind(pos, kwargs)
+            with tool_observation(tool.name, args, app_name=app_name) as span:
+                _before(args)
                 started, result, error = time.time(), None, None
                 try:
-                    result = tool.invoke(kwargs)
+                    result = await tool.ainvoke(kwargs)
                 except BaseException as exc:
                     error = _failed(args, exc)
                     raise
                 finally:
                     _record(args, started, result, error)
+                _traced_result(span, result)
                 return _done(args, result)
+
+        func = None
+        if getattr(tool, "func", None) is not None:  # keep sync calls possible, and hooked
+
+            def _hooked_sync(*pos: Any, **kwargs: Any) -> Any:
+                kwargs, args = _bind(pos, kwargs)
+                with tool_observation(tool.name, args, app_name=app_name) as span:
+                    _before(args)
+                    started, result, error = time.time(), None, None
+                    try:
+                        result = tool.invoke(kwargs)
+                    except BaseException as exc:
+                        error = _failed(args, exc)
+                        raise
+                    finally:
+                        _record(args, started, result, error)
+                    _traced_result(span, result)
+                    return _done(args, result)
 
             func = _hooked_sync
 
