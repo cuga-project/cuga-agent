@@ -630,26 +630,21 @@ def test_run_api_is_not_mounted_without_configuration(monkeypatch, events_switch
     """
     from cuga.backend.server import run_routes as rr
 
+    from cuga.config import settings
+
     events_switch(False)
-    for var in (
-        "CUGA_RUN_TOKEN",
-        "GATEWAY_TOKEN",
-        "CUGA_SUPERVISOR_ROSTER",
-        rr.RUN_DEV_UNAUTH_ENV,
-    ):
+    for var in ("CUGA_RUN_TOKEN", "GATEWAY_TOKEN", rr.RUN_DEV_UNAUTH_ENV):
         monkeypatch.setenv(var, "")
+    monkeypatch.setitem(settings.supervisor, "roster_path", "")
     assert rr.run_api_enabled() is False
 
     events_switch(True)
-    for var, val in (
-        ("CUGA_RUN_TOKEN", "s3cret"),
-        ("GATEWAY_TOKEN", "s3cret"),
-        ("CUGA_SUPERVISOR_ROSTER", "/tmp/roster.yaml"),
-        (rr.RUN_DEV_UNAUTH_ENV, "1"),
-    ):
+    for var, val in (("CUGA_RUN_TOKEN", "s3cret"), ("GATEWAY_TOKEN", "s3cret"), (rr.RUN_DEV_UNAUTH_ENV, "1")):
         monkeypatch.setenv(var, val)
         assert rr.run_api_enabled() is True, var
         monkeypatch.setenv(var, "")
+    monkeypatch.setitem(settings.supervisor, "roster_path", "/tmp/roster.yaml")
+    assert rr.run_api_enabled() is True
 
 
 # ── /run accepts a LOGGED-IN USER too, not only the shared secret ────────────────────────────────
@@ -741,10 +736,11 @@ def test_a_token_alone_no_longer_mounts_run(monkeypatch, events_switch):
     """THE REGRESSION GUARD. GATEWAY_TOKEN is a generic shared secret; before the switch, setting it
     for any unrelated reason mounted an endpoint that executes an agent."""
     from cuga.backend.server import run_routes as rr
+    from cuga.config import settings
 
     events_switch(False)
     monkeypatch.setenv("GATEWAY_TOKEN", "s3cret")
-    monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "")
+    monkeypatch.setitem(settings.supervisor, "roster_path", "")
     monkeypatch.setenv(rr.RUN_DEV_UNAUTH_ENV, "")
 
     assert rr.run_api_enabled() is False
@@ -752,11 +748,12 @@ def test_a_token_alone_no_longer_mounts_run(monkeypatch, events_switch):
 
 def test_a_roster_alone_no_longer_mounts_run(monkeypatch, events_switch):
     from cuga.backend.server import run_routes as rr
+    from cuga.config import settings
 
     events_switch(False)
     monkeypatch.setenv("GATEWAY_TOKEN", "")
     monkeypatch.setenv("CUGA_RUN_TOKEN", "")
-    monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "events/examples/rosters/default.yaml")
+    monkeypatch.setitem(settings.supervisor, "roster_path", "events/examples/rosters/default.yaml")
     monkeypatch.setenv(rr.RUN_DEV_UNAUTH_ENV, "")
 
     assert rr.run_api_enabled() is False
@@ -767,11 +764,12 @@ def test_the_switch_alone_does_not_mount_run(monkeypatch, events_switch):
     "and here is how callers authenticate". Mounting on the switch alone would advertise an endpoint
     that 401s every call — the thing run_api_enabled exists to avoid."""
     from cuga.backend.server import run_routes as rr
+    from cuga.config import settings
 
     events_switch(True)
     monkeypatch.setenv("GATEWAY_TOKEN", "")
     monkeypatch.setenv("CUGA_RUN_TOKEN", "")
-    monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "")
+    monkeypatch.setitem(settings.supervisor, "roster_path", "")
     monkeypatch.setenv(rr.RUN_DEV_UNAUTH_ENV, "")
 
     assert rr.run_api_enabled() is False

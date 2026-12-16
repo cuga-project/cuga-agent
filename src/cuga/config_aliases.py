@@ -20,17 +20,15 @@ SETTING_ALIASES: dict[str, str] = {
     # Knowledge infrastructure
     "CUGA_MAX_INGEST_WORKERS": "knowledge.engine.max_ingest_workers",
     "CUGA_KNOWLEDGE_PORT": "knowledge.mcp.port",
-    "CUGA_KNOWLEDGE_TRANSPORT": "knowledge.mcp.transport",
     # Server infrastructure
     "CUGA_HOST": "server.host",
-    "CUGA_PORT": "server_ports.demo",
     "CUGA_FOLDER": "policy.cuga_folder",
     # Behavior switches
     "USE_LEGACY_EXECUTION": "advanced_features.use_legacy_execution",
     "CUGA_EVOLVE_INHERIT_LLM": "evolve.inherit_llm",
     "CUGA_EVENTS_ENABLED": "events.enabled",
     # CUGA_LOAD_POLICIES is not an alias: it gated CUGA_POLICIES_CONTENT, not auto_load_policies.
-    "CUGA_SUPERVISOR_ROSTER": "supervisor.config_path",
+    "CUGA_SUPERVISOR_ROSTER": "supervisor.roster_path",
     "INSTRUCTIONS_INSTRUCTION_SET": "final_answer.instruction_set",
     "INSTRUCTIONS_BASE_PATH": "final_answer.instructions_base_path",
 }

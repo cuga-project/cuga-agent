@@ -71,7 +71,7 @@ def report(remote_agents: list[str] | None = None) -> list[str]:
             f"{'…' if len(remote_agents) > 6 else ''}"
             if n
             else f"CUGA at {cuga_url} has NO roster — one plain agent "
-            f"(set DYNACONF_SUPERVISOR__CONFIG_PATH there for specialists)"
+            f"(set DYNACONF_SUPERVISOR__ROSTER_PATH there for specialists)"
         )
 
     # Native scheduler: cron/poll run in-process (no AP) unless EVENTS_SCHEDULER=ap.

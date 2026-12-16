@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+import tomllib
 from contextlib import AbstractAsyncContextManager
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -34,7 +35,6 @@ from cuga.backend.utils.settings_flags import as_flag
 from cuga.cli import knowledge_cmds
 from cuga.cli import main as cli
 from cuga.config import settings
-from cuga.config_layers import LoadedLayer
 from cuga.configurations import instructions_manager, run_policies
 from cuga.demo_tools.docs_mcp import docs_mcp_server
 from cuga.supervisor_utils.roster_seed import roster_path, seed_roster
@@ -154,13 +154,13 @@ def test_a_run_override_disabling_tls_reaches_the_http_clients(llm):
 
 
 @pytest.mark.parametrize("entry", ["published", "patch", "draft"])
-@pytest.mark.parametrize("force_env", [False, True])
-async def test_applying_an_llm_config_never_touches_env(llm, monkeypatch, entry, force_env):
+@pytest.mark.parametrize(("force_env", "ambient"), [(False, "ambient"), (True, "ambient"), (False, None)])
+async def test_applying_an_llm_config_never_touches_env(llm, monkeypatch, entry, force_env, ambient):
     names = ("MODEL_NAME", "MODEL_TEMPERATURE", "CUGA_DISABLE_SSL")
     put(monkeypatch, secrets={"force_env": force_env})
     monkeypatch.delenv("CUGA_INTERNAL_MANAGER_MODE", raising=False)
     for name in names:
-        monkeypatch.setenv(name, "ambient")
+        monkeypatch.setenv(name, ambient) if ambient else monkeypatch.delenv(name, raising=False)
     apply_sync = apply.apply_llm_to_state if entry == "patch" else apply.apply_llm_to_draft_state
     for llm_config in (PUBLISHED, {"provider": "openai"}):
         state = NS(agent=None, policy_system=None, current_llm="old")
@@ -169,7 +169,7 @@ async def test_applying_an_llm_config_never_touches_env(llm, monkeypatch, entry,
                 await apply.apply_published_config(state, {"llm": llm_config})
             else:
                 apply_sync(state, llm_config)
-        assert {n: os.environ[n] for n in names} == dict.fromkeys(names, "ambient")
+        assert {n: os.environ.get(n) for n in names} == dict.fromkeys(names, ambient)
 
 
 async def test_published_config_reaches_llm_creation_and_each_run(created):
@@ -328,6 +328,17 @@ def test_knowledge_mcp_entry_point(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("raw", "expected", "words"), [("http", "http", "--transport"), ("udp", "stdio", "Ignoring")]
+)
+def test_knowledge_mcp_deprecated_transport_env(monkeypatch, caplog, raw, expected, words):
+    put(monkeypatch, knowledge={"mcp": {"transport": "stdio"}})  # the main server's setting is not read
+    monkeypatch.setenv("CUGA_KNOWLEDGE_TRANSPORT", raw)
+    assert mcp_server._parse_args([]).transport == expected
+    assert mcp_server._parse_args(["--transport", "stdio"]).transport == "stdio"
+    assert any("CUGA_KNOWLEDGE_TRANSPORT" in r.message and words in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize(
     ("api_base", "host", "port", "expected"),
     [
         (None, "127.0.0.1", 7860, "http://127.0.0.1:7860"),
@@ -337,8 +348,21 @@ def test_knowledge_mcp_entry_point(monkeypatch):
     ],
 )
 def test_knowledge_cli_server_address(monkeypatch, api_base, host, port, expected):
+    monkeypatch.delenv("CUGA_PORT", raising=False)
     put(monkeypatch, service_urls={"api_base": api_base}, server={"host": host}, server_ports={"demo": port})
     assert knowledge_cmds._cuga_server_base_url() == expected
+
+
+def test_knowledge_cli_deprecated_cuga_port(monkeypatch, logged):
+    put(
+        monkeypatch,
+        service_urls={"api_base": None},
+        server={"host": "127.0.0.1"},
+        server_ports={"demo": 7860},
+    )
+    monkeypatch.setenv("CUGA_PORT", "8000")
+    assert knowledge_cmds._cuga_server_base_url() == "http://127.0.0.1:8000"
+    assert any("CUGA_PORT is deprecated" in m and "CUGA_API_BASE" in m for m in logged)
 
 
 def test_policies_go_to_a_file_per_run_and_env_carries_only_its_path(cfg, tmp_path):
@@ -390,31 +414,19 @@ def test_prompt_uses_the_run_policies_and_ignores_the_removed_env_vars(cfg, tmp_
 
 
 @pytest.mark.parametrize(
-    ("layers", "env", "live", "roster"),  # "D": the packaged default, the CRM demo's file
+    ("env", "supervisor", "roster"),  # supervisor None: the packaged supervisor.config_path
     [
-        ("shipped", {}, "D", ""),
-        ("shipped", {"DYNACONF_SUPERVISOR__CONFIG_PATH": "/r.yaml"}, "/r.yaml", "/r.yaml"),
-        ("shipped", {"CUGA_SUPERVISOR_ROSTER": "/r.yaml"}, "/r.yaml", "/r.yaml"),
-        ("shipped", {"DYNACONF_SUPERVISOR__CONFIG_PATH": "D"}, "D", "D"),  # env counts whatever it is
-        ("local", {}, "/r.yaml", "/r.yaml"),
-        ("user", {}, "/r.yaml", "/r.yaml"),
-        ("user", {}, "D", ""),  # a full copy of the packaged settings.toml
+        ({}, None, ""),
+        ({"DYNACONF_SUPERVISOR__CONFIG_PATH": "/sup.yaml"}, "/sup.yaml", ""),  # supervisor mode is no roster
+        ({"CUGA_SUPERVISOR_ROSTER": "/r.yaml"}, None, "/r.yaml"),  # a roster is no supervisor YAML
+        ({"DYNACONF_SUPERVISOR__ROSTER_PATH": "/r.yaml"}, None, "/r.yaml"),
     ],
 )
-async def test_roster_is_config_path_only_when_the_operator_set_it(monkeypatch, layers, env, live, roster):
-    default = config_refs.packaged_default("supervisor.config_path")
-    live, roster = (default if v == "D" else v for v in (live, roster))
-    for name in ("CUGA_SUPERVISOR_ROSTER", "DYNACONF_SUPERVISOR__CONFIG_PATH", "MCP_SERVERS_FILE"):
-        monkeypatch.delenv(name, raising=False)
-    for name, value in env.items():
-        monkeypatch.setenv(name, default if value == "D" else value)
-    packaged = LoadedLayer("settings", os.path.join(config.PACKAGE_ROOT, "settings.toml"), {})
-    data = {"supervisor": {"config_path": live}}
-    local = LoadedLayer("local", "/w/settings.local.toml", data)
-    choices = {"shipped": [packaged], "local": [packaged, local]}
-    choices["user"] = [LoadedLayer("settings", "/w/settings.toml", data)]
-    monkeypatch.setattr(config, "settings_layers", lambda: choices[layers])
-    monkeypatch.setattr(settings.supervisor, "config_path", live)
+async def test_roster_path_and_supervisor_config_path_stay_apart(cfg, env, supervisor, roster):
+    packaged = tomllib.loads(open(os.path.join(config.PACKAGE_ROOT, "settings.toml")).read())["supervisor"]
+    cfg.mp.delenv("MCP_SERVERS_FILE", raising=False)
+    cfg.load(**env)
+    assert settings.supervisor.config_path == (supervisor or packaged["config_path"])
     readers = (roster_path(), run_routes._supervisor_roster_path(), custom_registry_tools())
     assert readers == (roster, roster, [] if roster else None)
     assert roster or await seed_roster() == (0, {})

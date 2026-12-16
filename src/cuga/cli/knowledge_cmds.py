@@ -15,6 +15,7 @@ extraction — pure file move.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -42,6 +43,8 @@ def _client_host(bind_host: object) -> str:
 def _cuga_server_base_url() -> str:
     """Base URL of the cuga server: ``service_urls.api_base``, else ``server.host``:``server_ports.demo``.
 
+    The deprecated ``CUGA_PORT`` env var still replaces the port.
+
     A wildcard or empty bind host connects to ``127.0.0.1``.
     """
     from cuga.config import settings
@@ -51,8 +54,10 @@ def _cuga_server_base_url() -> str:
     if api_base:
         return str(api_base).rstrip("/")
     host = _client_host(settings.get("server.host"))
-    port = settings.get("server_ports.demo") or 7860
-    return f"http://{host}:{port}"
+    port = (os.environ.get("CUGA_PORT") or "").strip()  # deprecated client port, remove next release
+    if port:
+        logger.warning("CUGA_PORT is deprecated for `cuga knowledge`; set CUGA_API_BASE instead.")
+    return f"http://{host}:{port or settings.get('server_ports.demo') or 7860}"
 
 
 @knowledge_app.command("config-get", help="Print the running knowledge config as JSON.")

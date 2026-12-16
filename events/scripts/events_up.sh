@@ -129,7 +129,7 @@ if [ "${1:-}" = "--reload" ]; then
   # THE MASTER SWITCH — see the note at the other `cuga start demo` below. Without it CUGA boots
   # with no /run and no roster, and every fire answers as a bare agent with no tools.
   export DYNACONF_EVENTS__ENABLED="${DYNACONF_EVENTS__ENABLED:-${CUGA_EVENTS_ENABLED:-true}}"
-  export MCP_SERVERS_FILE="$REPO/$CFG" DYNACONF_SUPERVISOR__CONFIG_PATH="${DYNACONF_SUPERVISOR__CONFIG_PATH:-${CUGA_SUPERVISOR_ROSTER:-events/examples/rosters/default.yaml}}"
+  export MCP_SERVERS_FILE="$REPO/$CFG" DYNACONF_SUPERVISOR__ROSTER_PATH="${DYNACONF_SUPERVISOR__ROSTER_PATH:-${CUGA_SUPERVISOR_ROSTER:-events/examples/rosters/default.yaml}}"
   # CUGA IS THE DOOR: /run and /stream forward slash verbs (and open arming dialogues) to the
   # eventing service. Without EVENTS_API_URL that forward is disabled and "/automate …" is
   # handed to the plain agent, which tries to IMPLEMENT the schedule.
@@ -217,7 +217,7 @@ if [ -z "$NO_TUNNEL" ]; then
 fi
 
 echo "== 1/2 CUGA server :$CUGA_PORT  (registry :$REGISTRY_PORT boots inside it) =="
-# Plain CUGA — no events layer hosted here. supervisor.config_path preloads it AS the supervisor,
+# Plain CUGA — no events layer hosted here. supervisor.roster_path preloads it AS the supervisor,
 # which is what the eventing service targets over /run, and also puts the tool registry in FILE mode.
 #
 # events.enabled is the master switch and is REQUIRED for any of that to take effect: it gates
@@ -226,7 +226,7 @@ echo "== 1/2 CUGA server :$CUGA_PORT  (registry :$REGISTRY_PORT boots inside it)
 # — and it fails quietly, because a developer whose own .env sets the switch never sees it. Setting
 # it here is what makes `make up` behave the same on a machine with no .env.
 export DYNACONF_EVENTS__ENABLED="${DYNACONF_EVENTS__ENABLED:-${CUGA_EVENTS_ENABLED:-true}}"
-export MCP_SERVERS_FILE="$REPO/$CFG" DYNACONF_SUPERVISOR__CONFIG_PATH="${DYNACONF_SUPERVISOR__CONFIG_PATH:-${CUGA_SUPERVISOR_ROSTER:-events/examples/rosters/default.yaml}}"
+export MCP_SERVERS_FILE="$REPO/$CFG" DYNACONF_SUPERVISOR__ROSTER_PATH="${DYNACONF_SUPERVISOR__ROSTER_PATH:-${CUGA_SUPERVISOR_ROSTER:-events/examples/rosters/default.yaml}}"
   # CUGA IS THE DOOR: /run and /stream forward slash verbs (and open arming dialogues) to the
   # eventing service. Without EVENTS_API_URL that forward is disabled and "/automate …" is
   # handed to the plain agent, which tries to IMPLEMENT the schedule.

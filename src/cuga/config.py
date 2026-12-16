@@ -20,8 +20,7 @@ from cuga.config_layers import (
     find_local_settings,
     make_layered_settings,
 )
-from cuga.config_refs import (  # noqa: F401 - SecretLiteralError and referenced_* are public API
-    SecretLiteralError,
+from cuga.config_refs import (  # noqa: F401 - referenced_* are public API
     apply_setting_aliases,
     referenced_env_names,
     referenced_settings,
@@ -349,6 +348,7 @@ validators = [
     Validator("supervisor.enabled", default=False),
     Validator("supervisor.delegation_execution_timeout", default=300, is_type_of=int, gt=0),
     Validator("supervisor.registry_enabled", default=False),
+    Validator("supervisor.roster_path", default=""),
     Validator("supervisor.sub_agent_memory_scope", default="conversation"),
 ]
 
@@ -457,7 +457,7 @@ def _warn_unused_local_siblings() -> None:
         if os.path.isfile(sibling) and (chosen is None or os.path.abspath(sibling) != str(chosen)):
             logger.warning(
                 f"{sibling} is no longer loaded. Move its values to {LOCAL_SETTINGS_FILENAME} in the "
-                "current folder or the git repository root, or point CUGA_LOCAL_SETTINGS at it."
+                "current folder, or point CUGA_LOCAL_SETTINGS at it."
             )
 
 

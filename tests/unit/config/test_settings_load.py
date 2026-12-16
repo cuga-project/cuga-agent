@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -16,6 +17,7 @@ from cuga.backend.llm import context_window
 from cuga.backend.llm.models import LLMManager
 from cuga.cli.main import _opensandbox_host_port
 from cuga.config_layers import LOCAL_SETTINGS_ENV, LoadedLayer, find_local_settings
+from cuga.configurations.instructions_manager import InstructionsManager
 from cuga.supervisor_utils.roster_seed import roster_path
 
 pytestmark = pytest.mark.unit
@@ -31,22 +33,23 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
-def test_find_local_settings(tmp_path, monkeypatch):
+def test_find_local_settings(tmp_path, monkeypatch, logged):
+    local = _write(tmp_path / "settings.local.toml", "")
+    assert find_local_settings(tmp_path) is None  # tests/unit/conftest.py turns the local file off
     monkeypatch.delenv(LOCAL_SETTINGS_ENV, raising=False)
-    assert _write(tmp_path / "settings.local.toml", "").resolve() == find_local_settings(tmp_path)
-    (tmp_path / "child").mkdir()
-    assert find_local_settings(tmp_path / "child") is None  # no git root: parents are not searched
-    for git_as_file in (False, True):
-        repo = tmp_path / f"repo{git_as_file}"
-        (repo / "a" / "b").mkdir(parents=True)
-        (repo / ".git").write_text("gitdir: x\n") if git_as_file else (repo / ".git").mkdir()
-        assert find_local_settings(repo / "a") is None  # never above the git root
-        local = _write(repo / "settings.local.toml", "")
-        assert find_local_settings(repo / "a" / "b") == local.resolve()
+    assert find_local_settings(tmp_path) == local.resolve()
+    repo = tmp_path / "repo"
+    (repo / "a").mkdir(parents=True)
+    (repo / ".git").mkdir()
+    _write(repo / "settings.local.toml", "")
+    assert find_local_settings(repo / "a") is None  # not the git root (another repo's file) nor any parent
     monkeypatch.setenv(LOCAL_SETTINGS_ENV, str(chosen := _write(tmp_path / "elsewhere" / "mine.toml", "")))
     assert find_local_settings(tmp_path) == chosen.resolve()
+    for off in ("none", " None "):
+        monkeypatch.setenv(LOCAL_SETTINGS_ENV, off)
+        assert find_local_settings(tmp_path) is None and not logged  # quietly off
     monkeypatch.setenv(LOCAL_SETTINGS_ENV, str(tmp_path / "missing.toml"))
-    assert find_local_settings(tmp_path) is None
+    assert find_local_settings(tmp_path) is None and "does not point to a file" in logged[0]
 
 
 def test_parse_reference_and_looks_like_secret():
@@ -111,9 +114,7 @@ ALIASES = {
     "POLICY_EMBEDDING_MODEL": ("m-other", None),
     "CUGA_MAX_INGEST_WORKERS": ("5", 5),
     "CUGA_KNOWLEDGE_PORT": ("9100", 9100),
-    "CUGA_KNOWLEDGE_TRANSPORT": ("stdio", "stdio"),
     "CUGA_HOST": ("0.0.0.0", "0.0.0.0"),
-    "CUGA_PORT": ("7999", 7999),
     "CUGA_FOLDER": ("/tmp/old-cuga", "/tmp/old-cuga"),
     "USE_LEGACY_EXECUTION": ("true", True),
     "CUGA_EVOLVE_INHERIT_LLM": ("false", False),
@@ -127,7 +128,9 @@ ALIASES = {
 def test_each_deprecated_env_name_sets_its_key_and_warns(cfg, logged):
     assert set(ALIASES) == set(config_aliases.SETTING_ALIASES)
     renamed = {"POLICY_EMBEDDING_API_KEY": "old-key", "POLICY_EMBEDDING_BASE_URL": "https://old.example"}
-    cfg.load(**{old: raw for old, (raw, _) in ALIASES.items()}, **renamed)
+    not_aliases = {"CUGA_KNOWLEDGE_TRANSPORT": "stdio", "CUGA_PORT": "7999"}  # read by their own clients
+    cfg.load(**{old: raw for old, (raw, _) in ALIASES.items()}, **renamed, **not_aliases)
+    assert (config.settings.knowledge.mcp.transport, config.settings.server_ports.demo) == ("http", 7860)
     previous = None
     for old, (_raw, expected) in ALIASES.items():
         key = config_aliases.SETTING_ALIASES[old]
@@ -153,7 +156,7 @@ def test_precedence_dynaconf_then_user_file_then_old_name_then_shipped_files(cfg
     cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
     env = {"DYNACONF_SERVER__HOST": "10.1.2.3", "CUGA_HOST": "0.0.0.0", "MODEL_NAME": "env-model"}
     env |= {"AGENT_SETTING_CONFIG": "settings.openai.toml", "REASONING_EFFORT": "high"}
-    env |= {"CUGA_MAX_INGEST_WORKERS": "2", "CUGA_KNOWLEDGE_PORT": "lots", "CUGA_KNOWLEDGE_TRANSPORT": "  "}
+    env |= {"CUGA_MAX_INGEST_WORKERS": "2", "CUGA_KNOWLEDGE_PORT": "lots", "USE_LEGACY_EXECUTION": "  "}
     env |= {"STORAGE_EMBEDDING_API_KEY": "new-key", "POLICY_EMBEDDING_API_KEY": "old-key"}
     env |= {"DYNACONF_KNOWLEDGE__SEARCH__RAG_PROFILE": "max_quality"}
     cfg.load(f'[llm]\nmodel_file = "{GROQ}"\nreasoning_effort = "low"\n', **env)
@@ -165,7 +168,7 @@ def test_precedence_dynaconf_then_user_file_then_old_name_then_shipped_files(cfg
         (_KEY, 2, ("CUGA_MAX_INGEST_WORKERS is deprecated",)),  # the file's 9 loses to a shipped file
         ("storage.embedding.api_key", "new-key", ("Both STORAGE_EMBEDDING_API_KEY", "POLICY_EMBEDDING")),
         ("knowledge.mcp.port", 8113, ("Ignoring deprecated CUGA_KNOWLEDGE_PORT",)),
-        ("knowledge.mcp.transport", "http", ()),  # a blank old value is unset
+        ("advanced_features.use_legacy_execution", False, ()),  # a blank old value is unset
     ]
     for key, expected, words in rows:
         assert config.settings.get(key) == expected, key
@@ -181,16 +184,28 @@ def test_precedence_dynaconf_then_user_file_then_old_name_then_shipped_files(cfg
 @pytest.mark.parametrize(
     ("local", "env", "error", "words"),
     [
-        (SECRET, {}, config.SecretLiteralError, "api_key env://STORAGE_EMBEDDING_API_KEY settings.local"),
-        (None, {"DYNACONF_STORAGE__EMBEDDING__API_KEY": "x"}, config.SecretLiteralError, "DYNACONF_STO"),
         (None, {"DYNACONF_LLM__MODEL_FILE": "settings.missing.toml"}, FileNotFoundError, "llm.model_file"),
+        ("[llm\nmodel_file = 1\n", {}, ValueError, "Invalid TOML settings.local.toml"),
     ],
-    ids=["secret-in-file", "secret-in-env", "missing-model-file"],
+    ids=["missing-model-file", "toml-syntax-error"],
 )
 def test_load_errors(cfg, local, env, error, words):
     with pytest.raises(error) as excinfo:
         cfg.load(local, **env)
     assert all(w in str(excinfo.value) for w in words.split())
+
+
+@pytest.mark.parametrize(
+    ("local", "env", "warned"),
+    [(SECRET, {}, True), (None, {"DYNACONF_STORAGE__EMBEDDING__API_KEY": "sk-literal-value-0000"}, False)],
+    ids=["in-file-warns", "in-env-allowed"],
+)
+def test_secret_literal(cfg, logged, local, env, warned):
+    cfg.load(local, **env)
+    assert config.settings.storage.embedding.api_key == "sk-literal-value-0000"
+    hits = [m for m in logged if "storage.embedding.api_key holds a literal" in m]
+    assert len(hits) == warned and not [m for m in logged if "sk-literal" in m]
+    assert all("STORAGE_EMBEDDING_API_KEY" in m and "settings.local.toml" in m for m in hits)
 
 
 _LOCAL = """
@@ -275,7 +290,7 @@ def test_local_file_merges_over_every_shipped_layer(cfg):
     assert "sandbox_mode" in s.advanced_features and "enabled" in s.knowledge
     assert s.agent.planner.model.temperature == 0.77 and s.agent.planner.model.platform
     assert s.features.code_generation == s.knowledge.citation_check == "from-local"
-    assert s.storage.embedding.api_key == ""  # an empty secret is not a literal
+    assert s.storage.embedding.api_key is None  # empty: not a literal, falls back to its env var
     assert config.base_settings.features.cuga_mode == s.features.cuga_mode == "fast"
     assert config.modes_file_path.endswith(os.path.join("modes", "fast.toml"))
     cfg.mp.setenv("DYNACONF_KNOWLEDGE__CITATION_CHECK", "from-env")
@@ -346,3 +361,78 @@ def test_removed_env_names_warn_once_and_change_nothing(cfg, logged):
         assert len(hits) == 1 and hint in hits[0], name
     assert not [m for m in logged if any(f"{name} is removed" in m for name in kept)]
     assert config.settings.as_dict() == before
+
+
+def test_an_older_settings_toml_still_gets_the_default_references(cfg, tmp_path):
+    # As on main: no reference keys, and an empty embedding api_key.
+    old = re.sub(r'^(?!api_key)\w+ = "env://\w+".*\n', "", PACKAGED.read_text(), flags=re.M)
+    old = old.replace('api_key = "env://STORAGE_EMBEDDING_API_KEY"', 'api_key = ""')
+    assert '= "env://' not in old
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(_write(tmp_path / "settings.toml", old)))
+    env = {
+        "STORAGE_EMBEDDING_API_KEY": "emb-key",
+        "CUGA_API_BASE": "http://api",
+        "CUGA_BACKEND_URL": "http://be",
+    }
+    cfg.load(**env, CUGA_DISABLE_SSL="true")
+    s = config.settings
+    assert (s.storage.embedding.api_key, s.service_urls.api_base, s.service_urls.backend_url) == tuple(
+        env.values()
+    )
+    assert context_window.resolve_ssl_verify({}, s.connections) is False
+    assert s.skills.opensandbox_domain is None and s.connections.ssl_ca_bundle is None
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({"CUGA_DISABLE_SSL": "true"}, False),
+        (
+            {"CUGA_SSL_CA_BUNDLE": "/env.pem", "DYNACONF_CONNECTIONS__SSL_CA_BUNDLE": "/dynaconf.pem"},
+            "/dynaconf.pem",
+        ),
+    ],
+)
+def test_tls_settings_from_a_real_load(cfg, env, expected):
+    cfg.load(**env)
+    assert LLMManager()._get_ssl_verify({}) == context_window._ssl_verify() == expected
+
+
+def test_dynaconf_model_file_beats_agent_setting_config_in_phase_one(cfg):
+    cfg.load(DYNACONF_LLM__MODEL_FILE=GROQ, AGENT_SETTING_CONFIG="settings.watsonx.toml")
+    assert config.default_llm == GROQ and config.models_file_path.endswith(os.path.join("models", GROQ))
+    assert [layer.path for layer in config.settings_layers() if layer.name == "model"] == [
+        config.models_file_path
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "raw", "key", "expected"),
+    [
+        ("LLM_HTTP_TIMEOUT", "91.5", "connections.llm_http_timeout", 91.5),  # float when not an int
+        ("POLICY_EMBEDDING_PROVIDER", "openai", "storage.embedding.provider", "openai"),
+        ("POLICY_EMBEDDING_MODEL", "m-other", "storage.embedding.model", "m-other"),
+    ],
+)
+def test_second_deprecated_name_works_alone(cfg, name, raw, key, expected):
+    cfg.load(**{name: raw})
+    assert config.settings.get(key) == expected
+
+
+def test_packaged_answer_instructions_load_by_default(cfg, logged):
+    cfg.load()
+    manager = InstructionsManager()
+    cfg.mp.setattr(manager, "_in_memory_cache", {})
+    packaged = Path(config.PACKAGE_ROOT, "configurations", "instructions", "default", "answer.md")
+    assert manager.get_instructions("FinalAnswerAgent") == packaged.read_text().strip()
+    assert packaged.is_file() and not [m for m in logged if "not found" in m]
+
+
+def test_unused_local_siblings_warn(cfg, logged, tmp_path):
+    cfg.mp.setattr(config, "EVAL_CONFIG_TOML_PATH", str(_write(tmp_path / "eval_config.toml", "")))
+    sibling = _write(tmp_path / "eval_config.local.toml", "")
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(_write(cfg.work / "settings.toml", "")))
+    _write(cfg.work / "settings.local.toml", "")  # the chosen local file: no warning for it
+    config._warn_unused_local_siblings()
+    assert [m for m in logged if "no longer loaded" in m and str(sibling) in m]
+    assert not [m for m in logged if "settings.local.toml is no longer loaded" in m]

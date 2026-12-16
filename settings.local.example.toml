@@ -1,6 +1,6 @@
 # Copy to settings.local.toml (git-ignored) and keep only the values you change; tables merge
-# key by key, values and lists replace. Found via CUGA_LOCAL_SETTINGS, the current folder,
-# or the git root. Only DYNACONF_<SECTION>__<KEY> env vars win over it. Keep secrets in .env.
+# key by key, values and lists replace. Found via CUGA_LOCAL_SETTINGS or in the current folder
+# (no parent folder). Only DYNACONF_<SECTION>__<KEY> env vars win over it. Keep secrets in .env.
 
 # Groq needs GROQ_API_KEY in .env. For OpenAI: model_file = "settings.openai.toml", model_name = "gpt-4o".
 [llm]

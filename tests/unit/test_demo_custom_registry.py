@@ -46,7 +46,10 @@ def test_custom_cuga_apps_registry_replaces_sales_demo_seed(monkeypatch):
 
 @pytest.mark.parametrize("value", ["", "none", "None"])
 def test_managed_database_mode_keeps_demo_defaults(monkeypatch, value):
-    monkeypatch.delenv("CUGA_SUPERVISOR_ROSTER", raising=False)
+    from cuga.config import settings
+
+    monkeypatch.setitem(settings.supervisor, "roster_path", "")
+    monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "/rosters/default.yaml")  # read once at load, not here
     monkeypatch.setenv("MCP_SERVERS_FILE", value)
     assert custom_registry_tools() is None
 
@@ -56,7 +59,7 @@ def test_roster_without_custom_registry_does_not_add_sales_agent(monkeypatch, re
     from cuga.config import settings
 
     monkeypatch.setenv("MCP_SERVERS_FILE", registry_file)
-    monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "/rosters/default.yaml")
+    monkeypatch.setitem(settings.supervisor, "roster_path", "/rosters/default.yaml")
     monkeypatch.setattr(settings.storage, "preserve_configs_on_startup", "prod")
     monkeypatch.setattr(settings.storage, "mode", "local")
 

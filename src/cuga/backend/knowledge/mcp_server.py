@@ -415,6 +415,21 @@ def run_http(host: str = "127.0.0.1", port: int = 8113):
     )
 
 
+_TRANSPORTS = ("stdio", "http")
+
+
+def _transport_default() -> str:
+    """``stdio``, or the deprecated ``CUGA_KNOWLEDGE_TRANSPORT`` when it names a transport."""
+    raw = (os.environ.get("CUGA_KNOWLEDGE_TRANSPORT") or "").strip()  # deprecated, remove next release
+    if not raw:
+        return "stdio"
+    if raw not in _TRANSPORTS:
+        logger.warning("Ignoring CUGA_KNOWLEDGE_TRANSPORT=%r: not stdio or http. Using stdio.", raw)
+        return "stdio"
+    logger.warning("CUGA_KNOWLEDGE_TRANSPORT is deprecated; pass --transport to the knowledge MCP server.")
+    return raw
+
+
 def _parse_args(argv: list[str] | None = None):
     """Command-line options; stdio by default because the registry starts this module as a subprocess."""
     import argparse
@@ -424,8 +439,8 @@ def _parse_args(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="CUGA knowledge MCP server")
     parser.add_argument(
         "--transport",
-        choices=("stdio", "http"),
-        default="stdio",
+        choices=_TRANSPORTS,
+        default=_transport_default(),
         help=(
             "stdio (default) or http. Replaces the deprecated CUGA_KNOWLEDGE_TRANSPORT env var; "
             "knowledge.mcp.transport (DYNACONF_KNOWLEDGE__MCP__TRANSPORT) does not apply here, "

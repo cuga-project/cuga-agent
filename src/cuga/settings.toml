@@ -236,6 +236,7 @@ opensandbox_timeout_seconds = 600
 enabled = false  # Enable CugaSupervisor for multi-agent coordination
 delegation_execution_timeout = 300  # Seconds for a supervisor code block including complete child runs; child code blocks keep sandbox_execution_timeout
 config_path = "src/cuga/backend/tools_env/registry/config/supervisor_demo_crm.yaml"  # Path to supervisor YAML config (e.g., "config/supervisor_demo_crm.yaml"). If empty, uses default supervisor setup
+roster_path = ""  # Events roster YAML: seeded into the agent store and served by /run (events.enabled). Not config_path. Env: DYNACONF_SUPERVISOR__ROSTER_PATH (was CUGA_SUPERVISOR_ROSTER)
 agent_approval = true  # Require user approval before executing any sub-agent (human-in-the-loop)
 pass_variables_a2a = false  # When true, A2A delegate tool accepts variables and sends them in request metadata (A2A protocol extension)
 # Internal sub-agent MemorySaver scope. "conversation" reuses one child checkpoint
@@ -368,7 +369,7 @@ brand_name = "CUGA Agent"  # App name shown in the header
 registry = 8001
 # registry_host = "http://localhost:8001"  # Optional: Full registry URL. Falls back to "http://localhost:{registry}"
 function_call_host = ""  # Optional: URL for E2B to call functions. Falls back to registry_host, then "http://localhost:8001"
-demo = 7860  # CUGA's main server (was also CUGA_PORT)
+demo = 7860  # CUGA's main server
 # CLI `cuga start` waits for the demo Uvicorn process: max ≈ this × 0.5s between polls (default 360 → ~3 min).
 demo_server_startup_max_retries = 420
 apis_url = 9000

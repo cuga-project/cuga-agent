@@ -53,11 +53,13 @@ def gates(monkeypatch, events_switch):
     for var in (
         "GATEWAY_TOKEN",
         "CUGA_RUN_TOKEN",
-        "CUGA_SUPERVISOR_ROSTER",
         "CUGA_RUN_ALLOW_UNAUTHENTICATED",
         "EVENTS_API_URL",
     ):
         monkeypatch.setenv(var, "")
+    from cuga.config import settings
+
+    monkeypatch.setitem(settings.supervisor, "roster_path", "")
     monkeypatch.switch = events_switch
     return monkeypatch
 

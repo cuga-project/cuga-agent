@@ -973,7 +973,7 @@ async def _app_lifespan(app: FastAPI):
         logger.debug("secrets seed skipped: {}", _seed_err)
 
     # Import the roster YAML into the agent config store, when one is configured. This is what makes
-    # supervisor.config_path work without a second runtime path: /run reads the store like the
+    # supervisor.roster_path work without a second runtime path: /run reads the store like the
     # Manage UI does, and the YAML is only ever an import format. Idempotent, so a restart that
     # changes nothing writes nothing; a missing or malformed file degrades to "no supervisor"
     # rather than blocking startup.
@@ -982,7 +982,7 @@ async def _app_lifespan(app: FastAPI):
         from cuga.supervisor_utils.roster_seed import seed_roster
 
         # Behind the master switch: importing a roster is an events-layer behaviour, and a stray
-        # supervisor.config_path should not rewrite this instance's agent config store.
+        # supervisor.roster_path should not rewrite this instance's agent config store.
         if _eb.events_enabled():
             await seed_roster()
     except Exception as _roster_err:  # noqa: BLE001 — seeding must never stop the server booting

@@ -29,10 +29,6 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
 
 
-class SecretLiteralError(ValueError):
-    """A secret-class setting holds a literal value instead of a reference."""
-
-
 def parse_reference(value: Any) -> tuple[str, str] | None:
     """Return ``(scheme, target)`` when ``value`` is a whole-value reference, else ``None``."""
     if not isinstance(value, str):
@@ -157,41 +153,16 @@ def key_set_by_operator(
     environ: Mapping[str, str],
     current: Any = None,
     user_layer: Callable[[LoadedLayer], bool] = is_local_layer,
-    ignore_user_value: Any = None,
-    ignore_user_value_set: bool = False,
 ) -> bool:
-    """Whether a user file, ``DYNACONF_*`` env var or deprecated env name set ``key``.
-
-    With ``ignore_user_value_set``, a user file value equal to ``ignore_user_value`` does not count.
-    """
-    live = winning_user_layers(layers, key, user_layer)
-    if live:
-        if not ignore_user_value_set:
-            return True
-        top = next(layer for layer in reversed(layers) if layer.path == live[-1])
-        if _lookup(top.data, key) != ignore_user_value:
-            return True
+    """Whether a user file, ``DYNACONF_*`` env var or deprecated env name set ``key``."""
+    if winning_user_layers(layers, key, user_layer):
+        return True
     if _set(environ.get(dynaconf_env_name(key))):
         return True
     return _alias_applies(key, current, environ)
 
 
-def packaged_default(key: str) -> Any:
-    """The value of ``key`` in the packaged ``settings.toml``, or ``None`` when it has none."""
-    from cuga import config as cuga_config  # imported here: cuga.config imports this module
-    from cuga.config_layers import read_toml
-
-    path = os.path.join(cuga_config.PACKAGE_ROOT, "settings.toml")
-    try:
-        value = _lookup({str(k).lower(): v for k, v in read_toml(path).items()}, key)
-    except OSError:
-        return None
-    return None if value is _MISSING else value
-
-
-def set_by_operator(
-    key: str, environ: Mapping[str, str] | None = None, ignore_packaged_default: bool = False
-) -> bool:
+def set_by_operator(key: str, environ: Mapping[str, str] | None = None) -> bool:
     """:func:`key_set_by_operator` for the live settings; env is read now, not at load."""
     from cuga import config as cuga_config  # imported here: cuga.config imports this module
 
@@ -203,8 +174,6 @@ def set_by_operator(
         env,
         current=cuga_config.settings.get(key),
         user_layer=user_layer,
-        ignore_user_value=packaged_default(key) if ignore_packaged_default else None,
-        ignore_user_value_set=ignore_packaged_default,
     )
 
 
@@ -303,38 +272,40 @@ def _is_literal(value: Any) -> bool:
 
 
 def _literal_sources(obj: Settings, key: str) -> list[str]:
-    # Not the live value: it may already be a resolved reference.
-    sources: list[str] = []
+    # Files only: a DYNACONF_* env value is already in env. Not the live value: it may be resolved.
     state = _state_of(obj)
     loaded = state.loaded if state is not None else []
-    for layer in loaded:
-        if layer.name in _UNCHECKED_LAYERS:
-            continue
-        if _is_literal(_lookup(layer.data, key)):
-            sources.append(layer.path)
-    env_name = dynaconf_env_name(key)
-    if _is_literal(os.environ.get(env_name)):
-        sources.append(f"the {env_name} env var")
-    return sources
+    return [
+        layer.path
+        for layer in loaded
+        if layer.name not in _UNCHECKED_LAYERS and _is_literal(_lookup(layer.data, key))
+    ]
 
 
 def check_setting_classes(obj: Settings) -> None:
-    """Error on a literal for a secret-class key; warn on a literal for a connection-class key."""
+    """Warn when a settings file holds a literal for a secret- or connection-class key."""
     for key, (kind, default_ref) in config_classes.SETTING_CLASSES.items():
         sources = _literal_sources(obj, key)
         if not sources:
             continue
         env_name = env_reference_name(default_ref) or "an env var"
         where = ", ".join(sources)
-        if kind == config_classes.SECRET:
-            raise SecretLiteralError(
-                f"{key} must be a reference such as {default_ref}, not a literal value (found in {where}). "
-                f"Put the value in the {env_name} env var and keep {key} = \"{default_ref}\"."
-            )
+        # The value is never logged. A secret literal becomes an error once bundles land.
+        secret = kind == config_classes.SECRET
+        what = "secrets must not be in settings files" if secret else "connection values belong in env"
         _warn_once(
-            f"{key} holds a literal value (in {where}); connection values belong in env. "
+            f"{key} holds a literal value (in {where}); {what}. "
             f"Set {env_name} and keep {key} = \"{default_ref}\"."
         )
+
+
+def fill_missing_references(obj: Settings) -> None:
+    """Give each class key that is missing or empty its default reference (older settings.toml files)."""
+    data = obj.as_dict()
+    for key, (_kind, default_ref) in config_classes.SETTING_CLASSES.items():
+        value = _lookup(data, key)
+        if value is _MISSING or value == "":
+            obj.set(key, default_ref)
 
 
 _SECRET_KEY_RE = re.compile(r"(^|_)(api_key|apikey|token|secret|password|passwd)$", re.IGNORECASE)
@@ -455,7 +426,8 @@ def _resolve_tree(
 
 
 def resolve_references(obj: Settings) -> None:
-    """Post-load step: class checks, local-file secret scan, then resolve ``env://`` references."""
+    """Post-load step: default references, class checks, local-file secret scan, then resolve ``env://``."""
+    fill_missing_references(obj)
     data = obj.as_dict()
     check_setting_classes(obj)
     warn_secret_looking_local_values(obj)

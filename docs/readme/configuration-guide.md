@@ -8,7 +8,7 @@ Every setting has one home and one name. The table shows where each kind of valu
 
 | Home | What goes there |
 |---|---|
-| `src/cuga/settings.toml` (shipped) | Every setting and its default. A secret or connection value appears as a reference, such as `env://CUGA_DISABLE_SSL`, that names the env var holding it. |
+| `src/cuga/settings.toml` (shipped) | Most settings and their defaults, including the settings that moved out of env (the knowledge ones are in `knowledge_settings.toml`). A secret or connection value appears as a reference, such as `env://CUGA_DISABLE_SSL`, that names the env var holding it. A few settings have only a built-in default and appear in no file. |
 | `settings.local.toml` (yours, optional, git-ignored) | Your own non-secret choices, for example the model file and model name. |
 | Env (`.env` or the process environment) | The values of secrets and connection settings, and a few switches listed below. |
 | `DYNACONF_<SECTION>__<KEY>` env vars | Override any setting, for example in a container. |
@@ -20,7 +20,7 @@ CUGA reads these sources in order. A later source wins.
 
 1. `.env` is copied into the process environment. Values already set in the environment win, unless `ENV_FILE` names the file to load.
    The bootstrap paths `SETTINGS_TOML_PATH`, `CUGA_PACKAGE_ROOT`, `CUGA_LOGGING_DIR`, `CUGA_DBS_DIR`, `ENV_FILE_PATH`, `CUGA_CONFIGURATIONS_DIR` and `FASTEMBED_CACHE_PATH` (and `ENV_FILE` itself) are read before `.env` is loaded: set them in the real process environment, not in `.env`.
-2. `settings.toml`: the packaged file. `SETTINGS_TOML_PATH` points to another file. A `settings.toml` in the current folder still **replaces** the packaged file in this release, and CUGA logs a warning: every default it does not repeat is lost. Use `settings.local.toml` instead.
+2. `settings.toml`: the packaged file. `SETTINGS_TOML_PATH` points to another file. A `settings.toml` in the current folder still **replaces** the packaged file in this release, and CUGA logs a warning: every default it does not repeat is lost (a missing reference setting from the table below still gets its `env://` default). Use `settings.local.toml` instead.
 3. `eval_config.toml`: `EVAL_CONFIG_TOML_PATH`, else the current folder, else the package.
 4. The model file under `src/cuga/configurations/models/`, chosen by `llm.model_file`.
 5. The mode file under `src/cuga/configurations/modes/`, chosen by `features.cuga_mode`.
@@ -58,11 +58,10 @@ demo = 7861
 
 CUGA looks for the file in this order, and uses the first match:
 
-1. The path in `CUGA_LOCAL_SETTINGS`. If the file does not exist, no local file is loaded and CUGA logs a warning.
+1. The path in `CUGA_LOCAL_SETTINGS`. If the file does not exist, no local file is loaded and CUGA logs a warning. `CUGA_LOCAL_SETTINGS=none` loads no local file and logs nothing (the test suite sets it).
 2. The current folder.
-3. The root of the git repository that contains the current folder.
 
-No other parent folder is searched. Keep secrets in `.env`, not in this file. A value that looks like a key or token in `settings.local.toml` logs a warning.
+Parent folders, including the git repository root, are not searched: run CUGA from the folder that holds the file, or point `CUGA_LOCAL_SETTINGS` at it. Keep secrets in `.env`, not in this file. A value that looks like a key or token in `settings.local.toml` logs a warning.
 
 ### Choosing the model
 
@@ -82,7 +81,7 @@ disable_ssl = "env://CUGA_DISABLE_SSL"
 ssl_ca_bundle = "env://CUGA_SSL_CA_BUNDLE"
 ```
 
-- A whole value `env://NAME` is replaced by the env var `NAME` when settings load. It is empty when `NAME` is unset. `env://` inside a longer string is not a reference.
+- A whole value `env://NAME` is replaced by the env var `NAME` when settings load. It is `None` when `NAME` is unset. `env://` inside a longer string is not a reference.
 - `db://`, `vault://` and `aws://` values stay as they are at load. They are resolved by the secret resolver when first used.
 - A later layer can point a setting at another env var, for example `ssl_ca_bundle = "env://MY_CA"` in `settings.local.toml`.
 
@@ -99,7 +98,7 @@ These settings hold references in `settings.toml`:
 | `service_urls.backend_url` | connection | `CUGA_BACKEND_URL` |
 | `service_urls.api_base` | connection | `CUGA_API_BASE` |
 
-Set the value in the env var. For a **secret** setting, a literal value in `settings.toml`, `eval_config.toml`, `settings.local.toml`, the mode or knowledge file, or its `DYNACONF_*` env var is an error at load (only model files are not checked); the message names the env var to use. For a **connection** setting, a literal value works but logs a warning.
+Set the value in the env var; its `DYNACONF_*` env var also works. A literal value in `settings.toml`, `eval_config.toml`, `settings.local.toml`, or the mode or knowledge file works in this release but logs a warning that names the env var to use (model files are not checked). For a **secret** setting this will become an error in a later release. An empty value, or a setting missing from an older `settings.toml`, gets the default reference from the table.
 
 ### Env vars that stay in env
 
@@ -107,7 +106,7 @@ Besides secret and connection values, CUGA reads these env vars directly. They a
 
 | Group | Names |
 |---|---|
-| Break-glass switch (operator only) | `CUGA_ALLOW_UNRESTRICTED_RUN_LOCAL` |
+| Break-glass switches (operator only) | `CUGA_ALLOW_UNRESTRICTED_RUN_LOCAL`, `CUGA_RUN_ALLOW_UNAUTHENTICATED` (development only) |
 | Read by a library or the hosting platform | `FASTEMBED_CACHE_PATH`, `HF_HUB_OFFLINE`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SERVICE_NAME`, `DOCLING_*` (Docling's own settings), `PORT` |
 | Bootstrap paths and image facts | `CUGA_LOCAL_SETTINGS`, `SETTINGS_TOML_PATH`, `EVAL_CONFIG_TOML_PATH`, `ENV_FILE`, `ENV_FILE_PATH`, `CUGA_CONFIGURATIONS_DIR`, `CUGA_DBS_DIR`, `CUGA_LOGGING_DIR`, `CUGA_PACKAGE_ROOT`, `CUGA_GPU_BUILD`, `CUGA_GPU_REQUIRED`, `DOCLING_WITH_CODE_FORMULA`, `DOCLING_WITH_PICTURE_CLASSIFIER`, `USE_EMBEDDED_ASSETS` |
 | Developer and debug switches | `CUGA_MOCK_LLM`, `CUGA_MOCK_LLM_LATENCY_MS`, `CUGA_STRICT_CONFIG`, `CUGA_TEST_ENV`, `KNOWLEDGE_TRACE`, `KNOWLEDGE_TRACE_FILE` |
@@ -129,14 +128,12 @@ These env names still work for one release. CUGA logs a deprecation warning that
 | `STORAGE_EMBEDDING_MODEL`, `POLICY_EMBEDDING_MODEL` | `storage.embedding.model` | `DYNACONF_STORAGE__EMBEDDING__MODEL` |
 | `CUGA_MAX_INGEST_WORKERS` | `knowledge.engine.max_ingest_workers` | `DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS` |
 | `CUGA_KNOWLEDGE_PORT` | `knowledge.mcp.port` | `DYNACONF_KNOWLEDGE__MCP__PORT` |
-| `CUGA_KNOWLEDGE_TRANSPORT` | `knowledge.mcp.transport` | `DYNACONF_KNOWLEDGE__MCP__TRANSPORT` |
 | `CUGA_HOST` | `server.host` | `DYNACONF_SERVER__HOST` |
-| `CUGA_PORT` | `server_ports.demo` | `DYNACONF_SERVER_PORTS__DEMO` |
 | `CUGA_FOLDER` | `policy.cuga_folder` | `DYNACONF_POLICY__CUGA_FOLDER` |
 | `USE_LEGACY_EXECUTION` | `advanced_features.use_legacy_execution` | `DYNACONF_ADVANCED_FEATURES__USE_LEGACY_EXECUTION` |
 | `CUGA_EVOLVE_INHERIT_LLM` | `evolve.inherit_llm` | `DYNACONF_EVOLVE__INHERIT_LLM` |
 | `CUGA_EVENTS_ENABLED` | `events.enabled` | `DYNACONF_EVENTS__ENABLED` |
-| `CUGA_SUPERVISOR_ROSTER` | `supervisor.config_path` | `DYNACONF_SUPERVISOR__CONFIG_PATH` |
+| `CUGA_SUPERVISOR_ROSTER` | `supervisor.roster_path` (the events roster, not `supervisor.config_path`) | `DYNACONF_SUPERVISOR__ROSTER_PATH` |
 | `INSTRUCTIONS_INSTRUCTION_SET` | `final_answer.instruction_set` | `DYNACONF_FINAL_ANSWER__INSTRUCTION_SET` |
 | `INSTRUCTIONS_BASE_PATH` | `final_answer.instructions_base_path` | `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_BASE_PATH` |
 
@@ -150,7 +147,7 @@ These env vars are renamed but stay in env. The old name is used when the new on
 | `POLICY_EMBEDDING_BASE_URL` | `STORAGE_EMBEDDING_BASE_URL` |
 | `CUGA_THREAD_WORKSPACE_SEED` | `CUGA_INTERNAL_THREAD_WORKSPACE_SEED` (internal) |
 
-The docs MCP demo server takes `--large-page-chars` and `--timeout`. Its `DOCSEARCH_LARGE_PAGE_CHARS` and `DOCSEARCH_TIMEOUT` env vars still work for one release.
+The docs MCP demo server takes `--large-page-chars` and `--timeout`. Its `DOCSEARCH_LARGE_PAGE_CHARS` and `DOCSEARCH_TIMEOUT` env vars still work for one release. The same holds for the knowledge MCP server's `--transport` and `CUGA_KNOWLEDGE_TRANSPORT` (it does not change `knowledge.mcp.transport`), and for `CUGA_PORT` as the port the `cuga knowledge` CLI connects to (use `CUGA_API_BASE`; it does not move the server).
 
 ### Removed env names
 

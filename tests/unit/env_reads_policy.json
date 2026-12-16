@@ -4,7 +4,8 @@
     "break_glass": {
       "why": "Operator-only break-glass switches. They stay in env so no bundle can turn them on; never exported, never shown in the Manage UI (spec: 'CUGA_ALLOW_UNRESTRICTED_RUN_LOCAL stays in env').",
       "names": [
-        "CUGA_ALLOW_UNRESTRICTED_RUN_LOCAL"
+        "CUGA_ALLOW_UNRESTRICTED_RUN_LOCAL",
+        "CUGA_RUN_ALLOW_UNAUTHENTICATED"
       ]
     },
     "third_party_and_platform": {
@@ -72,6 +73,7 @@
     "CUGA_AGENT_ID",
     "CUGA_DEMO_MODE",
     "CUGA_EVOLVE_API_TOKEN",
+    "CUGA_KNOWLEDGE_TRANSPORT",
     "CUGA_PORT",
     "CUGA_REPO",
     "CUGA_RUN_TOKEN",

@@ -175,10 +175,10 @@ core_args=(
 # The events layer never selects a sub-agent; it always targets the one agent, "cuga", and the
 # supervisor routes internally. One agent or twenty-seven — the events side is unchanged.
 if [[ "$CE_EVENTS_SUPERVISOR" == "1" ]]; then
-  # supervisor.config_path makes THIS server run as the supervisor: /run builds a CugaSupervisor
+  # supervisor.roster_path makes THIS server run as the supervisor: /run builds a CugaSupervisor
   # from the roster and routes internally. EVENTS_SUPERVISOR would be inert here — that flag is
   # read by the events layer's runtime, which this app deliberately does not have.
-  core_args+=( --env "DYNACONF_SUPERVISOR__CONFIG_PATH=$CE_ROSTER" )
+  core_args+=( --env "DYNACONF_SUPERVISOR__ROSTER_PATH=$CE_ROSTER" )
   # The roster is IMPORTED into the agent config store at startup (supervisor_utils/roster_seed)
   # and /run reads the store, so the Manage UI and /run cannot disagree about what is loaded.
   # The registry flag makes those seeded agents visible and editable there; without it
@@ -341,7 +341,7 @@ echo "== post-deploy checks =="
 _gw=$(grep -E '^GATEWAY_TOKEN=' "${SCRIPT_DIR}/.env.ce" 2>/dev/null | cut -d= -f2- | cut -d' ' -f1)
 
 # 1. The roster. /run/agents is the authority (the roster belongs to whoever EXECUTES). One agent
-#    means DYNACONF_SUPERVISOR__CONFIG_PATH never reached cuga-core and every fire runs the bare default.
+#    means DYNACONF_SUPERVISOR__ROSTER_PATH never reached cuga-core and every fire runs the bare default.
 _n=$(curl -s -m 90 -H "X-Gateway-Token: ${_gw}" "$CORE_URL/run/agents" 2>/dev/null \
      | python3 -c 'import sys,json;print(len((json.load(sys.stdin) or {}).get("agents",[])))' 2>/dev/null || echo 0)
 if [[ "${_n:-0}" -gt 1 ]]; then

@@ -20,6 +20,8 @@ from loguru import logger
 
 LOCAL_SETTINGS_FILENAME = "settings.local.toml"
 LOCAL_SETTINGS_ENV = "CUGA_LOCAL_SETTINGS"
+# CUGA_LOCAL_SETTINGS=none loads no local file, quietly (the test suite sets it).
+LOCAL_SETTINGS_DISABLED = "none"
 
 # Identifier recorded by Dynaconf for values that come from the merged files.
 LOADER_IDENTIFIER = "cuga_layers"
@@ -76,7 +78,10 @@ def _lower_top_level(data: dict[str, Any]) -> dict[str, Any]:
 
 def read_toml(path: str | os.PathLike[str]) -> dict[str, Any]:
     with open(path, "rb") as fh:
-        return tomllib.load(fh)
+        try:
+            return tomllib.load(fh)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"Invalid TOML in {os.fspath(path)}: {exc}") from exc
 
 
 def merge_layers(layers: Iterable[Layer]) -> tuple[dict[str, Any], list[LoadedLayer]]:
@@ -95,18 +100,11 @@ def merge_layers(layers: Iterable[Layer]) -> tuple[dict[str, Any], list[LoadedLa
     return merged, loaded
 
 
-def find_git_root(start: str | os.PathLike[str]) -> Path | None:
-    """Return the first folder at or above ``start`` that contains ``.git`` (file or folder)."""
-    current = Path(start).resolve()
-    for candidate in (current, *current.parents):
-        if (candidate / ".git").exists():
-            return candidate
-    return None
-
-
 def find_local_settings(cwd: str | os.PathLike[str] | None = None) -> Path | None:
-    """Locate ``settings.local.toml``: ``CUGA_LOCAL_SETTINGS``, else the cwd, else the git root."""
+    """Locate ``settings.local.toml``: ``CUGA_LOCAL_SETTINGS``, else the cwd. Parents are never searched."""
     explicit = os.environ.get(LOCAL_SETTINGS_ENV, "").strip()
+    if explicit.lower() == LOCAL_SETTINGS_DISABLED:
+        return None
     if explicit:
         path = Path(explicit).expanduser()
         if path.is_file():
@@ -116,16 +114,9 @@ def find_local_settings(cwd: str | os.PathLike[str] | None = None) -> Path | Non
         )
         return None
 
-    base = Path(cwd if cwd is not None else os.getcwd()).resolve()
-    candidate = base / LOCAL_SETTINGS_FILENAME
-    if candidate.is_file():
-        return candidate
-    git_root = find_git_root(base)
-    if git_root is not None and git_root != base:
-        candidate = git_root / LOCAL_SETTINGS_FILENAME
-        if candidate.is_file():
-            return candidate
-    return None
+    # Not the git root: another repo's settings.local.toml could set final_answer.function.
+    candidate = Path(cwd if cwd is not None else os.getcwd()).resolve() / LOCAL_SETTINGS_FILENAME
+    return candidate if candidate.is_file() else None
 
 
 def _state_of(obj: Settings) -> LayerState | None:

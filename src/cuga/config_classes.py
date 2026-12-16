@@ -1,4 +1,4 @@
-"""Settings whose default is a reference; a literal is an error for secrets, a warning for connections.
+"""Settings whose default is a reference; a literal in a settings file logs a warning.
 
 Pure data with no imports: :mod:`cuga.config` loads it at import time.
 """

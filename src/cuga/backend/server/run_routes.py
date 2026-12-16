@@ -66,7 +66,7 @@ def run_api_enabled() -> bool:
 
     Requires ``events.enabled`` — the master switch — AND one of:
       * ``CUGA_RUN_TOKEN`` / ``GATEWAY_TOKEN`` — a deployment that means to use the machine seam
-      * ``supervisor.config_path`` set by the operator — this server is a preloaded supervisor
+      * ``supervisor.roster_path``             — this server is a preloaded supervisor
       * ``CUGA_RUN_ALLOW_UNAUTHENTICATED``    — the explicit development opt-out
 
     The switch is checked FIRST and on purpose. These used to be sufficient on their own, so a
@@ -109,8 +109,7 @@ _RUN_ERROR_NAMES = {"Error", "error", "Stopped"}
 
 
 # ── CUGA preloaded as a supervisor ─────────────────────────────────────────────────────────────
-# supervisor.config_path=<path to supervisor_agents.yaml>, set by the operator, starts this server
-# AS the supervisor:
+# supervisor.roster_path=<path to supervisor_agents.yaml> starts this server AS the supervisor:
 # /run builds a CugaSupervisor from the roster once and every call routes through it, so the
 # sub-agents are a CUGA-side concern — which is where they belong.
 #
@@ -215,7 +214,6 @@ async def close_cached_supervisors() -> None:
 
 
 def _supervisor_roster_path() -> str:
-    """The operator-configured roster (``supervisor.config_path``), or "" (see ``roster_path``)."""
     from cuga.supervisor_utils.roster_seed import roster_path
 
     return roster_path()

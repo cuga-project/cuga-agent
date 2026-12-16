@@ -123,12 +123,12 @@ add a row to the "Enterprise test-bed rosters" table above.
 
 ## How to test one
 
-Point `DYNACONF_SUPERVISOR__CONFIG_PATH` (setting `supervisor.config_path`) at the file you want and bounce the servers. Nothing is copied
+Point `DYNACONF_SUPERVISOR__ROSTER_PATH` (setting `supervisor.roster_path`) at the file you want and bounce the servers. Nothing is copied
 and nothing needs restoring — `make reload` on its own puts the default back.
 
 ```sh
 # from repo root
-DYNACONF_SUPERVISOR__CONFIG_PATH=events/examples/rosters/box_document_intelligence.yaml make reload
+DYNACONF_SUPERVISOR__ROSTER_PATH=events/examples/rosters/box_document_intelligence.yaml make reload
 # …exercise it (synth-fire a box/new_file, or chat)…
 make reload                                                # back to the default roster
 ```

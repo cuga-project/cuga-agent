@@ -13,7 +13,7 @@ config SOURCES meant `/run` and the Manage UI could disagree about what the rost
 
 This collapses that. The store is the only thing read at runtime; the YAML is an import format,
 exactly like the JSON import the Manage UI already has. A deployment still boots from a file it
-ships in the image — set ``supervisor.config_path`` and the roster is seeded before the first
+ships in the image — set ``supervisor.roster_path`` and the roster is seeded before the first
 request — but nothing parses YAML to answer a request.
 
 OWNERSHIP RULE
@@ -65,20 +65,11 @@ SUPERVISOR_AGENT_ID = "cuga"
 ROSTER_OWNED_KEY = "seeded_from_roster"
 
 
-_CONFIG_PATH_KEY = "supervisor.config_path"
-
-
 def roster_path() -> str:
-    """``supervisor.config_path`` when the operator set it, else "".
-
-    The shipped default is the CRM demo's file, not a roster, so it (or a copy of it) does not count.
-    """
+    """The roster file (``supervisor.roster_path``), or "" when this server is not seeding one."""
     from cuga.config import settings
-    from cuga.config_refs import set_by_operator
 
-    if not set_by_operator(_CONFIG_PATH_KEY, ignore_packaged_default=True):
-        return ""
-    return str(settings.get(_CONFIG_PATH_KEY) or "").split(" #", 1)[0].strip()
+    return str(settings.get("supervisor.roster_path") or "").strip()
 
 
 def _agent_id(name: str) -> str:

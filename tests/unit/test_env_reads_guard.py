@@ -1,6 +1,6 @@
 """Fail when src/cuga reads an env var that env_reads_policy.json does not allow (config rule 5).
 
-Only literal names at an os.getenv / os.environ call site are seen. Regenerate the baseline after
+Only literal names, or module-level string constants, at an os.getenv / os.environ call site are seen. Regenerate the baseline after
 a migration with: uv run python tests/unit/test_env_reads_guard.py --update-baseline
 """
 
@@ -25,6 +25,14 @@ def scan_source(source: str) -> list[tuple[str, int]]:
     """``(name, line)`` for each literal env read; ``environ[...] =``, ``del`` and ``pop`` are writes."""
     tree = ast.parse(source)
     mods, bare = set(), {"getenv": set(), "environ": set()}
+    # Module-level NAME = "LITERAL" constants used as the key.
+    consts = {
+        t.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for t in node.targets
+        if isinstance(t, ast.Name) and isinstance(node.value.value, str)
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             mods |= {
@@ -60,7 +68,9 @@ def scan_source(source: str) -> list[tuple[str, int]]:
             name = node.slice
         elif isinstance(node, ast.Compare) and isinstance(node.ops[0], (ast.In, ast.NotIn)):
             name = node.left if is_os(node.comparators[0], "environ") else None
-        if isinstance(name, ast.Constant) and isinstance(name.value, str):
+        if isinstance(name, ast.Name) and name.id in consts:
+            reads.append((consts[name.id], node.lineno))
+        elif isinstance(name, ast.Constant) and isinstance(name.value, str):
             reads.append((name.value, node.lineno))
     return sorted(reads, key=lambda read: read[1])
 
@@ -116,11 +126,13 @@ def late():
     from os import getenv as late_ge
     return late_ge("M")
 os.environ["W1"] = "1"; del os.environ["W2"]; os.environ.pop("W3", None); os.getenv(name); {}.get("W4")
+N_ENV = "N"
+os.environ.get(N_ENV); os.getenv(f"{N_ENV}_X")
 '''
 
 
 def test_scanner_sees_each_read_form_and_skips_writes_and_tests(tmp_path):
-    assert {name for name, _ in scan_source(SYNTHETIC)} == set("ABCDEFGHIJKLM")
+    assert {name for name, _ in scan_source(SYNTHETIC)} == set("ABCDEFGHIJKLMN")
     assert scan_source('getenv("X")\nenviron.get("Y")\n') == []
     (tmp_path / "tests").mkdir()
     for rel in ("mod.py", "tests/helper.py", "test_a.py", "a_test.py", "conftest.py"):
