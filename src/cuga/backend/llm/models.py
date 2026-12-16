@@ -24,6 +24,7 @@ from cuga.backend.cuga_graph.utils.token_counter import ensure_model_context_pro
 from cuga.backend.llm.load_test_mock import clone_load_test_mock_chat_model, is_mock_llm_enabled
 from cuga.backend.secrets import resolve_secret
 from cuga.backend.utils.consts import LOCAL_ORCHESTRATE_URL
+from cuga.backend.utils.settings_flags import as_flag
 from cuga.config import DEFAULT_LLM_HTTP_TIMEOUT, settings
 
 # weakref.ref(loop) on watsonx APIClient for the loop the async httpx client is for.
@@ -517,7 +518,7 @@ def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
     model = str(llm_cfg.get("model") or "").strip()
     if model:
         override["model"] = model
-    if llm_cfg.get("disable_ssl"):
+    if as_flag(llm_cfg.get("disable_ssl"), False):
         override["disable_ssl"] = True
     return override or None
 
