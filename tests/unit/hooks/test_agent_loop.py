@@ -274,6 +274,9 @@ class _FakeAgent:
     async def _thread_snapshot(self, thread_id):
         return None, []
 
+    async def _refuse_message_while_pending(self, thread_id):
+        return None  # no user interaction is pending in these tests
+
 
 def test_invoke_with_hooks_declares_the_arguments_of_invoke():
     import inspect
