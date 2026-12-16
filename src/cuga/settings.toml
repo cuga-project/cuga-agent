@@ -226,7 +226,7 @@ opensandbox_entrypoint = "/opt/opensandbox/code-interpreter.sh"
 # Python version injected via env into the code-interpreter image.
 opensandbox_python_version = "3.11"
 
-# OpenSandbox server address; empty (unset env var) means localhost:8080.
+# OpenSandbox server address; None (env var unset) means localhost:8080.
 opensandbox_domain = "env://OPEN_SANDBOX_DOMAIN"
 
 # Sandbox lifetime in seconds.
@@ -353,7 +353,7 @@ allowed_hosts = []
 host = "127.0.0.1"  # Address CUGA's servers bind to; 0.0.0.0 allows external connections. Env: DYNACONF_SERVER__HOST (was CUGA_HOST)
 
 [service_urls]
-# How one part of CUGA finds another. The addresses live in env; empty when unset.
+# How one part of CUGA finds another. The addresses live in env; None when unset.
 cuga_url = "env://CUGA_URL"  # CUGA server as the events service reaches it
 backend_url = "env://CUGA_BACKEND_URL"  # CUGA backend as the knowledge MCP server reaches it
 api_base = "env://CUGA_API_BASE"  # CUGA server API as the `cuga knowledge` CLI reaches it

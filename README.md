@@ -35,7 +35,7 @@ test -f settings.local.toml || cp settings.local.example.toml settings.local.tom
 
 <a id="llm-configuration---advanced-options"></a>
 
-Set your credentials in `.env`, and your provider and model in the `[llm]` table of `settings.local.toml`. See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for supported providers.
+Set your credentials in `.env`, and your provider and model in the `[llm]` table of `settings.local.toml`. The model in `settings.local.toml` replaces a model set in `.env` (`MODEL_NAME`). See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for supported providers.
 
 ```bash
 uv run cuga start manager --crm

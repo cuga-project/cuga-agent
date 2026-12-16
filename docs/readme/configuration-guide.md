@@ -40,7 +40,7 @@ Dynaconf no longer loads a `<name>.local.toml` file next to each settings file. 
 
 ### settings.local.toml
 
-Copy the example and keep only the values you want to change:
+Copy the example and keep only the values you want to change. The example sets a model in `[llm]`, which replaces a model you set in `.env` (`MODEL_NAME`, `AGENT_SETTING_CONFIG`); remove those lines from the copy to keep the `.env` model:
 
 ```bash
 cp settings.local.example.toml settings.local.toml
