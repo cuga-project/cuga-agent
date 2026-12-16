@@ -170,6 +170,11 @@ def _uv_sync_opensandbox_extra() -> None:
         raise typer.Exit(1) from e
 
 
+def _bind_host(host: Optional[str]) -> str:
+    """``--host`` when given, else ``server.host`` from settings."""
+    return host or str(settings.get("server.host") or "127.0.0.1")
+
+
 def _export_bind_host(host: str) -> None:
     """Hand ``--host`` to the child server processes as ``server.host``."""
     os.environ["DYNACONF_SERVER__HOST"] = host
@@ -948,10 +953,10 @@ def start(
         ...,
         help="Service to start: demo, demo_skills, demo_crm, demo_docs, demo_health, demo_knowledge, demo_supervisor, travel_agent, manager, registry, or appworld",
     ),
-    host: str = typer.Option(
-        "127.0.0.1",
+    host: Optional[str] = typer.Option(
+        None,
         "--host",
-        help="Host to bind to (default: 127.0.0.1). Use 0.0.0.0 to allow external connections.",
+        help="Host to bind to (default: settings server.host, 127.0.0.1). Use 0.0.0.0 to allow external connections.",
     ),
     sandbox: bool = typer.Option(
         False,
@@ -1228,6 +1233,7 @@ def start(
       cuga start registry                 # registry only
       cuga start appworld                 # AppWorld servers
     """
+    host = _bind_host(host)
     validate_service(service)
     _warn_if_secrets_unauthenticated(service)
 
