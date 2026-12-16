@@ -10,20 +10,19 @@ import pytest
 from loguru import logger
 
 import cuga.config as config
-from cuga import config_aliases, config_classes, config_refs
+from cuga import config_classes, config_refs, config_removed
 from cuga.config_layers import LOCAL_SETTINGS_ENV, LOCAL_SETTINGS_FILENAME
 
 # Names code under test writes into os.environ; set first so undo() removes them again.
 _WRITTEN = ["CUGA_INTERNAL_POLICIES_FILE", "CUGA_INTERNAL_TOKEN_FILE", "CUGA_INTERNAL_MANAGER_MODE"]
 _WRITTEN += ["DYNACONF_SERVER__HOST", "MODEL_TEMPERATURE"]
 _NAMES = {*_WRITTEN, LOCAL_SETTINGS_ENV, "PORT", "SSL_KEYFILE", "SSL_CERTFILE", "OPENAI_SSL_VERIFY"}
-_NAMES |= {"SETTINGS_TOML_PATH", *config_aliases.SETTING_ALIASES, *config_aliases.REMOVED_ENV_NAMES}
-_NAMES |= {*config_aliases.ENV_NAME_ALIASES, *config_aliases.ENV_NAME_ALIASES.values()}
+_NAMES |= {"SETTINGS_TOML_PATH", "CUGA_INTERNAL_THREAD_WORKSPACE_SEED", *config_removed.REMOVED_ENV_NAMES}
 _NAMES |= {ref.split("://", 1)[1] for _kind, ref in config_classes.SETTING_CLASSES.values()}
 
 
 def _managed(name: str) -> bool:
-    patterns = config_aliases.REMOVED_ENV_PATTERNS
+    patterns = config_removed.REMOVED_ENV_PATTERNS
     return name.startswith("DYNACONF_") or name in _NAMES or any(re.fullmatch(p, name) for p in patterns)
 
 

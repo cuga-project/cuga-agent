@@ -1,12 +1,12 @@
-"""Resolve env var references in a parsed MCP servers file, one value at a time.
+"""Resolve ``env://NAME`` references in a parsed MCP servers file, one value at a time.
 
+``$NAME``, ``${NAME}`` (and ``%NAME%`` on Windows) are not expanded; they log a warning.
 Secret-store references (``db://``, ``vault://``, ``aws://``) are only recorded; consumers resolve them.
 """
 
 from __future__ import annotations
 
 import copy
-import ntpath
 import os
 import re
 from typing import Any, Iterator, List, Optional, Tuple
@@ -14,12 +14,11 @@ from typing import Any, Iterator, List, Optional, Tuple
 from loguru import logger
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
-_WHOLE_DOLLAR = re.compile(rf"^\$(?:(?P<plain>{_NAME})|\{{(?P<braced>{_NAME})\}})$")
 _WHOLE_ENV_SCHEME = re.compile(rf"^env://(?P<name>{_NAME})$")
-# The references os.path.expandvars replaces ($name or ${name}).
-_EMBEDDED_DOLLAR = re.compile(r"\$(\w+|\{[^}]*\})", re.ASCII)
-# Windows expandvars also replaces %name%.
-_EMBEDDED_PERCENT = re.compile(r"%(\w+)%", re.ASCII)
+# Shell-style references that are not expanded: $name, ${name}, and %name% on Windows.
+_DOLLAR_REF = re.compile(r"\$([A-Za-z_]\w*)|\$\{([^}]*)\}", re.ASCII)
+_PERCENT_REF = re.compile(r"%(\w+)%", re.ASCII)
+_ALLOWED_FIELDS = "url, auth.value, env, gateway.instance_url or readiness_url"
 _SECRET_SCHEMES = ("db://", "vault://", "aws://")
 _ENV_FIELD_KEYS = ("env", "environment")
 
@@ -43,22 +42,16 @@ def _field_label(path: FieldPath) -> str:
 
 
 def _whole_env_name(value: str) -> Optional[str]:
-    match = _WHOLE_DOLLAR.match(value) or _WHOLE_ENV_SCHEME.match(value)
-    if not match:
-        return None
-    return next(group for group in match.groups() if group)
+    match = _WHOLE_ENV_SCHEME.match(value)
+    return match.group("name") if match else None
 
 
-def _embedded_refs(value: str) -> List[Tuple[str, str]]:
-    """(as written, name) for each reference the legacy expandvars on this platform would replace."""
-    refs = [(m.group(0), m.group(1).strip("{}")) for m in _EMBEDDED_DOLLAR.finditer(value)]
+def _shell_refs(value: str) -> List[Tuple[str, str]]:
+    """(as written, name) for each ``$NAME`` or ``${NAME}`` (and ``%NAME%`` on Windows) in ``value``."""
+    matches = list(_DOLLAR_REF.finditer(value))
     if os.name == "nt":
-        refs += [(m.group(0), m.group(1)) for m in _EMBEDDED_PERCENT.finditer(value)]
-    return refs
-
-
-def _expandvars(value: str) -> str:
-    return ntpath.expandvars(value) if os.name == "nt" else os.path.expandvars(value)
+        matches += _PERCENT_REF.finditer(value)
+    return [(m.group(0), next(g for g in m.groups() if g is not None)) for m in matches]
 
 
 def server_entries(data: Any) -> Iterator[Tuple[str, dict]]:
@@ -113,43 +106,31 @@ class _Walker:
     def _value(self, server: str, value: str, path: FieldPath) -> str:
         field = _field_label(path)
         text = value.strip()
-        if _is_allowed_field(path):
+        allowed = _is_allowed_field(path)
+        if allowed:
             name = _whole_env_name(text)
             if name is not None:
                 return self._env_value(server, field, value, name)
-            if text.startswith(_SECRET_SCHEMES):
-                # Resolved by the consumer when first used, never at load.
-                self._record(text)
-                return value
-        elif text.startswith(_SECRET_SCHEMES):
+        if text.startswith(_SECRET_SCHEMES):
+            # Resolved by the consumer when first used, never at load.
             self._record(text)
-            self._warn(
-                f"MCP server '{server}' field '{field}': secret reference '{text}' is only read in "
-                "url, auth.value, env, gateway.instance_url and readiness_url; it is left as is"
-            )
+            if not allowed:
+                self._warn(
+                    f"MCP server '{server}' field '{field}': secret reference '{text}' is only read in "
+                    f"{_ALLOWED_FIELDS}; it is left as is"
+                )
             return value
         if "env://" in value:
-            whole_name = _whole_env_name(text)
-            if whole_name is not None:
-                self._record(f"env://{whole_name}")
             self._warn(
                 f"MCP server '{server}' field '{field}': an env:// reference is only read as the whole "
-                "value of url, auth.value, env, gateway.instance_url or readiness_url; it is left as is"
+                f"value of {_ALLOWED_FIELDS}; it is left as is"
             )
-        refs = _embedded_refs(value)
-        if not refs:
-            return value
-        allowed = _is_allowed_field(path)
-        for written, name in refs:
-            self._record(f"env://{name}")
-            where = "inside a longer string" if allowed else "in a field that takes no references"
-            state = "" if name in os.environ else " (not set, left as is)"
+        for written, name in _shell_refs(value):
             self._warn(
-                f"MCP server '{server}' field '{field}': {written} is {where}{state}. Expanding it is "
-                "deprecated and will become an error in a later release; use a whole-value "
-                f"env://{name} in url, auth.value, env, gateway.instance_url or readiness_url"
+                f"MCP server '{server}' field '{field}': {written} is not expanded; use a whole-value "
+                f"env://{name} in {_ALLOWED_FIELDS}"
             )
-        return _expandvars(value) if self.resolve else value
+        return value
 
     def _env_value(self, server: str, field: str, value: str, name: str) -> str:
         self._record(f"env://{name}")

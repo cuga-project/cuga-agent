@@ -49,7 +49,7 @@ def test_managed_database_mode_keeps_demo_defaults(monkeypatch, value):
     from cuga.config import settings
 
     monkeypatch.setitem(settings.supervisor, "roster_path", "")
-    monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "/rosters/default.yaml")  # read once at load, not here
+    monkeypatch.setenv("CUGA_SUPERVISOR_ROSTER", "/rosters/default.yaml")  # removed: ignored
     monkeypatch.setenv("MCP_SERVERS_FILE", value)
     assert custom_registry_tools() is None
 

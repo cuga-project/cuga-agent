@@ -1,10 +1,9 @@
 """MCP server for documentation search and analysis tools.
 
-Options: ``--large-page-chars``, ``--timeout``; the old ``DOCSEARCH_*`` env vars work for one release.
+Options: ``--large-page-chars``, ``--timeout``.
 """
 
 import argparse
-import os
 import re
 from urllib.parse import urlparse
 
@@ -27,34 +26,9 @@ DEFAULT_LARGE_PAGE_CHARS = 100_000
 DEFAULT_TIMEOUT_S = 15
 
 
-def _deprecated_env_int(name: str, raw: str | None, flag: str, default: int) -> int:
-    """Value of a deprecated ``DOCSEARCH_*`` env var, or ``default`` when it is unset or invalid."""
-    if raw is None or not raw.strip():
-        return default
-    try:
-        value = int(raw.strip())
-    except ValueError:
-        logger.warning(f"Ignoring {name}={raw!r}: not an integer. Using {default}.")
-        return default
-    logger.warning(f"{name} is deprecated; pass {flag} to the docs MCP server instead.")
-    return value
-
-
-def _large_page_chars_from_env() -> int:
-    raw = os.environ.get("DOCSEARCH_LARGE_PAGE_CHARS")  # deprecated fallback, remove next release
-    return _deprecated_env_int(
-        "DOCSEARCH_LARGE_PAGE_CHARS", raw, "--large-page-chars", DEFAULT_LARGE_PAGE_CHARS
-    )
-
-
-def _timeout_from_env() -> int:
-    raw = os.environ.get("DOCSEARCH_TIMEOUT")  # deprecated fallback, remove next release
-    return _deprecated_env_int("DOCSEARCH_TIMEOUT", raw, "--timeout", DEFAULT_TIMEOUT_S)
-
-
 # main() overrides these from the command line.
-LARGE_PAGE_CHARS = _large_page_chars_from_env()
-TIMEOUT_S = _timeout_from_env()
+LARGE_PAGE_CHARS = DEFAULT_LARGE_PAGE_CHARS
+TIMEOUT_S = DEFAULT_TIMEOUT_S
 
 _UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -346,7 +320,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def configure(large_page_chars: int | None = None, timeout: int | None = None) -> None:
-    """Apply command-line values; an omitted value keeps the deprecated env var or the default."""
+    """Apply command-line values; an omitted value keeps the default."""
     global LARGE_PAGE_CHARS, TIMEOUT_S
     if large_page_chars is not None:
         LARGE_PAGE_CHARS = large_page_chars

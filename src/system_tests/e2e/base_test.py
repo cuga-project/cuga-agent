@@ -26,6 +26,9 @@ def _apply_base_test_env_defaults() -> None:
         "DYNACONF_SERVER_PORTS__DIGITAL_SALES_API",
         str(settings.server_ports.digital_sales_api),
     )
+    # mcp_servers.yaml reads the whole URL through env://.
+    port = os.environ["DYNACONF_SERVER_PORTS__DIGITAL_SALES_API"]
+    os.environ["E2E_DIGITAL_SALES_OPENAPI_URL"] = f"http://localhost:{port}/openapi.json"
 
 
 class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):

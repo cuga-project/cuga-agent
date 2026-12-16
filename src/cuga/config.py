@@ -1,4 +1,3 @@
-import functools
 import os
 
 # stdlib
@@ -21,10 +20,10 @@ from cuga.config_layers import (
     make_layered_settings,
 )
 from cuga.config_refs import (  # noqa: F401 - referenced_* are public API
-    apply_setting_aliases,
     referenced_env_names,
     referenced_settings,
     resolve_references,
+    warn_removed_env_names,
 )
 
 # Default HTTP timeout for OpenAI/Azure/OpenRouter LLM clients (seconds).
@@ -95,8 +94,7 @@ def _resolve_settings_toml_path() -> str:
         logger.warning(
             f"Using {path} from the working directory INSTEAD OF the packaged settings.toml: "
             "every packaged default it does not repeat is lost. Put only the values you want "
-            f"to change in {LOCAL_SETTINGS_FILENAME} instead; it is merged on top of the packaged "
-            "file. A working-directory settings.toml will be merged the same way in a later release."
+            f"to change in {LOCAL_SETTINGS_FILENAME} instead; it is merged on top of the packaged file."
         )
     return path
 
@@ -385,12 +383,8 @@ def _is_user_layer(layer) -> bool:
     return layer.name == "settings" and os.path.abspath(layer.path) != os.path.abspath(packaged)
 
 
-_apply_setting_aliases = functools.partial(apply_setting_aliases, user_layer=_is_user_layer)
-
 base_settings, _phase_one_state = make_layered_settings(
     _phase_one_layers,
-    # Apply old env names quietly so AGENT_SETTING_CONFIG picks the model file; phase two warns.
-    post_load=[functools.partial(_apply_setting_aliases, quiet=True)],
     root_path=PACKAGE_ROOT,
     validators=validators,
 )
@@ -402,9 +396,8 @@ else:
 
 
 def _clean_model_file_name(raw) -> str:
-    # Windows users sometimes include quotes; empty means a missing CI secret.
-    llm_file = str(raw or "").split('#')[0].strip().strip('"').strip("'").strip()
-    return llm_file or DEFAULT_MODEL_FILE
+    # Empty means a missing CI secret.
+    return str(raw or "").strip() or DEFAULT_MODEL_FILE
 
 
 def _select_phase_two_files() -> tuple[str, str, str]:
@@ -424,7 +417,7 @@ def _select_phase_two_files() -> tuple[str, str, str]:
         if not os.path.isfile(model_path):
             raise FileNotFoundError(
                 "Could not find models configuration file: "
-                f"{model_path}. Check llm.model_file (or the deprecated AGENT_SETTING_CONFIG); "
+                f"{model_path}. Check llm.model_file (DYNACONF_LLM__MODEL_FILE); "
                 "if you are on Windows and set it in CMD, do not include surrounding quotes."
             )
         if not os.path.isfile(mode_path):
@@ -473,8 +466,7 @@ def _apply_sandbox_platform_fallback(obj) -> None:
         obj.set("advanced_features.sandbox_mode", "local")
 
 
-# Deprecated env names first, so references and checks see their values.
-POST_LOAD_STEPS = [_apply_setting_aliases, _apply_sandbox_platform_fallback, resolve_references]
+POST_LOAD_STEPS = [warn_removed_env_names, _apply_sandbox_platform_fallback, resolve_references]
 
 settings, _phase_two_state = make_layered_settings(
     _phase_two_layers,

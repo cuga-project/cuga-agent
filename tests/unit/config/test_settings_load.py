@@ -1,9 +1,8 @@
-"""Loading settings: layers, settings.local.toml, references, classes, deprecated and removed env names."""
+"""Loading settings: layers, settings.local.toml, references, classes and removed env names."""
 
 from __future__ import annotations
 
 import os
-import re
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -11,14 +10,13 @@ from pathlib import Path
 import pytest
 
 import cuga.config as config
-from cuga import config_aliases, config_classes, config_refs
+from cuga import config_classes, config_refs, config_removed
 from cuga.backend.knowledge.config import KnowledgeConfig
 from cuga.backend.llm import context_window
 from cuga.backend.llm.models import LLMManager
 from cuga.cli.main import _opensandbox_host_port
 from cuga.config_layers import LOCAL_SETTINGS_ENV, LoadedLayer, find_local_settings
 from cuga.configurations.instructions_manager import InstructionsManager
-from cuga.supervisor_utils.roster_seed import roster_path
 
 pytestmark = pytest.mark.unit
 
@@ -77,17 +75,16 @@ def test_who_set_a_key():
         ([*custom, layer("local", 2)], {}, ["/local.toml"], True),  # same value as shipped still counts
         ([layer("custom", 9), layer("model"), layer("local", 4)], {}, ["/custom.toml", "/local.toml"], True),
         (shipped, {"DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS": "2"}, [], True),
-        (shipped, {"CUGA_MAX_INGEST_WORKERS": "2"}, [], True),
-        *[(shipped, {"CUGA_MAX_INGEST_WORKERS": bad}, [], False) for bad in ("  ", "lots")],
-        (shipped, {"CUGA_KNOWLEDGE_PORT": "9100"}, [], False),
+        (shipped, {"DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS": "  "}, [], False),
+        (shipped, {"CUGA_MAX_INGEST_WORKERS": "2"}, [], False),  # a removed name never counts
     ]
     user = lambda layer: layer.name in ("local", "custom")  # noqa: E731
     for layers, env, live, by_op in rows:
         assert config_refs.winning_user_layers(layers, _KEY, user) == live
-        assert config_refs.key_set_by_operator(_KEY, layers, env, current=2, user_layer=user) is by_op, env
+        assert config_refs.key_set_by_operator(_KEY, layers, env, user_layer=user) is by_op, env
 
 
-def test_shipped_references_are_classified_and_alias_targets_exist():
+def test_shipped_references_are_classified():
     found: dict[str, str] = {}
 
     def walk(node, prefix):
@@ -98,87 +95,6 @@ def test_shipped_references_are_classified_and_alias_targets_exist():
     walk(tomllib.loads(PACKAGED.read_text()), "")
     assert found == {key: ref for key, (_kind, ref) in config_classes.SETTING_CLASSES.items()}
     assert {kind for kind, _ in config_classes.SETTING_CLASSES.values()} == {"secret", "connection"}
-    assert all(config.settings.get(key) is not None for key in config_aliases.SETTING_ALIASES.values())
-
-
-# Every deprecated env name -> (raw value, expected setting); None: loses to the name listed before it.
-ALIASES = {
-    "AGENT_SETTING_CONFIG": (f'"{GROQ}" # my model', GROQ),
-    "MODEL_NAME": ("gpt-old", "gpt-old"),
-    "REASONING_EFFORT": ("high", "high"),
-    "CUGA_LLM_HTTP_TIMEOUT": ("90", 90),
-    "LLM_HTTP_TIMEOUT": ("91.5", None),
-    "STORAGE_EMBEDDING_PROVIDER": ("openai", "openai"),
-    "POLICY_EMBEDDING_PROVIDER": ("auto", None),
-    "STORAGE_EMBEDDING_MODEL": ("m-old", "m-old"),
-    "POLICY_EMBEDDING_MODEL": ("m-other", None),
-    "CUGA_MAX_INGEST_WORKERS": ("5", 5),
-    "CUGA_KNOWLEDGE_PORT": ("9100", 9100),
-    "CUGA_HOST": ("0.0.0.0", "0.0.0.0"),
-    "CUGA_FOLDER": ("/tmp/old-cuga", "/tmp/old-cuga"),
-    "USE_LEGACY_EXECUTION": ("true", True),
-    "CUGA_EVOLVE_INHERIT_LLM": ("false", False),
-    "CUGA_EVENTS_ENABLED": ("yes # comment", True),
-    "CUGA_SUPERVISOR_ROSTER": ("/rosters/old.yaml # comment", "/rosters/old.yaml"),
-    "INSTRUCTIONS_INSTRUCTION_SET": ("old-set", "old-set"),
-    "INSTRUCTIONS_BASE_PATH": ("./old/instructions", "./old/instructions"),
-}
-
-
-def test_each_deprecated_env_name_sets_its_key_and_warns(cfg, logged):
-    assert set(ALIASES) == set(config_aliases.SETTING_ALIASES)
-    renamed = {"POLICY_EMBEDDING_API_KEY": "old-key", "POLICY_EMBEDDING_BASE_URL": "https://old.example"}
-    not_aliases = {"CUGA_KNOWLEDGE_TRANSPORT": "stdio", "CUGA_PORT": "7999"}  # read by their own clients
-    cfg.load(**{old: raw for old, (raw, _) in ALIASES.items()}, **renamed, **not_aliases)
-    assert (config.settings.knowledge.mcp.transport, config.settings.server_ports.demo) == ("http", 7860)
-    previous = None
-    for old, (_raw, expected) in ALIASES.items():
-        key = config_aliases.SETTING_ALIASES[old]
-        if expected is None:
-            assert any(f"{previous} and {old} are both set" in m for m in logged), old
-            continue
-        previous, value = old, config.settings.get(key)
-        assert (value, type(value)) == (expected, type(expected)), old
-        assert any(f"{old} is deprecated; set {key}" in m for m in logged), old
-    model_layers = [layer.path for layer in config.settings_layers() if layer.name == "model"]
-    assert config.default_llm == GROQ and model_layers == [config.models_file_path]
-    assert config.models_file_path.endswith(os.path.join("models", GROQ))
-    assert roster_path() == "/rosters/old.yaml"
-    embedding = config.settings.storage.embedding
-    assert (embedding.api_key, embedding.base_url) == ("old-key", "https://old.example")
-    assert any("POLICY_EMBEDDING_API_KEY is deprecated; set STORAGE_EMBEDDING_API_KEY" in m for m in logged)
-    assert not [m for m in logged if "removed and ignored" in m]
-
-
-def test_precedence_dynaconf_then_user_file_then_old_name_then_shipped_files(cfg, logged, tmp_path):
-    text = PACKAGED.read_text().replace('model_name = ""', 'model_name = "file"', 1)
-    custom = _write(tmp_path / "custom.toml", text + "\n[knowledge.engine]\nmax_ingest_workers = 9\n")
-    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
-    env = {"DYNACONF_SERVER__HOST": "10.1.2.3", "CUGA_HOST": "0.0.0.0", "MODEL_NAME": "env-model"}
-    env |= {"AGENT_SETTING_CONFIG": "settings.openai.toml", "REASONING_EFFORT": "high"}
-    env |= {"CUGA_MAX_INGEST_WORKERS": "2", "CUGA_KNOWLEDGE_PORT": "lots", "USE_LEGACY_EXECUTION": "  "}
-    env |= {"STORAGE_EMBEDDING_API_KEY": "new-key", "POLICY_EMBEDDING_API_KEY": "old-key"}
-    env |= {"DYNACONF_KNOWLEDGE__SEARCH__RAG_PROFILE": "max_quality"}
-    cfg.load(f'[llm]\nmodel_file = "{GROQ}"\nreasoning_effort = "low"\n', **env)
-    rows = [  # key, expected, words of the log line that explains it
-        ("server.host", "10.1.2.3", ("Both DYNACONF_SERVER__HOST", "CUGA_HOST")),
-        ("llm.reasoning_effort", "low", ("settings.local.toml", "REASONING_EFFORT")),
-        ("llm.model_file", GROQ, ("settings.local.toml", "AGENT_SETTING_CONFIG")),
-        ("llm.model_name", "file", (str(custom), "MODEL_NAME")),
-        (_KEY, 2, ("CUGA_MAX_INGEST_WORKERS is deprecated",)),  # the file's 9 loses to a shipped file
-        ("storage.embedding.api_key", "new-key", ("Both STORAGE_EMBEDDING_API_KEY", "POLICY_EMBEDDING")),
-        ("knowledge.mcp.port", 8113, ("Ignoring deprecated CUGA_KNOWLEDGE_PORT",)),
-        ("advanced_features.use_legacy_execution", False, ()),  # a blank old value is unset
-    ]
-    for key, expected, words in rows:
-        assert config.settings.get(key) == expected, key
-        assert not words or any(all(w in m for w in words) for m in logged), key
-    assert config.default_llm == GROQ
-    assert not any(str(custom) in m and "CUGA_MAX_INGEST_WORKERS" in m for m in logged)
-    assert KnowledgeConfig.from_settings(config.settings).max_ingest_workers == 2  # beats the profile
-    assert not config_refs.set_by_operator("knowledge.mcp.transport")
-    cfg.mp.setenv("DYNACONF_KNOWLEDGE__MCP__TRANSPORT", "stdio")  # env is read when asked
-    assert config_refs.set_by_operator("knowledge.mcp.transport")
 
 
 @pytest.mark.parametrize(
@@ -195,17 +111,41 @@ def test_load_errors(cfg, local, env, error, words):
     assert all(w in str(excinfo.value) for w in words.split())
 
 
-@pytest.mark.parametrize(
-    ("local", "env", "warned"),
-    [(SECRET, {}, True), (None, {"DYNACONF_STORAGE__EMBEDDING__API_KEY": "sk-literal-value-0000"}, False)],
-    ids=["in-file-warns", "in-env-allowed"],
-)
-def test_secret_literal(cfg, logged, local, env, warned):
-    cfg.load(local, **env)
+def test_precedence_dynaconf_then_user_file_then_shipped_files(cfg, tmp_path):
+    text = PACKAGED.read_text().replace('model_name = ""', 'model_name = "file"', 1)
+    custom = _write(tmp_path / "custom.toml", text)
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    cfg.load('[server]\nhost = "0.0.0.0"\n', DYNACONF_SERVER__HOST="10.1.2.3", MODEL_NAME="env-model")
+    assert (config.settings.server.host, config.settings.llm.model_name) == ("10.1.2.3", "file")
+    assert config_refs.set_by_operator("llm.model_name") and config_refs.set_by_operator("server.host")
+    assert not config_refs.set_by_operator("knowledge.mcp.transport")
+    cfg.mp.setenv("DYNACONF_KNOWLEDGE__MCP__TRANSPORT", "stdio")  # env is read when asked
+    assert config_refs.set_by_operator("knowledge.mcp.transport")
+
+
+@pytest.mark.parametrize("where", ["local", "cwd-settings"])
+def test_a_literal_secret_in_a_settings_file_stops_the_load(cfg, logged, where):
+    if where == "local":
+        path = _write(cfg.work / "settings.local.toml", SECRET)
+    else:
+        text = PACKAGED.read_text().replace('"env://STORAGE_EMBEDDING_API_KEY"', '"sk-literal-value-0000"')
+        path = _write(cfg.work / "settings.toml", text)
+        cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(path))
+    with pytest.raises(config_refs.SecretLiteralError) as excinfo:
+        cfg.load()
+    message = str(excinfo.value)
+    assert (
+        "storage.embedding.api_key" in message
+        and str(path) in message
+        and "STORAGE_EMBEDDING_API_KEY" in message
+    )
+    assert "sk-literal" not in message and not [m for m in logged if "sk-literal" in m]
+
+
+def test_a_secret_from_dynaconf_env_is_allowed(cfg, logged):
+    cfg.load(DYNACONF_STORAGE__EMBEDDING__API_KEY="sk-literal-value-0000")
     assert config.settings.storage.embedding.api_key == "sk-literal-value-0000"
-    hits = [m for m in logged if "storage.embedding.api_key holds a literal" in m]
-    assert len(hits) == warned and not [m for m in logged if "sk-literal" in m]
-    assert all("STORAGE_EMBEDDING_API_KEY" in m and "settings.local.toml" in m for m in hits)
+    assert not [m for m in logged if "storage.embedding.api_key" in m]
 
 
 _LOCAL = """
@@ -290,7 +230,7 @@ def test_local_file_merges_over_every_shipped_layer(cfg):
     assert "sandbox_mode" in s.advanced_features and "enabled" in s.knowledge
     assert s.agent.planner.model.temperature == 0.77 and s.agent.planner.model.platform
     assert s.features.code_generation == s.knowledge.citation_check == "from-local"
-    assert s.storage.embedding.api_key is None  # empty: not a literal, falls back to its env var
+    assert s.storage.embedding.api_key == ""  # empty: not a literal secret
     assert config.base_settings.features.cuga_mode == s.features.cuga_mode == "fast"
     assert config.modes_file_path.endswith(os.path.join("modes", "fast.toml"))
     cfg.mp.setenv("DYNACONF_KNOWLEDGE__CITATION_CHECK", "from-env")
@@ -349,38 +289,23 @@ def test_model_validators_are_registered_once_across_reloads(cfg):
 
 def test_removed_env_names_warn_once_and_change_nothing(cfg, logged):
     cfg.load()
-    assert not [m for m in logged if "removed and ignored" in m]
+    assert not [m for m in logged if "was removed" in m]
     before = config.settings.as_dict()
-    removed = {**config_aliases.REMOVED_ENV_NAMES, "INSTRUCTIONS_ANSWER__INSTRUCTIONS": "instruction_set"}
-    removed["INSTRUCTIONS_plan__instructions"] = "final_answer.instructions_base_path"
-    kept = ("MY_INSTRUCTIONS_ANSWER__INSTRUCTIONS", "INSTRUCTIONS_ANSWER__INSTRUCTIONS_X")
-    cfg.load(**dict.fromkeys([*removed, *kept], "true"))
-    config.reload_settings()
-    for name, hint in removed.items():
-        hits = [m for m in logged if f"{name} is removed and ignored" in m]
-        assert len(hits) == 1 and hint in hits[0], name
-    assert not [m for m in logged if any(f"{name} is removed" in m for name in kept)]
-    assert config.settings.as_dict() == before
-
-
-def test_an_older_settings_toml_still_gets_the_default_references(cfg, tmp_path):
-    # As on main: no reference keys, and an empty embedding api_key.
-    old = re.sub(r'^(?!api_key)\w+ = "env://\w+".*\n', "", PACKAGED.read_text(), flags=re.M)
-    old = old.replace('api_key = "env://STORAGE_EMBEDDING_API_KEY"', 'api_key = ""')
-    assert '= "env://' not in old
-    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(_write(tmp_path / "settings.toml", old)))
-    env = {
-        "STORAGE_EMBEDDING_API_KEY": "emb-key",
-        "CUGA_API_BASE": "http://api",
-        "CUGA_BACKEND_URL": "http://be",
+    removed = {
+        name: f"{name} was removed; use {use}." for name, use in config_removed.REMOVED_ENV_NAMES.items()
     }
-    cfg.load(**env, CUGA_DISABLE_SSL="true")
-    s = config.settings
-    assert (s.storage.embedding.api_key, s.service_urls.api_base, s.service_urls.backend_url) == tuple(
-        env.values()
-    )
-    assert context_window.resolve_ssl_verify({}, s.connections) is False
-    assert s.skills.opensandbox_domain is None and s.connections.ssl_ca_bundle is None
+    removed |= {
+        name: "answer.md" for name in ("INSTRUCTIONS_ANSWER__INSTRUCTIONS", "INSTRUCTIONS_plan__instructions")
+    }
+    kept = ("MY_INSTRUCTIONS_ANSWER__INSTRUCTIONS", "INSTRUCTIONS_ANSWER__INSTRUCTIONS_X")
+    env = dict.fromkeys([*removed, *kept], "true") | {"AGENT_SETTING_CONFIG": GROQ, "CUGA_HOST": "0.0.0.0"}
+    cfg.load(**env)
+    config.reload_settings()
+    for name, words in removed.items():
+        hits = [m for m in logged if f" {name} was removed" in m]
+        assert len(hits) == 1 and words in hits[0], name
+    assert not [m for m in logged if any(f" {name} was removed" in m for name in kept)]
+    assert config.settings.as_dict() == before and config.default_llm != GROQ
 
 
 @pytest.mark.parametrize(
@@ -396,27 +321,6 @@ def test_an_older_settings_toml_still_gets_the_default_references(cfg, tmp_path)
 def test_tls_settings_from_a_real_load(cfg, env, expected):
     cfg.load(**env)
     assert LLMManager()._get_ssl_verify({}) == context_window._ssl_verify() == expected
-
-
-def test_dynaconf_model_file_beats_agent_setting_config_in_phase_one(cfg):
-    cfg.load(DYNACONF_LLM__MODEL_FILE=GROQ, AGENT_SETTING_CONFIG="settings.watsonx.toml")
-    assert config.default_llm == GROQ and config.models_file_path.endswith(os.path.join("models", GROQ))
-    assert [layer.path for layer in config.settings_layers() if layer.name == "model"] == [
-        config.models_file_path
-    ]
-
-
-@pytest.mark.parametrize(
-    ("name", "raw", "key", "expected"),
-    [
-        ("LLM_HTTP_TIMEOUT", "91.5", "connections.llm_http_timeout", 91.5),  # float when not an int
-        ("POLICY_EMBEDDING_PROVIDER", "openai", "storage.embedding.provider", "openai"),
-        ("POLICY_EMBEDDING_MODEL", "m-other", "storage.embedding.model", "m-other"),
-    ],
-)
-def test_second_deprecated_name_works_alone(cfg, name, raw, key, expected):
-    cfg.load(**{name: raw})
-    assert config.settings.get(key) == expected
 
 
 def test_packaged_answer_instructions_load_by_default(cfg, logged):

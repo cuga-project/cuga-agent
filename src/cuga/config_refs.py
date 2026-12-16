@@ -1,4 +1,4 @@
-"""Post-load steps for :mod:`cuga.config`: deprecated env names, secret-class checks, references.
+"""Post-load steps for :mod:`cuga.config`: removed env names, secret-class checks, references.
 
 Imported very early: keep it to stdlib, dynaconf and loguru.
 """
@@ -14,7 +14,7 @@ from dynaconf.base import Settings
 from dynaconf.utils.parse_conf import parse_conf_data
 from loguru import logger
 
-from cuga import config_aliases, config_classes
+from cuga import config_classes, config_removed
 from cuga.config_layers import LoadedLayer, _state_of
 
 REFERENCE_SCHEMES = ("env", "db", "vault", "aws")
@@ -27,6 +27,10 @@ _UNCHECKED_LAYERS = frozenset({"model"})
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
+
+
+class SecretLiteralError(ValueError):
+    """A settings file holds a literal value for a secret-class setting."""
 
 
 def parse_reference(value: Any) -> tuple[str, str] | None:
@@ -64,33 +68,8 @@ def _set(value: str | None) -> bool:
     return value is not None and value.strip() != ""
 
 
-def lookup_env(name: str, environ: Mapping[str, str] | None = None) -> str | None:
-    """Value of env var ``name``, falling back to its deprecated names (``ENV_NAME_ALIASES``)."""
-    env = os.environ if environ is None else environ
-    value = env.get(name)
-    olds = [old for old, new in config_aliases.ENV_NAME_ALIASES.items() if new == name and _set(env.get(old))]
-    if _set(value):
-        for old in olds:
-            if env.get(old) != value:
-                _warn_once(f"Both {name} and the deprecated {old} are set; using {name}. Remove {old}.")
-        return value
-    if olds:
-        old = olds[0]
-        _warn_once(f"{old} is deprecated; set {name} instead.")
-        return env.get(old)
-    return value
-
-
 def dynaconf_env_name(key: str) -> str:
     return "DYNACONF_" + key.upper().replace(".", "__")
-
-
-def clean_env_value(old_name: str, raw: str) -> str:
-    """Strip comments (and quotes for some names) the way the old readers did."""
-    value = raw.split(" #", 1)[0].strip()
-    if old_name in config_aliases.HASH_COMMENT_AND_QUOTES_STRIPPED:
-        value = value.split("#")[0].strip().strip('"').strip("'").strip()
-    return value
 
 
 def coerce_like(raw: str, current: Any) -> Any:
@@ -132,34 +111,14 @@ def winning_user_layers(
     return list(reversed(paths))
 
 
-def _alias_applies(key: str, current: Any, environ: Mapping[str, str]) -> bool:
-    # An old name whose value the load ignored (could not coerce) does not count.
-    for old, target in config_aliases.SETTING_ALIASES.items():
-        raw = environ.get(old) if target == key else None
-        value = clean_env_value(old, raw) if raw else ""
-        if not value:
-            continue
-        try:
-            coerce_like(value, current)
-        except ValueError:
-            continue
-        return True
-    return False
-
-
 def key_set_by_operator(
     key: str,
     layers: list[LoadedLayer],
     environ: Mapping[str, str],
-    current: Any = None,
     user_layer: Callable[[LoadedLayer], bool] = is_local_layer,
 ) -> bool:
-    """Whether a user file, ``DYNACONF_*`` env var or deprecated env name set ``key``."""
-    if winning_user_layers(layers, key, user_layer):
-        return True
-    if _set(environ.get(dynaconf_env_name(key))):
-        return True
-    return _alias_applies(key, current, environ)
+    """Whether a user file or the ``DYNACONF_*`` env var set ``key``."""
+    return bool(winning_user_layers(layers, key, user_layer)) or _set(environ.get(dynaconf_env_name(key)))
 
 
 def set_by_operator(key: str, environ: Mapping[str, str] | None = None) -> bool:
@@ -172,74 +131,21 @@ def set_by_operator(key: str, environ: Mapping[str, str] | None = None) -> bool:
         key,
         cuga_config.settings_layers(),
         env,
-        current=cuga_config.settings.get(key),
         user_layer=user_layer,
     )
 
 
-def warn_removed_env_names(environ: Mapping[str, str] | None = None) -> None:
-    """Warn once for each removed env var that is set; its value is ignored."""
+def warn_removed_env_names(_obj: Settings | None = None, environ: Mapping[str, str] | None = None) -> None:
+    """Post-load step: warn once for each removed env var that is set. Its value is ignored."""
     env = os.environ if environ is None else environ
-    for old, replacement in config_aliases.REMOVED_ENV_NAMES.items():
+    for old, replacement in config_removed.REMOVED_ENV_NAMES.items():
         if _set(env.get(old)):
-            _warn_once(f"{old} is removed and ignored; {replacement}.")
-    for pattern, replacement in config_aliases.REMOVED_ENV_PATTERNS.items():
+            _warn_once(f"{old} was removed; use {replacement}.")
+    for pattern, replacement in config_removed.REMOVED_ENV_PATTERNS.items():
         regex = re.compile(pattern)
         for name in sorted(env):
-            if name in config_aliases.SETTING_ALIASES or not regex.fullmatch(name):
-                continue
-            if _set(env.get(name)):
-                _warn_once(f"{name} is removed and ignored; {replacement}.")
-
-
-def apply_setting_aliases(
-    obj: Settings,
-    environ: Mapping[str, str] | None = None,
-    user_layer: Callable[[LoadedLayer], bool] = is_local_layer,
-    quiet: bool = False,
-) -> None:
-    """Post-load step: apply deprecated env names; the new name or a user file wins over them.
-
-    ``quiet=True`` skips logging (the phase-one load cannot see later layers).
-    """
-    env = os.environ if environ is None else environ
-    warn = (lambda _message: None) if quiet else _warn_once
-    if not quiet:
-        warn_removed_env_names(env)
-    state = _state_of(obj)
-    loaded = state.loaded if state is not None else []
-    by_key: dict[str, list[str]] = {}
-    for old, key in config_aliases.SETTING_ALIASES.items():
-        by_key.setdefault(key, []).append(old)
-
-    for key, olds in by_key.items():
-        present = [(old, clean_env_value(old, env[old])) for old in olds if _set(env.get(old))]
-        present = [(old, value) for old, value in present if value]
-        if not present:
-            continue
-        new_env = dynaconf_env_name(key)
-        if _set(env.get(new_env)):
-            names = ", ".join(old for old, _ in present)
-            warn(f"Both {new_env} and the deprecated {names} are set; using {new_env}. Remove {names}.")
-            continue
-        in_files = winning_user_layers(loaded, key, user_layer)
-        if in_files:
-            names = ", ".join(old for old, _ in present)
-            warn(
-                f"{key} is set in {', '.join(in_files)} and the deprecated {names} is also set; "
-                f"using {key} from the file. Remove {names}."
-            )
-            continue
-        old, value = present[0]
-        for other, _ in present[1:]:
-            warn(f"{old} and {other} are both set; using {old} for {key}. Both are deprecated.")
-        try:
-            coerced = coerce_like(value, obj.get(key))
-        except ValueError as exc:
-            warn(f"Ignoring deprecated {old}: {exc}. Set {key} in settings.local.toml or {new_env}.")
-            continue
-        warn(f"{old} is deprecated; set {key} in settings.local.toml or the {new_env} env var instead.")
-        obj.set(key, coerced)
+            if name not in config_removed.REMOVED_ENV_NAMES and regex.fullmatch(name) and _set(env.get(name)):
+                _warn_once(f"{name} was removed; use {replacement}.")
 
 
 _MISSING = object()
@@ -283,29 +189,23 @@ def _literal_sources(obj: Settings, key: str) -> list[str]:
 
 
 def check_setting_classes(obj: Settings) -> None:
-    """Warn when a settings file holds a literal for a secret- or connection-class key."""
+    """Raise on a literal secret in a settings file; warn on a literal connection value."""
     for key, (kind, default_ref) in config_classes.SETTING_CLASSES.items():
         sources = _literal_sources(obj, key)
         if not sources:
             continue
         env_name = env_reference_name(default_ref) or "an env var"
         where = ", ".join(sources)
-        # The value is never logged. A secret literal becomes an error once bundles land.
-        secret = kind == config_classes.SECRET
-        what = "secrets must not be in settings files" if secret else "connection values belong in env"
+        # The value is never logged.
+        if kind == config_classes.SECRET:
+            raise SecretLiteralError(
+                f"{key} in {where} holds a literal secret. Put the value in the {env_name} env var "
+                f"and keep {key} = \"{default_ref}\"."
+            )
         _warn_once(
-            f"{key} holds a literal value (in {where}); {what}. "
+            f"{key} holds a literal value (in {where}); connection values belong in env. "
             f"Set {env_name} and keep {key} = \"{default_ref}\"."
         )
-
-
-def fill_missing_references(obj: Settings) -> None:
-    """Give each class key that is missing or empty its default reference (older settings.toml files)."""
-    data = obj.as_dict()
-    for key, (_kind, default_ref) in config_classes.SETTING_CLASSES.items():
-        value = _lookup(data, key)
-        if value is _MISSING or value == "":
-            obj.set(key, default_ref)
 
 
 _SECRET_KEY_RE = re.compile(r"(^|_)(api_key|apikey|token|secret|password|passwd)$", re.IGNORECASE)
@@ -402,7 +302,7 @@ def _resolve_value(path: str, value: Any, seen: dict[str, str]) -> Any:
     seen[path] = value.strip()
     scheme, target = parsed
     if scheme == "env":
-        return lookup_env(target)
+        return os.environ.get(target)
     return value  # db://, vault://, aws://: resolved at use by resolve_secret
 
 
@@ -426,8 +326,7 @@ def _resolve_tree(
 
 
 def resolve_references(obj: Settings) -> None:
-    """Post-load step: default references, class checks, local-file secret scan, then resolve ``env://``."""
-    fill_missing_references(obj)
+    """Post-load step: class checks, local-file secret scan, then resolve ``env://`` references."""
     data = obj.as_dict()
     check_setting_classes(obj)
     warn_secret_looking_local_values(obj)

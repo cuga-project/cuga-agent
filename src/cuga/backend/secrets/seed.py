@@ -163,7 +163,7 @@ def _active_platform() -> str | None:
 
 
 def _configured_model_name() -> str:
-    """Return ``settings.llm.model_name`` (was the MODEL_NAME env var), or '' if unset."""
+    """Return ``settings.llm.model_name``, or '' if unset."""
     try:
         from cuga.config import settings
 

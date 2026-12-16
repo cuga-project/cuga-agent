@@ -17,7 +17,6 @@ from fastapi import FastAPI
 from langchain_core.prompts import PromptTemplate
 
 import cuga.config as config
-from cuga import config_refs
 from cuga.backend.cuga_graph.entry_graph import CugaEntryGraph
 from cuga.backend.cuga_graph.nodes.chat.chat_agent import chat_agent
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.filesystem import paths
@@ -328,17 +327,6 @@ def test_knowledge_mcp_entry_point(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("raw", "expected", "words"), [("http", "http", "--transport"), ("udp", "stdio", "Ignoring")]
-)
-def test_knowledge_mcp_deprecated_transport_env(monkeypatch, caplog, raw, expected, words):
-    put(monkeypatch, knowledge={"mcp": {"transport": "stdio"}})  # the main server's setting is not read
-    monkeypatch.setenv("CUGA_KNOWLEDGE_TRANSPORT", raw)
-    assert mcp_server._parse_args([]).transport == expected
-    assert mcp_server._parse_args(["--transport", "stdio"]).transport == "stdio"
-    assert any("CUGA_KNOWLEDGE_TRANSPORT" in r.message and words in r.message for r in caplog.records)
-
-
-@pytest.mark.parametrize(
     ("api_base", "host", "port", "expected"),
     [
         (None, "127.0.0.1", 7860, "http://127.0.0.1:7860"),
@@ -348,21 +336,8 @@ def test_knowledge_mcp_deprecated_transport_env(monkeypatch, caplog, raw, expect
     ],
 )
 def test_knowledge_cli_server_address(monkeypatch, api_base, host, port, expected):
-    monkeypatch.delenv("CUGA_PORT", raising=False)
     put(monkeypatch, service_urls={"api_base": api_base}, server={"host": host}, server_ports={"demo": port})
     assert knowledge_cmds._cuga_server_base_url() == expected
-
-
-def test_knowledge_cli_deprecated_cuga_port(monkeypatch, logged):
-    put(
-        monkeypatch,
-        service_urls={"api_base": None},
-        server={"host": "127.0.0.1"},
-        server_ports={"demo": 7860},
-    )
-    monkeypatch.setenv("CUGA_PORT", "8000")
-    assert knowledge_cmds._cuga_server_base_url() == "http://127.0.0.1:8000"
-    assert any("CUGA_PORT is deprecated" in m and "CUGA_API_BASE" in m for m in logged)
 
 
 def test_policies_go_to_a_file_per_run_and_env_carries_only_its_path(cfg, tmp_path):
@@ -418,7 +393,6 @@ def test_prompt_uses_the_run_policies_and_ignores_the_removed_env_vars(cfg, tmp_
     [
         ({}, None, ""),
         ({"DYNACONF_SUPERVISOR__CONFIG_PATH": "/sup.yaml"}, "/sup.yaml", ""),  # supervisor mode is no roster
-        ({"CUGA_SUPERVISOR_ROSTER": "/r.yaml"}, None, "/r.yaml"),  # a roster is no supervisor YAML
         ({"DYNACONF_SUPERVISOR__ROSTER_PATH": "/r.yaml"}, None, "/r.yaml"),
     ],
 )
@@ -432,14 +406,9 @@ async def test_roster_path_and_supervisor_config_path_stay_apart(cfg, env, super
     assert roster or await seed_roster() == (0, {})
 
 
-@pytest.mark.parametrize("name", ["CUGA_INTERNAL_THREAD_WORKSPACE_SEED", "CUGA_THREAD_WORKSPACE_SEED"])
-def test_thread_workspace_seed_reads_the_internal_name(monkeypatch, logged, name):
-    monkeypatch.setattr(config_refs, "_logged", set())
-    for unset in ("CUGA_INTERNAL_THREAD_WORKSPACE_SEED", "CUGA_THREAD_WORKSPACE_SEED"):
-        monkeypatch.delenv(unset, raising=False)
-    monkeypatch.setenv(name, "crm, ci")
+def test_thread_workspace_seed_reads_the_internal_name(monkeypatch):
+    monkeypatch.setenv("CUGA_INTERNAL_THREAD_WORKSPACE_SEED", "crm, ci")
     assert paths._seed_modes() == frozenset({"crm", "ci"})
-    assert any("CUGA_THREAD_WORKSPACE_SEED is deprecated" in m for m in logged) is ("INTERNAL" not in name)
 
 
 def test_switch_values():
@@ -499,15 +468,13 @@ def test_outside_instruction_paths_are_rejected(instructions, monkeypatch, tmp_p
 
 @pytest.fixture
 def docs(monkeypatch):
-    for name in ("DOCSEARCH_LARGE_PAGE_CHARS", "DOCSEARCH_TIMEOUT"):
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(docs_mcp_server, "LARGE_PAGE_CHARS", docs_mcp_server.DEFAULT_LARGE_PAGE_CHARS)
     monkeypatch.setattr(docs_mcp_server, "TIMEOUT_S", docs_mcp_server.DEFAULT_TIMEOUT_S)
     return docs_mcp_server
 
 
 def test_docs_server_arguments(docs):
-    assert (docs._large_page_chars_from_env(), docs._timeout_from_env()) == (100_000, 15)
+    assert (docs.LARGE_PAGE_CHARS, docs.TIMEOUT_S) == (100_000, 15)
     for argv, expected in (([], (100_000, 15)), (["--large-page-chars", "50", "--timeout", "30"], (50, 30))):
         args = docs.parse_args(argv)
         docs.configure(large_page_chars=args.large_page_chars, timeout=args.timeout)
@@ -517,12 +484,3 @@ def test_docs_server_arguments(docs):
             docs.parse_args(["--timeout", bad])
     result = subprocess.run([sys.executable, docs.__file__, "--help"], capture_output=True, text=True)
     assert result.returncode == 0 and "--large-page-chars" in result.stdout, result.stderr
-
-
-@pytest.mark.parametrize(("raw", "expected", "words"), [("7", 7, "--timeout"), ("soon", 15, "Ignoring")])
-def test_docs_server_deprecated_env_fallback(docs, monkeypatch, logged, raw, expected, words):
-    monkeypatch.setenv("DOCSEARCH_TIMEOUT", raw)
-    monkeypatch.setenv("DOCSEARCH_LARGE_PAGE_CHARS", "2000")
-    assert (docs._timeout_from_env(), docs._large_page_chars_from_env()) == (expected, 2000)
-    assert any("DOCSEARCH_TIMEOUT" in m and words in m for m in logged)
-    assert any("DOCSEARCH_LARGE_PAGE_CHARS" in m and "--large-page-chars" in m for m in logged)

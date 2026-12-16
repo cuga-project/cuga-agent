@@ -41,7 +41,6 @@ def _disable_skills(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_shared_assets_not_seeded_without_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CUGA_THREAD_WORKSPACE_SEED", raising=False)
     monkeypatch.delenv("CUGA_INTERNAL_THREAD_WORKSPACE_SEED", raising=False)
     shared = tmp_path / "cuga_workspace"
     shared.mkdir(parents=True)

@@ -1,4 +1,4 @@
-"""Settings read at runtime: disable_ssl override, embedding refs, MCP %VAR%, model route, CLI host."""
+"""Settings read at runtime: disable_ssl override, embedding refs, model route, CLI host."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ import cuga.backend.secrets as secrets
 from cuga.backend.llm.models import llm_override_for_config
 from cuga.backend.server import main
 from cuga.backend.storage.embedding import embedding_service
-from cuga.backend.tools_env.registry.config.references import resolve_references
 from cuga.cli import main as cli
 from cuga.config import settings
 
@@ -41,18 +40,6 @@ def test_embedding_config_resolves_secret_references_at_use(monkeypatch):
     emb.api_key, emb.base_url = "sk-plain", " "
     cfg = embedding_service.get_embedding_config()
     assert (cfg["api_key"], cfg["base_url"]) == ("sk-plain", None)
-
-
-@pytest.mark.parametrize(("os_name", "expanded"), [("nt", True), ("posix", False)])
-def test_mcp_percent_var_expands_with_a_warning_only_on_windows(monkeypatch, logged, os_name, expanded):
-    monkeypatch.setenv("MCP_TOKEN", "tok")
-    monkeypatch.setattr(os, "name", os_name)
-    data = {"mcpServers": {"s": {"url": "https://h/%MCP_TOKEN%/x"}}}
-    _data, refs = resolve_references(data)
-    url = data["mcpServers"]["s"]["url"]
-    assert url == ("https://h/tok/x" if expanded else "https://h/%MCP_TOKEN%/x")
-    assert (refs == ["env://MCP_TOKEN"]) is expanded
-    assert any("%MCP_TOKEN%" in m for m in logged) is expanded
 
 
 def test_model_route_sets_settings_llm_and_leaves_env_alone(cfg):

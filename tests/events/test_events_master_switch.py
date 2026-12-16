@@ -1,4 +1,4 @@
-"""``settings.events.enabled`` (was env ``CUGA_EVENTS_ENABLED``) gates every events-facing seam in core.
+"""``settings.events.enabled`` gates every events-facing seam in core.
 
 WHY THIS EXISTS
 ---------------

@@ -149,7 +149,7 @@ def real_llm():
 
     Uses LLMManager with settings.agent.code.model — the same model and credentials
     that cuga uses in production.  The platform, model name, base URL, and API key
-    are all read from the AGENT_SETTING_CONFIG toml loaded by config.py (which also
+    are all read from the llm.model_file toml loaded by config.py (which also
     loads .env from the repo root).  If credentials are absent the test will fail
     at inference time with an auth error, not at collection time.
     """

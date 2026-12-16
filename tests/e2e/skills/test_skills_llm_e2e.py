@@ -1,7 +1,7 @@
 """E2E tests for the skills component — Tier 3 (real LLM).
 
 These tests run the full CugaLiteGraph with the project's configured LLM (oss120b
-via the rits platform, or whatever AGENT_SETTING_CONFIG points to) against skills
+via the rits platform, or whatever llm.model_file points to) against skills
 that contain proprietary information the LLM cannot know from training: custom
 formula coefficients, fabricated internal codes, invented system names.
 
@@ -10,7 +10,7 @@ body can produce the correct, verifiable output.  Paired negative controls run
 the same task with skills disabled and assert the expected value is absent,
 confirming the skill is the genuine gating factor.
 
-The model and credentials are loaded from the same .env + AGENT_SETTING_CONFIG
+The model and credentials are loaded from the same .env + llm.model_file
 that cuga uses in production — no test-specific keys or model overrides.  If
 credentials are missing the test fails (not skips) so the gap is visible in CI.
 

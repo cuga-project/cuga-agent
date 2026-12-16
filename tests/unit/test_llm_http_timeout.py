@@ -51,7 +51,7 @@ class TestGetHttpTimeout:
 
     def test_connections_setting_not_env(self, monkeypatch):
         monkeypatch.setitem(settings.connections, "llm_http_timeout", 180)
-        monkeypatch.setenv("CUGA_LLM_HTTP_TIMEOUT", "333")  # deprecated: mapped at load only
+        monkeypatch.setenv("CUGA_LLM_HTTP_TIMEOUT", "333")  # removed: ignored
         mgr = LLMManager()
         assert mgr._get_http_timeout({}) == 180.0
 
