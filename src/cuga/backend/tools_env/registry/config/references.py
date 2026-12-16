@@ -16,7 +16,7 @@ from loguru import logger
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 _WHOLE_ENV_SCHEME = re.compile(rf"^env://(?P<name>{_NAME})$")
 # Shell-style references that are not expanded: $name, ${name}, and %name% on Windows.
-_DOLLAR_REF = re.compile(r"\$([A-Za-z_]\w*)|\$\{([^}]*)\}", re.ASCII)
+_DOLLAR_REF = re.compile(r"\$([A-Za-z_]\w*)|\$\{([A-Za-z_]\w*)\}", re.ASCII)
 _PERCENT_REF = re.compile(r"%(\w+)%", re.ASCII)
 _ALLOWED_FIELDS = "url, auth.value, env, gateway.instance_url or readiness_url"
 _SECRET_SCHEMES = ("db://", "vault://", "aws://")

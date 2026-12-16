@@ -18,7 +18,7 @@ pytestmark = pytest.mark.unit
 @pytest.mark.parametrize("published", [False, True])
 async def test_environment_managed_model_survives_config_apply(monkeypatch, llm, published):
     monkeypatch.setattr(settings.secrets, "force_env", True)
-    monkeypatch.setenv("MODEL_NAME", "deployment-model")
+    monkeypatch.setenv("DYNACONF_LLM__MODEL_NAME", "deployment-model")
     monkeypatch.setenv("MODEL_TEMPERATURE", "0.2")
     monkeypatch.delenv("CUGA_INTERNAL_MANAGER_MODE", raising=False)
     state = SimpleNamespace(agent=None, policy_system=None)
@@ -28,7 +28,7 @@ async def test_environment_managed_model_survives_config_apply(monkeypatch, llm,
     else:
         apply.apply_llm_to_state(state, llm)
 
-    assert os.environ["MODEL_NAME"] == "deployment-model"
+    assert os.environ["DYNACONF_LLM__MODEL_NAME"] == "deployment-model"
     assert os.environ["MODEL_TEMPERATURE"] == "0.2"
     assert state.current_llm is None
 
