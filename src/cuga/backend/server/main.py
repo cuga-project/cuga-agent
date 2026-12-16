@@ -3924,14 +3924,11 @@ async def save_model_config(
     request: Request,
     current_user: Optional[UserInfo] = Depends(require_auth),
 ):
-    """Save the model configuration for the current session only (in memory, not env)."""
+    """Set llm.model_name for the whole process; lost on the next reload_settings()."""
     try:
         data = await request.json()
-        os.environ["MODEL_PROVIDER"] = data.get("provider", "anthropic")
         settings.llm["model_name"] = data.get("model", "claude-3-5-sonnet-20241022")
-        os.environ["MODEL_MAX_TOKENS"] = str(data.get("maxTokens", 4096))
-        os.environ["MODEL_TOP_P"] = str(data.get("topP", 1.0))
-        logger.info("Model configuration updated (session only)")
+        logger.info("Model configuration updated (process-wide, until settings reload)")
         return JSONResponse({"status": "success", "message": "Model configuration updated"})
     except Exception as e:
         logger.error(f"Failed to save model config: {e}")
