@@ -6,6 +6,7 @@ Secret-store references (``db://``, ``vault://``, ``aws://``) are only recorded;
 from __future__ import annotations
 
 import copy
+import ntpath
 import os
 import re
 from typing import Any, Iterator, List, Optional, Tuple
@@ -17,6 +18,8 @@ _WHOLE_DOLLAR = re.compile(rf"^\$(?:(?P<plain>{_NAME})|\{{(?P<braced>{_NAME})\}}
 _WHOLE_ENV_SCHEME = re.compile(rf"^env://(?P<name>{_NAME})$")
 # The references os.path.expandvars replaces ($name or ${name}).
 _EMBEDDED_DOLLAR = re.compile(r"\$(\w+|\{[^}]*\})", re.ASCII)
+# Windows expandvars also replaces %name%.
+_EMBEDDED_PERCENT = re.compile(r"%(\w+)%", re.ASCII)
 _SECRET_SCHEMES = ("db://", "vault://", "aws://")
 _ENV_FIELD_KEYS = ("env", "environment")
 
@@ -46,8 +49,16 @@ def _whole_env_name(value: str) -> Optional[str]:
     return next(group for group in match.groups() if group)
 
 
-def _embedded_names(value: str) -> List[str]:
-    return [m.group(1).strip("{}") for m in _EMBEDDED_DOLLAR.finditer(value)]
+def _embedded_refs(value: str) -> List[Tuple[str, str]]:
+    """(as written, name) for each reference the legacy expandvars on this platform would replace."""
+    refs = [(m.group(0), m.group(1).strip("{}")) for m in _EMBEDDED_DOLLAR.finditer(value)]
+    if os.name == "nt":
+        refs += [(m.group(0), m.group(1)) for m in _EMBEDDED_PERCENT.finditer(value)]
+    return refs
+
+
+def _expandvars(value: str) -> str:
+    return ntpath.expandvars(value) if os.name == "nt" else os.path.expandvars(value)
 
 
 def server_entries(data: Any) -> Iterator[Tuple[str, dict]]:
@@ -125,20 +136,20 @@ class _Walker:
                 f"MCP server '{server}' field '{field}': an env:// reference is only read as the whole "
                 "value of url, auth.value, env, gateway.instance_url or readiness_url; it is left as is"
             )
-        names = _embedded_names(value)
-        if not names:
+        refs = _embedded_refs(value)
+        if not refs:
             return value
         allowed = _is_allowed_field(path)
-        for name in names:
+        for written, name in refs:
             self._record(f"env://{name}")
             where = "inside a longer string" if allowed else "in a field that takes no references"
             state = "" if name in os.environ else " (not set, left as is)"
             self._warn(
-                f"MCP server '{server}' field '{field}': ${name} is {where}{state}. Expanding it is "
+                f"MCP server '{server}' field '{field}': {written} is {where}{state}. Expanding it is "
                 "deprecated and will become an error in a later release; use a whole-value "
                 f"env://{name} in url, auth.value, env, gateway.instance_url or readiness_url"
             )
-        return os.path.expandvars(value) if self.resolve else value
+        return _expandvars(value) if self.resolve else value
 
     def _env_value(self, server: str, field: str, value: str, name: str) -> str:
         self._record(f"env://{name}")
