@@ -149,6 +149,7 @@ validators = [
     Validator("final_answer.function", default=""),
     Validator("advanced_features.tracker_enabled", default=False),
     Validator("advanced_features.run_receipt", default=False),
+    Validator("advanced_features.litellm_prompt_caching", default=False),
     Validator("advanced_features.local_sandbox", default=True),
     Validator("advanced_features.message_window_limit", default=20),
     Validator("advanced_features.max_input_length", default=50000),
@@ -213,6 +214,10 @@ validators = [
     Validator("secrets.vault_kv_version", default=""),
     Validator("secrets.vault_secret_path", default=""),
     Validator("secrets.vault_write_enabled", default=False),
+    Validator("secrets.personal_keys_enabled", default=False),
+    Validator("secrets.personal_keys_vault_base", default=""),
+    Validator("secrets.personal_keys_cache_seconds", default=60),
+    Validator("secrets.personal_keys_owner_claim", default="sub"),
     Validator("secrets.aws_region", default=""),
     Validator("auth.enabled", default=False),
     # Decision 1 / Option A: with auth off, same-machine callers may reach the secrets
@@ -277,10 +282,21 @@ validators = [
     Validator("evolve.async_save", default=True),
     Validator("evolve.timeout", default=30.0),
     Validator("connections.llm_http_timeout", default=DEFAULT_LLM_HTTP_TIMEOUT),
+    # LiteLLM retry resilience
+    Validator("llm.resilience.deadline_s", default=120, gt=0),
+    Validator("llm.resilience.max_backoff_s", default=30, gt=0),
+    Validator("llm.resilience.base_backoff_s", default=2, gt=0),
+    # LiteLLM extended thinking (off by default)
+    Validator("llm.thinking.enabled", default=False),
+    Validator("llm.thinking.effort", default=""),
+    Validator("llm.thinking.budget_tokens", default=0, gte=0),
     # Agent spawning
     Validator("agent_spawn.enabled", default=False),
     Validator("agent_spawn.max_spawn_depth", default=2, is_type_of=int, gt=0),
     Validator("agent_spawn.forward_sync_subagent_events", default=True),
+    Validator("agent_spawn.max_task_chars", default=0, is_type_of=int, gte=0),
+    Validator("agent_spawn.default_mode", default="sync", is_in=["sync", "async"]),
+    Validator("agent_spawn.default_share_workspace", default=False),
     Validator(
         "advanced_features.sandbox_execution_timeout",
         default=30,
@@ -389,6 +405,11 @@ try:
 except dynaconf.ValidationError as e:
     accumulative_errors = e.details
     logger.warning(accumulative_errors)
+
+# Fail fast on misspelled [llm.request_params.<profile>] sections or malformed drop specs.
+from cuga.backend.llm.request_params import validate_llm_request_params  # noqa: E402
+
+validate_llm_request_params(settings)
 
 
 def apply_litellm_local_model_cost_map(enabled: bool) -> None:

@@ -39,12 +39,16 @@ def _get_prompt_template():
 # ── Phase 1: Configuration ─────────────────────────────────────────────────
 
 
+@pytest.mark.unit
 def test_agent_spawn_defaults():
     from cuga.config import settings
 
     assert settings.agent_spawn.enabled is False
     assert settings.agent_spawn.max_spawn_depth == 2
     assert settings.agent_spawn.forward_sync_subagent_events is True
+    assert settings.agent_spawn.max_task_chars == 0
+    assert settings.agent_spawn.default_mode == "sync"
+    assert settings.agent_spawn.default_share_workspace is False
 
 
 def test_agent_spawn_package_importable():
@@ -310,6 +314,133 @@ def test_resolve_thread_ids_share_workspace_reuses_parent():
     assert conversation_id != workspace_id
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("parent_shared", [True, False])
+def test_nested_spawn_shares_immediate_parents_workspace(parent_shared):
+    from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime
+
+    root = SpawnAgentRuntime([], parent_config={"configurable": {"thread_id": "root"}})
+    parent_id, parent_workspace = root._resolve_thread_ids(share_workspace=parent_shared)
+    parent = SpawnAgentRuntime(
+        [],
+        parent_config={
+            "configurable": {
+                "thread_id": "checkpoint-thread",
+                "logical_thread_id": parent_id,
+                "workspace_thread_id": parent_workspace,
+            }
+        },
+    )
+
+    child_id, child_workspace = parent._resolve_thread_ids(share_workspace=True)
+    isolated_id, isolated_workspace = parent._resolve_thread_ids(share_workspace=False)
+
+    assert child_workspace == parent_workspace
+    assert child_id.startswith("sub_cuga_")
+    assert child_id not in {parent_id, child_workspace}
+    assert isolated_id == isolated_workspace
+    assert isolated_workspace != parent_workspace
+    assert parent._parent_thread_id() == parent_id
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("middle_shares_root", [False, True])
+@pytest.mark.parametrize(
+    ("execution_mode_override", "expected_execution_mode"),
+    [(None, "function_calling"), ("codeact", "codeact")],
+)
+async def test_nested_spawn_inherits_execution_mode_and_rebinds_filesystem(
+    monkeypatch, middle_shares_root, execution_mode_override, expected_execution_mode
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from langchain_core.messages import HumanMessage
+
+    from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime
+    from cuga.backend.cuga_graph.nodes.cuga_lite import model_runtime_profile
+    from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.graph_adapter import AgentGraphAdapter
+    from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import CugaLiteState
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.filesystem import HostWorkspaceBackend
+    from cuga.backend.cuga_graph.nodes.cuga_lite.providers.langchain import DirectLangChainToolsProvider
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "enabled", True)
+    monkeypatch.setattr(settings.agent_spawn, "max_spawn_depth", 2)
+    monkeypatch.setattr(settings.policy, "enabled", False)
+    monkeypatch.setattr(settings.advanced_features, "enable_filesystem_tools", False)
+    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", False)
+    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "local")
+    monkeypatch.setattr(settings.advanced_features, "cuga_lite_execution_mode", "codeact")
+    monkeypatch.setattr("cuga.backend.evolve.memory.memory_enabled", AsyncMock(return_value=False))
+
+    def runtime_defaults_for_model(name):
+        if name == "profiled-lead":
+            return {"cuga_lite_execution_mode": "function_calling"}
+        return {}
+
+    monkeypatch.setattr(model_runtime_profile, "runtime_defaults_for_model", runtime_defaults_for_model)
+
+    async def read_workspace(backend, path, *, operation):
+        return backend.thread_id
+
+    async def prepare(tools, task, thread_id, config, model_name):
+        adapter = AgentGraphAdapter(
+            tracker=None,
+            base_callbacks=[],
+            task_todos_ref=[],
+            tools_context_ref=None,
+            base_tool_provider=DirectLangChainToolsProvider(tools=tools),
+            model=SimpleNamespace(model_name=model_name),
+            static_prompt="Test workspace binding.",
+        )
+        await adapter.build_prepare_node({})(
+            CugaLiteState(thread_id=thread_id, chat_messages=[HumanMessage(content=task)]),
+            config={"configurable": {**config["configurable"], "thread_id": thread_id}},
+        )
+        return adapter._tools_context
+
+    observed = {}
+
+    async def run_child(runtime, tools, task, thread_id, config, spawn_id=""):
+        child_tools = await prepare(tools, task, thread_id, config, model_name="child-model")
+        workspace = await child_tools["read_file"](path="probe.txt")
+        observed[task] = (thread_id, workspace, config["configurable"].get("cuga_lite_execution_mode"))
+        if task == "middle":
+            return await child_tools["spawn_agent"](task="grandchild", mode="sync", share_workspace=True)
+        return workspace
+
+    monkeypatch.setattr(HostWorkspaceBackend, "read_text", read_workspace)
+    monkeypatch.setattr(SpawnAgentRuntime, "_build_agent", lambda runtime, tools: tools)
+    monkeypatch.setattr(SpawnAgentRuntime, "_run_stream", run_child)
+    root_tools = await prepare(
+        [],
+        "root",
+        "root-conversation",
+        {
+            "configurable": {
+                "workspace_thread_id": "root-workspace",
+                "enable_filesystem_tools": True,
+                "cuga_lite_execution_mode": execution_mode_override,
+            }
+        },
+        model_name="profiled-lead",
+    )
+
+    assert await root_tools["read_file"](path="probe.txt") == "root-workspace"
+    result = await root_tools["spawn_agent"](task="middle", mode="sync", share_workspace=middle_shares_root)
+
+    middle_id, middle_workspace, middle_execution_mode = observed["middle"]
+    grandchild_id, grandchild_workspace, grandchild_execution_mode = observed["grandchild"]
+    assert middle_id.startswith("sub_cuga_")
+    assert grandchild_id.startswith("sub_cuga_")
+    assert middle_id != grandchild_id
+    expected_workspace = "root-workspace" if middle_shares_root else middle_id
+    assert middle_workspace == grandchild_workspace == result == expected_workspace
+    assert middle_execution_mode == grandchild_execution_mode == expected_execution_mode
+
+
 @pytest.mark.asyncio
 async def test_execute_share_workspace_sets_workspace_thread_id_in_config(monkeypatch):
     from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime
@@ -357,6 +488,76 @@ def test_agents_prompt_warns_against_nested_fstrings_for_spawn_task():
     assert "share_workspace" in prompt
     assert "Named agent" not in prompt
     assert 'name="<agent_name>"' not in prompt
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("execution_mode", ["codeact", "function_calling"])
+@pytest.mark.parametrize("spawn_mode, share_workspace", [("sync", False), ("async", True)])
+async def test_prepared_prompt_reflects_spawn_tool_defaults(
+    monkeypatch, execution_mode, spawn_mode, share_workspace
+):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from langchain_core.messages import HumanMessage
+
+    from cuga.backend import agent_spawn
+    from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import CugaLiteState, create_cuga_lite_graph
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "enabled", True)
+    monkeypatch.setattr(settings.agent_spawn, "default_mode", spawn_mode)
+    monkeypatch.setattr(settings.agent_spawn, "default_share_workspace", share_workspace)
+    monkeypatch.setattr(settings.agent_spawn, "max_task_chars", 20)
+    monkeypatch.setattr(settings.policy, "enabled", False)
+    monkeypatch.setattr("cuga.backend.evolve.memory.memory_enabled", AsyncMock(return_value=False))
+
+    create_spawn_tools = agent_spawn.create_spawn_tools
+    created_tools = []
+
+    def create_tools_and_update_settings(spawn_futures, parent_config, parent_structured_tools, *, options):
+        created_tools.extend(
+            create_spawn_tools(spawn_futures, parent_config, parent_structured_tools, options=options)
+        )
+        # Settings reload after tools are built must not alter their prepared prompt.
+        settings.agent_spawn.default_mode = "async" if spawn_mode == "sync" else "sync"
+        settings.agent_spawn.default_share_workspace = not share_workspace
+        settings.agent_spawn.max_task_chars = 1
+        return created_tools
+
+    monkeypatch.setattr(agent_spawn, "create_spawn_tools", create_tools_and_update_settings)
+    provider = MagicMock()
+    provider.get_all_tools = AsyncMock(return_value=[])
+    provider.get_apps = AsyncMock(return_value=[])
+    graph = create_cuga_lite_graph(model=MagicMock(), tool_provider=provider, apps_list=[]).compile(
+        interrupt_after=["prepare"]
+    )
+
+    result = await graph.ainvoke(
+        CugaLiteState(chat_messages=[HumanMessage(content="Delegate this task")]),
+        config={"configurable": {"thread_id": "spawn-prompt", "cuga_lite_execution_mode": execution_mode}},
+    )
+
+    prompt = result["prepared_prompt"]
+    spawn_tool = next(tool for tool in created_tools if tool.name == "spawn_agent")
+    properties = spawn_tool.args_schema.model_json_schema()["properties"]
+    assert properties["mode"]["default"] == spawn_mode
+    assert properties["share_workspace"]["default"] is share_workspace
+    assert properties["task"]["maxLength"] == 20
+    assert "agent_spawn.max_task_chars (20)" in await spawn_tool.coroutine(task="x" * 21)
+    assert f"The default is `mode='{spawn_mode}'`." in prompt
+    assert f"The default is `share_workspace={share_workspace}`." in prompt
+    assert "It waits and returns the subagent's result." in prompt
+    assert "It returns a `future_id` immediately." in prompt
+    assert "Use `share_workspace=False` for an isolated empty workspace" in prompt
+    assert "Use `share_workspace=True` to share the workspace both ways" in prompt
+    assert "Default spawn uses an isolated empty workspace" not in prompt
+    if execution_mode == "function_calling":
+        assert "await spawn_agent" not in prompt
+        assert "code block" not in prompt
+    else:
+        assert 'mode="sync"' in prompt
+        assert 'mode="async"' in prompt
 
 
 # ── Phase 6: Graph Closure (spawn_futures ref) ─────────────────────────────
@@ -778,3 +979,142 @@ async def test_execute_async_calls_set_session_before_create_task(monkeypatch):
     set_idx = next(i for i, s in enumerate(call_order) if s.startswith("set_session"))
     task_idx = call_order.index("create_task")
     assert set_idx < task_idx, f"set_session_attribute not before create_task: {call_order}"
+
+
+# ── Issue #1224: Execution mode forwarding, max_task_chars, configurable defaults ──
+
+
+@pytest.mark.unit
+def test_build_invoke_config_forwards_execution_mode(monkeypatch):
+    from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime
+
+    monkeypatch.setattr(
+        "cuga.backend.agent_spawn.runtime.sync_langfuse_callbacks_from_config",
+        lambda cfg: None,
+    )
+    monkeypatch.setattr(
+        "cuga.backend.agent_spawn.runtime.get_langfuse_invoke_config",
+        lambda: {"configurable": {}},
+    )
+
+    parent_cfg = {
+        "configurable": {
+            "thread_id": "parent-fc",
+            "cuga_lite_execution_mode": "function_calling",
+        }
+    }
+    rt = SpawnAgentRuntime([], parent_config=parent_cfg)
+    cfg = rt._build_invoke_config()
+    assert cfg["configurable"]["cuga_lite_execution_mode"] == "function_calling"
+
+    # Absent or None on parent should not inject a None override into child config.
+    rt_none = SpawnAgentRuntime(
+        [], parent_config={"configurable": {"thread_id": "parent-none", "cuga_lite_execution_mode": None}}
+    )
+    cfg_none = rt_none._build_invoke_config()
+    assert "cuga_lite_execution_mode" not in cfg_none.get("configurable", {})
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_spawn_agent_schema_omits_max_length_when_zero(monkeypatch):
+    from cuga.backend.agent_spawn.tools import create_spawn_tools
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "max_task_chars", 0, raising=False)
+
+    received: list[str] = []
+
+    async def _fake_execute(self, task, spawn_id="", share_workspace=False):
+        received.append(task)
+        return "ok"
+
+    monkeypatch.setattr("cuga.backend.agent_spawn.runtime.SpawnAgentRuntime.execute", _fake_execute)
+
+    tools = create_spawn_tools({})
+    spawn = next(t for t in tools if t.name == "spawn_agent")
+    task_schema = spawn.args_schema.model_json_schema()["properties"]["task"]
+    assert "maxLength" not in task_schema
+
+    long_task = "a" * 5000
+    result = await spawn.coroutine(task=long_task)
+    assert result == "ok"
+    assert received == [long_task]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_spawn_agent_max_task_chars_advertised_and_enforced(monkeypatch):
+    from cuga.backend.agent_spawn.tools import create_spawn_tools
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "max_task_chars", 50, raising=False)
+
+    called = False
+
+    async def _fake_execute(self, task, spawn_id="", share_workspace=False):
+        nonlocal called
+        called = True
+        return "ok"
+
+    monkeypatch.setattr("cuga.backend.agent_spawn.runtime.SpawnAgentRuntime.execute", _fake_execute)
+
+    tools = create_spawn_tools({})
+    spawn = next(t for t in tools if t.name == "spawn_agent")
+    task_schema = spawn.args_schema.model_json_schema()["properties"]["task"]
+    assert task_schema["maxLength"] == 50
+
+    over = await spawn.coroutine(task="x" * 51)
+    assert over.startswith("[SpawnError]")
+    assert "50" in over
+    assert called is False
+
+    within = await spawn.coroutine(task="x" * 50)
+    assert within == "ok"
+    assert called is True
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_spawn_agent_uses_configured_default_mode_and_share_workspace(monkeypatch):
+    from cuga.backend.agent_spawn.tools import create_spawn_tools
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.agent_spawn, "default_mode", "async", raising=False)
+    monkeypatch.setattr(settings.agent_spawn, "default_share_workspace", True, raising=False)
+
+    async_calls: list[tuple[str, bool]] = []
+    sync_calls: list[tuple[str, bool]] = []
+
+    async def _fake_execute_async(self, task, share_workspace=False):
+        async_calls.append((task, share_workspace))
+        return "future_12345678"
+
+    async def _fake_execute(self, task, spawn_id="", share_workspace=False):
+        sync_calls.append((task, share_workspace))
+        return "sync_ok"
+
+    monkeypatch.setattr(
+        "cuga.backend.agent_spawn.runtime.SpawnAgentRuntime.execute_async",
+        _fake_execute_async,
+    )
+    monkeypatch.setattr("cuga.backend.agent_spawn.runtime.SpawnAgentRuntime.execute", _fake_execute)
+
+    tools = create_spawn_tools({})
+    spawn = next(t for t in tools if t.name == "spawn_agent")
+
+    props = spawn.args_schema.model_json_schema()["properties"]
+    assert props["mode"]["default"] == "async"
+    assert props["share_workspace"]["default"] is True
+    assert "mode='async' (default)" in spawn.description
+    assert "share_workspace=True (default)" in spawn.description
+
+    # Omitting mode and share_workspace uses configured defaults.
+    res_default = await spawn.coroutine(task="bg task")
+    assert res_default == "future_12345678"
+    assert async_calls == [("bg task", True)]
+
+    # Explicit arguments still override the configured defaults.
+    res_override = await spawn.coroutine(task="fg task", mode="sync", share_workspace=False)
+    assert res_override == "sync_ok"
+    assert sync_calls == [("fg task", False)]
