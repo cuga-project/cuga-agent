@@ -10,6 +10,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from loguru import logger
 
+from cuga.backend.cuga_graph.utils.message_utils import active_user_task_text, mark_active_user_task
 from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id, workspace_thread_id
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.code_extraction import make_tool_awaitable
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.arg_warning import make_arg_warning_callable
@@ -25,7 +26,6 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.tools.runtime_tools import (
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.find_tools import (
     _ensure_web_app,
-    _first_user_message_text,
     _load_default_find_tools_few_shot_examples,
     _web_search_enabled,
     create_find_tools_tool,
@@ -119,6 +119,14 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         if is_fresh_conversation:
             adapter._task_todos_ref.clear()
             state.task_todos = None
+
+        request_messages = state.chat_messages
+        if (
+            request_messages
+            and request_messages[-1].type == "human"
+            and not (state.cuga_lite_metadata or {}).get("user_approved")
+        ):
+            request_messages = mark_active_user_task(request_messages)
 
         configurable = config.get("configurable", {}) if config else {}
         enable_todos = (
@@ -260,7 +268,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 all_apps=apps_for_prompt,
                 app_to_tools_map=app_to_tools_map,
                 llm=active_model,
-                initial_user_message=_first_user_message_text(state.chat_messages),
+                initial_user_message=active_user_task_text(request_messages),
                 # compact only for a function-calling run: there the found tools are bound with their schema
                 compact=find_tools_compact_enabled(_execution_mode),
             )
@@ -882,6 +890,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             "reflection_skills_prompt_section": skills_prompt_section,
             "mcp_few_shot_messages": few_shot_examples,
         }
+        if request_messages is not state.chat_messages:
+            update_payload[adapter.messages_key] = request_messages
         if is_fresh_conversation:
             # Carry the task_todos reset through LangGraph state so the
             # state.task_todos fallback path in prepare_system_content sees an

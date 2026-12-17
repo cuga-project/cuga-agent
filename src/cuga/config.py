@@ -294,6 +294,7 @@ validators = [
     Validator("agent_spawn.enabled", default=False),
     Validator("agent_spawn.max_spawn_depth", default=2, is_type_of=int, gt=0),
     Validator("agent_spawn.forward_sync_subagent_events", default=True),
+    Validator("agent_spawn.collect_block_timeout", default=120, is_type_of=(int, float), gt=0),
     Validator("agent_spawn.max_task_chars", default=0, is_type_of=int, gte=0),
     Validator("agent_spawn.default_mode", default="sync", is_in=["sync", "async"]),
     Validator("agent_spawn.default_share_workspace", default=False),

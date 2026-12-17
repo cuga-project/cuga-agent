@@ -13,6 +13,7 @@ from cuga.backend.cuga_graph.nodes.shared.base_node import BaseNode
 from cuga.backend.cuga_graph.state.agent_state import AgentState
 from cuga.backend.activity_tracker.tracker import ActivityTracker
 from cuga.backend.cuga_graph.utils.nodes_names import NodeNames, ActionIds
+from cuga.backend.cuga_graph.utils.message_utils import mark_user_task
 from langchain_core.messages import HumanMessage
 from cuga.backend.llm.utils.helpers import load_one_prompt
 from cuga.config import get_service_instance_id, settings
@@ -325,7 +326,7 @@ class CugaLiteNode(BaseNode):
         if updated_chat_messages:
             logger.debug(f"Previous messages: {[type(msg).__name__ for msg in updated_chat_messages]}")
 
-        updated_chat_messages.append(HumanMessage(content=task_input))
+        updated_chat_messages.append(mark_user_task(HumanMessage(content=task_input)))
         logger.info(f"Added user input to chat_messages: {task_input[:100]}...")
         logger.info(f"Total chat_messages count after append: {len(updated_chat_messages)}")
 

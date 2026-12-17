@@ -5,11 +5,12 @@ This module provides intelligent context summarization using LangChain's
 SummarizationMiddleware to compress older messages while preserving recent context.
 """
 
+import contextvars
 import time
 import traceback
 from typing import List, Optional, Tuple, Dict, Any
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain.agents.middleware import SummarizationMiddleware
 from loguru import logger
 
@@ -19,7 +20,110 @@ from cuga.backend.cuga_graph.utils.token_counter import (
     ensure_model_context_profile,
     resolve_model_identifier,
 )
-from cuga.backend.cuga_graph.utils.message_utils import convert_to_proper_message_type
+from cuga.backend.cuga_graph.utils.message_utils import (
+    active_user_task_index,
+    convert_to_proper_message_type,
+    is_summary_message,
+)
+from cuga.backend.cuga_graph.utils.surrogates import remove_raw_tool_call_updates
+from cuga.backend.llm.finish_reason import extract_finish_reason, is_length_finish_reason
+
+# Tools whose result is a collected sub-agent answer: it cannot be fetched again once dropped.
+COLLECTED_RESULT_TOOL_NAMES = frozenset({"get_agent_result", "spawn_agent"})
+PRESERVED_TOOL_NAMES = frozenset({"load_skill"}) | COLLECTED_RESULT_TOOL_NAMES
+DEFAULT_PRESERVED_RESULTS_MAX_CHARS = 24000
+_MAX_SUMMARY_MESSAGE_CHARS = 100000
+
+SUMMARY_REFERENCE_HEADER = (
+    "[Reference summary of earlier conversation — background context only; follow the current user request.]"
+)
+_LANGCHAIN_SUMMARY_PREFIX = "Here is a summary of the conversation to date:"
+_PLACEHOLDER_SUMMARIES = frozenset(
+    {
+        "Previous conversation was too long to summarize.",
+        "No previous conversation history.",
+    }
+)
+_REFETCH_NOTE_PREFIX = "[Earlier "
+
+
+def _agent_result_excerpt_prefix(tool_name: str) -> str:
+    return f"[Earlier {tool_name} output was shortened during summarization"
+
+
+_AGENT_RESULT_EXCERPT_MAX_CHARS = 256
+_AGENT_RESULT_EXCERPT_TOTAL_CHARS = 2048
+
+# Per-async-task slot populated by _SummaryResponseRecorder when the underlying
+# LangChain SummarizationMiddleware invokes its summary model.
+_last_summary_finish_reason: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "_last_summary_finish_reason", default=None
+)
+
+
+class _SummaryResponseRecorder:
+    """Thin proxy around a summary Runnable that captures finish_reason per call."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def invoke(self, *args: Any, **kwargs: Any) -> Any:
+        response = self._inner.invoke(*args, **kwargs)
+        _last_summary_finish_reason.set(extract_finish_reason(response))
+        return response
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> Any:
+        response = await self._inner.ainvoke(*args, **kwargs)
+        _last_summary_finish_reason.set(extract_finish_reason(response))
+        return response
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _resolve_trim_tokens(config: Any) -> Optional[int]:
+    """Return configured trim_tokens_to_summarize as positive int, or None (no cut)."""
+    raw = getattr(config, "trim_tokens_to_summarize", None)
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _resolve_preserved_results_max_chars(config: Any) -> int:
+    """Return configured character cap for verbatim preserved tool results."""
+    raw = getattr(config, "preserved_results_max_chars", None)
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return DEFAULT_PRESERVED_RESULTS_MAX_CHARS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_PRESERVED_RESULTS_MAX_CHARS
+    return value if value >= 0 else DEFAULT_PRESERVED_RESULTS_MAX_CHARS
+
+
+def _build_refetch_note(tool_name: str, args: Any) -> str:
+    """Short note replacing an evicted preserved tool result so the agent can re-fetch it."""
+    arg_map = args if isinstance(args, dict) else {}
+    if tool_name == "load_skill":
+        skill_name = arg_map.get("skill_name") or arg_map.get("name")
+        if skill_name:
+            return (
+                f"{_REFETCH_NOTE_PREFIX}load_skill({skill_name!r}) result omitted to fit context cap. "
+                "Call load_skill again if you still need it.]"
+            )
+        return (
+            f"{_REFETCH_NOTE_PREFIX}load_skill result omitted to fit context cap. "
+            "Call load_skill again with the same arguments if you still need it.]"
+        )
+    return (
+        f"{_REFETCH_NOTE_PREFIX}{tool_name} result omitted to fit context cap. "
+        f"Call {tool_name} again if you still need it.]"
+    )
+
 
 # Optional imports for middleware invocation (may not be available in all LangChain versions)
 try:
@@ -76,6 +180,12 @@ class ContextSummarizer:
             kwargs = self._build_middleware_kwargs(trigger, keep_config)
 
             self.middleware = SummarizationMiddleware(**kwargs)
+            if isinstance(SummarizationMiddleware, type) and isinstance(
+                self.middleware, SummarizationMiddleware
+            ):
+                summary_model = getattr(self.middleware, "_summary_model", None)
+                if summary_model is not None:
+                    self.middleware._summary_model = _SummaryResponseRecorder(summary_model)
 
             logger.info(
                 f"Context summarization initialized: trigger={trigger}, "
@@ -141,7 +251,7 @@ class ContextSummarizer:
             "trigger": middleware_trigger,  # Use low trigger, we check ourselves
             "keep": keep_config,
             "token_counter": self.token_counter.token_counter,
-            "trim_tokens_to_summarize": self.config.trim_tokens_to_summarize,
+            "trim_tokens_to_summarize": _resolve_trim_tokens(self.config),
         }
 
         # Add custom prompt if provided
@@ -277,7 +387,7 @@ class ContextSummarizer:
         """
         last_summary_idx = -1
         for i, msg in enumerate(messages):
-            if self._is_summary_message(msg):
+            if is_summary_message(msg):
                 last_summary_idx = i
 
         # Count messages after the last summary (or all if no summary found)
@@ -312,15 +422,35 @@ class ContextSummarizer:
             "token_count": self.token_counter.count_message_tokens(messages),
         }
 
+        request_index = active_user_task_index(messages)
         try:
             typed_messages = self._convert_messages_to_typed(messages)
-            result = await self._invoke_middleware(typed_messages, messages, keep_n)
+            finish_token = _last_summary_finish_reason.set(None)
+            try:
+                result = await self._invoke_middleware(typed_messages, messages, keep_n)
+                summary_finish_reason = _last_summary_finish_reason.get()
+            finally:
+                _last_summary_finish_reason.reset(finish_token)
 
             if result is None:
                 return messages, {"skipped": "middleware decided not to summarize"}
 
-            new_messages = self._extract_new_messages(result, messages, keep_n)
+            raw_new_messages = self._extract_new_messages(result, messages, keep_n)
+            active_request = None
+            if request_index is not None:
+                request = convert_to_proper_message_type(messages[request_index])
+                if isinstance(request.content, str) and len(request.content) > _MAX_SUMMARY_MESSAGE_CHARS:
+                    request = typed_messages[request_index]
+                active_request = (request_index, request)
+            new_messages, post_meta = self._assemble_summarized_messages(
+                typed_messages=typed_messages,
+                raw_new_messages=raw_new_messages,
+                active_request=active_request,
+                summary_finish_reason=summary_finish_reason,
+                keep_n=keep_n,
+            )
             summary_metrics = self._calculate_summary_metrics(before_metrics, new_messages, messages, keep_n)
+            summary_metrics.update(post_meta)
 
             return new_messages, summary_metrics
 
@@ -329,7 +459,10 @@ class ContextSummarizer:
             # partial results) — signal it loudly with counts, and return metrics rich
             # enough for the tracker/eval analysis to find affected tasks (issue #563).
             # keep_n <= 0 must keep nothing: messages[-0:] would return the WHOLE list.
-            kept_messages = messages[-keep_n:] if keep_n > 0 else []
+            keep_start = max(0, len(messages) - keep_n)
+            kept_messages = messages[keep_start:]
+            if request_index is not None and request_index < keep_start:
+                kept_messages = [messages[request_index], *kept_messages]
             dropped = len(messages) - len(kept_messages)
             logger.exception(f"Failed to summarize messages: {e}")
             logger.error(
@@ -339,7 +472,7 @@ class ContextSummarizer:
             )
             return kept_messages, {
                 "error": str(e),
-                "fallback": "kept recent messages only",
+                "fallback": "kept recent messages and the active user request",
                 "hard_truncation": True,
                 "messages_dropped": dropped,
                 "messages_kept": len(kept_messages),
@@ -362,10 +495,11 @@ class ContextSummarizer:
             content = str(content)
 
         # Enforce maximum length (100k characters to prevent memory issues)
-        max_length = 100000
-        if len(content) > max_length:
-            logger.warning(f"Message content exceeds max length ({len(content)} > {max_length}), truncating")
-            content = content[:max_length]
+        if len(content) > _MAX_SUMMARY_MESSAGE_CHARS:
+            logger.warning(
+                f"Message content exceeds max length ({len(content)} > {_MAX_SUMMARY_MESSAGE_CHARS}), truncating"
+            )
+            content = content[:_MAX_SUMMARY_MESSAGE_CHARS]
 
         # Basic validation - preserve exact empty strings (e.g., for tool calls),
         # but replace whitespace-only or None-like content with placeholder
@@ -490,6 +624,195 @@ class ContextSummarizer:
 
         return new_messages
 
+    def _assemble_summarized_messages(
+        self,
+        *,
+        typed_messages: List[BaseMessage],
+        raw_new_messages: List[BaseMessage],
+        active_request: Optional[Tuple[int, BaseMessage]],
+        summary_finish_reason: Optional[str],
+        keep_n: int,
+    ) -> Tuple[List[BaseMessage], Dict[str, Any]]:
+        """Rebuild the post-summarization transcript with verbatim anchors and validated summary.
+
+        Preserves from the summarized prefix:
+        - The active user request, verbatim.
+        - Every ``load_skill``, ``get_agent_result`` and ``spawn_agent`` call/result pair, capped by
+          ``preserved_results_max_chars``. Older results become a skill re-fetch note
+          or a bounded excerpt of the consumed sub-agent result.
+
+        Discards the generated summary when it is empty, a placeholder, or cut off
+        (``finish_reason`` indicates the output token limit was hit). Valid summaries
+        are framed as background reference material.
+        """
+        summary_msg: Optional[BaseMessage] = None
+        recent_messages: List[BaseMessage] = list(raw_new_messages)
+        if recent_messages and is_summary_message(recent_messages[0]):
+            summary_msg = recent_messages[0]
+            recent_messages = recent_messages[1:]
+
+        prefix_end = max(0, len(typed_messages) - len(recent_messages))
+        prefix_messages = typed_messages[:prefix_end]
+
+        reframed_summary, discard_reason = self._validate_and_reframe_summary(
+            summary_msg, summary_finish_reason
+        )
+        if discard_reason:
+            logger.warning(
+                "Context summarization produced an unusable summary ({}); discarding summary text",
+                discard_reason,
+            )
+
+        request_from_prefix = None
+        if active_request is not None:
+            request_index, request_message = active_request
+            if request_index < prefix_end:
+                request_from_prefix = request_message
+            else:
+                recent_messages[request_index - prefix_end] = request_message
+
+        max_chars = _resolve_preserved_results_max_chars(self.config)
+        preserved_tool_msgs = self._extract_preserved_tool_messages(prefix_messages, max_chars=max_chars)
+
+        assembled: List[BaseMessage] = []
+        if request_from_prefix is not None:
+            assembled.append(request_from_prefix)
+        if reframed_summary is not None:
+            assembled.append(reframed_summary)
+        assembled.extend(preserved_tool_msgs)
+        assembled.extend(recent_messages)
+
+        if not assembled:
+            assembled = typed_messages[-keep_n:] if keep_n > 0 else []
+
+        post_meta: Dict[str, Any] = {
+            "summary_discarded": bool(discard_reason),
+            "preserved_verbatim_count": (1 if request_from_prefix is not None else 0)
+            + len(preserved_tool_msgs),
+        }
+        if discard_reason:
+            post_meta["summary_discard_reason"] = discard_reason
+
+        return assembled, post_meta
+
+    @staticmethod
+    def _extract_summary_body(content: str) -> str:
+        """Strip LangChain's boilerplate header from a summary message."""
+        text = content.strip()
+        if text.lower().startswith(_LANGCHAIN_SUMMARY_PREFIX.lower()):
+            text = text[len(_LANGCHAIN_SUMMARY_PREFIX) :].strip()
+        return text
+
+    @classmethod
+    def _validate_and_reframe_summary(
+        cls,
+        summary_msg: Optional[BaseMessage],
+        finish_reason: Optional[str],
+    ) -> Tuple[Optional[HumanMessage], Optional[str]]:
+        """Validate the middleware summary and frame it as reference material, or discard it."""
+        if summary_msg is None:
+            return None, None
+        if is_length_finish_reason(finish_reason):
+            return None, f"cut off (finish_reason={finish_reason})"
+        body = cls._extract_summary_body(str(getattr(summary_msg, "content", "") or ""))
+        if not body:
+            return None, "empty summary"
+        if body in _PLACEHOLDER_SUMMARIES:
+            return None, f"placeholder summary ({body})"
+        reframed = HumanMessage(
+            content=f"{SUMMARY_REFERENCE_HEADER}\n\n{body}",
+            additional_kwargs={"lc_source": "summarization"},
+        )
+        return reframed, None
+
+    @staticmethod
+    def _extract_preserved_tool_messages(
+        prefix_messages: List[BaseMessage], *, max_chars: int
+    ) -> List[BaseMessage]:
+        """Extract verbatim ``load_skill``, ``get_agent_result`` and ``spawn_agent`` call+result pairs.
+
+        Only keeps calls with replies in the same assistant batch. Enforces *max_chars*
+        across kept tool results from newest to oldest, storing a bounded excerpt for
+        consumed agent results and a re-fetch note for skills when over the cap.
+        """
+        groups: List[Tuple[AIMessage, List[Tuple[Dict[str, Any], ToolMessage]]]] = []
+        for index, msg in enumerate(prefix_messages):
+            if not isinstance(msg, AIMessage) or not msg.tool_calls:
+                continue
+            tool_msgs_by_id: Dict[str, ToolMessage] = {}
+            for reply_index in range(index + 1, len(prefix_messages)):
+                reply = prefix_messages[reply_index]
+                if not isinstance(reply, ToolMessage):
+                    break
+                tool_msgs_by_id.setdefault(reply.tool_call_id, reply)
+
+            matched_pairs: List[Tuple[Dict[str, Any], ToolMessage]] = []
+            for call in msg.tool_calls:
+                if isinstance(call, dict) and call.get("name") in PRESERVED_TOOL_NAMES:
+                    reply = tool_msgs_by_id.pop(call.get("id") or "", None)
+                    if reply is not None:
+                        matched_pairs.append((call, reply))
+            if matched_pairs:
+                ai_copy = msg.model_copy(
+                    update={
+                        **remove_raw_tool_call_updates(msg),
+                        "content": "",
+                        "tool_calls": [call for call, _ in matched_pairs],
+                        "invalid_tool_calls": [],
+                    }
+                )
+                groups.append((ai_copy, matched_pairs))
+
+        if not groups:
+            return []
+
+        # Keep the newest results verbatim, then reserve a separate bounded
+        # excerpt budget for results that cannot be retrieved again.
+        used_chars = 0
+        excerpt_chars = _AGENT_RESULT_EXCERPT_TOTAL_CHARS
+        for _, pairs in reversed(groups):
+            for pair_index in range(len(pairs) - 1, -1, -1):
+                call, tmsg = pairs[pair_index]
+                content_str = str(tmsg.content or "")
+                tool_name = str(call.get("name") or tmsg.name or "")
+                if tool_name in COLLECTED_RESULT_TOOL_NAMES:
+                    excerpt_prefix = _agent_result_excerpt_prefix(tool_name)
+                    if content_str.startswith(excerpt_prefix):
+                        _, _, excerpt = content_str.partition("\n")
+                        excerpt = excerpt[:excerpt_chars]
+                    elif content_str.startswith(f"{_REFETCH_NOTE_PREFIX}{tool_name}"):
+                        # Older checkpoints may already contain a re-fetch note
+                        # for an output that was discarded by a prior summary.
+                        excerpt = ""
+                    elif used_chars + len(content_str) <= max_chars:
+                        used_chars += len(content_str)
+                        continue
+                    else:
+                        excerpt = content_str[: min(_AGENT_RESULT_EXCERPT_MAX_CHARS, excerpt_chars)]
+                    excerpt_chars -= len(excerpt)
+                    note = (
+                        f"{excerpt_prefix}; this call did not collect a result.]"
+                        if tmsg.status == "error"
+                        else f"{excerpt_prefix}; the result was already collected.]"
+                    )
+                    if excerpt:
+                        note = f"{note}\n{excerpt}"
+                    pairs[pair_index] = (call, tmsg.model_copy(update={"content": note}))
+                elif (
+                    content_str.startswith(_REFETCH_NOTE_PREFIX) or used_chars + len(content_str) <= max_chars
+                ):
+                    if not content_str.startswith(_REFETCH_NOTE_PREFIX):
+                        used_chars += len(content_str)
+                else:
+                    note = _build_refetch_note(tool_name, call.get("args"))
+                    pairs[pair_index] = (call, tmsg.model_copy(update={"content": note}))
+
+        out: List[BaseMessage] = []
+        for ai_copy, pairs in groups:
+            out.append(ai_copy)
+            out.extend(tmsg for _, tmsg in pairs)
+        return out
+
     def _calculate_summary_metrics(
         self,
         before_metrics: Dict[str, Any],
@@ -533,29 +856,3 @@ class ContextSummarizer:
         )
 
         return summary_metrics
-
-    @staticmethod
-    def _is_summary_message(message: BaseMessage) -> bool:
-        """
-        Check if a message is a summary message created by the middleware.
-
-        Summary messages typically:
-        - Have 'summary' in their content
-        - Are AIMessage type
-        - Contain phrases like "Summary of previous messages"
-        """
-        if not hasattr(message, 'content'):
-            return False
-
-        content = str(message.content).lower()
-
-        # Check for common summary indicators
-        summary_indicators = [
-            'summary of previous',
-            'summary of the previous',
-            'summarizing the previous',
-            'here is a summary',
-            'previous conversation summary',
-        ]
-
-        return any(indicator in content for indicator in summary_indicators)

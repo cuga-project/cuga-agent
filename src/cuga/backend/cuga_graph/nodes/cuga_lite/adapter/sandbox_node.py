@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 from typing import Any, Callable, Optional
@@ -58,10 +59,49 @@ from cuga.backend.cuga_graph.utils.context_management_utils import (
     rendered_prompt_chars,
 )
 from cuga.backend.cuga_graph.utils.token_counter import clamp_watsonx_completion_for_messages
+from cuga.backend.agent_spawn.runtime import SUBAGENT_RESULT_GRACE_SECONDS, collect_block_timeout_seconds
 from cuga.backend.llm.models import LLMManager
 from cuga.config import settings
 
 _llm_manager = LLMManager()
+
+SUBAGENT_TOOL_NAMES = frozenset({"spawn_agent", "get_agent_result"})
+
+
+def calls_subagent_tool(fc_plan: Optional[list], code: Optional[str]) -> bool:
+    """Return ``True`` when the block calls ``spawn_agent`` or ``get_agent_result`` anywhere.
+
+    - Function-calling blocks: any executable entry in *fc_plan* targets a sub-agent tool.
+    - CodeAct blocks: the AST contains a call to a sub-agent tool, whatever else the block does.
+    """
+    if fc_plan:
+        return any(e.get("target") in SUBAGENT_TOOL_NAMES for e in fc_plan if e.get("var"))
+
+    if not code or not code.strip():
+        return False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    return any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in SUBAGENT_TOOL_NAMES
+        for node in ast.walk(tree)
+    )
+
+
+def resolve_sandbox_block_timeout(
+    fc_plan: Optional[list], code: Optional[str], *, use_execd: bool = False
+) -> tuple[float, bool]:
+    """Return ``(timeout_seconds, calls_subagent)`` for a sandbox block."""
+    advanced = settings.advanced_features
+    sandbox_timeout = float(advanced.sandbox_execution_timeout)
+    if use_execd:
+        sandbox_timeout = int(getattr(advanced, "execd_execution_timeout", 0) or sandbox_timeout)
+    if calls_subagent_tool(fc_plan, code):
+        # The block starts before the child deadline. Allow cancellation and
+        # the [SpawnTimeout] string to propagate back through the tool wrapper.
+        return max(sandbox_timeout, collect_block_timeout_seconds() + SUBAGENT_RESULT_GRACE_SECONDS), True
+    return sandbox_timeout, False
 
 
 def _describe_observed_shape(result: Any) -> str:
@@ -330,6 +370,9 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                 == STEP_DISCIPLINE_ONE_TOOL_PER_STEP
             )
             cap_token = ToolCallTracker.set_block_cap_override(1) if one_tool_per_step else None
+            block_timeout, block_calls_subagent = resolve_sandbox_block_timeout(
+                fc_plan, state.script, use_execd=not fc_plan and _exec_plan.python_backend == "execd"
+            )
             try:
                 output, new_vars = await CodeExecutor.eval_with_tools_async(
                     code=state.script,
@@ -343,6 +386,9 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     # must stay among its variables to be read back as the reply.
                     mode="local" if fc_plan else None,
                     keep_listing_vars=bool(fc_plan),
+                    execution_timeout=block_timeout if block_calls_subagent else None,
+                    raise_on_timeout=False if block_calls_subagent else None,
+                    calls_subagent=block_calls_subagent,
                 )
             finally:
                 if cap_token is not None:
@@ -370,7 +416,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     fc_outcomes,
                     output,
                     output_limit=settings.advanced_features.execution_output_max_length,
-                    timeout=settings.advanced_features.sandbox_execution_timeout,
+                    timeout=block_timeout,
                 )
                 # A find_tools listing: the reply carries it, the variables do not.
                 for name in dropped:

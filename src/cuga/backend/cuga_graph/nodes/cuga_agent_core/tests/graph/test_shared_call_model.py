@@ -390,17 +390,14 @@ async def test_empty_content_falls_back_to_reasoning_for_final_answer(mock_summa
     assert result.update["chat_messages"][-1].content == "Average spending is 200, total is 600."
 
 
+@pytest.mark.unit
 @pytest.mark.asyncio
 @patch(
     "cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.shared_nodes.apply_context_summarization",
     new_callable=AsyncMock,
 )
-async def test_empty_content_falls_back_to_execution_output(mock_summarize):
-    """A blank reply falls back to the execution output once the retry is spent.
-
-    The first blank reply is retried (see the empty-reply tests below), so this
-    pins the terminal behaviour by starting with the one-shot marker already set.
-    """
+async def test_empty_content_does_not_fall_back_to_execution_output(mock_summarize):
+    """A blank reply after the retry stays empty instead of returning raw execution output."""
     mock_summarize.side_effect = lambda messages, *args, **kwargs: messages
 
     adapter = _TestAdapter()
@@ -418,7 +415,7 @@ async def test_empty_content_falls_back_to_execution_output(mock_summarize):
     result = await node(state, config=None)
 
     assert result.goto == END
-    assert result.update["final_answer"] == "avg=200\ntotal=600"
+    assert result.update["final_answer"] == ""
 
 
 # ── 9b. An empty reply is retried once before finalizing ───────────────────
@@ -549,7 +546,7 @@ async def test_reasoning_with_control_tokens_not_surfaced_as_final_answer(mock_s
 
     assert result.goto == END
     assert "<|" not in result.update["final_answer"]
-    assert result.update["final_answer"] == "avg=200\ntotal=600"
+    assert result.update["final_answer"] == ""
 
 
 @pytest.mark.unit

@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from langchain_core.exceptions import OutputParserException
-from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.tools import StructuredTool
 from loguru import logger
 
@@ -18,17 +17,6 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.prompt_utils import PromptUtils
 _BUNDLED_FIND_TOOLS_FEW_SHOT_JSON = (
     Path(__file__).resolve().parent.parent / "prompts" / "find_tools_few_shot_examples.json"
 )
-
-
-def _first_user_message_text(chat_messages: Optional[List[BaseMessage]]) -> Optional[str]:
-    if not chat_messages:
-        return None
-    for msg in chat_messages:
-        if isinstance(msg, HumanMessage):
-            raw = msg.content
-            text = raw.strip() if isinstance(raw, str) else str(raw).strip()
-            return text or None
-    return None
 
 
 def _compose_find_tools_shortlister_query(query: str, initial_user_message: Optional[str]) -> str:
@@ -81,7 +69,7 @@ async def create_find_tools_tool(
         all_tools: All available tools to search through
         all_apps: All available app definitions
         app_to_tools_map: Optional mapping of app_name -> list of tools. If provided, used for filtering by app_name.
-        initial_user_message: First human message in the session; combined with the tool `query` for shortlisting.
+        initial_user_message: Current user request, combined with the tool `query` for shortlisting.
         compact: Return the compact result (name, short description, parameter names). Pass
             ``find_tools_compact_enabled(execution_mode)``; the default keeps the full result.
 

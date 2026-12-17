@@ -181,7 +181,16 @@ def _is_user_task_candidate(message: Any) -> bool:
 
 
 def active_user_task_index(messages: Sequence[Any]) -> int | None:
-    """Index of the newest user request, skipping tool output and corrective turns."""
+    """Index of the newest user request, skipping tool output and corrective turns.
+
+    A request marked by ``mark_user_task`` wins, so overflow recovery keeps the same request
+    as summarization.
+    """
+    from cuga.backend.cuga_graph.utils.message_utils import active_user_task_marker
+
+    for index in range(len(messages) - 1, -1, -1):
+        if active_user_task_marker(messages[index]):
+            return index
     for index in range(len(messages) - 1, -1, -1):
         if _is_user_task_candidate(messages[index]):
             return index

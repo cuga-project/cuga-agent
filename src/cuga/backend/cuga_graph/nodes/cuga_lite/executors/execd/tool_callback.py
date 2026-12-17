@@ -41,6 +41,7 @@ from typing import Any, AsyncIterator, Optional
 
 from loguru import logger
 
+from cuga.backend.agent_spawn.runtime import subagent_wait_deadline, use_subagent_wait_deadline
 from cuga.config import settings
 
 _signing_key = secrets.token_bytes(32)
@@ -65,6 +66,7 @@ class _Block:
     # block is in another process, so it is kept and re-raised once the block
     # ends — see ``raise_pending_signal``.
     signal: Optional[BaseException] = None
+    subagent_deadline: Optional[float] = None
 
 
 class BlockHandle:
@@ -79,6 +81,9 @@ class BlockHandle:
         """Re-raise in CUGA the control signal a tool raised during the block, if any."""
         if self._block.signal is not None:
             raise self._block.signal
+
+    def start_subagent_waits(self, timeout: float) -> None:
+        self._block.subagent_deadline = subagent_wait_deadline(timeout)
 
 
 _blocks: dict[str, _Block] = {}
@@ -239,14 +244,18 @@ async def handle_call(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         }
 
     async def _invoke() -> Any:
-        result = fn(*args, **kwargs)
-        while inspect.isawaitable(result):
-            result = await result
-        return result
+        with use_subagent_wait_deadline(block.subagent_deadline):
+            result = fn(*args, **kwargs)
+            while inspect.isawaitable(result):
+                result = await result
+            return result
 
     t0 = time.monotonic()
     try:
-        result = await asyncio.create_task(_invoke(), context=block.context)
+        # Each callback sets its own deadline while shared budget counters stay
+        # in the context's mutable values. Nested or parallel calls can safely
+        # install their own deadlines without modifying another callback's context.
+        result = await asyncio.create_task(_invoke(), context=block.context.copy())
     except asyncio.CancelledError:
         raise
     except Exception as exc:

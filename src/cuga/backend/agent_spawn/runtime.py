@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional, Set
 from uuid import uuid4
 
@@ -19,6 +22,12 @@ from cuga.backend.observability.openlit_init import set_session_attribute
 from cuga.config import settings
 
 _spawn_depth: contextvars.ContextVar[int] = contextvars.ContextVar("_spawn_depth", default=0)
+
+
+def is_subagent_context() -> bool:
+    """Return ``True`` when executing inside a spawned sub-agent."""
+    return _spawn_depth.get() > 0
+
 
 # Per-request emit callback — ContextVar so concurrent AgentLoop streams never share one global.
 _event_callback: contextvars.ContextVar[Optional[Callable[[str, dict], None]]] = contextvars.ContextVar(
@@ -42,6 +51,47 @@ _SUBAGENT_SPECIAL_INSTRUCTIONS = (
     "You are a short-lived subagent. Complete the assigned task and return ONLY the raw result. "
     "No preamble, no markdown fencing, no offers to help further."
 )
+
+SPAWN_EMPTY_REPLY = "[SpawnEmpty] the sub-agent finished without an answer"
+DEFAULT_COLLECT_BLOCK_TIMEOUT = 120.0
+SUBAGENT_RESULT_GRACE_SECONDS = 1.0
+_subagent_wait_deadline: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "_subagent_wait_deadline", default=None
+)
+
+
+def subagent_wait_deadline(block_timeout: float) -> float:
+    # Part of the extra second lets the caller reach the tool. Reserve the
+    # rest for cancellation and the result to return to the block.
+    return time.monotonic() + block_timeout - SUBAGENT_RESULT_GRACE_SECONDS / 2
+
+
+@contextmanager
+def use_subagent_wait_deadline(deadline: Optional[float]) -> Iterator[None]:
+    token = _subagent_wait_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _subagent_wait_deadline.reset(token)
+
+
+def bound_subagent_wait_timeout(requested: float) -> float:
+    """Leave time for the tool's result to return before its parent block stops."""
+    deadline = _subagent_wait_deadline.get()
+    if deadline is None:
+        return requested
+    return min(requested, max(0.0, deadline - time.monotonic()))
+
+
+def collect_block_timeout_seconds() -> float:
+    """Return configured ``agent_spawn.collect_block_timeout`` in seconds (default 120s)."""
+    raw = getattr(settings.agent_spawn, "collect_block_timeout", DEFAULT_COLLECT_BLOCK_TIMEOUT)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_COLLECT_BLOCK_TIMEOUT
+    return value if value > 0 else DEFAULT_COLLECT_BLOCK_TIMEOUT
+
 
 # Per-parent-thread async future store + task tracking (graph is process-wide).
 _futures_by_thread: Dict[str, Dict[str, Any]] = {}
@@ -296,6 +346,8 @@ class SpawnAgentRuntime:
         try:
             agent = self._build_agent(tools)
             answer = await self._run_stream(agent, task, thread_id, invoke_cfg, spawn_id=spawn_id)
+            if not (answer or "").strip():
+                answer = SPAWN_EMPTY_REPLY
         except asyncio.CancelledError:
             status = "cancelled"
             answer = "[SpawnError] cancelled"

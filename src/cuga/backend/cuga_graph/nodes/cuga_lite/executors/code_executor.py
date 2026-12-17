@@ -2,6 +2,7 @@ import inspect
 from typing import Any, Dict, List, Literal, Optional
 
 from cuga.backend.activity_tracker.tracker import ActivityTracker
+from cuga.backend.agent_spawn.runtime import subagent_wait_deadline, use_subagent_wait_deadline
 from cuga.backend.cuga_graph.state.agent_state import AgentState
 from cuga.config import settings
 from loguru import logger
@@ -126,6 +127,9 @@ class CodeExecutor:
         variable_manager: Optional[Any] = None,
         keep_listing_vars: bool = False,
         execution_timeout: Optional[float] = None,
+        raise_on_timeout: Optional[bool] = None,
+        *,
+        calls_subagent: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         """Execute code with async tools available in the local namespace.
 
@@ -144,8 +148,9 @@ class CodeExecutor:
             keep_listing_vars: Keep find_tools listing markdown among the block's
                 variables (function-calling reads the reply from there). Default
                 strips it, as before.
-            execution_timeout: Optional local deadline for delegation blocks,
-                independent of the child agent's Python block deadline.
+            execution_timeout: Optional local or execd block deadline, independent
+                of the child agent's Python block deadline.
+            calls_subagent: Reserve time within the block for sub-agent timeout replies.
 
         Returns:
             Tuple of (execution result, new variables dictionary)
@@ -190,6 +195,8 @@ class CodeExecutor:
             skills_on=skills_on,
             keep_listing_vars=keep_listing_vars,
             execution_timeout=execution_timeout,
+            raise_on_timeout=raise_on_timeout,
+            calls_subagent=calls_subagent,
         )
 
     @classmethod
@@ -208,6 +215,8 @@ class CodeExecutor:
         skills_on: bool,
         keep_listing_vars: bool = False,
         execution_timeout: Optional[float] = None,
+        raise_on_timeout: Optional[bool] = None,
+        calls_subagent: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         result = ""
 
@@ -243,7 +252,10 @@ class CodeExecutor:
             f"code_lines={len(code_lines)}"
             + (" (forced local: find_tools/load_skill)" if forced_local else ""),
         )
-        if execution_timeout is not None and mode != 'local':
+        should_raise_on_timeout = (
+            (execution_timeout is not None) if raise_on_timeout is None else raise_on_timeout
+        )
+        if execution_timeout is not None and mode != 'local' and should_raise_on_timeout:
             raise ValueError("Delegation execution_timeout requires mode='local'")
 
         # opensandbox: Python runs locally with run_command in context (forwarded to sandbox)
@@ -283,26 +295,40 @@ class CodeExecutor:
         try:
             if mode in ('e2b', 'execd'):
                 executor = cls._get_e2b_executor() if mode == 'e2b' else cls._get_execd_executor()
+                # Only execd accepts a per-block deadline. e2b always applies
+                # advanced_features.sandbox_execution_timeout, also to sub-agent blocks.
+                timeout_override = (
+                    {"execution_timeout": execution_timeout}
+                    if mode == 'execd' and execution_timeout is not None
+                    else {}
+                )
+                if mode == 'execd' and calls_subagent:
+                    timeout_override["calls_subagent"] = True
                 result, parsed_locals = await executor.execute_for_cuga_lite(
                     wrapped_code=wrapped_code,
                     context_locals=_locals,
                     state=state,
                     thread_id=thread_id,
                     apps_list=apps_list,
+                    **timeout_override,
                 )
                 _locals.update(parsed_locals)
             else:
                 executor = cls._get_local_executor()
-                result = await executor.execute(
-                    wrapped_code=wrapped_code,
-                    context_locals=_locals,
-                    timeout=(
-                        execution_timeout
-                        if execution_timeout is not None
-                        else settings.advanced_features.sandbox_execution_timeout
-                    ),
-                    **({"raise_on_timeout": True} if execution_timeout is not None else {}),
+                block_timeout = (
+                    execution_timeout
+                    if execution_timeout is not None
+                    else settings.advanced_features.sandbox_execution_timeout
                 )
+                with use_subagent_wait_deadline(
+                    subagent_wait_deadline(block_timeout) if calls_subagent else None
+                ):
+                    result = await executor.execute(
+                        wrapped_code=wrapped_code,
+                        context_locals=_locals,
+                        timeout=block_timeout,
+                        **({"raise_on_timeout": True} if should_raise_on_timeout else {}),
+                    )
 
         except Exception as e:
             if isinstance(e, CodeExecutionTimeout):

@@ -92,6 +92,39 @@ def test_log_and_track_metrics_records_failure_even_with_empty_error_message():
     assert '"hard_truncation": true' in step.data
 
 
+def test_log_and_track_metrics_records_a_discarded_summary():
+    """A discarded summary writes a failure step with its reason, then the usual summarization step."""
+    import json
+    from unittest.mock import Mock
+
+    from cuga.backend.cuga_graph.utils.context_management_utils import _log_and_track_metrics
+
+    metrics = {
+        "before": {"message_count": 20},
+        "after": {"message_count": 8},
+        "tokens_saved": 900,
+        "compression_ratio": 0.4,
+        "messages_summarized": 12,
+        "messages_kept": 8,
+        "summary_discarded": True,
+        "summary_discard_reason": "truncated",
+    }
+    temp_state = Mock()
+    temp_state.last_summarization_metrics = {"chat_messages": metrics}
+    tracker = Mock()
+
+    _log_and_track_metrics([Mock()] * 20, [Mock()] * 8, temp_state, tracker)
+
+    steps = [call.args[0] for call in tracker.collect_step.call_args_list]
+    assert [step.name for step in steps] == ["ContextSummarizationFailure", "ContextSummarization"]
+    assert json.loads(steps[0].data) == {
+        "summary_discarded": True,
+        "reason": "truncated",
+        "messages_summarized": 12,
+        "messages_kept": 8,
+    }
+
+
 # ── history: keep the newest messages (#1001) ─────────────────────────────────
 
 

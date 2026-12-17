@@ -46,6 +46,7 @@ def test_agent_spawn_defaults():
     assert settings.agent_spawn.enabled is False
     assert settings.agent_spawn.max_spawn_depth == 2
     assert settings.agent_spawn.forward_sync_subagent_events is True
+    assert settings.agent_spawn.collect_block_timeout == 120
     assert settings.agent_spawn.max_task_chars == 0
     assert settings.agent_spawn.default_mode == "sync"
     assert settings.agent_spawn.default_share_workspace is False

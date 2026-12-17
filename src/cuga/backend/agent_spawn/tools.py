@@ -10,14 +10,25 @@ from pydantic import BaseModel, Field, create_model
 
 from cuga.backend.agent_spawn.options import SpawnAgentOptions, resolve_spawn_agent_options
 from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id
-from cuga.backend.agent_spawn.runtime import SpawnAgentRuntime, cancel_spawn_future, pop_spawn_future
+from cuga.backend.agent_spawn.runtime import (
+    DEFAULT_COLLECT_BLOCK_TIMEOUT,
+    SpawnAgentRuntime,
+    bound_subagent_wait_timeout,
+    cancel_spawn_future,
+    collect_block_timeout_seconds,
+    pop_spawn_future,
+)
+
+
+def _format_timeout_label(seconds: float) -> str:
+    return f"{int(seconds)}s" if float(seconds).is_integer() else f"{seconds:g}s"
+
 
 _TASK_FIELD_DESCRIPTION = (
     "Full task description for the subagent. Include all context it needs — "
     "the subagent has no memory of the current conversation."
 )
 _MODE_FIELD_DESCRIPTION = "'sync' waits for result; 'async' returns a future_id"
-_TIMEOUT_FIELD_DESCRIPTION = "Seconds to wait for sync-mode completion (ignored for async)"
 
 
 def _share_workspace_field_description(default_share_workspace: bool) -> str:
@@ -33,10 +44,18 @@ def _share_workspace_field_description(default_share_workspace: bool) -> str:
     )
 
 
+def _timeout_field_description(default_timeout: float) -> str:
+    return (
+        "Seconds to wait for sync-mode completion "
+        f"(default {_format_timeout_label(default_timeout)}; ignored for async)"
+    )
+
+
 def _build_spawn_agent_input_schema(
     max_task_chars: int,
     default_mode: Literal["sync", "async"],
     default_share_workspace: bool,
+    default_timeout: float = DEFAULT_COLLECT_BLOCK_TIMEOUT,
 ) -> type[BaseModel]:
     task_field = (
         Field(..., description=_TASK_FIELD_DESCRIPTION, max_length=max_task_chars)
@@ -47,7 +66,10 @@ def _build_spawn_agent_input_schema(
         "SpawnAgentInput",
         task=(str, task_field),
         mode=(Literal["sync", "async"], Field(default=default_mode, description=_MODE_FIELD_DESCRIPTION)),
-        timeout=(float, Field(default=300.0, description=_TIMEOUT_FIELD_DESCRIPTION, gt=0)),
+        timeout=(
+            float,
+            Field(default=default_timeout, description=_timeout_field_description(default_timeout), gt=0),
+        ),
         share_workspace=(
             bool,
             Field(
@@ -61,7 +83,11 @@ def _build_spawn_agent_input_schema(
 class SpawnAgentInput(BaseModel):
     task: str = Field(..., description=_TASK_FIELD_DESCRIPTION)
     mode: Literal["sync", "async"] = Field(default="sync", description=_MODE_FIELD_DESCRIPTION)
-    timeout: float = Field(default=300.0, description=_TIMEOUT_FIELD_DESCRIPTION, gt=0)
+    timeout: float = Field(
+        default=DEFAULT_COLLECT_BLOCK_TIMEOUT,
+        description=_timeout_field_description(DEFAULT_COLLECT_BLOCK_TIMEOUT),
+        gt=0,
+    )
     share_workspace: bool = Field(
         default=False,
         description=_share_workspace_field_description(False),
@@ -88,24 +114,26 @@ def create_spawn_tools(
     max_task_chars = options.max_task_chars
     default_mode = options.mode
     default_share_workspace = options.share_workspace
+    default_sync_timeout = collect_block_timeout_seconds()
     spawn_input_schema = _build_spawn_agent_input_schema(
         max_task_chars=max_task_chars,
         default_mode=default_mode,
         default_share_workspace=default_share_workspace,
+        default_timeout=default_sync_timeout,
     )
 
     async def spawn_agent(
         task: str = "",
         mode: Literal["sync", "async"] = default_mode,
         share_workspace: bool = default_share_workspace,
-        timeout: float = 300.0,
+        timeout: Optional[float] = None,
     ) -> str:
         if max_task_chars > 0 and len(task) > max_task_chars:
             return (
                 f"[SpawnError] task length ({len(task)} chars) exceeds "
                 f"agent_spawn.max_task_chars ({max_task_chars})"
             )
-
+        requested_timeout = default_sync_timeout if timeout is None else timeout
         rt = SpawnAgentRuntime.from_parent(
             parent_config,
             spawn_futures_ref=spawn_futures,
@@ -114,20 +142,26 @@ def create_spawn_tools(
 
         if mode == "async":
             return await rt.execute_async(task, share_workspace=share_workspace)
+        effective_timeout = bound_subagent_wait_timeout(requested_timeout)
         try:
             return await asyncio.wait_for(
                 rt.execute(task, share_workspace=share_workspace),
-                timeout=timeout,
+                timeout=effective_timeout,
             )
         except asyncio.TimeoutError:
-            return f"[SpawnTimeout] sync spawn_agent did not complete within {timeout}s"
+            if effective_timeout < requested_timeout:
+                return "[SpawnTimeout] sync spawn_agent exceeded the remaining sandbox block time"
+            return f"[SpawnTimeout] sync spawn_agent did not complete within {effective_timeout}s"
 
     async def get_agent_result(future_id: str, timeout: float = 60.0) -> str:
         if future_id not in spawn_futures:
             return f"Unknown future_id: {future_id!r}"
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
-        while loop.time() < deadline:
+        effective_timeout = bound_subagent_wait_timeout(timeout)
+        deadline = loop.time() + effective_timeout
+        while True:
+            # Check before waiting: with no block time left, a finished result is still returned.
+            remaining = deadline - loop.time()
             entry = spawn_futures[future_id]
             if entry["status"] == "done":
                 result = entry.get("result") or ""
@@ -144,10 +178,14 @@ def create_spawn_tools(
                 pop_spawn_future(parent_thread_id, future_id)
                 spawn_futures.pop(future_id, None)
                 return err
-            await asyncio.sleep(0.5)
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(0.5, remaining))
         cancel_spawn_future(parent_thread_id, future_id)
         pop_spawn_future(parent_thread_id, future_id)
         spawn_futures.pop(future_id, None)
+        if effective_timeout < timeout:
+            return f"[SpawnTimeout] Agent {future_id!r} exceeded the remaining sandbox block time"
         return f"[SpawnTimeout] Agent {future_id!r} did not complete within {timeout}s"
 
     sync_label = "mode='sync' (default)" if default_mode == "sync" else "mode='sync'"

@@ -6,6 +6,7 @@ count_tokens_approximately function and integrates with ActivityTracker
 for reactive usage tracking.
 """
 
+import json
 from typing import TYPE_CHECKING, List, Optional, Mapping, Any
 from functools import partial
 from loguru import logger
@@ -575,6 +576,13 @@ class TokenCounter:
         total_tokens = 0
         for tool in tools:
             try:
+                # Bound tool schemas from model.bind_tools() are provider dicts
+                # (e.g. OpenAI {"type": "function", "function": {...}} or Anthropic tool dicts).
+                if isinstance(tool, Mapping):
+                    schema_str = json.dumps(tool, ensure_ascii=False, default=str)
+                    total_tokens += self.estimate_tokens(schema_str)
+                    continue
+
                 # Extract tool information
                 tool_name = getattr(tool, 'name', '')
                 tool_desc = getattr(tool, 'description', '')
@@ -749,6 +757,27 @@ class TokenCounter:
         # Default: 3.8 chars per token, Anthropic: 3.3 chars per token
         chars_per_token = 3.3 if "claude" in self.model_name.lower() else 3.8
         return int(len(text) / chars_per_token)
+
+
+def extract_bound_tools(model: Any) -> Optional[List[Any]]:
+    """Return tool schemas bound onto *model* (e.g. via ``bind_tools``), or ``None``.
+
+    Walks LangChain ``RunnableBinding`` layers (up to 5 deep) looking for a
+    non-empty ``kwargs["tools"]`` sequence so context-size accounting includes
+    the exact tool definitions sent with every request.
+    """
+    llm = model
+    for _ in range(5):
+        kwargs = getattr(llm, "kwargs", None)
+        if isinstance(kwargs, Mapping):
+            tools = kwargs.get("tools")
+            if isinstance(tools, (list, tuple)) and tools:
+                return list(tools)
+        inner = getattr(llm, "bound", None)
+        if inner is None or inner is llm:
+            break
+        llm = inner
+    return None
 
 
 # Made with Bob

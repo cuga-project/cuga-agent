@@ -555,6 +555,19 @@ def test_reflection_current_task_skips_empty_response_correction():
 
 
 @pytest.mark.unit
+def test_reflection_current_task_prefers_the_planner_sub_task():
+    from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.response_utils import (
+        reflection_current_task,
+    )
+
+    state = SimpleNamespace(
+        sub_task="email the overdue invoices to finance",
+        chat_messages=[HumanMessage(content="handle my overdue invoices")],
+    )
+    assert reflection_current_task(state) == "email the overdue invoices to finance"
+
+
+@pytest.mark.unit
 def test_describe_write_arguments_does_not_fold_loop_accumulators():
     from cuga.backend.cuga_graph.nodes.cuga_lite.reflection.write_args import (
         describe_write_arguments,

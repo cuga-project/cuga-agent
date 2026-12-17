@@ -515,6 +515,26 @@ def _log_and_track_metrics(
                 logger.debug(f"Failed to record summarization failure in tracker: {e}")
         return
 
+    # The summary was discarded (empty, a placeholder, or cut off): the history was still
+    # shortened, so record the failure and then the usual metrics.
+    if metrics.get("summary_discarded") and tracker:
+        try:
+            tracker.collect_step(
+                Step(
+                    name="ContextSummarizationFailure",
+                    data=json.dumps(
+                        {
+                            "summary_discarded": True,
+                            "reason": metrics.get("summary_discard_reason"),
+                            "messages_summarized": metrics.get("messages_summarized", 0),
+                            "messages_kept": metrics.get("messages_kept", 0),
+                        }
+                    ),
+                )
+            )
+        except Exception as e:
+            logger.debug(f"Failed to record a discarded summary in tracker: {e}")
+
     # Log detailed metrics
     logger.info(
         f"📊 Summarization: messages {metrics['before']['message_count']} → "

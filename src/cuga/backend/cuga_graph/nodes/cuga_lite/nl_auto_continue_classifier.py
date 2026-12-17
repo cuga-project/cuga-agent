@@ -205,12 +205,12 @@ def build_combined_content_and_reasoning(visible: str, reasoning: str) -> str:
     return combined
 
 
-def normalize_assistant_text(content: Any) -> str:
-    """Turn model `content` (str, content blocks list, etc.) into a single plain string."""
+def normalize_assistant_text(content: Any, *, strip_outer: bool = True) -> str:
+    """Extract plain text from model content, optionally retaining boundary whitespace."""
     if content is None:
         return ""
     if isinstance(content, str):
-        return content.strip()
+        return content.strip() if strip_outer else content
     if isinstance(content, list):
         parts: list[str] = []
         for block in content:
@@ -223,11 +223,20 @@ def normalize_assistant_text(content: Any) -> str:
                 elif isinstance(block.get("content"), str):
                     parts.append(block["content"])
                 elif t is not None:
-                    parts.append(normalize_assistant_text(t))
+                    parts.append(normalize_assistant_text(t, strip_outer=strip_outer))
             else:
                 parts.append(str(block))
-        return "\n".join(p for p in parts if p).strip()
-    return str(content).strip()
+        parts = [p for p in parts if p]
+        if strip_outer:
+            content = "\n".join(parts)
+        else:
+            # Keep boundary whitespace. Add a newline only where neither block has whitespace at
+            # the join, so streamed chunks stay as they are and separate paragraphs do not merge.
+            content = parts[0] if parts else ""
+            for part in parts[1:]:
+                content += part if content[-1:].isspace() or part[:1].isspace() else f"\n{part}"
+    text = str(content)
+    return text.strip() if strip_outer else text
 
 
 def parse_auto_continue_json(raw: str) -> Optional[bool]:
