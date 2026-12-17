@@ -273,7 +273,12 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 if hasattr(find_tool, 'coroutine') and find_tool.coroutine
                 else find_tool.func
             )
-            adapter._tools_context['find_tools'] = make_tool_awaitable(find_tool_func)
+            # find_tools is not a tracked tool call; with Langfuse tracing on it still gets a tool observation
+            from cuga.backend.observability.langfuse_sdk import traced_tool
+
+            adapter._tools_context['find_tools'] = traced_tool(
+                make_tool_awaitable(find_tool_func), 'find_tools', ["query", "app_name"]
+            )
             if lc_bind_tools_meta is not None:
                 lc_bind_tools_meta["_lc_bind_tools_find_tools"] = find_tool
             logger.info(

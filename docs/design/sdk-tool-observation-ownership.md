@@ -43,7 +43,9 @@ private fields. The factory's `trace_id` alone is not tool ancestry: pass the
 same id as `configurable.langfuse_trace_id`, or run inside an active root.
 
 The factory uses only public `on_tool_start`, `on_tool_end`, `on_tool_error`
-overrides. All chain/model methods are inherited unchanged. It creates a **new**
+overrides. All chain/model methods behave as inherited: the chain methods forward
+every argument and return value unchanged, and only remember the chain's span
+(see "Parents of tool and hook observations"). It creates a **new**
 handler, not an adapter around arbitrary live callback state. `ignore_agent` is
 a read-only, broader LangChain property, not a mutable per-run tool switch in
 Langfuse4.5.1, and is not used.
@@ -67,6 +69,58 @@ Langfuse4.5.1, and is not used.
   exception to make telemetry appear failed.
 - Guarantee is scoped to instrumented direct, ToolGuard, registry and MCP routes,
   not arbitrary third-party code that bypasses CUGA's recording boundary.
+
+## Parents of tool and hook observations
+
+With the SDK's handler or a `create_sdk_tool_handler()` handler:
+
+```
+cuga.invoke
+└─ CugaLiteSubgraph … sandbox            (chain, LangChain handler)
+   ├─ get_order                          (tool, opened before the hooks)
+   │  ├─ hook.before_tool_call           (span: input = tool and args, output = decision)
+   │  │  ├─ policy.verdict               (event that the hook records)
+   │  │  ├─ policy model call            (generation that the hook records)
+   │  │  └─ lookup_account               (a tool or step that the hook records)
+   │  └─ hook.after_tool_call
+   ├─ find_tools                         (tool)
+   └─ hook.before_llm_call               (a hook outside a tool call)
+```
+
+- **Step.** LangChain calls a handler in a task of its own, so the chain span that
+  the handler makes current is not current in the step's code. The CUGA handler
+  class therefore remembers the span of each running chain by run id: after the
+  base `on_chain_start` returns it reads the current span with the public
+  OpenTelemetry API. It reads no private field of the base handler. A tool or
+  hook observation takes the span of the run in `ensure_config()` as its parent,
+  when that span is in the trace the observation belongs to (the current
+  observation's trace, else `configurable.langfuse_trace_id`). In every other case
+  the parent is chosen as before.
+- **Tool.** A call that CUGA wraps (a direct LangChain tool, any tool with
+  lifecycle hooks) opens its `tool` observation before the call and its
+  `before_tool_call` hooks, keeps it current, and closes it after the
+  `after_tool_call` hooks. `record_tool_call` fills that observation in instead of
+  making a second one. Registry and MCP tool calls with no hooks are still
+  recorded when they end (start time moved back by the duration); they get the
+  step as parent too, but nothing can nest under them.
+- **Hook.** Each call of a hook method that a hook implements is one `span`
+  named `hook.<name> (<hook class>)`, with the arguments as input and the decision
+  (outcome, message, answer, details) as output. A method whose body only returns
+  `None` (the default of `AgentHooks`, or of a host library's own base class) gets none. A
+  hook that raises is marked as an error. The span is current while the hook
+  runs, so Langfuse observations that the hook makes (events, generations,
+  `observation(...)` steps, tool calls recorded with `ToolCallTracker`) are its
+  children. A LangChain model call inside a hook keeps the callbacks of the step
+  and so stays a child of the step, not of the hook.
+- **Caller's stock handler.** No tool observation is opened early: that handler
+  owns the tool observations. Hook observations are still made, under the current
+  observation.
+- `find_tools` gets a `tool` observation. It is not added to the tracked tool
+  calls. With a caller's stock handler, which does not see this call, it is
+  recorded when it ends.
+- **Same tool name inside a call.** An open tool observation is filled in only by
+  the record of its own call. A tool that calls another tool of the same name
+  keeps its observation, and the inner call gets one of its own under it.
 
 ## Terminal state
 

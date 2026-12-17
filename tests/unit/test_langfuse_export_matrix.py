@@ -407,7 +407,12 @@ def _exercise():
                     assert not any(s.name == "cuga.tool.outcome" for s in packets)
                     parent = next(s for s in packets if s.name == f"parent.{name}")
                     assert spans[0].trace_id == parent.trace_id
-                    assert spans[0].parent_span_id == parent.span_id
+                    # under the caller's root: its child, or a child of the graph step that ran the tool (#1277)
+                    by_id = {s.span_id: s for s in packets}
+                    ancestor = by_id[spans[0].parent_span_id]
+                    assert attrs(ancestor).get("langfuse.observation.type") != "tool"
+                    while ancestor is not parent:
+                        ancestor = by_id[ancestor.parent_span_id]
                     print("MANAGED verified: caller root preserved, exactly one complete ERROR tool")
                     return
                 assert len(spans) == 1 and levels == ["ERROR"], "Missing truthful terminal provider outcome"
@@ -461,7 +466,12 @@ def _exercise():
                 elif "_managed_" in name:
                     parent = next(s for s in packets if s.name == f"parent.{name}")
                     assert spans[0].trace_id == parent.trace_id
-                    assert spans[0].parent_span_id == parent.span_id
+                    # under the caller's root: its child, or a child of the graph step that ran the tool (#1277)
+                    by_id = {s.span_id: s for s in packets}
+                    ancestor = by_id[spans[0].parent_span_id]
+                    assert attrs(ancestor).get("langfuse.observation.type") != "tool"
+                    while ancestor is not parent:
+                        ancestor = by_id[ancestor.parent_span_id]
                 assert (attrs(spans[0]).get("langfuse.observation.level") == "ERROR") == (outcome != "ok"), (
                     name,
                     attrs(spans[0]),

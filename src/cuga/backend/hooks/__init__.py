@@ -22,6 +22,17 @@ add a listener with ``agent.hooks.add_listener(fn)`` to stream events.
 ``tool_blocked(tool, args, message)`` is not a lifecycle hook: when any hook stops a tool call, every hook is told, to
 observe only, because a ``before_tool_call`` hook cannot see what the other hooks said. ``HookRegistry.FEATURES`` lists
 what the registry offers beyond the nine hooks (``tool_blocked``, ``failure_report``).
+
+With Langfuse tracing on (``advanced_features.langfuse_tracing``), each call of a hook method that a hook implements
+is one observation ``hook.<name> (<hook class>)`` in the run's trace, with the hook's arguments as input and its decision as output.
+``before_tool_call`` and ``after_tool_call`` are children of the tool call they are about when CUGA writes the tool
+observations (the SDK's own trace, or a ``create_sdk_tool_handler()`` handler); with a caller's stock Langfuse handler
+that handler writes them, and the hook observations are children of the current observation. The observation is current
+while the hook runs, so events, model calls and tool calls that the hook records with Langfuse are nested under it.
+For a step without a model, use ``cuga.backend.observability.langfuse_sdk.observation``::
+
+    with observation("lookup_account", as_type="tool", input={"id": account_id}) as obs:
+        obs.update(output=lookup(account_id))
 """
 
 from .registry import (
