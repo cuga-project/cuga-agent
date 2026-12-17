@@ -98,7 +98,7 @@ class LocalSandboxExecutor:
         _, stderr = await proc.communicate()
         if proc.returncode != 0:
             logger.warning(
-                "[LocalSandbox] uv venv failed: %r, falling back to python -m venv",
+                "[LocalSandbox] uv venv failed: {!r}, falling back to python -m venv",
                 stderr.decode(errors="replace"),
             )
             proc2 = await asyncio.create_subprocess_exec(

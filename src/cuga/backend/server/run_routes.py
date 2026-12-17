@@ -732,7 +732,7 @@ async def run_sync(request: Request):
         # The roster PATH and the exception text are both server-side detail: the path exposes the
         # deployment's filesystem layout and str(e) can carry a stack trace. Log both, return
         # neither (CodeQL py/stack-trace-exposure).
-        logger.exception("supervisor roster %r failed to load", _supervisor_roster_path())
+        logger.exception("supervisor roster {!r} failed to load", _supervisor_roster_path())
         return JSONResponse(
             {
                 "ok": False,
@@ -893,7 +893,7 @@ async def run_agents(request: Request):
         # Same rule as /run: the roster path is the deployment's filesystem layout and str(e) can
         # carry a stack trace. Both belong in the log, neither in the response (CodeQL
         # py/stack-trace-exposure).
-        logger.exception("roster %r failed to load", _supervisor_roster_path())
+        logger.exception("roster {!r} failed to load", _supervisor_roster_path())
         return JSONResponse({"ok": False, "error": "the roster failed to load — see the server log"}, 500)
 
     if sup is None:

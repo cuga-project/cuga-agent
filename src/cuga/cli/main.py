@@ -1228,7 +1228,7 @@ def start(
 
     if (reset or hard_reset) and service != "demo_knowledge":
         logger.warning(
-            "--reset/--hard-reset is only supported for demo_knowledge and will be ignored for '%s'", service
+            "--reset/--hard-reset is only supported for demo_knowledge and will be ignored for '{}'", service
         )
     # --hard-reset is a strict superset of --reset. Treat them as equivalent
     # for the "wipe knowledge data" path; the extra dir-pruning happens in
@@ -1464,7 +1464,7 @@ def start(
             ports_to_clean = [settings.server_ports.registry, settings.server_ports.demo]
             if service == "demo_skills":
                 logger.info(
-                    "demo_skills: filesystem tools %s for this agent",
+                    "demo_skills: filesystem tools {} for this agent",
                     "enabled" if fs_for_demo else "disabled",
                 )
             ports_to_clean.extend(app_mgr.ports_for_apps(False, False, False, app_docs, app_oak_health))
@@ -1882,7 +1882,7 @@ def start(
                 }
                 run_sync(save_draft(travel_agent_config, "cuga-default"))
                 logger.info(
-                    "✅ Travel Agent configuration saved (model: %s)", llm_cfg.get("model") or "(default)"
+                    "✅ Travel Agent configuration saved (model: {})", llm_cfg.get("model") or "(default)"
                 )
 
             app_mgr = _make_app_manager()

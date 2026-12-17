@@ -182,7 +182,7 @@ class EvolveIntegration:
                 )
             if isinstance(result, dict):
                 logger.info(
-                    "Evolve: Stored user facts (stored_count=%s)",
+                    "Evolve: Stored user facts (stored_count={})",
                     result.get("stored_count", 0),
                 )
         except Exception as e:

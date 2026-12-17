@@ -743,9 +743,9 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                     search_config=_search_cfg,
                 )
                 logger.info(
-                    "Knowledge awareness: agent_id=%s, thread_id=%s, "
-                    "has_knowledge=%s, knowledge_block=%d chars, contract=%d chars, "
-                    "prompt_hash=%s",
+                    "Knowledge awareness: agent_id={}, thread_id={}, "
+                    "has_knowledge={}, knowledge_block={} chars, contract={} chars, "
+                    "prompt_hash={}",
                     agent_id,
                     awareness_thread_id,
                     assembled.has_knowledge,
