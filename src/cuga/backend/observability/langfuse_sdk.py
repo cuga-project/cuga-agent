@@ -1,6 +1,6 @@
 """Langfuse tracing for the CUGA SDK.
 
-With ``advanced_features.langfuse_tracing = true`` and the Langfuse keys in the environment (``LANGFUSE_PUBLIC_KEY``,
+With ``observability.tracing = "langfuse"`` and the Langfuse keys in the environment (``LANGFUSE_PUBLIC_KEY``,
 ``LANGFUSE_SECRET_KEY``, ``LANGFUSE_HOST`` or ``LANGFUSE_BASE_URL``), each ``CugaAgent.invoke`` / ``stream`` is one
 Langfuse trace:
 
@@ -38,14 +38,14 @@ MAX_FIELD_CHARS = 20000  # longer inputs and outputs are cut, so one tool result
 
 
 def enabled() -> bool:
-    """Tracing is on: the setting is true and the Langfuse keys are set."""
-    try:
-        from cuga.config import settings
+    """Tracing is on: ``observability.tracing`` is ``"langfuse"`` and the Langfuse keys are set."""
+    from cuga.backend.observability import tracing_is
 
-        on = bool(getattr(getattr(settings, "advanced_features", None), "langfuse_tracing", False))
-    except Exception:
-        on = False
-    return on and bool(os.environ.get("LANGFUSE_PUBLIC_KEY")) and bool(os.environ.get("LANGFUSE_SECRET_KEY"))
+    return (
+        tracing_is("langfuse")
+        and bool(os.environ.get("LANGFUSE_PUBLIC_KEY"))
+        and bool(os.environ.get("LANGFUSE_SECRET_KEY"))
+    )
 
 
 def _client() -> Any:

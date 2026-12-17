@@ -3,7 +3,7 @@
 Nothing between ``CugaAgent.invoke`` and the exported spans is stubbed: the real prepare node, ToolGuard wrapper,
 ``ActivityTracker.invoke_tool`` with a real ``StructuredTool`` (the MCP route), the real Langfuse 4 client and
 LangChain ``CallbackHandler``, and OTLP export to a loopback collector. Only the model (scripted replies), the guard
-verdict and the ``langfuse_tracing`` setting are fixed by the test.
+verdict and the ``observability.tracing`` setting are fixed by the test.
 
 Each ``(mode, route)`` pair runs in its own subprocess, so the Langfuse client singleton and the
 ``ActivityTracker`` singleton never leak between runs or into other tests.

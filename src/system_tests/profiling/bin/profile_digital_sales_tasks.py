@@ -169,7 +169,7 @@ class DigitalSalesProfiler:
         test_env_vars = {
             "DYNACONF_LLM__MODEL_FILE": config,
             "DYNACONF_FEATURES__CUGA_MODE": mode,
-            "DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING": "true",
+            "DYNACONF_OBSERVABILITY__TRACING": "langfuse",
             # Treat the model name like other envs: set or unset explicitly
             "DYNACONF_LLM__MODEL_NAME": os.environ.get("DYNACONF_LLM__MODEL_NAME"),
         }

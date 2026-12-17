@@ -49,7 +49,8 @@ env:
   # Where secrets come from: env (env vars only) | local (Vault, AWS, DB, then env) | vault
   DYNACONF_SECRETS__MODE: "local"
   DYNACONF_SECRETS__VAULT_SKIP_VERIFY: "false"
-  DYNACONF_OBSERVABILITY__OPENLIT: "false"
+  # One tracing backend: off | openlit | langfuse
+  DYNACONF_OBSERVABILITY__TRACING: "off"
   # Airgapped: bundled OpenLit pricing when empty; LiteLLM uses local cost map.
   # DYNACONF_OBSERVABILITY__PRICING_JSON: ""
   DYNACONF_LLM__LITELLM_LOCAL_MODEL_COST_MAP: "true"

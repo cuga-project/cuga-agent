@@ -141,4 +141,7 @@ REMOVED_SETTINGS: dict[str, str] = {
     "secrets.force_env": 'secrets.mode = "env" (true) or keep secrets.mode (false)',
     "secrets.db_encryption_key_env": "secrets.db_encryption_key",
     "secrets.vault_token_env": "secrets.vault_token",
+    # One tracing backend at a time: observability.tracing = off | openlit | langfuse.
+    "advanced_features.langfuse_tracing": 'observability.tracing = "langfuse"',
+    "observability.openlit": 'observability.tracing = "openlit"',
 }

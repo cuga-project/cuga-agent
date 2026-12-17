@@ -55,7 +55,7 @@ async def test_approval_pause_preserves_prompt_without_duplicating_resume(
     monkeypatch.setattr(main_mod.app_state, "stop_events", {})
     monkeypatch.setattr(main_mod.app_state, "knowledge_provider", None)
     monkeypatch.setattr(main_mod.app_state, "output_format", None)
-    monkeypatch.setattr(main_mod.settings.advanced_features, "langfuse_tracing", False)
+    monkeypatch.setattr(main_mod.settings.observability, "tracing", "off")
 
     paused = main_mod.event_stream(
         prompt,

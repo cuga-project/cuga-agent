@@ -124,7 +124,7 @@ def _exercise():
             LANGFUSE_TIMEOUT="2",
             OPENAI_API_KEY="test",
             OPENAI_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1",
-            DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING="true",
+            DYNACONF_OBSERVABILITY__TRACING="langfuse",
         )
         # A failed fixture must never fall through to a real model/telemetry endpoint.
         import socket
@@ -318,9 +318,10 @@ def _exercise():
             with patch.dict(os.environ, {"LANGFUSE_SECRET_KEY": ""}):
                 assert not lf.enabled()
                 await agent.invoke("off", thread_id="no-key")
-            with patch.object(settings.advanced_features, "langfuse_tracing", False):
-                assert not lf.enabled()
-                await agent.invoke("off", thread_id="setting-off")
+            for other in ("off", "openlit"):
+                with patch.object(settings.observability, "tracing", other):
+                    assert not lf.enabled()
+                    await agent.invoke("off", thread_id=f"setting-{other}")
             lf.record_tool_call("no-parent", {}, "must-not-export")
             await agent.invoke("ok", thread_id="invoke-ok")
             await agent.invoke("returned-error", thread_id="invoke-returned-error")
@@ -423,7 +424,8 @@ def _exercise():
             assert generation.trace_id == chain.trace_id == external.trace_id
             assert all(s.end_time_unix_nano >= s.start_time_unix_nano > 0 for s in packets)
             assert not any(
-                attrs(s).get("session.id") in {"no-key", "setting-off", "caller-invoke", "caller-id"}
+                attrs(s).get("session.id")
+                in {"no-key", "setting-off", "setting-openlit", "caller-invoke", "caller-id"}
                 and s.name == "cuga.invoke"
                 for s in packets
             )

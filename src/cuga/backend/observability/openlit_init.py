@@ -8,7 +8,7 @@ and emits traces and metrics via OpenTelemetry (OTLP).
 
 In settings.toml:
     [observability]
-    openlit = true
+    tracing = "openlit"
 
 ## Install
 
@@ -234,7 +234,7 @@ def init_openlit() -> None:
     OpenAI, Groq, LiteLLM, MCP, etc.) and emits traces/metrics via OTLP.
 
     Configuration:
-        settings.toml:  [observability] openlit = true
+        settings.toml:  [observability] tracing = "openlit"
         env var:        OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
         env var:        DYNACONF_OBSERVABILITY__PRICING_JSON=/path/to/pricing.json
         env var:        DYNACONF_LLM__LITELLM_LOCAL_MODEL_COST_MAP=true
@@ -250,10 +250,10 @@ def init_openlit() -> None:
 
         # Check if OpenLit is enabled in settings
         try:
+            from cuga.backend.observability import tracing_is
             from cuga.config import settings
 
-            openlit_enabled = getattr(getattr(settings, "observability", None), "openlit", False)
-            if not openlit_enabled:
+            if not tracing_is("openlit"):
                 return
         except Exception as e:
             logger.warning(f"OpenLit: could not read observability settings: {e}")

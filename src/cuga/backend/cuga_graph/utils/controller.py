@@ -20,6 +20,7 @@ from cuga.backend.cuga_graph.state.agent_state import AgentState, default_state
 from cuga.backend.browser_env.browser.gym_env_async import BrowserEnvGymAsync
 from cuga.backend.browser_env.browser.open_ended_async import OpenEndedTaskAsync
 from cuga.backend.cuga_graph.utils.agent_loop import AgentLoop, AgentLoopAnswer, StreamEvent
+from cuga.backend.observability import tracing_is
 from cuga.config import get_app_name_from_url, settings, PACKAGE_ROOT
 from loguru import logger
 from langchain_core.messages import ToolCall
@@ -185,7 +186,7 @@ class AgentRunner:
         session_id: str = None,
     ) -> Optional[ExperimentResult]:
         langfuse_handler = None
-        if settings.advanced_features.langfuse_tracing and LangfuseCallbackHandler is not None:
+        if tracing_is("langfuse") and LangfuseCallbackHandler is not None:
             langfuse_handler = LangfuseCallbackHandler()
             logger.debug("Langfuse tracing enabled for agent loop")
 
@@ -293,7 +294,7 @@ class AgentRunner:
             )
         )
         langfuse_handler = None
-        if settings.advanced_features.langfuse_tracing and LangfuseCallbackHandler is not None:
+        if tracing_is("langfuse") and LangfuseCallbackHandler is not None:
             langfuse_handler = LangfuseCallbackHandler()
             logger.debug("Langfuse tracing enabled for agent loop")
 

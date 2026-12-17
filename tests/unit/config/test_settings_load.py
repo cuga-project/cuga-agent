@@ -989,3 +989,53 @@ def test_a_literal_encryption_key_in_a_file_stops_startup(cfg):
     message = str(excinfo.value)
     assert "secrets.db_encryption_key" in message and "CUGA_SECRET_KEY" in message
     assert "literal-fernet-key-value-0000" not in message
+
+
+_TRACING_MOVES = {
+    "advanced_features.langfuse_tracing": 'observability.tracing = "langfuse"',
+    "observability.openlit": 'observability.tracing = "openlit"',
+}
+
+
+@pytest.mark.parametrize(("key", "use_instead"), _TRACING_MOVES.items())
+def test_tracing_is_one_observability_setting(key, use_instead):
+    assert config_removed.REMOVED_SETTINGS[key] == use_instead
+    shipped = tomllib.loads(PACKAGED.read_text())
+    table, name = key.split(".")
+    assert name not in shipped[table]
+    assert shipped["observability"]["tracing"] == "off"
+    assert list(shipped["observability"]) == ["tracing", "pricing_json"]
+
+
+def test_tracing_default_and_env(cfg, logged, tmp_path):
+    from cuga.backend.observability import tracing_backend, tracing_is
+
+    text = "\n".join(line for line in PACKAGED.read_text().splitlines() if not line.startswith("tracing ="))
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(_write(tmp_path / "settings.toml", text + "\n")))
+    # The old names are ignored (with a warning); the Validator default matches the shipped value.
+    cfg.load(DYNACONF_OBSERVABILITY__OPENLIT="true", DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING="true")
+    assert config.settings.observability.tracing == "off"
+    assert tracing_backend() == "off" and not tracing_is("openlit") and not tracing_is("langfuse")
+    warned = _removed_warnings(logged)
+    assert [m for m in warned if "observability.openlit" in m and 'observability.tracing = "openlit"' in m]
+    assert [m for m in warned if "advanced_features.langfuse_tracing" in m and '"langfuse"' in m]
+    # One backend at a time: exactly one gate is open for each value.
+    for backend in ("openlit", "langfuse"):
+        cfg.load(DYNACONF_OBSERVABILITY__TRACING=backend)
+        assert config.settings.observability.tracing == backend
+        assert [b for b in ("openlit", "langfuse") if tracing_is(b)] == [backend]
+
+
+@pytest.mark.parametrize("value", ["both", "true", "OpenLit", ""])
+def test_an_invalid_tracing_backend_fails_validation(cfg, logged, value):
+    from dynaconf.validator import ValidationError
+
+    from cuga.backend.observability import tracing_backend, tracing_is
+
+    cfg.load(f'[observability]\ntracing = "{value}"\n')
+    # The load reports the failed validator; a direct validation raises.
+    assert [m for m in logged if "observability.tracing must is_in" in m]
+    with pytest.raises(ValidationError, match="observability.tracing"):
+        config.settings.validators.validate(only=["observability.tracing"])
+    # An invalid value turns every backend off; it never enables both.
+    assert tracing_backend() == "off" and not tracing_is("openlit") and not tracing_is("langfuse")

@@ -168,8 +168,8 @@ validators = [
     Validator("features.thoughts", default=True),
     Validator("features.code_generation", default="accurate"),
     Validator("advanced_features.registry", default=True),
-    Validator("advanced_features.langfuse_tracing", default=False),
-    Validator("observability.openlit", default=False),
+    # One tracing backend at a time: off, openlit (OpenTelemetry/OTLP) or langfuse (LangChain callback).
+    Validator("observability.tracing", default="off", is_in=["off", "openlit", "langfuse"]),
     Validator("observability.pricing_json", default=""),
     Validator("llm.litellm_local_model_cost_map", default=True),
     Validator(

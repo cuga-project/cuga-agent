@@ -40,6 +40,7 @@ from fastapi.middleware.cors import CORSMiddleware
 # picks up the correct resource attributes (agent.id, service.version, etc.).
 # The module also calls init_openlit() at import time to set up instrumentation.
 import cuga.backend.observability.openlit_init as _openlit_init  # noqa: F401
+from cuga.backend.observability import tracing_is
 
 from loguru import logger
 
@@ -1303,11 +1304,7 @@ async def _app_lifespan(app: FastAPI):
     app_state.tracker.start_experiment(task_ids=['demo'], experiment_name='demo', description="")
     # Reset environment (env is shared but state is per-thread via LangGraph)
     await app_state.env.reset()
-    langfuse_handler = (
-        CallbackHandler()
-        if settings.advanced_features.langfuse_tracing and CallbackHandler is not None
-        else None
-    )
+    langfuse_handler = CallbackHandler() if tracing_is("langfuse") and CallbackHandler is not None else None
     from cuga.backend.cuga_graph.nodes.cuga_lite.providers.combined import CombinedToolProvider
     from cuga.backend.server.config_store import load_config, load_draft
 
@@ -2333,14 +2330,10 @@ async def event_stream(
         # sees the raw slash text. Surface so operators can spot it.
         logger.warning("Skill dispatched but local_state is None; skipping planner-input translation")
 
-    langfuse_handler = (
-        CallbackHandler()
-        if settings.advanced_features.langfuse_tracing and CallbackHandler is not None
-        else None
-    )
+    langfuse_handler = CallbackHandler() if tracing_is("langfuse") and CallbackHandler is not None else None
 
     # Print Langfuse trace ID if tracing is enabled
-    if langfuse_handler and settings.advanced_features.langfuse_tracing:
+    if langfuse_handler and tracing_is("langfuse"):
         print(f"Langfuse tracing enabled. Handler created: {langfuse_handler}")
         # The trace ID will be available after the first LLM call
         print("Note: Trace ID will be available after the first LLM operation")
@@ -2431,7 +2424,7 @@ async def event_stream(
         ).values
 
     # Print initial trace ID status
-    if langfuse_handler and settings.advanced_features.langfuse_tracing:
+    if langfuse_handler and tracing_is("langfuse"):
         initial_trace_id = agent_loop_obj.get_langfuse_trace_id()
         if initial_trace_id:
             print(f"Initial Langfuse Trace ID: {initial_trace_id}")

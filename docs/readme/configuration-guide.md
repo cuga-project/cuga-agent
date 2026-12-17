@@ -585,6 +585,18 @@ Enabling it puts tool tracking in a **timings-only** mode unless you passed
 arguments, results or errors. Coverage matches `track_tool_calls` (registry/MCP
 tools and `@tracked_tool` functions).
 
+### Tracing
+
+`observability.tracing` (`DYNACONF_OBSERVABILITY__TRACING`) picks one tracing backend:
+
+| `observability.tracing` | Traces with |
+|---|---|
+| `off` (default) | Nothing |
+| `openlit` | OpenLit (OpenTelemetry/OTLP). Set `OTEL_EXPORTER_OTLP_ENDPOINT`; see `deployment/docker-compose/openlit/` for a local stack |
+| `langfuse` | A Langfuse LangChain callback. Set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` |
+
+It replaces `observability.openlit` (now `tracing = "openlit"`) and `advanced_features.langfuse_tracing` (now `tracing = "langfuse"`). Only one backend runs at a time; if you turned on both before, pick one. Any other value fails validation (logged at startup) and turns tracing off.
+
 ### Configuring the final answer
 
 Everything about the final answer lives behind four knobs — this table is the map:

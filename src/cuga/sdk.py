@@ -3064,7 +3064,7 @@ class CugaAgent:
         execution_mode: Optional[str] = None,
         step_discipline: Optional[str] = None,
     ) -> InvokeResult:
-        # One Langfuse trace per call when advanced_features.langfuse_tracing is on (see observability/langfuse_sdk.py).
+        # One Langfuse trace per call when observability.tracing = "langfuse" (see observability/langfuse_sdk.py).
         from cuga.backend.observability.langfuse_sdk import run_trace
 
         config = self._trace_run_config(config)
@@ -4419,7 +4419,7 @@ class CugaSupervisor:
         tenant_id: Optional[str] = None,
         checkpoint_thread_id: Optional[str] = None,
     ) -> InvokeResult:
-        # One Langfuse trace per call when advanced_features.langfuse_tracing is on (see observability/langfuse_sdk.py).
+        # One Langfuse trace per call when observability.tracing = "langfuse" (see observability/langfuse_sdk.py).
         from cuga.backend.observability.langfuse_sdk import run_trace
 
         trace_config: Dict[str, Any] = {"callbacks": list(self._callbacks or [])}
