@@ -103,7 +103,7 @@ def test_only_the_loaded_tools_count_as_found_not_the_names_in_the_list():
     assert found_tool_names(messages, MAIL) == ["google_mail__send_email", "google_mail__list_emails"]
 
 
-async def _make_tool(mode=EXECUTION_MODE_FUNCTION_CALLING):
+async def _make_tool(mode=EXECUTION_MODE_FUNCTION_CALLING, is_executable=None):
     """The find_tools tool as prepare builds it for a run in ``mode``."""
     app = type("App", (), {"name": "google_mail"})()
     return await ft.create_find_tools_tool(
@@ -112,6 +112,7 @@ async def _make_tool(mode=EXECUTION_MODE_FUNCTION_CALLING):
         {"google_mail": _tools(MAIL)},
         llm=None,
         names_list=ft.names_list_enabled(mode),
+        is_executable=is_executable,
     )
 
 
@@ -171,3 +172,16 @@ async def test_tool_names_loads_without_a_query_as_the_names_list_text_says(monk
         loaded = await _call(tool, {"app_name": "google_mail", "tool_names": ["google_mail__list_emails"]})
     assert search.await_count == 0
     assert "`google_mail__list_emails`" in loaded
+
+
+@pytest.mark.asyncio
+async def test_the_names_list_and_loading_by_name_offer_only_executable_tools(monkeypatch):
+    """Function calling binds only executable tools, so a tool the sandbox cannot run is neither listed nor loaded."""
+    monkeypatch.setattr(settings.advanced_features, "cuga_lite_find_tools_names_list", True, raising=False)
+    tool = await _make_tool(is_executable=lambda name: name != "google_mail__delete_email")
+    search = AsyncMock(return_value=_result("send", "google_mail__send_email"))
+    with patch.object(ft.PromptUtils, "find_tools", search):
+        out = await _call(tool, {"query": "send", "app_name": "google_mail"})
+        loaded = await _call(tool, {"app_name": "google_mail", "tool_names": ["google_mail__delete_email"]})
+    assert "google_mail__list_emails" in out and "google_mail__delete_email" not in out
+    assert "Not a tool of `google_mail`: google_mail__delete_email" in loaded

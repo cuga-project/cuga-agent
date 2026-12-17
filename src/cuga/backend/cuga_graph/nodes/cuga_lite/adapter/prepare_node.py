@@ -266,6 +266,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 compact=find_tools_compact_enabled(_execution_mode),
                 # the names list only in function calling: there only found tools are bound
                 names_list=names_list_enabled(_execution_mode),
+                # only tools the sandbox can run (knowledge tools out of scope are removed below)
+                is_executable=lambda name: name in adapter._tools_context,
             )
             tools_for_prompt = [find_tool]
             # Add find_tools to tools context for sandbox execution

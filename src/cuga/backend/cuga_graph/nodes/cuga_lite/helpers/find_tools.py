@@ -5,7 +5,7 @@ from __future__ import annotations
 import json as _json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -157,6 +157,7 @@ async def create_find_tools_tool(
     initial_user_message: Optional[str] = None,
     compact: bool = False,
     names_list: bool = False,
+    is_executable: Optional[Callable[[str], bool]] = None,
 ) -> StructuredTool:
     """Create a find_tools StructuredTool for tool discovery.
 
@@ -169,6 +170,8 @@ async def create_find_tools_tool(
             ``find_tools_compact_enabled(execution_mode)``; the default keeps the full result.
         names_list: End a result with the names of the app's other tools and accept ``tool_names``. Pass
             ``names_list_enabled(execution_mode)``; the default keeps the plain find_tools.
+        is_executable: With ``names_list``, the names list and a load by name offer only the tools for which this
+            returns true, read when find_tools runs. Function calling binds only executable tools.
 
     Returns:
         StructuredTool configured for finding relevant tools
@@ -201,7 +204,11 @@ async def create_find_tools_tool(
         Returns:
             Relevant matching tools for the query (no fixed count), then the names of the other tools of the app
         """
-        app_tools = list((app_to_tools_map or {}).get(app_name) or [])
+        app_tools = [
+            t
+            for t in (app_to_tools_map or {}).get(app_name) or []
+            if is_executable is None or is_executable(t.name)
+        ]
         if tool_names:
             return render_tools_by_name(app_name, app_tools, list(tool_names), compact=compact)
         result = await _search(query, app_name)
