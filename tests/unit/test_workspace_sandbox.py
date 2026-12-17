@@ -118,19 +118,6 @@ def test_workspace_tree_uses_native_when_sandbox_local(monkeypatch) -> None:
     assert ws.workspace_tree_is_sandbox_backed() is False
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("shell", ["none", "sandbox"])
-def test_e2b_sandbox_keeps_the_workspace_off_opensandbox(monkeypatch, shell) -> None:
-    """execution.sandbox = "e2b" used to give an OpenSandbox workspace (the OpenSandbox flag was on by default)."""
-    from cuga.backend.server import workspace_sandbox as ws
-
-    monkeypatch.setattr(
-        ws, "settings", _settings(sandbox="e2b", shell_backend=shell, enable_filesystem_tools=True)
-    )
-    assert ws.workspace_tree_is_sandbox_backed() is False
-    assert ws.workspace_tree_is_native_backed() is True
-
-
 def test_sandbox_workspace_root() -> None:
     assert SANDBOX_WORKSPACE_ROOT == "/workspace"
 

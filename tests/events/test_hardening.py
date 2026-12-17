@@ -131,7 +131,6 @@ def test_oauth_app_store_encrypts_the_client_secret(monkeypatch):
 
     from cuga.config import settings
 
-    # The key is core's secrets.db_encryption_key (shipped env://CUGA_SECRET_KEY), read via the seam.
     monkeypatch.setattr(settings.secrets, "db_encryption_key", Fernet.generate_key().decode())
     s = oauth.OAuthAppStore(":memory:")
     s.set("t1", "box", "cid-123", "SUPER-SECRET", "a b")

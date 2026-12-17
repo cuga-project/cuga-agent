@@ -77,7 +77,7 @@ No database table, column or stored value changes. Per-agent settings saved in M
 - Old and new version on the same database: works. Neither version changes the schema or the stored agent config keys.
 - Downgrade: the previous release still starts on the same database. Its settings files must use the old names again.
 - Data loss: none for stored data. Only for a deployment with a non-default `db_encryption_key_env`: the secrets encrypted with the other of its two keys (usually OAuth app secrets) cannot be decrypted and must be entered again. The #1288 development plan (section 4.3) names this case; the reviewer confirms it.
-- Tested: `tests/unit/server/test_stored_agent_feature_flags.py` (`test_stored_per_agent_keys_still_apply`, `test_stored_enable_shell_tool_is_a_per_agent_shell_backend`, and the fallback tests). They load an agent config saved with the per-agent keys of the release before this change and check that the flags still apply.
+- Tested: `tests/unit/server/test_stored_agent_feature_flags.py` (`test_stored_per_agent_keys_still_apply`). It loads an agent config saved with the per-agent keys of the release before this change, checks that the flags still apply, and checks that without them the new global keys apply.
 
 ## Removed settings keys
 

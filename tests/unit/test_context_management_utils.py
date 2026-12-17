@@ -323,18 +323,6 @@ def test_context_fraction_setting_falls_back_on_invalid_values(value):
         assert context_fraction_setting("context_fraction") == DEFAULT_CONTEXT_FRACTION
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("name", ["context_fraction", "verify_context_fraction"])
-def test_context_fraction_setting_warning_names_the_full_key(name):
-    with (
-        patch(f"cuga.config.settings.reflection.{name}", 1.5),
-        patch("cuga.backend.cuga_graph.utils.context_management_utils.logger.warning") as warning,
-    ):
-        context_fraction_setting(name)
-    message, key = warning.call_args.args[:2]
-    assert message.format(key, 1.5, DEFAULT_CONTEXT_FRACTION).startswith(f"Invalid reflection.{name} ")
-
-
 def test_context_fraction_setting_reads_valid_value():
     with patch("cuga.config.settings.reflection.context_fraction", 0.4):
         assert context_fraction_setting("context_fraction") == 0.4

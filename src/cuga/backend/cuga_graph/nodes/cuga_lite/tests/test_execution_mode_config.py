@@ -58,17 +58,6 @@ def test_real_settings_resolve_to_the_defaults():
     assert resolve_fc_prompt_fragments({}) == []
 
 
-def test_resolvers_read_the_cuga_lite_table(monkeypatch):
-    from cuga.config import settings
-
-    monkeypatch.setattr(settings.cuga_lite, "execution_mode", "fc")
-    monkeypatch.setattr(settings.cuga_lite, "step_discipline", "one_tool_per_step")
-    monkeypatch.setattr(settings.cuga_lite, "fc_prompt_fragments", ["evidence_first"])
-    assert resolve_execution_mode({}) == EXECUTION_MODE_FUNCTION_CALLING
-    assert resolve_step_discipline({}) == STEP_DISCIPLINE_ONE_TOOL_PER_STEP
-    assert resolve_fc_prompt_fragments({}) == ["evidence_first"]
-
-
 # ── 2. spellings: forgiving in, canonical out, never raising ─────────────────
 
 

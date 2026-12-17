@@ -78,7 +78,6 @@ def fake(monkeypatch):
         "gateway_settings",
         lambda: {"iam_url": f.url, "iam_verify": True, "gateway_verify": True},
     )
-    # The key is read through settings (secrets.db_encryption_key = "env://CUGA_SECRET_KEY").
     monkeypatch.setattr(settings.secrets, "db_encryption_key", Fernet.generate_key().decode())
     gateway_tokens._cache.clear()
     gateway_tokens._locks.clear()

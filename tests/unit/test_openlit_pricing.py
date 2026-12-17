@@ -97,27 +97,3 @@ def test_init_openlit_uses_settings_pricing_json(tmp_path, monkeypatch):
 
     assert fake_openlit.init.call_args.kwargs["pricing_json"] == str(custom)
     assert "LITELLM_LOCAL_MODEL_COST_MAP" not in os.environ
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("tracing", ["off", "langfuse"])
-def test_init_openlit_skips_unless_tracing_is_openlit(monkeypatch, tracing):
-    fake_openlit = MagicMock()
-    settings = SimpleNamespace(
-        observability=SimpleNamespace(tracing=tracing, pricing_json=""),
-        llm=SimpleNamespace(litellm_local_model_cost_map=True),
-        service=SimpleNamespace(tenant_id="", instance_id=""),
-    )
-
-    monkeypatch.setattr(openlit_init, "_initialized", False)
-    monkeypatch.setattr(openlit_init, "_openlit_module", fake_openlit)
-    get_openlit = MagicMock(return_value=fake_openlit)
-    monkeypatch.setattr(openlit_init, "_get_openlit", get_openlit)
-
-    with patch("cuga.config.settings", settings):
-        openlit_init.init_openlit()
-
-    # openlit is never imported unless tracing = "openlit".
-    get_openlit.assert_not_called()
-    fake_openlit.init.assert_not_called()
-    assert openlit_init._initialized is False

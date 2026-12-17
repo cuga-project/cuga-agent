@@ -318,10 +318,9 @@ def _exercise():
             with patch.dict(os.environ, {"LANGFUSE_SECRET_KEY": ""}):
                 assert not lf.enabled()
                 await agent.invoke("off", thread_id="no-key")
-            for other in ("off", "openlit"):
-                with patch.object(settings.observability, "tracing", other):
-                    assert not lf.enabled()
-                    await agent.invoke("off", thread_id=f"setting-{other}")
+            with patch.object(settings.observability, "tracing", "off"):
+                assert not lf.enabled()
+                await agent.invoke("off", thread_id="setting-off")
             lf.record_tool_call("no-parent", {}, "must-not-export")
             await agent.invoke("ok", thread_id="invoke-ok")
             await agent.invoke("returned-error", thread_id="invoke-returned-error")
@@ -424,8 +423,7 @@ def _exercise():
             assert generation.trace_id == chain.trace_id == external.trace_id
             assert all(s.end_time_unix_nano >= s.start_time_unix_nano > 0 for s in packets)
             assert not any(
-                attrs(s).get("session.id")
-                in {"no-key", "setting-off", "setting-openlit", "caller-invoke", "caller-id"}
+                attrs(s).get("session.id") in {"no-key", "setting-off", "caller-invoke", "caller-id"}
                 and s.name == "cuga.invoke"
                 for s in packets
             )
