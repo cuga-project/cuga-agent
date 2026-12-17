@@ -225,11 +225,8 @@ class _MinimalAdapter(CoreGraphAdapter):
 def _fake_settings():
     return SimpleNamespace(
         policy=SimpleNamespace(enabled=False),
-        advanced_features=SimpleNamespace(
-            variables_summary_max_length=12000,
-            cuga_lite_max_steps=10,
-            cuga_lite_nl_auto_continue=False,
-        ),
+        advanced_features=SimpleNamespace(variables_summary_max_length=12000),
+        cuga_lite=SimpleNamespace(max_steps=10, nl_auto_continue=False),
     )
 
 

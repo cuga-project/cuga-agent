@@ -160,16 +160,16 @@ def _make_sdk_agent(
     from cuga.sdk import CugaAgent
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
+    monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
     # Tools mode: load_skill and run_node_script are bound as function-call tools.
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_mode", "tools")
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
     monkeypatch.setattr(
-        settings.advanced_features,
-        "cuga_lite_bind_tools_tool_names",
+        settings.cuga_lite.bind_tools,
+        "tool_names",
         ["load_skill", "run_node_script"],
     )
     # Allow multi-turn: the agent writes a planning step before calling load_skill.
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", True)
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", True)
     monkeypatch.setattr(settings.policy, "enabled", False)
 
     return CugaAgent(

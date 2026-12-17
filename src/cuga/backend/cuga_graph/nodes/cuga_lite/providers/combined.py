@@ -133,7 +133,7 @@ def create_tool_from_tracker(tool_name: str, tool_def: Dict[str, Any], app_name:
                 return {"error": error_msg}
 
             # Use tracker.invoke_tool with timeout
-            timeout_seconds = getattr(settings.advanced_features, "tool_call_timeout", 30)
+            timeout_seconds = getattr(settings.tool_calls, "timeout", 30)
             try:
                 result = await asyncio.wait_for(
                     tracker.invoke_tool(app_name, tool_name, all_kwargs), timeout=timeout_seconds

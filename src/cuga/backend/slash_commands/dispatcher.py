@@ -104,7 +104,7 @@ async def _dispatch_parsed(
 def _emit_slash_telemetry(parsed: ParsedSlash, result: DispatchResult, duration_ms: float) -> None:
     """Emit a ``slash_command`` record: structured log + best-effort Langfuse span.
 
-    The Langfuse span is gated on ``advanced_features.langfuse_tracing`` so the
+    The Langfuse span is gated on ``observability.tracing = "langfuse"`` so the
     client is never constructed (and never logs an auth warning) when tracing
     is off. Any failure here is swallowed — telemetry must not break dispatch.
     """
@@ -122,9 +122,9 @@ def _emit_slash_telemetry(parsed: ParsedSlash, result: DispatchResult, duration_
     )
 
     try:
-        from cuga.config import settings
+        from cuga.backend.observability import tracing_is
 
-        if not getattr(getattr(settings, "advanced_features", None), "langfuse_tracing", False):
+        if not tracing_is("langfuse"):
             return
         from langfuse import get_client
 

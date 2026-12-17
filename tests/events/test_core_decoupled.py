@@ -8,8 +8,9 @@ The properties, in the order they would break:
 
   1. `cuga.backend.server.main` / `cuga.cli.main` import nothing from `cuga.backend.events`.
      A single convenience import is all it takes to make CUGA un-deployable without the layer.
-  2. The events package's only import from CUGA core is `resolve_secret`. That is the one seam we
-     accepted; anything else means the "layer on top" story has quietly become a fork.
+  2. The events package's only imports from CUGA core are `resolve_secret` and `db_encryption_key`
+     (the shared Fernet key, `secrets.db_encryption_key`). That is the seam we accepted; anything
+     else means the "layer on top" story has quietly become a fork.
   3. Core's coupling to the running service is ONE environment variable. Unset it and the door is
      closed at the first line of `_forwards_to_events`.
 
@@ -58,9 +59,10 @@ def test_core_does_not_import_the_events_package(path):
     )
 
 
-def test_events_package_imports_only_resolve_secret_from_core():
-    """One seam, named. A second one is a design change, not a refactor."""
-    allowed_names = {"resolve_secret"}
+@pytest.mark.unit
+def test_events_package_imports_only_the_secret_seam_from_core():
+    """One seam, named: the resolver and the shared encryption key. Another is a design change."""
+    allowed_names = {"resolve_secret", "db_encryption_key"}
     found = {}
     for py in (ROOT / "backend" / "events").glob("*.py"):
         tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))

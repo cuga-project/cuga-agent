@@ -97,8 +97,8 @@ def _record_weak_schema_shapes(adapter: Any, tool_calls: list) -> None:
 
 
 def _pagination_audit_enabled() -> bool:
-    """advanced_features.pagination_audit_enabled (default on), read per block."""
-    return bool(getattr(settings.advanced_features, "pagination_audit_enabled", True))
+    """tool_calls.pagination_audit (default on), read per block."""
+    return bool(getattr(settings.tool_calls, "pagination_audit", True))
 
 
 def _needs_shape_tracking(adapter: Any) -> bool:
@@ -151,12 +151,12 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
         reflection_enabled = (
             configurable.get("reflection_enabled")
             if "reflection_enabled" in configurable
-            else settings.advanced_features.reflection_enabled
+            else settings.reflection.enabled
         )
         verify_enabled = (
             configurable.get("pre_execute_verify_enabled")
             if "pre_execute_verify_enabled" in configurable
-            else settings.advanced_features.pre_execute_verify_enabled
+            else settings.reflection.verify
         )
 
         # Get existing variables using CugaLiteState's own variables_manager
@@ -199,8 +199,8 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
             timings_only=(track_tool_calls == "timings_only" or not track_tool_calls) and not needs_shape,
         )
         # Tool-call budgets: carry the turn count from earlier steps and the
-        # conversation count from earlier turns, so max_tool_calls_per_run caps the run
-        # and max_tool_calls_per_thread caps the thread. The per-block budget is
+        # conversation count from earlier turns, so tool_calls.max_per_run caps the run
+        # and tool_calls.max_per_thread caps the thread. The per-block budget is
         # opened by the executor, once per code block.
         ToolCallTracker.seed_call_budget(
             getattr(state, "tool_calls_used_run", 0),
@@ -370,7 +370,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     fc_outcomes,
                     output,
                     output_limit=settings.advanced_features.execution_output_max_length,
-                    timeout=settings.advanced_features.sandbox_execution_timeout,
+                    timeout=settings.execution.sandbox_timeout,
                 )
                 # A find_tools listing: the reply carries it, the variables do not.
                 for name in dropped:
@@ -416,7 +416,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                         "apps": state.reflection_apps or [],
                         "enable_find_tools": state.reflection_enable_find_tools,
                         "skills_enabled": state.reflection_skills_enabled,
-                        "force_autonomous_mode": settings.advanced_features.force_autonomous_mode,
+                        "force_autonomous_mode": settings.cuga_lite.force_autonomous_mode,
                     }
                     fixed_prompt_chars = rendered_prompt_chars(
                         reflection_prompt(),
@@ -431,7 +431,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                         model_input_budget_chars,
                         active_model,
                         fixed_prompt_chars,
-                        context_fraction=context_fraction_setting("reflection_context_fraction"),
+                        context_fraction=context_fraction_setting("context_fraction"),
                     )
                     agent_history, coder_output, skills_prompt_section = await prepare_reflection_context(
                         list(state.chat_messages),

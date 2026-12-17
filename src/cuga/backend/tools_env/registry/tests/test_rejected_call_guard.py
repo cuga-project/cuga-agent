@@ -22,9 +22,9 @@ def _set_thresholds(monkeypatch, escalate_after=1, block_after=2):
     monkeypatch.setattr(
         "cuga.config.settings",
         SimpleNamespace(
-            advanced_features=SimpleNamespace(
-                rejected_call_escalate_after=escalate_after,
-                rejected_call_block_after=block_after,
+            tool_calls=SimpleNamespace(
+                rejected_escalate_after=escalate_after,
+                rejected_block_after=block_after,
             )
         ),
     )
@@ -338,7 +338,7 @@ async def test_route_guards_textcontent_rejections(monkeypatch):
 @pytest.mark.unit
 def test_defaults_used_when_settings_missing(monkeypatch):
     """getattr defaults keep the guard live even if settings.toml lacks the keys."""
-    monkeypatch.setattr("cuga.config.settings", SimpleNamespace(advanced_features=SimpleNamespace()))
+    monkeypatch.setattr("cuga.config.settings", SimpleNamespace(tool_calls=SimpleNamespace()))
     guard = RejectedCallGuard()
     assert _reject(guard) is None
     assert _reject(guard) is not None  # escalate_after defaults to 1

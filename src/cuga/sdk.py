@@ -2043,17 +2043,17 @@ class CugaAgent:
             enable_knowledge: If True, enable knowledge tools; False to disable; None to auto-detect from settings
             enable_citations: None = follow knowledge settings; True/False override knowledge.citations_enabled for this agent instance
             enable_skills: If True, enable agent skills (SKILL.md / load_skill). None = auto from settings.
-            skills_folder: Workspace root or `.cuga` folder containing `skills/`. Defaults to `policy.cuga_folder`.
+            skills_folder: Workspace root or `.cuga` folder containing `skills/`. Defaults to `workspace.cuga_folder`.
             shortlister: How to shrink a large tool set before the model sees it, e.g.
                 `Shortlister(strategy="hybrid")`. None = use `[shortlister]` settings
                 (default `"llm"`, i.e. unchanged behavior). Overridable per invoke()/stream().
             execution_mode: How the model drives tools — `"codeact"` (default: the model writes
                 Python that calls tools in the sandbox) or `"function_calling"` (the model emits
                 native tool calls, executed one round-trip at a time). None = use
-                `advanced_features.cuga_lite_execution_mode`. Overridable per invoke()/stream().
+                `cuga_lite.execution_mode`. Overridable per invoke()/stream().
             step_discipline: `"one_tool_per_step"` lets the model run only one tool per step
                 (in both execution modes); `"off"` (default) allows any number. None = use
-                `advanced_features.cuga_lite_step_discipline`. Overridable per invoke()/stream().
+                `cuga_lite.step_discipline`. Overridable per invoke()/stream().
             hooks: Optional experimental lifecycle hooks (``cuga.backend.hooks.AgentHooks`` instances). They run at
                 session_start, on_user_message, before_llm_call, after_llm_call, after_plan, before_tool_call,
                 after_tool_call, before_reply and on_task_end; see the ``cuga.backend.hooks`` docstring. Events
@@ -2177,7 +2177,7 @@ class CugaAgent:
                 )
 
         # Use settings defaults if not provided
-        self.cuga_folder = cuga_folder if cuga_folder is not None else settings.policy.cuga_folder
+        self.cuga_folder = cuga_folder if cuga_folder is not None else settings.workspace.cuga_folder
         self._auto_load_policies = (
             auto_load_policies if auto_load_policies is not None else settings.policy.auto_load_policies
         )
@@ -2206,7 +2206,7 @@ class CugaAgent:
 
         # Skills configuration
         self._enable_skills = enable_skills  # None = auto from settings
-        self._skills_folder = skills_folder  # None = use policy.cuga_folder
+        self._skills_folder = skills_folder  # None = use workspace.cuga_folder
 
         # Tool shortlisting. None => [shortlister] settings, whose default ("llm")
         # is the pre-feature behavior.
@@ -3064,7 +3064,7 @@ class CugaAgent:
         execution_mode: Optional[str] = None,
         step_discipline: Optional[str] = None,
     ) -> InvokeResult:
-        # One Langfuse trace per call when advanced_features.langfuse_tracing is on (see observability/langfuse_sdk.py).
+        # One Langfuse trace per call when observability.tracing = "langfuse" (see observability/langfuse_sdk.py).
         from cuga.backend.observability.langfuse_sdk import run_trace
 
         config = self._trace_run_config(config)
@@ -3559,7 +3559,7 @@ class CugaAgent:
 
         _result_variables = VariableBridge.extract_values(result.get("variables_storage", {}) or {})
 
-        if settings.advanced_features.benchmark == "appworld":
+        if settings.evaluation.benchmark == "appworld":
             from cuga.backend.cuga_graph.nodes.answer.final_answer_agent.prompts.load_prompt import (
                 FinalAnswerAppworldOutput,
                 appworld_plain_post_llm_runnable,
@@ -3574,7 +3574,7 @@ class CugaAgent:
             from langchain_core.messages import AIMessage
 
             llm_model = _get_llm_manager().get_model(settings.agent.final_answer.model)
-            appworld_plain = getattr(settings.advanced_features, "appworld_final_answer_plain", False)
+            appworld_plain = settings.evaluation.appworld_final_answer_plain
             invoke_payload = {
                 "input": message if isinstance(message, str) else message[-1].content,
                 "last_planner_answer": final_answer,
@@ -4177,7 +4177,7 @@ class CugaSupervisor:
         self._policy_system = policy_system
         self._policies_manager = None
 
-        self.cuga_folder = cuga_folder if cuga_folder is not None else settings.policy.cuga_folder
+        self.cuga_folder = cuga_folder if cuga_folder is not None else settings.workspace.cuga_folder
         self._auto_load_policies = (
             auto_load_policies if auto_load_policies is not None else settings.policy.auto_load_policies
         )
@@ -4419,7 +4419,7 @@ class CugaSupervisor:
         tenant_id: Optional[str] = None,
         checkpoint_thread_id: Optional[str] = None,
     ) -> InvokeResult:
-        # One Langfuse trace per call when advanced_features.langfuse_tracing is on (see observability/langfuse_sdk.py).
+        # One Langfuse trace per call when observability.tracing = "langfuse" (see observability/langfuse_sdk.py).
         from cuga.backend.observability.langfuse_sdk import run_trace
 
         trace_config: Dict[str, Any] = {"callbacks": list(self._callbacks or [])}

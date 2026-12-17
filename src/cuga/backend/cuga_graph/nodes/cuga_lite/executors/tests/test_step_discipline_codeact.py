@@ -82,7 +82,7 @@ def _clean(monkeypatch):
     from cuga.config import settings
 
     monkeypatch.setattr(settings.policy, "enabled", False, raising=False)
-    monkeypatch.setattr(settings.advanced_features, "max_tool_calls_per_block", 100, raising=False)
+    monkeypatch.setattr(settings.tool_calls, "max_per_block", 100, raising=False)
     CALLS.clear()
     yield
     CALLS.clear()

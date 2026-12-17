@@ -104,7 +104,7 @@ export function SandboxSettings({ onError, onSaved }: Props) {
         labelText="Sandbox"
         helperText={
           (status.required_by_config
-            ? 'Required by the deployment (sandbox_mode = "execd"). '
+            ? 'Required by the deployment (execution.sandbox = "execd"). '
             : "Run generated code in a remote execd sandbox. Applies to this server process; " +
               "other replicas pick it up when they restart. ") +
           "Applies to all agents and users. Conversations are isolated by the sandbox, not by CUGA."

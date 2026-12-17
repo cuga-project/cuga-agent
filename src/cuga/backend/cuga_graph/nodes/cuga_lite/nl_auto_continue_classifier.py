@@ -258,8 +258,6 @@ def _blocked_override_applies(visible: str, reasoning: str, evidence: Optional[B
     """The unverified-blocker override (issue #610): all conditions must hold."""
     if evidence is None:
         return False
-    if not getattr(settings.advanced_features, "cuga_lite_blocked_claim_retry", True):
-        return False
     if not evidence.tools_available or evidence.code_executed or evidence.retry_used:
         return False
     return looks_like_unverified_blocker(visible, reasoning)
@@ -277,7 +275,7 @@ async def classify_nl_auto_continue_decision(
     ``evidence`` is what the harness knows about the turn; without it the
     unverified-blocker override never fires and behavior is unchanged.
     """
-    if not getattr(settings.advanced_features, "cuga_lite_nl_auto_continue", True):
+    if not getattr(settings.cuga_lite, "nl_auto_continue", False):
         return AutoContinueDecision(auto_continue=False)
     visible = normalize_assistant_text(assistant_visible)
     reasoning = normalize_assistant_text(reasoning_excerpt)

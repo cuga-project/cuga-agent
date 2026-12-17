@@ -3,7 +3,7 @@
 Nothing between ``CugaAgent.invoke`` and the exported spans is stubbed: the real prepare node, ToolGuard wrapper,
 ``ActivityTracker.invoke_tool`` with a real ``StructuredTool`` (the MCP route), the real Langfuse 4 client and
 LangChain ``CallbackHandler``, and OTLP export to a loopback collector. Only the model (scripted replies), the guard
-verdict and the ``langfuse_tracing`` setting are fixed by the test.
+verdict and the ``observability.tracing`` setting are fixed by the test.
 
 Each ``(mode, route)`` pair runs in its own subprocess, so the Langfuse client singleton and the
 ``ActivityTracker`` singleton never leak between runs or into other tests.
@@ -39,7 +39,7 @@ CASES = [
     (True, "badarg"),
     (True, "denied"),
 ]
-# The MCP wrapper times the inner call out (tool_call_timeout); a stock handler gets no end callback for it.
+# The MCP wrapper times the inner call out (tool_calls.timeout); a stock handler gets no end callback for it.
 TIMEOUT_ROUTES = ["mcp"]
 CANCEL_OWNERS = [
     "sdk",
@@ -235,12 +235,12 @@ def _run(mode: str, route: str) -> list[dict]:
             except asyncio.TimeoutError:
                 pass
         elif outcome == "timeout":
-            previous = settings.advanced_features.tool_call_timeout
-            settings.advanced_features.tool_call_timeout = 1
+            previous = settings.tool_calls.timeout
+            settings.tool_calls.timeout = 1
             try:
                 await agent.invoke("Look up a number.", config=config)
             finally:
-                settings.advanced_features.tool_call_timeout = previous
+                settings.tool_calls.timeout = previous
         else:
             await agent.invoke("Look up a number.", config=config)
 

@@ -88,7 +88,7 @@ class E2BExecutor(RemoteExecutor):
             # to string) would inject syntactically broken Python and surface
             # as a NameError at sandbox runtime — fail early with a clear
             # TypeError here instead.
-            sandbox_timeout = int(settings.advanced_features.sandbox_execution_timeout)
+            sandbox_timeout = int(settings.execution.sandbox_timeout)
 
             complete_code = f"""
 {call_api_helper}

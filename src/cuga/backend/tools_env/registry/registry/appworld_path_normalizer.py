@@ -102,9 +102,8 @@ def normalize_file_system_path_args(
         return args, {}
     from cuga.config import resolved_benchmark
 
-    # resolved_benchmark() reads DYNACONF_ADVANCED_FEATURES__BENCHMARK from the
-    # process environment first, so a benchmark selected after cuga.config was
-    # imported still enables normalization (settings alone would be stale).
+    # resolved_benchmark() reads evaluation.benchmark from cuga.config.settings at
+    # call time, so a settings reload or update after import still applies.
     if resolved_benchmark() != "appworld":
         return args, {}
     changes: Dict[str, Tuple[str, str]] = {}

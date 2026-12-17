@@ -46,7 +46,7 @@ class RestrictedEnvironment:
         Returns:
             True if benchmark mode is enabled, False otherwise
         """
-        return settings.advanced_features.benchmark != "default"
+        return settings.evaluation.benchmark != "default"
 
     @staticmethod
     def create_restricted_import(allowed_modules: set):

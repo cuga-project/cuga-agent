@@ -105,7 +105,7 @@ export function SecretsManager({ open, onClose, agentId }: SecretsManagerProps) 
 
   const mode = secretsConfig?.mode ?? "local";
 
-  // Environment tab: env-sourced items (local/force_env mode only)
+  // Environment tab: env-sourced items (secrets.mode env or local only)
   const envSecrets = allSecrets.filter((s) => s.source === "env");
   // Overrides tab: db + vault items (user-managed)
   const storedSecrets = allSecrets.filter((s) => s.source !== "env");
@@ -234,7 +234,7 @@ export function SecretsManager({ open, onClose, agentId }: SecretsManagerProps) 
             style={{ marginBottom: "1rem" }} onCloseButtonClick={() => setError(null)} />
         )}
         {secretsConfig?.force_env && (
-          <InlineNotification kind="warning" title="force_env is enabled"
+          <InlineNotification kind="warning" title="Secrets come from the environment"
             subtitle="All secret resolution uses environment variables only."
             lowContrast style={{ marginBottom: "1rem" }} />
         )}

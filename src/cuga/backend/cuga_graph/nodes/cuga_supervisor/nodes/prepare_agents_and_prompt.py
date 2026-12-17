@@ -299,7 +299,7 @@ def create_prepare_agents_and_prompt_node(adapter: Any) -> Callable:
                 format_available_skills_block,
             )
 
-            cuga_folder = settings.policy.cuga_folder
+            cuga_folder = settings.workspace.cuga_folder
             skill_entries = discover_skills(cuga_folder)
             if skill_entries:
                 skill_registry = SkillRegistry(skill_entries)

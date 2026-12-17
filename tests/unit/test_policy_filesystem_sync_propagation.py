@@ -18,7 +18,7 @@ def test_filesystem_sync_initialized_when_folder_does_not_exist(monkeypatch, tmp
     non_existent = str(tmp_path / "non_existent_cuga_dir")
     monkeypatch.setattr(settings.policy, "filesystem_sync", True)
     monkeypatch.setattr(settings.policy, "auto_load_policies", True)
-    monkeypatch.setattr(settings.policy, "cuga_folder", non_existent)
+    monkeypatch.setattr(settings.workspace, "cuga_folder", non_existent)
     monkeypatch.setattr(settings.policy, "enabled", True)
 
     app_state = main_mod.AppState()
@@ -31,7 +31,7 @@ def test_filesystem_sync_initialized_when_folder_does_not_exist(monkeypatch, tmp
     # a full FastAPI app. This test simulates the relevant conditional block verbatim so that
     # the contract (sync object is created even when the folder is absent) is verifiable without
     # an integration harness. If _init_policy's startup logic changes, update this simulation too.
-    cuga_folder = settings.policy.cuga_folder
+    cuga_folder = settings.workspace.cuga_folder
     filesystem_sync_enabled = settings.policy.filesystem_sync
 
     if not filesystem_sync_enabled:

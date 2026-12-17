@@ -41,12 +41,12 @@ Graph execution flow (bind_tools mode, two LLM turns)
 Required patches (positive tests)
 ----------------------------------
   settings.skills.enabled = True
-  settings.policy.cuga_folder = str(tmp_path / ".cuga")
-  settings.advanced_features.enable_shell_tool = True
+  settings.workspace.cuga_folder = str(tmp_path / ".cuga")
+  settings.execution.shell_backend = "sandbox"
       (skills block cleared at prompt_utils.py:539-541 when False)
-  settings.advanced_features.cuga_lite_bind_tools_mode = "tools"
-  settings.advanced_features.cuga_lite_bind_tools_tool_names = ["load_skill"]
-  settings.advanced_features.cuga_lite_nl_auto_continue = False
+  settings.cuga_lite.bind_tools.mode = "tools"
+  settings.cuga_lite.bind_tools.tool_names = ["load_skill"]
+  settings.cuga_lite.nl_auto_continue = False
   settings.policy.enabled = False
 """
 
@@ -124,7 +124,7 @@ def _report(
 async def _run_graph(model, human_message: str, thread_id: str) -> str:
     """Compile and invoke CugaLiteGraph; return the final NL answer.
 
-    Caller must monkeypatch cwd and settings.policy.cuga_folder before calling so that
+    Caller must monkeypatch cwd and settings.workspace.cuga_folder before calling so that
     discover_skills() resolves to the test's tmp_path.
     """
     from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import (
@@ -187,13 +187,13 @@ async def test_compliance_scorer_produces_correct_score(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
     write_skill(tmp_path, COMPLIANCE_SCORER.name, COMPLIANCE_SCORER.description, COMPLIANCE_SCORER.body)
     monkeypatch.setattr(settings.skills, "enabled", True)
-    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_mode", "tools")
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_tool_names", ["load_skill"])
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+    monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "tool_names", ["load_skill"])
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)
 
     final_answer = await _run_graph(
@@ -229,9 +229,9 @@ async def test_compliance_scorer_cannot_produce_correct_score_without_skill(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
     monkeypatch.setattr(settings.skills, "enabled", False)
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)
 
     final_answer = await _run_graph(
@@ -281,13 +281,13 @@ async def test_parts_catalog_returns_internal_code(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
     write_skill(tmp_path, PARTS_CATALOG.name, PARTS_CATALOG.description, PARTS_CATALOG.body)
     monkeypatch.setattr(settings.skills, "enabled", True)
-    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_mode", "tools")
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_tool_names", ["load_skill"])
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+    monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "tool_names", ["load_skill"])
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)
 
     final_answer = await _run_graph(
@@ -319,9 +319,9 @@ async def test_parts_catalog_cannot_return_code_without_skill(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
     monkeypatch.setattr(settings.skills, "enabled", False)
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)
 
     final_answer = await _run_graph(
@@ -371,13 +371,13 @@ async def test_vendor_onboarding_uses_internal_system_names(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
     write_skill(tmp_path, VENDOR_ONBOARDING.name, VENDOR_ONBOARDING.description, VENDOR_ONBOARDING.body)
     monkeypatch.setattr(settings.skills, "enabled", True)
-    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_mode", "tools")
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_tool_names", ["load_skill"])
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+    monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "tool_names", ["load_skill"])
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)
 
     final_answer = await _run_graph(
@@ -413,9 +413,9 @@ async def test_vendor_onboarding_lacks_internal_names_without_skill(
     from cuga.config import settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
+    monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
     monkeypatch.setattr(settings.skills, "enabled", False)
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)
 
     final_answer = await _run_graph(

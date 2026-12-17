@@ -7,44 +7,40 @@ a sandbox has to put its files there too, or the agent writes a file it cannot
 read back.
 
 Deliberately not a registry. There are exactly two remote backends, they are
-selected by one setting, and a lookup table would hide that behind indirection
-without removing a single decision.
+selected by one setting (``execution.sandbox``), and a lookup table would hide
+that behind indirection without removing a single decision.
 """
 
 from __future__ import annotations
 
 from typing import Any, Optional
 
+from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import effective_sandbox
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor import CodeExecutor
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.filesystem_backend import ExecdFilesystemBackend
 from cuga.config import settings
 
-from ..execd.connection import effective_sandbox_mode
 from .backends import FilesystemBackend, HostWorkspaceBackend, RemoteSandboxBackend
 
 
 def sandbox_mode() -> str:
-    return effective_sandbox_mode(
-        str(getattr(settings.advanced_features, "sandbox_mode", "opensandbox") or "opensandbox")
-    )
+    """``execution.sandbox`` after the Manage UI execd toggle."""
+    return effective_sandbox(settings)
 
 
 def workspace_is_execd_backed() -> bool:
-    """True when the workspace lives in the execd sandbox.
-
-    Not gated on ``opensandbox_sandbox``: that flag describes a different
-    daemon and says nothing about execd.
-    """
+    """True when the workspace lives in the execd sandbox."""
     return sandbox_mode() == "execd"
 
 
 def workspace_is_sandbox_backed() -> bool:
-    """True when the workspace lives in a sandbox rather than on the host."""
-    if workspace_is_execd_backed():
-        return True
-    if not bool(getattr(settings.advanced_features, "opensandbox_sandbox", False)):
-        return False
-    return sandbox_mode() not in ("native", "local")
+    """True when the workspace lives in a sandbox rather than on the host.
+
+    Only execd and OpenSandbox hold a workspace. ``native``/``local`` keep it on
+    the host, and so does ``e2b``: there is no E2B workspace backend, and handing
+    out the OpenSandbox one there would put the files in a daemon nothing else uses.
+    """
+    return sandbox_mode() in ("execd", "opensandbox")
 
 
 def sandbox_workspace_backend(thread_id: Optional[str]) -> Any:

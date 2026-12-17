@@ -1462,7 +1462,7 @@ def test_acyclic_helper_fan_out_is_still_analyzed_not_bailed():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_verify_timeout_comes_from_settings(monkeypatch):
-    """advanced_features.pre_execute_verify_timeout replaces the 60 s default."""
+    """reflection.verify_timeout replaces the 60 s default."""
     import asyncio as _asyncio
 
     from cuga.backend.cuga_graph.nodes.cuga_lite.reflection import pre_execute as pe
@@ -1471,7 +1471,7 @@ async def test_verify_timeout_comes_from_settings(monkeypatch):
     async def never_returns(*_a, **_kw):
         await _asyncio.sleep(60)
 
-    monkeypatch.setattr(settings.advanced_features, "pre_execute_verify_timeout", 0.05, raising=False)
+    monkeypatch.setattr(settings.reflection, "verify_timeout", 0.05)
     model = MagicMock(spec=[])
     with patch.object(pe, "verify_task") as verify:
         verify.return_value.ainvoke = never_returns
@@ -1499,7 +1499,7 @@ def test_verify_timeout_defaults_to_60_seconds(monkeypatch):
     from cuga.backend.cuga_graph.nodes.cuga_lite.reflection import pre_execute as pe
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.advanced_features, "pre_execute_verify_timeout", None, raising=False)
+    monkeypatch.setattr(settings.reflection, "verify_timeout", None)
     assert pe.verify_timeout_seconds() == 60.0
 
 
@@ -1510,7 +1510,7 @@ def test_invalid_verify_timeout_falls_back_to_the_default(monkeypatch, value):
     from cuga.backend.cuga_graph.nodes.cuga_lite.reflection import pre_execute as pe
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.advanced_features, "pre_execute_verify_timeout", value, raising=False)
+    monkeypatch.setattr(settings.reflection, "verify_timeout", value)
     assert pe.verify_timeout_seconds() == 60.0
 
 
@@ -1520,5 +1520,5 @@ def test_valid_verify_timeout_is_used(monkeypatch, value):
     from cuga.backend.cuga_graph.nodes.cuga_lite.reflection import pre_execute as pe
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.advanced_features, "pre_execute_verify_timeout", value, raising=False)
+    monkeypatch.setattr(settings.reflection, "verify_timeout", value)
     assert pe.verify_timeout_seconds() == float(value)

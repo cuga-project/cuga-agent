@@ -65,8 +65,9 @@ def llm(monkeypatch):
     mgr._models.clear()
     mgr._pre_instantiated_model = None
     set_current_llm_override(None)
-    put(monkeypatch, llm={"model_name": "", "reasoning_effort": ""}, connections={"disable_ssl": None})
-    put(monkeypatch, secrets={"force_env": False, "mode": "local"})
+    put(monkeypatch, llm={"model_name": ""}, connections={"disable_ssl": None})
+    monkeypatch.setitem(settings.llm.thinking, "effort", "")
+    put(monkeypatch, secrets={"mode": "local"})
     monkeypatch.delenv("OPENAI_SSL_VERIFY", raising=False)
     yield mgr
     mgr._models.clear()
@@ -110,7 +111,7 @@ def test_model_name_precedence(llm, monkeypatch, model_settings, platform, setti
 @pytest.mark.parametrize("effort", ["high", ""])
 def test_reasoning_effort_reaches_the_rits_client(llm, monkeypatch, effort):
     monkeypatch.setenv("REASONING_EFFORT", "low")
-    put(monkeypatch, llm={"reasoning_effort": effort})
+    monkeypatch.setitem(settings.llm.thinking, "effort", effort)
     with patch("cuga.backend.llm.models._get_reasoning_chat_openai") as factory:
         llm._create_llm_instance({"platform": "rits", "model_name": "m", "max_tokens": 1, "url": "http://r"})
     assert factory.return_value.call_args.kwargs.get("reasoning_effort") == (effort or None)
@@ -153,10 +154,10 @@ def test_a_run_override_disabling_tls_reaches_the_http_clients(llm):
 
 
 @pytest.mark.parametrize("entry", ["published", "patch", "draft"])
-@pytest.mark.parametrize(("force_env", "ambient"), [(False, "ambient"), (True, "ambient"), (False, None)])
-async def test_applying_an_llm_config_never_touches_env(llm, monkeypatch, entry, force_env, ambient):
+@pytest.mark.parametrize(("mode", "ambient"), [("local", "ambient"), ("env", "ambient"), ("local", None)])
+async def test_applying_an_llm_config_never_touches_env(llm, monkeypatch, entry, mode, ambient):
     names = ("MODEL_NAME", "MODEL_TEMPERATURE", "CUGA_DISABLE_SSL")
-    put(monkeypatch, secrets={"force_env": force_env})
+    put(monkeypatch, secrets={"mode": mode})
     monkeypatch.delenv("CUGA_INTERNAL_MANAGER_MODE", raising=False)
     for name in names:
         monkeypatch.setenv(name, ambient) if ambient else monkeypatch.delenv(name, raising=False)
@@ -204,8 +205,8 @@ async def test_event_stream_runs_with_the_run_agents_model(created, monkeypatch)
             pass
 
 
-async def test_force_env_keeps_the_environment_model(created, monkeypatch):
-    put(monkeypatch, secrets={"force_env": True}, llm={"model_name": "deployment-model"})
+async def test_env_mode_keeps_the_environment_model(created, monkeypatch):
+    put(monkeypatch, secrets={"mode": "env"}, llm={"model_name": "deployment-model"})
     state = NS(agent=None, policy_system=None, current_llm="old")
     await apply.apply_published_config(state, {"llm": PUBLISHED})
     apply.apply_llm_to_state(state, PUBLISHED)
@@ -253,7 +254,7 @@ async def test_graph_roles_get_the_agents_model_and_the_outer_override_is_restor
 
 def test_cuga_folder_reaches_the_skill_registry_and_the_executor(monkeypatch):
     seen: list = []
-    put(monkeypatch, policy={"cuga_folder": "/tmp/cuga-folder"})
+    put(monkeypatch, workspace={"cuga_folder": "/tmp/cuga-folder"})
     for target in ("cuga.backend.skills.discover_skills", "cuga.backend.skills.loader.discover_skills"):
         monkeypatch.setattr(target, lambda folder=None: seen.append(folder) or [])
     monkeypatch.setattr(main, "_skills_effective_enabled", lambda: True)
@@ -292,9 +293,9 @@ def test_internal_token_does_not_publish_the_backend_url(cfg, monkeypatch):
 def test_cli_hands_host_to_children_and_reads_the_sandbox_domain(cfg, monkeypatch):
     cli._export_bind_host("10.1.2.3")
     assert os.environ["DYNACONF_SERVER__HOST"] == "10.1.2.3" and "CUGA_HOST" not in os.environ
-    put(monkeypatch, skills={"opensandbox_domain": None})
+    monkeypatch.setitem(settings.execution.opensandbox, "domain", None)
     assert cli._opensandbox_host_port() == ("localhost", 8080)
-    put(monkeypatch, skills={"opensandbox_domain": "sandbox.example:9000"})
+    monkeypatch.setitem(settings.execution.opensandbox, "domain", "sandbox.example:9000")
     assert cli._opensandbox_host_port() == ("sandbox.example", 9000)
 
 
@@ -440,10 +441,11 @@ def instructions(tmp_path, monkeypatch):
 
 
 def test_instructions_come_from_final_answer_settings(instructions, monkeypatch):
+    put(monkeypatch, final_answer={"instructions_file": "configurations/instructions/default/answer.md"})
     assert instructions.get_instructions("answer") == "default answer"
     assert instructions.get_instructions("plan") == ""
     assert instructions.get_all_instruction_keys() == ["plan", "answer"]
-    put(monkeypatch, final_answer={"instruction_set": "concise"})
+    put(monkeypatch, final_answer={"instructions_file": "./configurations/instructions/concise/answer.md"})
     assert instructions.get_instructions("FinalAnswerAgent") == "Be concise."
     instructions.set_instructions_from_one_file("## Answer\nOverride answer.")
     assert instructions.get_instructions("answer") == "Override answer."
@@ -453,15 +455,16 @@ def test_instructions_come_from_final_answer_settings(instructions, monkeypatch)
     assert not instructions.add_key_mapping("bad", "missing") and not instructions.remove_key_mapping("alias")
 
 
-@pytest.mark.parametrize("where", ["instruction_set=../../..", "path=..", "path={up}", "path=../{sib}"])
-def test_outside_instruction_paths_are_rejected(instructions, monkeypatch, tmp_path, logged, where):
+@pytest.mark.parametrize(
+    "path",
+    ["../answer.md", "./configurations/../../answer.md", "{up}/answer.md", "../{sib}/default/answer.md"],
+)
+def test_outside_instruction_paths_are_rejected(instructions, monkeypatch, tmp_path, logged, path):
     sibling = f"{tmp_path.name}_evil"
-    for folder in (tmp_path.parent, tmp_path.parent / "default", tmp_path.parent / sibling / "default"):
+    for folder in (tmp_path.parent, tmp_path.parent / sibling / "default"):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "answer.md").write_text("outside")
-    where = where.replace("path=", "instructions_base_path=").format(up=tmp_path.parent, sib=sibling)
-    key, value = where.split("=", 1)
-    put(monkeypatch, final_answer={key: value})
+    put(monkeypatch, final_answer={"instructions_file": path.format(up=tmp_path.parent, sib=sibling)})
     assert instructions.get_instructions("answer") == ""
     assert any("outside config directory" in m for m in logged)
 

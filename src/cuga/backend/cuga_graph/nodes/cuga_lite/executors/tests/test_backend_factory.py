@@ -25,41 +25,42 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture
 def mode(monkeypatch):
-    def _set(sandbox_mode, *, opensandbox_sandbox=True):
-        monkeypatch.setattr(settings.advanced_features, "sandbox_mode", sandbox_mode)
-        monkeypatch.setattr(settings.advanced_features, "opensandbox_sandbox", opensandbox_sandbox)
-        # The runtime toggle overrides sandbox_mode; pin it so other tests cannot leak execd in.
-        monkeypatch.setattr(connection, "is_enabled", lambda: sandbox_mode == "execd")
+    def _set(sandbox):
+        monkeypatch.setattr(settings.execution, "sandbox", sandbox)
+        # The runtime toggle overrides execution.sandbox; pin it so other tests cannot leak execd in.
+        monkeypatch.setattr(connection, "is_enabled", lambda: sandbox == "execd")
 
     return _set
 
 
 def test_execd_selects_the_execd_backend(mode):
     mode("execd")
+    assert factory.workspace_is_sandbox_backed() is True
     assert isinstance(factory.sandbox_workspace_backend("t1"), ExecdFilesystemBackend)
 
 
-def test_execd_does_not_need_the_opensandbox_flag(mode):
-    """``opensandbox_sandbox`` describes a different daemon."""
-    mode("execd", opensandbox_sandbox=False)
-    assert factory.workspace_is_sandbox_backed() is True
-
-
-def test_opensandbox_selects_the_server_backend(mode):
+def test_opensandbox_alone_selects_the_server_backend(mode):
+    """execution.sandbox = "opensandbox" is enough; there is no separate OpenSandbox flag."""
     mode("opensandbox")
-    assert isinstance(factory.sandbox_workspace_backend("t1"), RemoteSandboxBackend)
+    assert factory.workspace_is_sandbox_backed() is True
+    assert isinstance(factory.workspace_backend("t1"), RemoteSandboxBackend)
 
 
-@pytest.mark.parametrize("sandbox_mode", ["native", "local"])
-def test_host_modes_are_not_sandbox_backed(mode, sandbox_mode):
-    mode(sandbox_mode)
+@pytest.mark.parametrize("sandbox", ["native", "local"])
+def test_host_modes_are_not_sandbox_backed(mode, sandbox):
+    mode(sandbox)
     assert factory.workspace_is_sandbox_backed() is False
     assert isinstance(factory.workspace_backend("t1"), HostWorkspaceBackend)
 
 
-def test_opensandbox_mode_without_its_flag_falls_back_to_the_host(mode):
-    mode("opensandbox", opensandbox_sandbox=False)
+def test_e2b_does_not_get_the_opensandbox_workspace(mode):
+    """The bug fix: e2b used to get an OpenSandbox workspace when the OpenSandbox flag was on.
+
+    There is no E2B workspace backend, so the files stay on the host.
+    """
+    mode("e2b")
     assert factory.workspace_is_sandbox_backed() is False
+    assert isinstance(factory.workspace_backend("t1"), HostWorkspaceBackend)
 
 
 @pytest.mark.parametrize("method", ["walk", "read_bytes", "remove_tree", "preview_text"])

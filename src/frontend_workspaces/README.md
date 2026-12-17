@@ -30,7 +30,7 @@ This installs all workspace dependencies and runs post-install steps (e.g., `wxt
 
 ### 2. Start the Backend Server
 
-- Add `use_extension = true` to your `settings.toml` file under `advanced_features`
+- Add `use_extension = true` to your `settings.toml` file under `[browser]`
 - Run the debug VS Code configuration or start the server through the main entrypoint
 
 ### 3. Run the Extension

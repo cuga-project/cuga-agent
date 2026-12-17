@@ -74,9 +74,9 @@ def _secrets_mode() -> str:
         from cuga.config import settings
 
         sec = getattr(settings, "secrets", None)
-        return getattr(sec, "mode", "local") if sec else "local"
+        return getattr(sec, "mode", "env") if sec else "env"
     except Exception:
-        return "local"
+        return "env"
 
 
 async def seed_secrets_from_env() -> None:
@@ -84,7 +84,7 @@ async def seed_secrets_from_env() -> None:
 
     Runs once; skips any secret already present in the DB (no overwrite).
     Never runs in vault mode — Vault is the source of truth there.
-    Silently skips if CUGA_SECRET_KEY is not set (no DB backend configured).
+    Silently skips if secrets.db_encryption_key (CUGA_SECRET_KEY) is not set (no DB backend configured).
     """
     from cuga.backend.storage.secrets_store import _fernet, get_secret, set_secret
 
@@ -93,7 +93,7 @@ async def seed_secrets_from_env() -> None:
         return
 
     if not _fernet():
-        logger.debug("secrets seed: CUGA_SECRET_KEY not set, skipping DB seed")
+        logger.debug("secrets seed: secrets.db_encryption_key not set, skipping DB seed")
         return
 
     seed_map = _build_seed_map()

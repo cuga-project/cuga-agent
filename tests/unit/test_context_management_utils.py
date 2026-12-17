@@ -319,13 +319,13 @@ def test_rendered_prompt_fallback_is_visible_at_warning_level():
 
 @pytest.mark.parametrize("value", [0, -0.5, 1.5, "abc", True, float("nan")])
 def test_context_fraction_setting_falls_back_on_invalid_values(value):
-    with patch("cuga.config.settings.advanced_features.reflection_context_fraction", value, create=True):
-        assert context_fraction_setting("reflection_context_fraction") == DEFAULT_CONTEXT_FRACTION
+    with patch("cuga.config.settings.reflection.context_fraction", value):
+        assert context_fraction_setting("context_fraction") == DEFAULT_CONTEXT_FRACTION
 
 
 def test_context_fraction_setting_reads_valid_value():
-    with patch("cuga.config.settings.advanced_features.reflection_context_fraction", 0.4, create=True):
-        assert context_fraction_setting("reflection_context_fraction") == 0.4
+    with patch("cuga.config.settings.reflection.context_fraction", 0.4):
+        assert context_fraction_setting("context_fraction") == 0.4
 
 
 # ── prepare_*: one budget shared by the fields ────────────────────────────────

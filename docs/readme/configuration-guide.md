@@ -12,7 +12,7 @@ Every setting has one home and one name. The table shows where each kind of valu
 | `settings.local.toml` (yours, optional, git-ignored) | Your own non-secret choices, for example the model file and model name. |
 | Env (`.env` or the process environment) | The values of secrets and connection settings, and a few switches listed below. |
 | `DYNACONF_<SECTION>__<KEY>` env vars | Override any setting, for example in a container. |
-| `.cuga/` folder (`policy.cuga_folder`) | Policies and skills. |
+| `.cuga/` folder (`workspace.cuga_folder`) | Policies and skills. |
 
 ### Loading order
 
@@ -67,9 +67,9 @@ Parent folders, including the git repository root, are not searched: run CUGA fr
 
 - `llm.model_file` chooses the model file, for example `settings.groq.toml`. Env: `DYNACONF_LLM__MODEL_FILE`.
 - `llm.model_name` sets the model name for every agent role. Empty means the name in the model file. Env: `DYNACONF_LLM__MODEL_NAME`.
-- `llm.reasoning_effort` sets the reasoning effort (RITS). Env: `DYNACONF_LLM__REASONING_EFFORT`.
+- `llm.thinking.effort` sets the reasoning effort (`low`, `medium` or `high`), sent as `reasoning_effort` to LiteLLM and RITS. RITS sends it even when `llm.thinking.enabled` is false. It replaces `llm.reasoning_effort`. Env: `DYNACONF_LLM__THINKING__EFFORT`.
 
-Put them in the `[llm]` table of `settings.local.toml`, or set the `DYNACONF_LLM__*` env vars. The provider's API key and endpoint (`OPENAI_API_KEY`, `GROQ_API_KEY`, `WATSONX_URL`, ...) stay in `.env`.
+Put them in the `[llm]` (or `[llm.thinking]`) table of `settings.local.toml`, or set the `DYNACONF_LLM__*` env vars. The provider's API key and endpoint (`OPENAI_API_KEY`, `GROQ_API_KEY`, `WATSONX_URL`, ...) stay in `.env`.
 
 ### References: env://, db://, vault://, aws://
 
@@ -94,12 +94,34 @@ These settings hold references in `settings.toml`:
 | `connections.ssl_ca_bundle` | connection | `CUGA_SSL_CA_BUNDLE` |
 | `storage.embedding.api_key` | secret | `STORAGE_EMBEDDING_API_KEY` |
 | `storage.embedding.base_url` | connection | `STORAGE_EMBEDDING_BASE_URL` |
-| `skills.opensandbox_domain` | connection | `OPEN_SANDBOX_DOMAIN` |
+| `execution.opensandbox.domain` | connection | `OPEN_SANDBOX_DOMAIN` |
 | `service_urls.cuga_url` | connection | `CUGA_URL` |
 | `service_urls.backend_url` | connection | `CUGA_BACKEND_URL` |
 | `service_urls.api_base` | connection | `CUGA_API_BASE` |
+| `server.ssl_keyfile` | connection | `SSL_KEYFILE` |
+| `server.ssl_certfile` | connection | `SSL_CERTFILE` |
+| `secrets.db_encryption_key` | secret | `CUGA_SECRET_KEY` |
+| `secrets.vault_token` | secret | `VAULT_TOKEN` |
 
 Set the value in the env var; its `DYNACONF_*` env var also works. A literal value for a **secret** setting in `settings.toml`, `eval_config.toml`, `settings.local.toml`, or the mode or knowledge file stops startup with an error that names the file, the setting and the env var to use (model files are not checked; an empty value is not a literal). A literal **connection** value logs a warning that names the env var.
+
+When both `server.ssl_keyfile` and `server.ssl_certfile` are set (env `SSL_KEYFILE` and `SSL_CERTFILE`), `cuga start` serves the main server over HTTPS, and the registry and the knowledge MCP server call it with `https://`. They replace `auth.ssl_keyfile` and `auth.ssl_certfile`, which are no longer read.
+
+### Where secrets come from
+
+`secrets.mode` (`DYNACONF_SECRETS__MODE`) picks where a secret reference such as `OPENAI_API_KEY`, `db://name` or `vault://path` is resolved:
+
+| `secrets.mode` | Resolves from | LLM settings saved in the UI |
+|---|---|---|
+| `env` (default) | Env vars only | Ignored; the model comes from the settings files and env |
+| `local` | Vault and AWS (when configured), the DB secrets store, then env vars | Used |
+| `vault` | Vault, then env vars | Used |
+
+It replaces `secrets.force_env`: `force_env = true` is now `mode = "env"`; with `force_env = false`, keep your `mode` (`local` or `vault`).
+
+`secrets.db_encryption_key` is the Fernet key that encrypts the DB secrets store, the signed-in user's IdP token cookie and the events layer's OAuth app secrets. It defaults to `env://CUGA_SECRET_KEY`; all of these use the same key. Generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. When it is unset, the DB secrets store is off and OAuth app secrets are stored unencrypted, as before. `secrets.vault_token` (default `env://VAULT_TOKEN`) is the Vault token used with `secrets.vault_auth_method = "token"`.
+
+If you set `secrets.db_encryption_key_env` to another env var name, set `secrets.db_encryption_key = "env://THAT_NAME"` instead, or the stored secrets cannot be decrypted. Such a deployment encrypted its OAuth app secrets with `CUGA_SECRET_KEY` and its DB secrets with the other name; now both use the one key, so the data written with the other key must be entered again. Likewise, `secrets.vault_token_env = "NAME"` becomes `secrets.vault_token = "env://NAME"`.
 
 ### Env vars that stay in env
 
@@ -123,7 +145,7 @@ These env vars were removed. CUGA ignores their values and logs one warning for 
 |---|---|
 | `AGENT_SETTING_CONFIG` | `llm.model_file` (`DYNACONF_LLM__MODEL_FILE`) |
 | `MODEL_NAME` | `llm.model_name` (`DYNACONF_LLM__MODEL_NAME`) |
-| `REASONING_EFFORT` | `llm.reasoning_effort` (`DYNACONF_LLM__REASONING_EFFORT`) |
+| `REASONING_EFFORT` | `llm.thinking.effort` (`DYNACONF_LLM__THINKING__EFFORT`) |
 | `CUGA_LLM_HTTP_TIMEOUT`, `LLM_HTTP_TIMEOUT` | `connections.llm_http_timeout` (`DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT`) |
 | `STORAGE_EMBEDDING_PROVIDER`, `POLICY_EMBEDDING_PROVIDER` | `storage.embedding.provider` (`DYNACONF_STORAGE__EMBEDDING__PROVIDER`) |
 | `STORAGE_EMBEDDING_MODEL`, `POLICY_EMBEDDING_MODEL` | `storage.embedding.model` (`DYNACONF_STORAGE__EMBEDDING__MODEL`) |
@@ -132,16 +154,16 @@ These env vars were removed. CUGA ignores their values and logs one warning for 
 | `CUGA_KNOWLEDGE_PORT` | `knowledge.mcp.port` (`DYNACONF_KNOWLEDGE__MCP__PORT`) |
 | `CUGA_KNOWLEDGE_TRANSPORT` | `--transport` on the knowledge MCP server |
 | `CUGA_HOST` | `server.host` (`DYNACONF_SERVER__HOST`) |
-| `CUGA_FOLDER` | `policy.cuga_folder` (`DYNACONF_POLICY__CUGA_FOLDER`) |
+| `CUGA_FOLDER` | `workspace.cuga_folder` (`DYNACONF_WORKSPACE__CUGA_FOLDER`) |
 | `USE_LEGACY_EXECUTION` | `advanced_features.use_legacy_execution` (`DYNACONF_ADVANCED_FEATURES__USE_LEGACY_EXECUTION`) |
 | `CUGA_EVOLVE_INHERIT_LLM` | `evolve.inherit_llm` (`DYNACONF_EVOLVE__INHERIT_LLM`) |
 | `CUGA_EVENTS_ENABLED` | `events.enabled` (`DYNACONF_EVENTS__ENABLED`) |
 | `CUGA_SUPERVISOR_ROSTER` | `supervisor.roster_path` (`DYNACONF_SUPERVISOR__ROSTER_PATH`), the events roster, not `supervisor.config_path` |
-| `INSTRUCTIONS_INSTRUCTION_SET`, `INSTRUCTIONS_BASE_PATH` | `final_answer.instruction_set`, `final_answer.instructions_base_path` |
-| `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` | `<instructions_base_path>/<instruction_set>/answer.md`, or `final_answer.instructions` |
+| `INSTRUCTIONS_INSTRUCTION_SET`, `INSTRUCTIONS_BASE_PATH` | `final_answer.instructions_file` (`DYNACONF_FINAL_ANSWER__INSTRUCTIONS_FILE`) |
+| `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` | `final_answer.instructions_file` (a path to an `answer.md`), or `final_answer.instructions` |
 | `CUGA_THREAD_WORKSPACE_SEED` | `CUGA_INTERNAL_THREAD_WORKSPACE_SEED` (internal) |
 | `DOCSEARCH_LARGE_PAGE_CHARS`, `DOCSEARCH_TIMEOUT` | `--large-page-chars`, `--timeout` on the docs MCP demo server |
-| `CUGA_POLICIES_CONTENT`, `CUGA_LOAD_POLICIES` | The policies folder (`.cuga`, `policy.cuga_folder`); `policy.auto_load_policies` loads it at startup |
+| `CUGA_POLICIES_CONTENT`, `CUGA_LOAD_POLICIES` | The policies folder (`.cuga`, `workspace.cuga_folder`); `policy.auto_load_policies` loads it at startup |
 | `CUGA_MANAGER_MODE` | Nothing: `cuga start manager` sets manager mode itself |
 | `CUGA_AGENT_NAME`, `CUGA_AGENT_DESCRIPTION` | Nothing; they are no longer used |
 
@@ -426,13 +448,13 @@ npx skills add https://github.com/anthropics/skills --skill pptx -a universal
 cuga start demo_skills
 ```
 
-That preset turns on skills for the run and uses **`[advanced_features] sandbox_mode`** in [`settings.toml`](../../src/cuga/settings.toml) (default **`native`**). For **`opensandbox`**, run **`uv sync --extra opensandbox`** first so the client deps are installed and OpenSandbox can be reached.
+That preset turns on skills and shell tools for the run (**`[execution] shell_backend = "sandbox"`**, which follows `execution.sandbox`) and uses **`[execution] sandbox`** in [`settings.toml`](../../src/cuga/settings.toml) (default **`native`**). For **`opensandbox`**, run **`uv sync --extra opensandbox`** first so the client deps are installed and OpenSandbox can be reached.
 
-Skills do not turn off the security checks on generated code. Those checks have their own setting, **`[execution] enforce_code_security`** (default **`true`**), which is separate from `sandbox_mode`: `sandbox_mode` picks where code runs, and `enforce_code_security` picks whether the import allowlist, AST checks and restricted builtins apply. Set it to `false` only for trusted runs such as AppWorld benchmarks.
+Skills do not turn off the security checks on generated code. Those checks have their own setting, **`[execution] enforce_code_security`** (default **`true`**), which is separate from `execution.sandbox`: `execution.sandbox` picks where code runs, and `enforce_code_security` picks whether the import allowlist, AST checks and restricted builtins apply. Set it to `false` only for trusted runs such as AppWorld benchmarks.
 
 For Docker/Podman isolation instead, use **`uv sync --group sandbox`** then **`cuga start demo --sandbox`** and enable **`[skills]`**—see [Configurations](#configurations).
 
-For settings you keep beyond a one-off run, configure `[skills]` and `[advanced_features]` in [`settings.toml`](../../src/cuga/settings.toml) (Dynaconf env overrides apply as documented there).
+For settings you keep beyond a one-off run, configure `[skills]` and `[execution]` in [`settings.toml`](../../src/cuga/settings.toml) (Dynaconf env overrides apply as documented there). Skills need shell tools: set **`[execution] shell_backend`** to `sandbox` (follow `execution.sandbox`) or to a backend (`local`, `native`, `opensandbox`, `execd`); the default `none` turns shell tools off. It replaces `advanced_features.enable_shell_tool`.
 
 **Install a sample skill (Anthropic `pptx`)**
 
@@ -567,15 +589,28 @@ Enabling it puts tool tracking in a **timings-only** mode unless you passed
 arguments, results or errors. Coverage matches `track_tool_calls` (registry/MCP
 tools and `@tracked_tool` functions).
 
+### Tracing
+
+`observability.tracing` (`DYNACONF_OBSERVABILITY__TRACING`) picks one tracing backend:
+
+| `observability.tracing` | Traces with |
+|---|---|
+| `off` (default) | Nothing |
+| `openlit` | OpenLit (OpenTelemetry/OTLP). Set `OTEL_EXPORTER_OTLP_ENDPOINT`; see `deployment/docker-compose/openlit/` for a local stack |
+| `langfuse` | A Langfuse LangChain callback. Set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` |
+
+It replaces `observability.openlit` (now `tracing = "openlit"`) and `advanced_features.langfuse_tracing` (now `tracing = "langfuse"`). Only one backend runs at a time; if you turned on both before, pick one. Any other value stops startup. If it comes in through a settings reload, it is logged and tracing is off.
+
 ### Configuring the final answer
 
-Everything about the final answer lives behind four knobs — this table is the map:
+Everything about the final answer lives behind five knobs — this table is the map:
 
 | What | Where | Notes |
 |---|---|---|
 | Which LLM composes it | `[agent.final_answer.model]` (model TOMLs) | existing |
 | Whether the composer runs | `features.final_answer` (mode TOMLs) | `fast` mode disables it |
 | Guidance for the composer | `[final_answer].instructions` | fills the composer prompt's instructions slot — **ignored in default Lite mode**; use `special_instructions` / SDK `final_answer="..."` there |
+| Guidance from a file | `[final_answer].instructions_file` | path to an `answer.md`, relative to the cuga package; empty (the default) = none. See Special Instructions Configuration below |
 | Deterministic shaping | `[final_answer].function` | dotted path to a pure `(str) -> str` — imported **and called** with the answer, so point only at trusted code |
 
 ```toml
@@ -879,6 +914,13 @@ To add a remote agent via A2A, pass an external config in `agents`: `"analytics"
 
 You can also load agents from YAML with `CugaSupervisor.from_yaml("path/to/config.yaml")`. Enable the supervisor in `settings.toml` under `[supervisor]` when using the server.
 
+### Serving CUGA over A2A
+
+Set `a2a.enabled = true` to mount the A2A router and serve an AgentCard at `/.well-known/agent.json`. The `[a2a]` table in `settings.toml` lists the card fields.
+
+- `a2a.agent_version`: the version in the AgentCard. The shipped placeholder `"0.0.0"` (or an empty value) means the installed `cuga` package version.
+- `a2a.auth_required`: when true, the AgentCard only advertises a bearer security scheme, so A2A clients send a bearer token. CUGA does not check that token itself. Set it to true only when a gateway in front of CUGA checks the token.
+
 ### Agent Client Protocol (ACP) over stdio
 
 CUGA implements stable v1 of the [Agent Client Protocol](https://agentclientprotocol.com/) in both local stdio directions. Install the optional SDK with `pip install "cuga[acp]"` (or `uv sync --extra acp` from this repository).
@@ -1045,10 +1087,12 @@ CUGA automatically proxies `/functions/call` requests to the registry when using
 
 Edit `./src/cuga/settings.toml`:
 ```toml
-[advanced_features]
-e2b_sandbox = true
-e2b_sandbox_mode = "per-session"  # Options: "per-session" | "single" | "per-call"
-e2b_sandbox_ttl = 600  # Cache TTL in seconds (10 minutes)
+[execution]
+python_backend = "e2b"  # Generated Python runs in E2B
+
+[execution.e2b]
+lifecycle = "per-session"  # Options: "per-session" | "single" | "per-call"
+idle_ttl = 600  # Idle timeout in seconds (10 minutes)
 ```
 
 ### Sandbox Modes:
@@ -1086,21 +1130,21 @@ E2B will automatically execute code in cloud sandboxes. You'll see logs indicati
 <details>
 <summary> Remote execd sandbox: isolation model</summary>
 
-With **`[advanced_features] sandbox_mode = "execd"`**, or with the sandbox turned on in **Manage → Code sandbox**, generated Python, `run_command`, the filesystem tools and the workspace panel run in a remote sandbox behind sandbox-api. Connection settings (`execd_url`, `execd_api_key`, `sandbox_secret_dir`, `sandbox_callback_url`, `execd_package_index`) are described in [`settings.toml`](../../src/cuga/settings.toml).
+With **`[execution] sandbox = "execd"`**, or with the sandbox turned on in **Manage → Code sandbox**, generated Python, `run_command`, the filesystem tools and the workspace panel run in a remote sandbox behind sandbox-api. Connection settings (`[execution.execd]` `url`, `api_key`, `secret_dir`, `callback_url`, `package_index`) are described in [`settings.toml`](../../src/cuga/settings.toml).
 
-The connection comes from the deployment: the sandbox secret mounted at `sandbox_secret_dir`, or `execd_url` / `execd_api_key`. **Manage → Code sandbox** appears only when one of them is configured, and only switches the sandbox on or off. It does not take a URL or key.
+The connection comes from the deployment: the sandbox secret mounted at `execution.execd.secret_dir`, or `execution.execd.url` / `execution.execd.api_key`. **Manage → Code sandbox** appears only when one of them is configured, and only switches the sandbox on or off. It does not take a URL or key.
 
 **What keeps conversations apart.** The sandbox does, not CUGA. Each conversation gets its own kernel (a separate process) and its own workspace, `/workspace/<thread_id>`. Code in one conversation cannot read, change or list another conversation's files, and cannot reach execd or Jupyter inside the sandbox. This requires a sandbox-api build that passes its workspace isolation test (`scripts/25_test_workspace_isolation.sh` in the sandbox-api repo).
 
 **What does not.** Inside its own conversation, agent code runs with the same restrictions as under the local executor: safe builtins, the import allowlist, and only its own tools and variables, not the kernel's helpers. CUGA also answers only the tools a code block names, so tool approval sees every tool that runs. These restrictions run in the same process as the code, so they are not a boundary. Treat the sandbox's filesystem and network policy as the security boundary.
 
-**Tools.** Tools run in CUGA, not in the sandbox. The sandbox calls them back at `{sandbox_callback_url}/sandbox/tools/call`. Each code block carries its own signed token, so one conversation cannot call another conversation's tools.
+**Tools.** Tools run in CUGA, not in the sandbox. The sandbox calls them back at `{execution.execd.callback_url}/sandbox/tools/call`. Each code block carries its own signed token, so one conversation cannot call another conversation's tools.
 
 **Before you turn it on:**
 
-- Allow egress from the sandbox only to `sandbox_callback_url` and to the package index. Egress is denied by default.
+- Allow egress from the sandbox only to `execution.execd.callback_url` and to the package index. Egress is denied by default.
 - Use a sandbox-api version that accepts `envs` on `POST /command`. CUGA sends the venv, the package index and the file-tool operands there.
-- Do not put credentials in `execd_package_index`. Agent code can read it.
+- Do not put credentials in `execution.execd.package_index`. Agent code can read it.
 - Packages that a conversation installs go into its own venv. The image's packages are shared.
 - Deleting a conversation releases its kernel. Turning the sandbox off releases the kernels this process holds; kernels from before a restart or on other replicas stay until sandbox-api's TTL. Workspace files stay in the sandbox either way.
 
@@ -1152,7 +1196,7 @@ These profiles tune code generation, reflection, and related feature flags. Grap
 
 - Opens inside browser extension like web mode
 - Can execute both API/Tools tasks and web page tasks simultaneously
-- Starts from configurable URL defined in `demo_mode.start_url`
+- Starts from configurable URL defined in `browser.start_url`
 - Most versatile mode for complex workflows combining web and API operations
 
 ## Configuration
@@ -1160,7 +1204,7 @@ These profiles tune code generation, reflection, and related feature flags. Grap
 Edit `./src/cuga/settings.toml`:
 
 ```toml
-[demo_mode]
+[browser]
 start_url = "https://opensource-demo.orangehrmlive.com/web/index.php/auth/login"  # Starting URL for hybrid mode
 
 
@@ -1298,19 +1342,19 @@ See `docs/design/pluggable-shortlister.md` for the full design.
 
 ## What it is
 
-By default CUGA Lite works in **CodeAct**: the model writes a Python block and the sandbox runs it. `cuga_lite_execution_mode = "function_calling"` switches to native tool calls: the model emits `tool_calls`, CUGA translates them into a short internal block that the same sandbox runs (same approval check, VERIFY gate, budgets, tracker, timeout and variables), and replies with one `ToolMessage` per call id, so the model reads the results before it calls again or answers. The block is never shown to the model or persisted; its transcript stays native. Tools are advertised through `bind_tools`; a short dedicated prompt replaces the CodeAct prompt.
+By default CUGA Lite works in **CodeAct**: the model writes a Python block and the sandbox runs it. `[cuga_lite] execution_mode = "function_calling"` switches to native tool calls: the model emits `tool_calls`, CUGA translates them into a short internal block that the same sandbox runs (same approval check, VERIFY gate, budgets, tracker, timeout and variables), and replies with one `ToolMessage` per call id, so the model reads the results before it calls again or answers. The block is never shown to the model or persisted; its transcript stays native. Tools are advertised through `bind_tools`; a short dedicated prompt replaces the CodeAct prompt.
 
-**Step discipline** (`cuga_lite_step_discipline = "one_tool_per_step"`) works in both modes: only the first tool call of a step is attempted — success or error, that is the result the model reads before it decides the next call. CodeAct keeps the block's variables (including that first result); function-calling answers the extra calls with a "deferred" reply.
+**Step discipline** (`[cuga_lite] step_discipline = "one_tool_per_step"`) works in both modes: only the first tool call of a step is attempted — success or error, that is the result the model reads before it decides the next call. CodeAct keeps the block's variables (including that first result); function-calling answers the extra calls with a "deferred" reply.
 
 ## Configuration
 
 | Key | Default | Values |
 |---|---|---|
-| `cuga_lite_execution_mode` | `"codeact"` | `codeact` \| `function_calling` (alias `fc`) |
-| `cuga_lite_step_discipline` | `"off"` | `off` \| `one_tool_per_step` |
-| `cuga_lite_fc_prompt_fragments` | `[]` | Opt-in prompt lines for function-calling mode. `evidence_first`: call a tool before answering, never answer from prior knowledge |
+| `cuga_lite.execution_mode` | `"codeact"` | `codeact` \| `function_calling` (alias `fc`) |
+| `cuga_lite.step_discipline` | `"off"` | `off` \| `one_tool_per_step` |
+| `cuga_lite.fc_prompt_fragments` | `[]` | Opt-in prompt lines for function-calling mode. `evidence_first`: call a tool before answering, never answer from prior knowledge |
 
-Precedence, highest first: raw keys in `configurable` → per-invoke `invoke(..., execution_mode=..., step_discipline=...)` → constructor `CugaAgent(execution_mode=..., step_discipline=...)` → per-model runtime profile → `[advanced_features]` in `settings.toml` (also where `DYNACONF_ADVANCED_FEATURES__CUGA_LITE_EXECUTION_MODE` lands). An unknown value falls back to the default with a warning.
+Precedence, highest first: raw keys in `configurable` (`cuga_lite_execution_mode`, `cuga_lite_step_discipline`, `cuga_lite_fc_prompt_fragments`) → per-invoke `invoke(..., execution_mode=..., step_discipline=...)` → constructor `CugaAgent(execution_mode=..., step_discipline=...)` → per-model runtime profile → `[cuga_lite]` in `settings.toml` (also where `DYNACONF_CUGA_LITE__EXECUTION_MODE` lands). An unknown value falls back to the default with a warning.
 
 ```python
 agent = CugaAgent(tools=[...], execution_mode="function_calling", step_discipline="one_tool_per_step")
@@ -1321,11 +1365,11 @@ result = await agent.invoke("...", execution_mode="codeact")   # per-call overri
 ## Gotchas
 
 - **Tool-approval policies** apply exactly as in CodeAct: the approval check runs on the translated block, so a policy on a tool name pauses the run before the call and the approved call resumes into the sandbox.
-- Bind mode `none` (the default) is upgraded in function-calling mode to advertise exactly the tools the sandbox could call, plus `find_tools` whenever the prompt advertises it (set `configurable["cuga_lite_bind_tools_include_find_tools"] = False` to opt out). Past `cuga_lite_bind_tools_max_count` (128) the bind-cap shortlister runs every turn; `[shortlister.bind_cap] strategy = "embedding"` avoids the extra LLM call.
+- Bind mode `none` (the default) is upgraded in function-calling mode to advertise exactly the tools the sandbox could call, plus `find_tools` whenever the prompt advertises it (set `configurable["cuga_lite_bind_tools_include_find_tools"] = False` to opt out). Past `cuga_lite.bind_tools.max_count` (128) the bind-cap shortlister runs every turn; `[shortlister.bind_cap] strategy = "embedding"` avoids the extra LLM call.
 - Tool names providers reject (over 64 characters, or with characters outside `[A-Za-z0-9_-]`) are bound under a provider-safe alias; the model calls the alias, the real tool runs, and the reply keeps the alias.
 - A provider that rejects a malformed native call but returns the attempt (Groq `tool_use_failed`) gets it back as a real call; a retryable rejection is retried once, then the turn ends with a clear error.
 - The bundled CodeAct few-shot demos are not sent in function-calling mode; pass your own through `configurable["mcp_few_shot_examples"]`.
-- Tools run in-process and sequentially, on the local executor even when `e2b_sandbox` is on. One turn's calls are one block, bounded by `sandbox_execution_timeout` as a whole; results computed before a timeout are kept. The pre-execute VERIFY gate applies in both modes; reflection is CodeAct-only for now.
+- Tools run in-process and sequentially, on the local executor even when `execution.python_backend = "e2b"`. One turn's calls are one block, bounded by `execution.sandbox_timeout` as a whole; results computed before a timeout are kept. The pre-execute VERIFY gate applies in both modes; reflection is CodeAct-only for now.
 - Each result is kept as a variable (`tool_result_<call id>`): a large result is truncated in the reply to `execution_output_max_length` but survives whole for later turns, and a later CodeAct turn on the same thread can use it by name.
 - Function-calling needs tools bound natively: if `bind_tools` fails or the model does not support it, or the agent has no executable tools, the run stops with a clear error (fail closed) instead of silently answering without tools. A static prompt is ignored in this mode.
 - A thread can switch modes between turns: results from function-calling turns are shown to a later CodeAct turn as text and as variables.
@@ -1336,7 +1380,7 @@ result = await agent.invoke("...", execution_mode="codeact")   # per-call overri
 |---|---|---|
 | Tool-approval policies, pre-execute VERIFY, tool-call budgets, block timeout, variables | Yes | Yes: the same checks, run on the translated block |
 | Reflection | Yes | No (CodeAct only for now) |
-| Execution backend | The configured sandbox | Always the local executor, even with `e2b_sandbox = true` |
+| Execution backend | The configured sandbox | Always the local executor, even with `execution.python_backend = "e2b"` |
 | Step discipline | Yes | Yes |
 | `find_tools` | Called from code | Bound as a native tool when the prompt advertises it |
 | Bundled few-shot demos, static prompt | Yes | Not used |
@@ -1349,7 +1393,7 @@ result = await agent.invoke("...", execution_mode="codeact")   # per-call overri
 
 Function calling reuses the CodeAct pipeline, and three CodeAct behaviors changed with it in #777:
 
-- **Variables survive a tool-call budget error** (kept by decision in #976). When a call is refused because a budget is spent (`max_tool_calls_per_block`, `max_tool_calls_per_run` or `max_tool_calls_per_thread`), the variables the block computed before that call are kept, as after a timeout or `exit()`. Before, they were dropped with the error. This applies to the local and execd executors, not E2B.
+- **Variables survive a tool-call budget error** (kept by decision in #976). When a call is refused because a budget is spent (`tool_calls.max_per_block`, `tool_calls.max_per_run` or `tool_calls.max_per_thread`), the variables the block computed before that call are kept, as after a timeout or `exit()`. Before, they were dropped with the error. This applies to the local and execd executors, not E2B.
 - **Saved messages keep their type.** `AgentState` message lists (`CugaAgent` and server threads) are saved by their runtime type and rebuilt as the same message classes on load, so an assistant turn keeps its `tool_calls` and a tool reply its `tool_call_id`. Threads saved before the change still load.
 - **CodeAct can read native tool replies.** On a thread that switches modes, results from a function-calling turn reach the next CodeAct turn as `Tool result (<tool>):` text.
 
@@ -1360,27 +1404,18 @@ Function calling reuses the CodeAct pipeline, and three CodeAct behaviors change
 
 ## How It Works
 
-Custom instructions support `## Plan` for execution guidance and `## Answer` for final-response formatting. Unsectioned text is treated as plan guidance. The default instruction set keeps reusable answer instructions in `answer.md`; runtime plan instructions can be supplied by clients such as Langflow.
+Custom instructions support `## Plan` for execution guidance and `## Answer` for final-response formatting. Unsectioned text is treated as plan guidance. Reusable answer instructions can live in an `answer.md` file; runtime plan instructions can be supplied by clients such as Langflow.
 
 ## Configuration
 
-```
-configurations/
-└── instructions/
-    ├── default/
-    │   └── answer.md
-    └── [other instruction sets]/
-```
-
-Choose the instruction set in the `[final_answer]` table, for example in `settings.local.toml`:
+Point `final_answer.instructions_file` at your `answer.md`, for example in `settings.local.toml`:
 
 ```toml
 [final_answer]
-instruction_set = "default"  # or any instruction set above
-instructions_base_path = "./configurations/instructions"  # relative to the cuga package
+instructions_file = "./my_instructions/answer.md"  # relative to the cuga package; empty = none (the default)
 ```
 
-The answer instructions are read from `<instructions_base_path>/<instruction_set>/answer.md`. The env vars are `DYNACONF_FINAL_ANSWER__INSTRUCTION_SET` and `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_BASE_PATH`. The old `configurations/instructions/instructions.toml` file and its `INSTRUCTIONS_*` env vars are gone (see [Removed env names](#removed-env-names)).
+The path is relative to the cuga package and must stay inside it. The env var is `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_FILE`. An empty value adds no answer instructions. The old `final_answer.instruction_set` and `final_answer.instructions_base_path` keys are removed: set `instructions_file` to `<instructions_base_path>/<instruction_set>/answer.md` instead. The old `configurations/instructions/instructions.toml` file and its `INSTRUCTIONS_*` env vars are gone (see [Removed env names](#removed-env-names)).
 
 </details>
 

@@ -46,12 +46,14 @@ env:
   DYNACONF_AUTH__IAM_PROXY_SKIP_VERIFY: "false"
   DYNACONF_STORAGE__MODE: "local"
   DYNACONF_STORAGE__POSTGRES_URL: ""
-  DYNACONF_SECRETS__FORCE_ENV: "false"
+  # Where secrets come from: env (env vars only) | local (Vault, AWS, DB, then env) | vault
+  DYNACONF_SECRETS__MODE: "local"
   DYNACONF_SECRETS__VAULT_SKIP_VERIFY: "false"
-  DYNACONF_OBSERVABILITY__OPENLIT: "false"
+  # One tracing backend: off | openlit | langfuse
+  DYNACONF_OBSERVABILITY__TRACING: "off"
   # Airgapped: bundled OpenLit pricing when empty; LiteLLM uses local cost map.
   # DYNACONF_OBSERVABILITY__PRICING_JSON: ""
-  DYNACONF_OBSERVABILITY__LITELLM_LOCAL_MODEL_COST_MAP: "true"
+  DYNACONF_LLM__LITELLM_LOCAL_MODEL_COST_MAP: "true"
   OTEL_EXPORTER_OTLP_ENDPOINT: ""
   # Sandbox tool-callback address. Leave unset: the chart derives it per release as
   # http://<fullname>.<namespace>.svc.cluster.local:<service.port>, the host the sandbox egress
@@ -59,7 +61,7 @@ env:
   # The default is plain HTTP: block tokens, arguments and results are unencrypted and a token
   # stays valid while its block runs. Use it only on a trusted in-cluster network; elsewhere set
   # an HTTPS address here (e.g. through a TLS proxy that still reaches this pod).
-  # DYNACONF_ADVANCED_FEATURES__SANDBOX_CALLBACK_URL: ""
+  # DYNACONF_EXECUTION__EXECD__CALLBACK_URL: ""
 
 # Name of an existing Secret containing sensitive env vars.
 # When set, sensitive keys are sourced via secretKeyRef instead of plain value.

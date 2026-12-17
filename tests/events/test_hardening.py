@@ -129,7 +129,9 @@ def test_oauth_app_store_encrypts_the_client_secret(monkeypatch):
     pytest.importorskip("cryptography")
     from cryptography.fernet import Fernet
 
-    monkeypatch.setenv("CUGA_SECRET_KEY", Fernet.generate_key().decode())
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.secrets, "db_encryption_key", Fernet.generate_key().decode())
     s = oauth.OAuthAppStore(":memory:")
     s.set("t1", "box", "cid-123", "SUPER-SECRET", "a b")
 
@@ -141,9 +143,11 @@ def test_oauth_app_store_encrypts_the_client_secret(monkeypatch):
 
 
 def test_oauth_app_store_stays_plaintext_without_a_key(monkeypatch):
-    """No CUGA_SECRET_KEY → dev parity with .env, and pre-existing plaintext rows still read. The
+    """No encryption key → dev parity with .env, and pre-existing plaintext rows still read. The
     `fernet:` marker is what lets both live in one column, so there is no migration."""
-    monkeypatch.delenv("CUGA_SECRET_KEY", raising=False)
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.secrets, "db_encryption_key", None)
     s = oauth.OAuthAppStore(":memory:")
     s.set("t1", "box", "cid", "plain-secret")
     assert s._db.execute("SELECT client_secret FROM oauth_app").fetchone()[0] == "plain-secret"

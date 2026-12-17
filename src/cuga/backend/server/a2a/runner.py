@@ -83,7 +83,7 @@ def _settings_to_card_dict(a2a_settings: Any) -> dict[str, Any]:
     return {
         "agent_name": getattr(a2a_settings, "agent_name", "cuga"),
         "agent_description": getattr(a2a_settings, "agent_description", "CUGA agent exposed over A2A."),
-        "agent_version": getattr(a2a_settings, "agent_version", "0.0.0"),
+        "agent_version": getattr(a2a_settings, "agent_version", ""),
         "agent_url": getattr(a2a_settings, "agent_url", "http://localhost:8000"),
         "auth_required": getattr(a2a_settings, "auth_required", False),
         "skill_ids": list(getattr(a2a_settings, "skill_ids", []) or []),
@@ -109,12 +109,8 @@ def build_a2a_router_for_settings(
     elif event_stream_func is not None:
         from cuga.backend.server.a2a.simple_runner import SimpleA2ARunner
 
-        auto_approve = bool(getattr(a2a_settings, "auto_approve", False))
-        runner = SimpleA2ARunner(app_state, event_stream_func, auto_approve=auto_approve)
-        logger.info(
-            "A2A inbound: routing requests through simple runner (direct CUGA agent, auto_approve=%s)",
-            auto_approve,
-        )
+        runner = SimpleA2ARunner(app_state, event_stream_func)
+        logger.info("A2A inbound: routing requests through simple runner (direct CUGA agent)")
     else:
         runner = PlaceholderA2ARunner()
         logger.warning(

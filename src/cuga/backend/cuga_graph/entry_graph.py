@@ -81,7 +81,7 @@ class CugaEntryGraph:
         self.langfuse_handler = langfuse_handler
         self.policy_system = policy_system or PolicyConfigurable.get_instance()
         self.tool_provider = tool_provider
-        self.cuga_folder = cuga_folder if cuga_folder is not None else settings.policy.cuga_folder
+        self.cuga_folder = cuga_folder if cuga_folder is not None else settings.workspace.cuga_folder
         self.filesystem_sync = (
             filesystem_sync if filesystem_sync is not None else settings.policy.filesystem_sync
         )

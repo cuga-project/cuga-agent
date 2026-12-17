@@ -19,7 +19,14 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from cuga.config import PACKAGE_ROOT, TRAJECTORY_DATA_DIR, get_user_data_path, settings
+from cuga.config import (
+    PACKAGE_ROOT,
+    TRAJECTORY_DATA_DIR,
+    get_user_data_path,
+    normalized_sandbox,
+    server_ssl_files,
+    settings,
+)
 from cuga.configurations.instructions_manager import InstructionsManager
 from cuga.backend.cuga_graph.policy.cli import app as policy_app
 from cuga.cli.purge_cmds import purge_app
@@ -89,15 +96,18 @@ def _warn_if_secrets_unauthenticated(service: str | None = None) -> None:
 
 
 def _demo_uses_ssl() -> bool:
-    return bool(os.environ.get("SSL_KEYFILE", "").strip() and os.environ.get("SSL_CERTFILE", "").strip())
+    return server_ssl_files() is not None
 
 
 def _demo_port() -> int:
     return int(os.environ.get("DYNACONF_SERVER_PORTS__DEMO", str(settings.server_ports.demo)))
 
 
+# `cuga start` waits for the demo Uvicorn process: about this many polls 0.5s apart (~3.5 min).
+_DEMO_SERVER_STARTUP_MAX_RETRIES = 420
+
+
 def _make_app_manager() -> AppManager:
-    sp = settings.server_ports
     return AppManager(
         process_registry=direct_processes,
         run_service=lambda n, c, e: run_direct_service(n, c, env_vars=e),
@@ -107,7 +117,7 @@ def _make_app_manager() -> AppManager:
         wait_http=lambda p, n: wait_for_server(
             p,
             n,
-            max_retries=int(sp.demo_server_startup_max_retries) if p == _demo_port() else 240,
+            max_retries=_DEMO_SERVER_STARTUP_MAX_RETRIES if p == _demo_port() else 240,
             https=_demo_uses_ssl() and p == _demo_port(),
         ),
     )
@@ -116,21 +126,24 @@ def _make_app_manager() -> AppManager:
 def _apply_demo_skills_env() -> None:
     """Turn on skills + shell tools for spawned demo/registry (Dynaconf-style env)."""
     os.environ["DYNACONF_SKILLS__ENABLED"] = "true"
-    os.environ["DYNACONF_ADVANCED_FEATURES__ENABLE_SHELL_TOOL"] = "true"
-    os.environ["DYNACONF_ADVANCED_FEATURES__REFLECTION_ENABLED"] = "true"
+    os.environ["DYNACONF_EXECUTION__SHELL_BACKEND"] = "sandbox"
+    os.environ["DYNACONF_REFLECTION__ENABLED"] = "true"
 
-    sandbox_mode = getattr(settings.advanced_features, "sandbox_mode", "opensandbox")
-    if sandbox_mode in ("native", "local"):
-        os.environ["DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE"] = sandbox_mode
-        os.environ["DYNACONF_ADVANCED_FEATURES__OPENSANDBOX_SANDBOX"] = "false"
-    else:
-        os.environ["DYNACONF_ADVANCED_FEATURES__OPENSANDBOX_SANDBOX"] = "true"
+    # Pass the sandbox on as configured (after the macOS fallback): shell tools,
+    # filesystem tools and the workspace all follow execution.sandbox.
+    os.environ["DYNACONF_EXECUTION__SANDBOX"] = _configured_sandbox()
+
+
+def _configured_sandbox() -> str:
+    return normalized_sandbox(getattr(settings.execution, "sandbox", None))
 
 
 def _apply_local_demo_workspace_env() -> None:
     """Demos that use ./cuga_workspace with runtime filesystem tools — not OpenSandbox /tmp paths from settings.toml."""
-    os.environ["DYNACONF_ADVANCED_FEATURES__ENABLE_SHELL_TOOL"] = "false"
-    os.environ["DYNACONF_ADVANCED_FEATURES__OPENSANDBOX_SANDBOX"] = "false"
+    os.environ["DYNACONF_EXECUTION__SHELL_BACKEND"] = "none"
+    if _configured_sandbox() == "opensandbox":
+        # Keep the workspace on the host: these demos never start OpenSandbox.
+        os.environ["DYNACONF_EXECUTION__SANDBOX"] = "local"
     os.environ["DYNACONF_SKILLS__ENABLED"] = "false"
 
 
@@ -182,7 +195,7 @@ def _export_bind_host(host: str) -> None:
 
 def _opensandbox_host_port() -> Tuple[str, int]:
     # Align with OpenSandboxExecutor._get_connection_config.
-    raw = (str(settings.get("skills.opensandbox_domain") or "")).strip() or "localhost:8080"
+    raw = (str(settings.get("execution.opensandbox.domain") or "")).strip() or "localhost:8080"
     if ":" in raw:
         host, port_s = raw.rsplit(":", 1)
         try:
@@ -193,7 +206,7 @@ def _opensandbox_host_port() -> Tuple[str, int]:
 
 
 def _check_opensandbox_reachable() -> bool:
-    """TCP check to OpenSandbox (settings.skills.opensandbox_domain, same host:port as the executor)."""
+    """TCP check to OpenSandbox (settings.execution.opensandbox.domain, same host:port as the executor)."""
     host, port = _opensandbox_host_port()
     try:
         with socket.create_connection((host, port), timeout=2.0):
@@ -213,7 +226,7 @@ def _check_opensandbox_reachable() -> bool:
                 "[cyan]uv pip install opensandbox-server[/cyan]\n"
                 "[cyan]opensandbox-server init-config ~/.sandbox.toml --example docker[/cyan]\n"
                 "[cyan]opensandbox-server[/cyan]\n\n"
-                "Then retry this command. Override the server address (setting [cyan]skills.opensandbox_domain[/cyan]) "
+                "Then retry this command. Override the server address (setting [cyan]execution.opensandbox.domain[/cyan]) "
                 "with the [cyan]OPEN_SANDBOX_DOMAIN[/cyan] env var if needed.",
                 title="[yellow]OpenSandbox not reachable[/yellow]",
                 border_style="yellow",
@@ -474,7 +487,7 @@ def start_extension_browser_if_configured():
     """
     global _playwright_thread, _playwright_started
 
-    use_extension = getattr(getattr(settings, "advanced_features", {}), "use_extension", False)
+    use_extension = getattr(getattr(settings, "browser", {}), "use_extension", False)
     if not use_extension:
         return
 
@@ -513,7 +526,7 @@ def start_extension_browser_if_configured():
                 )
                 # Open a page to the demo start URL (if available), otherwise about:blank
                 try:
-                    start_url = getattr(getattr(settings, "demo_mode", {}), "start_url", None)
+                    start_url = getattr(getattr(settings, "browser", {}), "start_url", None)
                 except Exception:
                     start_url = None
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -1449,7 +1462,7 @@ def start(
     if service in ("demo", "demo_skills"):
         if service == "demo_skills":
             _apply_demo_skills_env()
-            if getattr(settings.advanced_features, "sandbox_mode", "opensandbox") == "opensandbox":
+            if _configured_sandbox() == "opensandbox":
                 _uv_sync_opensandbox_extra()
                 if not _check_opensandbox_reachable():
                     raise typer.Exit(1)
@@ -1553,8 +1566,8 @@ def start(
         os.environ["DYNACONF_KNOWLEDGE__AGENT_LEVEL_ENABLED"] = "true"
         os.environ["DYNACONF_KNOWLEDGE__SESSION_LEVEL_ENABLED"] = "true"
         # Same local-workspace posture as every other demo preset: without this
-        # the spawned server inherits opensandbox_sandbox=true from settings.toml
-        # and /api/workspace/tree tries to reach a Docker OpenSandbox that this
+        # a spawned server with execution.sandbox = "opensandbox"
+        # has /api/workspace/tree try to reach a Docker OpenSandbox that this
         # mode never starts (surfaces as ConnectError + 503 on every UI poll).
         _apply_local_demo_workspace_env()
         ensure_managed_mcp_file_exists(get_managed_mcp_path())

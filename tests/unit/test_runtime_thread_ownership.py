@@ -108,7 +108,7 @@ async def runtime(monkeypatch, request):
     monkeypatch.setattr(main, "_dispatch_slash_for_stream", AsyncMock(return_value=None))
     monkeypatch.setattr(main.settings.evolve, "enabled", False)
     monkeypatch.setattr(main.settings.advanced_features, "mode", "api")
-    monkeypatch.setattr(main.settings.advanced_features, "langfuse_tracing", False)
+    monkeypatch.setattr(main.settings.observability, "tracing", "off")
     from cuga.backend import agent_spawn
     from cuga.backend.knowledge import sources
 

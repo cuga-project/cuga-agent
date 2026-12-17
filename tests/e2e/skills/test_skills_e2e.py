@@ -234,10 +234,10 @@ class TestSkillsCugaLiteIntegration:
 
     Required monkeypatches in every test:
       - settings.skills.enabled = True
-      - settings.policy.cuga_folder = str(tmp_path / ".cuga")
-      - settings.advanced_features.enable_shell_tool = True
+      - settings.workspace.cuga_folder = str(tmp_path / ".cuga")
+      - settings.execution.shell_backend = "sandbox"
           (skills block cleared at prompt_utils.py:539-541 when False)
-      - settings.advanced_features.cuga_lite_nl_auto_continue = False
+      - settings.cuga_lite.nl_auto_continue = False
       - settings.policy.enabled = False
     """
 
@@ -257,10 +257,10 @@ class TestSkillsCugaLiteIntegration:
         write_skill(tmp_path, SUMMARIZE_REPORT.name, SUMMARIZE_REPORT.description, SUMMARIZE_REPORT.body)
 
         monkeypatch.setattr(settings.skills, "enabled", True)
-        monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
-        monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+        monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
+        monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
         monkeypatch.setattr(settings.policy, "enabled", False)
-        monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
+        monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
 
         capture_model = CaptureChatModel(responses=[AIMessage(content="I will summarize.")])
         graph = create_cuga_lite_graph(
@@ -301,12 +301,12 @@ class TestSkillsCugaLiteIntegration:
         write_skill(tmp_path, DATA_EXTRACTOR.name, DATA_EXTRACTOR.description, DATA_EXTRACTOR.body)
 
         monkeypatch.setattr(settings.skills, "enabled", True)
-        monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
-        monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+        monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
+        monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
         monkeypatch.setattr(settings.policy, "enabled", False)
-        monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
-        monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_mode", "tools")
-        monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_tool_names", ["load_skill"])
+        monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
+        monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
+        monkeypatch.setattr(settings.cuga_lite.bind_tools, "tool_names", ["load_skill"])
 
         capture_model = CaptureChatModel(responses=[AIMessage(content="Done.")])
         graph = create_cuga_lite_graph(
@@ -342,10 +342,10 @@ class TestSkillsCugaLiteIntegration:
         monkeypatch.chdir(tmp_path)
 
         monkeypatch.setattr(settings.skills, "enabled", True)
-        monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
-        monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+        monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
+        monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
         monkeypatch.setattr(settings.policy, "enabled", False)
-        monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
+        monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
 
         capture_model = CaptureChatModel(responses=[AIMessage(content="Done.")])
         graph = create_cuga_lite_graph(

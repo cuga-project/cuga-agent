@@ -597,7 +597,6 @@ export function ManagePage() {
   const [llmUseSavedSecret, setLlmUseSavedSecret] = useState(false);
   const [llmSecretsList, setLlmSecretsList] = useState<{ id: string; description?: string; ref: string }[]>([]);
   const [llmForceEnv, setLlmForceEnv] = useState(false);
-  const [llmSecretsMode, setLlmSecretsMode] = useState<string>("local");
   const [llmInlineCreate, setLlmInlineCreate] = useState(false);
   const [llmInlineCreateValue, setLlmInlineCreateValue] = useState("");
   const [llmInlineCreateKey, setLlmInlineCreateKey] = useState("");
@@ -993,7 +992,6 @@ export function ManagePage() {
         setLlmForceEnv(!!cfg.force_env);
         mode = cfg.mode || "local";
       }
-      setLlmSecretsMode(mode);
       if (secretsRes.ok) {
         const data = await secretsRes.json();
         const raw: { id: string; description?: string; source?: string }[] = data.secrets || data.overrides || [];
@@ -1714,11 +1712,11 @@ export function ManagePage() {
 
               {agentKind !== "supervisor" && (
               <AccordionItem title="LLM Configuration" open>
-                  {llmSecretsMode === "local" && llmForceEnv ? (
+                  {llmForceEnv ? (
                     <InlineNotification
                       kind="info"
                       title="Managed via environment"
-                      subtitle="LLM configuration is controlled by settings.toml and environment variables (mode=local + force_env=true). No UI configuration is needed."
+                      subtitle="LLM configuration is controlled by settings.toml and environment variables (secrets.mode = env). No UI configuration is needed."
                       lowContrast
                       hideCloseButton
                     />

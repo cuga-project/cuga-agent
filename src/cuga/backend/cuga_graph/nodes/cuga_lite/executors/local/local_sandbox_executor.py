@@ -7,10 +7,10 @@ Each thread workspace gets its own ``.venv`` and ``UV_NO_CONFIG=1`` so
 ``uv pip install`` does not merge packages into the Cuga repo's ``pyproject.toml``
 / lockfile (avoids unsatisfiable resolution when skills request extra deps).
 
-Enable via settings (automatic on non-macOS when sandbox_mode = "native"):
-    [advanced_features]
-    sandbox_mode = "local"
-    enable_shell_tool = true
+Enable via settings (automatic on non-macOS when execution.sandbox = "native"):
+    [execution]
+    sandbox = "local"
+    shell_backend = "sandbox"
 
 Commands run directly on the host with no filesystem isolation. Always pair
 with a tool approval policy for run_command so the user can approve before
@@ -155,7 +155,7 @@ class LocalSandboxExecutor:
         except Exception:
             return
 
-        resolved_folder = cuga_folder or (getattr(settings.policy, "cuga_folder", None) or "").strip()
+        resolved_folder = cuga_folder or (getattr(settings.workspace, "cuga_folder", None) or "").strip()
         skill_entries = discover_skills(resolved_folder or None)
 
         copied = 0

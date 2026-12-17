@@ -18,10 +18,10 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.bind_tools import (
 pytestmark = pytest.mark.unit
 
 
-# The cap is a *settings* key (advanced_features.cuga_lite_bind_tools_max_count), not a
+# The cap is a *settings* key (cuga_lite.bind_tools.max_count), not a
 # `configurable` key, so it cannot be set per-test through the configurable dict. Pin it
 # where resolve_model_with_bind_tools reads it, otherwise an ambient
-# DYNACONF_ADVANCED_FEATURES__CUGA_LITE_BIND_TOOLS_MAX_COUNT=0 (documented for WatsonX /
+# DYNACONF_CUGA_LITE__BIND_TOOLS__MAX_COUNT=0 (documented for WatsonX /
 # LiteLLM) disables the cap and the over-cap tests below stop exercising the shortlister.
 @pytest.fixture(autouse=True)
 def _pin_bind_tools_cap():

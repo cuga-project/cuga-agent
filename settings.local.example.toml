@@ -7,8 +7,8 @@
 model_file = "settings.groq.toml"
 model_name = "openai/gpt-oss-120b"
 
-# [advanced_features]
-# cuga_lite_max_steps = 40
+# [cuga_lite]
+# max_steps = 40
 
 # [server_ports]
 # demo = 7861

@@ -83,11 +83,11 @@ def _set_caps(monkeypatch, *, block, run, thread):
     from cuga.config import settings as real_settings
 
     for key, value in (
-        ("max_tool_calls_per_block", block),
-        ("max_tool_calls_per_run", run),
-        ("max_tool_calls_per_thread", thread),
+        ("max_per_block", block),
+        ("max_per_run", run),
+        ("max_per_thread", thread),
     ):
-        monkeypatch.setattr(real_settings.advanced_features, key, value, raising=False)
+        monkeypatch.setattr(real_settings.tool_calls, key, value, raising=False)
     monkeypatch.setattr(real_settings.policy, "enabled", False, raising=False)
 
 

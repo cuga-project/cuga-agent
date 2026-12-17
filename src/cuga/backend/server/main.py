@@ -40,6 +40,7 @@ from fastapi.middleware.cors import CORSMiddleware
 # picks up the correct resource attributes (agent.id, service.version, etc.).
 # The module also calls init_openlit() at import time to set up instrumentation.
 import cuga.backend.observability.openlit_init as _openlit_init  # noqa: F401
+from cuga.backend.observability import tracing_is
 
 from loguru import logger
 
@@ -1003,7 +1004,7 @@ async def _app_lifespan(app: FastAPI):
                 await app_state.policy_system.initialize()
                 logger.info("✅ Policy system initialized")
 
-                cuga_folder = settings.policy.cuga_folder
+                cuga_folder = settings.workspace.cuga_folder
 
                 # Check if filesystem sync is enabled (can be disabled globally in settings)
                 filesystem_sync_enabled = settings.policy.filesystem_sync
@@ -1274,13 +1275,13 @@ async def _app_lifespan(app: FastAPI):
     from cuga.cli import start_extension_browser_if_configured
 
     app_state.tracker = ActivityTracker()
-    if settings.advanced_features.use_extension:
+    if settings.browser.use_extension:
         app_state.env = ExtensionEnv(
             OpenEndedTaskAsync,
             ChromeExtensionCommunicatorHTTP(),
             feedback=[],
             user_data_dir=get_user_data_path(),
-            task_kwargs={"start_url": settings.demo_mode.start_url},
+            task_kwargs={"start_url": settings.browser.start_url},
         )
         start_extension_browser_if_configured()
     else:
@@ -1292,7 +1293,7 @@ async def _app_lifespan(app: FastAPI):
             feedback=[],
             user_data_dir=get_user_data_path(),
             channel="chromium",
-            task_kwargs={"start_url": settings.demo_mode.start_url},
+            task_kwargs={"start_url": settings.browser.start_url},
             pw_extra_args=[
                 *settings.get("PLAYWRIGHT_ARGS", []),
                 f"--disable-extensions-except={app_state.EXTENSION_PATH}",
@@ -1303,11 +1304,7 @@ async def _app_lifespan(app: FastAPI):
     app_state.tracker.start_experiment(task_ids=['demo'], experiment_name='demo', description="")
     # Reset environment (env is shared but state is per-thread via LangGraph)
     await app_state.env.reset()
-    langfuse_handler = (
-        CallbackHandler()
-        if settings.advanced_features.langfuse_tracing and CallbackHandler is not None
-        else None
-    )
+    langfuse_handler = CallbackHandler() if tracing_is("langfuse") and CallbackHandler is not None else None
     from cuga.backend.cuga_graph.nodes.cuga_lite.providers.combined import CombinedToolProvider
     from cuga.backend.server.config_store import load_config, load_draft
 
@@ -1748,7 +1745,7 @@ def _build_slash_skill_registry():
     try:
         from cuga.backend.skills import SkillRegistry, discover_skills
 
-        cuga_folder = settings.policy.cuga_folder
+        cuga_folder = settings.workspace.cuga_folder
         return SkillRegistry(discover_skills(cuga_folder))
     except Exception:
         logger.exception("Failed to discover skills for slash dispatch")
@@ -2333,14 +2330,10 @@ async def event_stream(
         # sees the raw slash text. Surface so operators can spot it.
         logger.warning("Skill dispatched but local_state is None; skipping planner-input translation")
 
-    langfuse_handler = (
-        CallbackHandler()
-        if settings.advanced_features.langfuse_tracing and CallbackHandler is not None
-        else None
-    )
+    langfuse_handler = CallbackHandler() if tracing_is("langfuse") and CallbackHandler is not None else None
 
     # Print Langfuse trace ID if tracing is enabled
-    if langfuse_handler and settings.advanced_features.langfuse_tracing:
+    if langfuse_handler and tracing_is("langfuse"):
         print(f"Langfuse tracing enabled. Handler created: {langfuse_handler}")
         # The trace ID will be available after the first LLM call
         print("Note: Trace ID will be available after the first LLM operation")
@@ -2431,7 +2424,7 @@ async def event_stream(
         ).values
 
     # Print initial trace ID status
-    if langfuse_handler and settings.advanced_features.langfuse_tracing:
+    if langfuse_handler and tracing_is("langfuse"):
         initial_trace_id = agent_loop_obj.get_langfuse_trace_id()
         if initial_trace_id:
             print(f"Initial Langfuse Trace ID: {initial_trace_id}")
@@ -3152,8 +3145,8 @@ async def auth_userinfo(request: Request):
     return JSONResponse(user.model_dump() | {"can_manage": has_manage_access(user)})
 
 
-if getattr(settings.advanced_features, "use_extension", False):
-    print(settings.advanced_features.use_extension)
+if getattr(settings.browser, "use_extension", False):
+    print(settings.browser.use_extension)
 
     def get_communicator():
         from cuga.backend.browser_env.browser.gym_obs.http_stream_comm import (
@@ -3266,7 +3259,7 @@ async def extension_agent_query(
     return StreamingResponse(event_gen(), media_type="application/jsonlines")
 
 
-if getattr(settings.advanced_features, "use_extension", False):
+if getattr(settings.browser, "use_extension", False):
     app.add_api_route("/extension/agent_query", extension_agent_query, methods=["POST"])
 
 
@@ -4647,10 +4640,20 @@ _CUGA_LITE_FILESYSTEM_TOOLS: tuple[tuple[str, str], ...] = (
 
 
 async def _runtime_tools_flags(agent_id: Optional[str], use_draft: bool) -> tuple[bool, bool]:
-    """Return (shell_enabled, filesystem_enabled) from agent config or settings fallback."""
+    """Return (shell_enabled, filesystem_enabled) for the agent.
+
+    The agent's stored ``advanced_features.enable_shell_tool`` /
+    ``enable_filesystem_tools`` turn the tools on or off; without a stored shell
+    flag, ``execution.shell_backend`` decides. ``ExecutionRouter.resolve`` gives
+    the answer, so a stored ``enable_shell_tool = true`` follows
+    ``execution.sandbox`` (no shell tools under e2b).
+    """
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionRouter
     from cuga.backend.server.config_store import _parse_agent_id, load_config, load_draft
     from cuga.backend.tools_env.registry.utils.api_utils import get_agent_id
 
+    stored_shell: Optional[bool] = None
+    stored_fs: Optional[bool] = None
     base = _parse_agent_id(agent_id or get_agent_id() or "cuga-default")
     try:
         if use_draft:
@@ -4660,14 +4663,15 @@ async def _runtime_tools_flags(agent_id: Optional[str], use_draft: bool) -> tupl
         if cfg:
             adv = cfg.get("advanced_features")
             if isinstance(adv, dict):
-                return bool(adv.get("enable_shell_tool")), bool(adv.get("enable_filesystem_tools"))
+                if adv.get("enable_shell_tool") is not None:
+                    stored_shell = bool(adv.get("enable_shell_tool"))
+                stored_fs = bool(adv.get("enable_filesystem_tools"))
     except Exception as e:
         logger.debug("tools/list: could not read manage config for runtime tools: {}", e)
-    adv_settings = settings.advanced_features
-    return (
-        bool(getattr(adv_settings, "enable_shell_tool", False)),
-        bool(getattr(adv_settings, "enable_filesystem_tools", False)),
+    plan = ExecutionRouter.resolve(
+        settings, enable_shell_tool=stored_shell, enable_filesystem_tools=stored_fs
     )
+    return plan.shell_backend != "none", plan.filesystem_backend != "none"
 
 
 @app.get("/api/tools/list")
@@ -5210,7 +5214,7 @@ async def get_skills(current_user: Optional[UserInfo] = Depends(require_chat_acc
     try:
         from cuga.backend.skills import discover_skills
 
-        cuga_folder = settings.policy.cuga_folder
+        cuga_folder = settings.workspace.cuga_folder
         entries = discover_skills(cuga_folder)
         return {
             "skills": [

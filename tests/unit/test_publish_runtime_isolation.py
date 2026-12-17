@@ -263,7 +263,7 @@ async def policy_state(monkeypatch):
 
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.secrets, "force_env", False)
+    monkeypatch.setattr(settings.secrets, "mode", "local")
     storage = PolicyStorage(backend=LocalPolicyStore(":memory:", "source_policies"), embedding_dim=2)
     storage._embedding_initialized = True
     storage._embedding_function = AsyncMock(return_value=[1.0, 0.0])

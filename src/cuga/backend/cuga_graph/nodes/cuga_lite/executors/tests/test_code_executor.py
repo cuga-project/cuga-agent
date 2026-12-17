@@ -715,7 +715,7 @@ async def test_execd_workspace_tools_use_shared_workspace_via_callback(monkeypat
     async def fake_run_shell_command(command, thread_id):
         return f"shell workspace: {thread_id}", "", False
 
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd")
+    monkeypatch.setattr(settings.execution, "sandbox", "execd")
     monkeypatch.setattr(tool_callback, "callback_url", lambda: "http://cuga.test:7860")
     monkeypatch.setattr(tool_callback, "stub_code", record_stub_code)
     monkeypatch.setattr(ExecdExecutor, "_run_remote", staticmethod(fake_run_remote))
@@ -786,7 +786,7 @@ async def test_execd_without_a_callback_url_fails_with_a_clear_message(monkeypat
     state = Mock()
     state.variables_manager = VariablesManager()
     state.service_scope = None
-    with pytest.raises(RuntimeError, match="sandbox_callback_url"):
+    with pytest.raises(RuntimeError, match="execution.execd.callback_url"):
         await ExecdExecutor().execute_for_cuga_lite(
             "async def _async_main():\n    await crm_get_contact(id=1)\n    return locals()",
             {"crm_get_contact": crm_get_contact},

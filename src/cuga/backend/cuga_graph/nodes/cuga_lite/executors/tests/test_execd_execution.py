@@ -61,9 +61,9 @@ def sandbox(monkeypatch):
         )
 
     monkeypatch.setattr(ExecdExecutor, "_client", classmethod(client))
-    monkeypatch.setattr(settings.advanced_features, "sandbox_secret_dir", "", raising=False)
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "https://sandbox.example", raising=False)
-    monkeypatch.setattr(settings.advanced_features, "execd_api_key", "K", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "secret_dir", "", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "https://sandbox.example", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "api_key", "K", raising=False)
     connection.set_runtime_config({"enabled": True})
     ExecdExecutor._contexts.clear()
     ExecdExecutor._thread_of_context.clear()
@@ -150,7 +150,7 @@ async def test_other_http_errors_are_not_retried(sandbox):
 @pytest.mark.asyncio
 async def test_changing_the_endpoint_drops_contexts_of_the_old_one(sandbox, monkeypatch):
     await ExecdExecutor._run_remote("a = 1", "thread-a")
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "https://other.example", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "https://other.example", raising=False)
 
     await ExecdExecutor._run_remote("print(1)", "thread-a")
 
@@ -161,7 +161,7 @@ async def test_changing_the_endpoint_drops_contexts_of_the_old_one(sandbox, monk
 @pytest.mark.asyncio
 async def test_command_runs_in_the_thread_venv_and_reports_exit_as_output(sandbox, monkeypatch):
     monkeypatch.setattr(
-        settings.advanced_features, "execd_package_index", "https://pypi.example/simple", raising=False
+        settings.execution.execd, "package_index", "https://pypi.example/simple", raising=False
     )
     sandbox.command_reply = httpx.Response(
         200,
@@ -234,8 +234,8 @@ def test_an_id_shaped_like_a_hashed_name_does_not_share_its_workspace():
 
 
 def test_a_missing_url_is_a_clear_error(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "sandbox_secret_dir", "", raising=False)
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "secret_dir", "", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "", raising=False)
     connection.set_runtime_config({"enabled": True})
     try:
         with pytest.raises(RuntimeError, match="Sandbox URL is not configured"):
@@ -282,7 +282,7 @@ async def test_a_new_kernel_gets_the_skill_folders_in_one_command(sandbox, monke
     (skill / "scripts" / "convert.py").write_text("print('converted')")
     (skill / "scripts" / "cache.pyc").write_bytes(b"\x00")
     monkeypatch.setattr(settings.skills, "enabled", True, raising=False)
-    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path), raising=False)
+    monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path), raising=False)
 
     await ExecdExecutor._run_remote("print(1)", "thread-a")
     await ExecdExecutor._run_remote("print(2)", "thread-a")  # existing kernel: no second copy

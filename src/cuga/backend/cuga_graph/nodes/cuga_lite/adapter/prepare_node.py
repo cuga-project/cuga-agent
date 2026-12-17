@@ -101,7 +101,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         Bundled few-shots only apply when ``find_tools`` shortlisting is active
         (``total_tool_count > shortlisting_tool_threshold``, see settings configurable).
 
-        Disable few-shots entirely via ``advanced_features.cuga_lite_enable_few_shots`` in settings.toml
+        Disable few-shots entirely via ``cuga_lite.few_shots`` in settings.toml
         or ``cuga_lite_enable_few_shots`` in configurable (skips prefix chat few-shots).
         """
         # Reset cross-task state at the start of a fresh conversation.
@@ -195,7 +195,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 if _web_search_enabled():
                     allowed_apps_names.append("web")
                 # call authenticate_apps for the allowed apps
-                if settings.advanced_features.benchmark == "appworld":
+                if settings.evaluation.benchmark == "appworld":
                     await call_authenticate_apps(force_lite_apps)
                 apps_for_prompt = [app for app in all_apps if app.name in allowed_apps_names]
             else:
@@ -366,7 +366,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         )
         _cfg_skills = _cfg.get("skills_enabled")
         skills_cfg_on = _cfg_skills if _cfg_skills is not None else getattr(settings.skills, "enabled", False)
-        cuga_folder_for_skills = _cfg.get("skills_folder") or settings.policy.cuga_folder
+        cuga_folder_for_skills = _cfg.get("skills_folder") or settings.workspace.cuga_folder
         from cuga.backend.agent_spawn.runtime import _spawn_depth as _agent_spawn_depth
 
         _spawn_depth_now = _agent_spawn_depth.get()
@@ -401,8 +401,6 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         # bypassing the StructuredTool's args_schema, so nothing flags malformed
         # kwargs before the registry. This detector logs (never mutates) suspect
         # shapes — the dict-as-string bug and friends. See arg_warning.py.
-        _af = getattr(settings, "advanced_features", None)
-        _warn_args = bool(getattr(_af, "cuga_lite_warn_suspect_args", True))
 
         # Direct LangChain tools have no built-in recorder (registry/combined
         # provider tools record inside their own wrappers), so wrap them for
@@ -442,11 +440,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 )
                 _guard_records = bool(getattr(tool_func, "_cuga_toolguard_wrapper", False))
                 _param_names = _tool_param_names(tool)
-                tool_func = make_arg_warning_callable(
-                    tool_func,
-                    getattr(tool, "args_schema", None),
-                    enable=_warn_args,
-                )
+                tool_func = make_arg_warning_callable(tool_func, getattr(tool, "args_schema", None))
                 awaitable_tool = make_tool_awaitable(tool_func)
                 if tool.name in _direct_tool_names and not _decorator_records:
                     awaitable_tool = make_recording_awaitable(
@@ -477,7 +471,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         # shared runtime_tools orchestrator. Backend selection and gating
         # live in cuga_agent_core (behavior-identical to the previous
         # inline block); filesystem and run_command remain independently
-        # gated by enable_filesystem_tools / enable_shell_tool.
+        # gated by enable_filesystem_tools / execution.shell_backend.
         _runtime_backends = resolve_runtime_backends(settings, configurable)
 
         if _runtime_backends.filesystem != "none" or _runtime_backends.shell != "none":
@@ -797,8 +791,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             dynamic_prompt = render_fc_prompt(
                 instructions=effective_instructions,
                 special_instructions=special_instructions_final,
-                is_autonomous_subtask=settings.advanced_features.force_autonomous_mode
-                or is_autonomous_subtask,
+                is_autonomous_subtask=settings.cuga_lite.force_autonomous_mode or is_autonomous_subtask,
                 step_discipline=_one_per_step,
                 fragments=_fragments,
                 skills_prompt_section=skills_prompt_section if skills_enabled else "",
@@ -819,15 +812,14 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 instructions=effective_instructions,
                 apps=apps_for_prompt,
                 task_loaded_from_file=task_loaded_from_file,
-                is_autonomous_subtask=settings.advanced_features.force_autonomous_mode
-                or is_autonomous_subtask,
+                is_autonomous_subtask=settings.cuga_lite.force_autonomous_mode or is_autonomous_subtask,
                 prompt_template=adapter._prompt_template,
                 enable_find_tools=enable_find_tools,
                 enable_todos=enable_todos,
                 special_instructions=special_instructions_final,
                 skills_enabled=skills_enabled,
                 skills_prompt_section=skills_prompt_section,
-                enable_shell_tool=getattr(settings.advanced_features, "enable_shell_tool", False),
+                enable_shell_tool=_runtime_backends.shell != "none",
                 sandbox_env_info=get_sandbox_env_description(),
                 has_knowledge=has_knowledge_tools,
                 few_shot_examples=few_shot_examples,
@@ -881,13 +873,13 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             update_payload["task_todos"] = None
 
         # START -> prepare runs once per graph invocation, i.e. once per user
-        # turn, so this is what makes max_tool_calls_per_run a per-RUN budget (one user turn). Without
+        # turn, so this is what makes tool_calls.max_per_run a per-RUN budget (one user turn). Without
         # it the counter is restored from the checkpoint every turn and a long
         # thread eventually starves: turn N+1 inherits turn N's spend and can
         # begin with no budget at all.
         #
         # tool_calls_used_thread is deliberately NOT reset here — that counter is
-        # the conversation-wide ceiling (max_tool_calls_per_thread), and resetting
+        # the conversation-wide ceiling (tool_calls.max_per_thread), and resetting
         # it would leave a long thread unbounded, which is exactly the gap the
         # per-turn reset opens.
         update_payload["tool_calls_used_run"] = 0

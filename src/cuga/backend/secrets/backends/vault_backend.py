@@ -90,8 +90,9 @@ def _get_client():
             return client
 
         elif auth_method == "token":
-            token_env = getattr(sec, "vault_token_env", "VAULT_TOKEN")
-            token = os.environ.get(token_env)
+            from cuga.backend.secrets.keys import vault_token
+
+            token = vault_token()
             if not token:
                 return None
             client = hvac.Client(url=addr, token=token, verify=verify)

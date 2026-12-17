@@ -151,11 +151,11 @@ KNOWN_FC_PROMPT_FRAGMENTS = frozenset({FC_PROMPT_FRAGMENT_EVIDENCE_FIRST})
 
 
 def _settings_value(key: str, default: Any) -> Any:
-    """Read ``settings.advanced_features.<key>`` lazily; never raises."""
+    """Read ``settings.cuga_lite.<name>`` for a ``cuga_lite_<name>`` configurable key; never raises."""
     try:
         from cuga.config import settings
 
-        return getattr(settings.advanced_features, key, default)
+        return getattr(settings.cuga_lite, key.removeprefix("cuga_lite_"), default)
     except Exception:
         return default
 

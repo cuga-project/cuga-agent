@@ -89,9 +89,9 @@ def _mock_model(content: str):
 
 
 def _mock_settings(policy_enabled=False):
-    adv = SimpleNamespace(cuga_lite_max_steps=50)
+    cuga_lite = SimpleNamespace(max_steps=50)
     policy = SimpleNamespace(enabled=policy_enabled)
-    return SimpleNamespace(advanced_features=adv, policy=policy)
+    return SimpleNamespace(cuga_lite=cuga_lite, policy=policy)
 
 
 # The factory under test — imported lazily so we see ImportError (RED) clearly.

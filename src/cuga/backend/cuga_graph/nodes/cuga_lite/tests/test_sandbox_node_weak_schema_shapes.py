@@ -130,6 +130,7 @@ def _build_sandbox_state() -> SimpleNamespace:
     )
 
 
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_sandbox_tracks_weak_schema_tool_without_exposing_tool_calls_when_opt_out_default():
     """Reproduces and proves the fix for the dead-on-arrival Stage 1 bug:
@@ -168,7 +169,7 @@ async def test_sandbox_tracks_weak_schema_tool_without_exposing_tool_calls_when_
             new=False,
         ),
         patch(
-            "cuga.backend.cuga_graph.nodes.cuga_lite.adapter.sandbox_node.settings.advanced_features.reflection_enabled",
+            "cuga.backend.cuga_graph.nodes.cuga_lite.adapter.sandbox_node.settings.reflection.enabled",
             new=False,
         ),
     ):

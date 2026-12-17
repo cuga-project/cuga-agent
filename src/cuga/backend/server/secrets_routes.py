@@ -54,8 +54,8 @@ async def list_secrets(
         SECRET_ENV_SEED_MAP = _build_seed_map()
 
         sec = getattr(settings, "secrets", None)
-        mode = getattr(sec, "mode", "local") if sec else "local"
-        force_env = getattr(sec, "force_env", False) if sec else False
+        mode = getattr(sec, "mode", "env") if sec else "env"
+        force_env = mode == "env"
 
         db_items = await secrets_store.list_secrets(agent_id=agent_id)
         db_ids = {item["id"] for item in db_items}
@@ -81,7 +81,7 @@ async def list_secrets(
                 pass
 
         env_items = []
-        if mode == "local" or force_env:
+        if mode in ("local", "env"):
             all_ids = db_ids | {v["id"] for v in vault_items}
             for env_var, slug in SECRET_ENV_SEED_MAP.items():
                 if os.environ.get(env_var) and slug not in all_ids:
@@ -108,14 +108,13 @@ async def list_secrets(
 
 @router.get("/config")
 async def get_secrets_config() -> dict[str, Any]:
-    """Return mode and force_env for UI."""
+    """Return mode and force_env for UI. force_env is computed: True when secrets.mode is "env"."""
     try:
         from cuga.config import settings
 
         sec = getattr(settings, "secrets", None)
-        mode = getattr(sec, "mode", "local") if sec else "local"
-        force_env = getattr(sec, "force_env", False) if sec else False
-        return {"mode": mode, "force_env": force_env}
+        mode = getattr(sec, "mode", "env") if sec else "env"
+        return {"mode": mode, "force_env": mode == "env"}
     except Exception:
         logger.exception("Failed to get secrets config")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -126,9 +125,9 @@ def _secrets_mode() -> str:
         from cuga.config import settings
 
         sec = getattr(settings, "secrets", None)
-        return getattr(sec, "mode", "local") if sec else "local"
+        return getattr(sec, "mode", "env") if sec else "env"
     except Exception:
-        return "local"
+        return "env"
 
 
 def _vault_write(secret_id: str, value: str, description: str | None = None) -> bool:
@@ -180,7 +179,7 @@ async def create_secret(
     except HTTPException:
         raise
     except RuntimeError as e:
-        if "CUGA_SECRET_KEY" in str(e):
+        if "db_encryption_key" in str(e):
             raise HTTPException(status_code=503, detail=str(e))
         raise HTTPException(status_code=400, detail=str(e))
     except Exception:

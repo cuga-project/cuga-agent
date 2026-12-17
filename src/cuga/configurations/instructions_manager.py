@@ -7,10 +7,6 @@ from cuga.configurations.set_from_one_file import parse_markdown_sections
 
 root_dir = Path(__file__).parent.parent.absolute()
 
-# Used when [final_answer] lacks the keys (settings.toml ships the same values).
-_DEFAULT_BASE_PATH = "./configurations/instructions"
-_DEFAULT_INSTRUCTION_SET = "default"
-
 tracker = ActivityTracker()
 
 
@@ -75,17 +71,15 @@ class InstructionsManager:
 
     @staticmethod
     def _answer_instructions_path() -> str:
-        """``<instructions_base_path>/<instruction_set>/answer.md``, relative to the cuga package."""
+        """``final_answer.instructions_file``, relative to the cuga package; empty means no file."""
         final_answer = config.settings.get("final_answer") or {}
-        base_path = str(final_answer.get("instructions_base_path") or _DEFAULT_BASE_PATH)
-        instruction_set = str(final_answer.get("instruction_set") or _DEFAULT_INSTRUCTION_SET)
-        return f"{base_path.rstrip('/')}/{instruction_set}/answer.md"
+        return str(final_answer.get("instructions_file") or "").strip()
 
     def _log_initialization_summary(self):
         """Log which instruction sources are configured"""
         try:
             logger.success("📋 Instructions configuration loaded successfully")
-            logger.info(f"   📁 Answer instructions: {self._answer_instructions_path()}")
+            logger.info(f"   📁 Answer instructions: {self._answer_instructions_path() or 'none'}")
 
             instruction_keys = self.get_all_instruction_keys()
             logger.info(f"   🔑 Instruction sections: {len(instruction_keys)}")

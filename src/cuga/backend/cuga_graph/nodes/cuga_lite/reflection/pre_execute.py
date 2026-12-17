@@ -33,7 +33,7 @@ from cuga.backend.cuga_graph.utils.token_counter import clamp_watsonx_completion
 VERIFY_REVISE_STREAK_CAP = 2
 # The streak above only counts *consecutive* revises and is reset by any successful
 # execution, so revise/ok/revise/ok never trips it. Each revise still costs a step
-# against cuga_lite_max_steps plus two LLM calls, so a task could spend its whole
+# against cuga_lite.max_steps plus two LLM calls, so a task could spend its whole
 # budget in the gate and never reach its own work. This is the bound that holds.
 VERIFY_REVISE_TOTAL_CAP = 5
 # The gate runs *before* the block, so unlike post-execution reflection a hung
@@ -50,15 +50,15 @@ VERIFY_LLM_TIMEOUT_SECONDS = 60.0
 def verify_timeout_seconds() -> float:
     """Time limit for the VERIFY model call.
 
-    ``advanced_features.pre_execute_verify_timeout`` (env
-    ``DYNACONF_ADVANCED_FEATURES__PRE_EXECUTE_VERIFY_TIMEOUT``) overrides the
+    ``reflection.verify_timeout`` (env
+    ``DYNACONF_REFLECTION__VERIFY_TIMEOUT``) overrides the
     default, e.g. for evaluations whose reasoning model is slow on long write blocks.
     """
     import math
 
     from cuga.config import settings
 
-    value = getattr(settings.advanced_features, "pre_execute_verify_timeout", None)
+    value = getattr(settings.reflection, "verify_timeout", None)
     if value is None or value == "":
         return VERIFY_LLM_TIMEOUT_SECONDS
     try:
@@ -68,9 +68,7 @@ def verify_timeout_seconds() -> float:
     if not math.isfinite(seconds) or seconds <= 0:
         # A bad value must not time VERIFY out at once or raise before the gate;
         # either would let write blocks run unverified.
-        logger.warning(
-            "Invalid pre_execute_verify_timeout {!r}; using {}s", value, VERIFY_LLM_TIMEOUT_SECONDS
-        )
+        logger.warning("Invalid reflection.verify_timeout {!r}; using {}s", value, VERIFY_LLM_TIMEOUT_SECONDS)
         return VERIFY_LLM_TIMEOUT_SECONDS
     return seconds
 
@@ -148,7 +146,7 @@ async def decide_pre_execute_verify(
 
     ``max_chars`` is the character budget shared by history, latest output,
     variables, and the proposed code. ``None`` sizes it from the model's context window
-    (``advanced_features.pre_execute_verify_context_fraction``).
+    (``reflection.verify_context_fraction``).
     """
     if not enabled or not (script or "").strip():
         return VerifyDecision(gate="ok")
@@ -187,7 +185,7 @@ async def decide_pre_execute_verify(
                 model_input_budget_chars,
                 active_model,
                 fixed_prompt_chars,
-                context_fraction=context_fraction_setting("pre_execute_verify_context_fraction"),
+                context_fraction=context_fraction_setting("verify_context_fraction"),
             )
         history, latest_output, variables, proposed = prepare_verify_context(
             _without_blocked_replies(list(chat_messages or [])),

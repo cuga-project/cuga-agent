@@ -23,7 +23,7 @@ from cuga.backend.tools_env.registry.registry.appworld_path_normalizer import (
 )
 from cuga.backend.tools_env.registry.registry.rejected_call_guard import rejected_call_guard
 from loguru import logger
-from cuga.config import settings
+from cuga.config import server_ssl_files, settings
 
 tracker = ActivityTracker()
 
@@ -35,9 +35,7 @@ default_agent_id = "cuga-default"
 
 def _internal_demo_scheme() -> str:
     auth = getattr(settings, "auth", None)
-    ssl_enabled = bool(
-        os.environ.get("SSL_KEYFILE", "").strip() and os.environ.get("SSL_CERTFILE", "").strip()
-    )
+    ssl_enabled = server_ssl_files() is not None
     return "https" if ssl_enabled or getattr(auth, "require_https", False) else "http"
 
 
@@ -519,7 +517,7 @@ async def call_mcp_function(
             )
             request.args = normalized_args
         # Rejected-call guard (#599): an identical call already rejected
-        # rejected_call_block_after times is refused without reaching the API.
+        # tool_calls.rejected_block_after times is refused without reaching the API.
         # Placed after the api_call trace step so the attempt stays visible.
         short_circuit = rejected_call_guard.check(
             request.app_name, request.function_name, request.args, agent_id=agent_id
@@ -586,7 +584,7 @@ async def call_mcp_function(
 
         # Check if this is an /auth/token endpoint call and update stored token
         # Only do this when benchmark is "appworld"
-        if settings.advanced_features.benchmark == "appworld":
+        if settings.evaluation.benchmark == "appworld":
             api_path = api_info.get("path", "")
             is_auth_token_endpoint = api_path.endswith("/auth/token") or "/auth/token" in api_path
 

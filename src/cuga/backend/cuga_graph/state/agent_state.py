@@ -992,7 +992,7 @@ class AgentState(BaseModel):
     # page: Page  # The Playwright web page lets us interact with the web environment
     user_id: Optional[str] = "default"  # TODO: this should be updated in multi user scenario
     thread_id: Optional[str] = None  # Thread ID for multi-user isolation
-    # Conversation-wide tool-call count backing advanced_features.max_tool_calls_per_thread.
+    # Conversation-wide tool-call count backing tool_calls.max_per_thread.
     # It lives on the PARENT state because CugaLite/CugaSupervisor run as subgraphs: a
     # subgraph is re-entered fresh on every turn and only shares state keys the parent
     # also declares, so a counter that existed solely on the subgraph state would restart

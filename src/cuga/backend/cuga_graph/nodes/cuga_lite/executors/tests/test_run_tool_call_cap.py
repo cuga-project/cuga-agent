@@ -1,5 +1,5 @@
 """
-Tests for the per-run tool-call cap (advanced_features.max_tool_calls_per_run).
+Tests for the per-run tool-call cap (tool_calls.max_per_run).
 """
 
 from types import SimpleNamespace
@@ -18,7 +18,7 @@ def _set_cap(monkeypatch, cap):
     immune to dynaconf state left behind by other tests in the full suite."""
     monkeypatch.setattr(
         "cuga.config.settings",
-        SimpleNamespace(advanced_features=SimpleNamespace(max_tool_calls_per_run=cap)),
+        SimpleNamespace(tool_calls=SimpleNamespace(max_per_run=cap)),
     )
 
 
@@ -52,7 +52,7 @@ def test_budget_carries_over_from_prior_steps(monkeypatch):
 @pytest.mark.unit
 def test_unseeded_context_and_zero_cap_are_not_enforced(monkeypatch):
     """Two no-op cases: outside a seeded sandbox context (non-CugaLite callers)
-    and with the cap disabled via max_tool_calls_per_run = 0."""
+    and with the cap disabled via tool_calls.max_per_run = 0."""
     _set_cap(monkeypatch, 1)
 
     # Outside a seeded sandbox context the budget is a no-op.
@@ -60,7 +60,7 @@ def test_unseeded_context_and_zero_cap_are_not_enforced(monkeypatch):
     for _ in range(5):
         ToolCallTracker.enforce_call_budget()
 
-    # max_tool_calls_per_run = 0 disables the cap entirely.
+    # tool_calls.max_per_run = 0 disables the cap entirely.
     _set_cap(monkeypatch, 0)
     ToolCallTracker.seed_call_budget(0)
     for _ in range(5):

@@ -12,7 +12,7 @@
 #
 #   2. Enable OpenLit in settings.toml:
 #        [observability]
-#        openlit = true
+#        tracing = "openlit"
 #
 #   3. Set the OTLP endpoint in your .env:
 #        OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318

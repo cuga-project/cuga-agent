@@ -46,7 +46,7 @@ async def test_http_identity(monkeypatch):
     monkeypatch.setattr(m.app_state, 'current_llm', None)
     monkeypatch.setattr(m.app_state, 'output_format', None)
     monkeypatch.setattr(m.settings.evolve, 'enabled', False)
-    monkeypatch.setattr(m.settings.advanced_features, 'langfuse_tracing', False)
+    monkeypatch.setattr(m.settings.observability, 'tracing', 'off')
     app = FastAPI()
     app.add_api_route('/stream', m.stream, methods=['POST'])
     app.dependency_overrides[m.require_chat_access] = lambda: None

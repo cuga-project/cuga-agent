@@ -9,7 +9,7 @@ surfaces as the wxo branch's own ``ValueError`` (callers of
 ``create_llm_from_config`` are documented to catch ``ValueError`` and fall back
 to env/TOML settings).
 
-Uses vault-mode settings (``force_env=False``) so the config's own
+Uses vault-mode settings (``secrets.mode = "vault"``) so the config's own
 ``provider``/``model`` are honored — in local mode ``create_llm_from_config``
 overrides both from ``settings.agent.code.model`` (see
 ``tests/integration/test_llm_config_publish.py`` for that path).
@@ -60,7 +60,7 @@ def _vault_settings_module_stub():
     `cuga.backend.llm.models.settings`.
     """
     return SimpleNamespace(
-        secrets=SimpleNamespace(mode="vault", force_env=False),
+        secrets=SimpleNamespace(mode="vault"),
         agent=SimpleNamespace(code=SimpleNamespace(model={"platform": "wxo", "max_tokens": 16000})),
         connections=SimpleNamespace(disable_ssl=None, ssl_ca_bundle=None, llm_http_timeout=None),
     )

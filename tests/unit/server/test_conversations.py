@@ -72,7 +72,7 @@ async def server(monkeypatch):
     monkeypatch.setattr(main, "delete_thread_uploads", AsyncMock())
     monkeypatch.setattr(main.settings.evolve, "enabled", False)
     monkeypatch.setattr(main.settings.advanced_features, "mode", "api")
-    monkeypatch.setattr(main.settings.advanced_features, "langfuse_tracing", False)
+    monkeypatch.setattr(main.settings.observability, "tracing", "off")
 
     app = FastAPI()
     app.state.app_state = state

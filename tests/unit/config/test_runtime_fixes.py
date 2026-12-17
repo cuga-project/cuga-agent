@@ -24,7 +24,7 @@ pytestmark = pytest.mark.unit
     [("false", False), ("0", False), (False, False)] + [("true", True), ("1", True), (True, True)],
 )
 def test_run_override_parses_disable_ssl(cfg, value, off):
-    cfg.load(DYNACONF_SECRETS__FORCE_ENV="false")
+    cfg.load(DYNACONF_SECRETS__MODE="local")
     override = llm_override_for_config({"model": "m", "disable_ssl": value})
     assert override.get("disable_ssl", False) is off
 

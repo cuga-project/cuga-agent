@@ -83,7 +83,7 @@ def model_supports_vision(model_config) -> bool:
     multimodal (image+text) ``content`` blocks on user messages.
 
     Defaults to ``True`` when the flag is missing so existing model configs
-    continue to use vision when the global ``advanced_features.use_vision``
+    continue to use vision when the global ``browser.use_vision``
     setting is on. Set ``enable_vision = false`` on the model config to opt
     out — the browser planner will then send a plain-string user message,
     which avoids ``messages[1].content must be a string`` 400s from
@@ -120,7 +120,7 @@ def load_prompt_with_image(
 
     pmt_user = PromptTemplate.from_file(user_path, template_format="jinja2", encoding="utf-8")
     pmt_image = ImagePromptTemplate(input_variables=['img'], template={"url": '{img}'})
-    use_vision_effective = settings.advanced_features.use_vision and model_supports_vision(model_config)
+    use_vision_effective = settings.browser.use_vision and model_supports_vision(model_config)
     pmt_with_vision = [pmt_image, pmt_user] if use_vision_effective else pmt_user
     prompt = ChatPromptTemplate(
         messages=[

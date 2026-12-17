@@ -1,7 +1,7 @@
 """
 Extension-based implementations of browser interaction commands.
 
-These helpers are invoked when the Chrome extension is enabled (settings.advanced_features.use_extension == True).
+These helpers are invoked when the Chrome extension is enabled (settings.browser.use_extension == True).
 They wrap lower-level helpers such as `_send_browser_command` and element-lookup utilities so the public
 `@tool` functions in `tools.py` can simply delegate to them.
 """
