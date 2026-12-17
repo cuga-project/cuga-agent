@@ -531,10 +531,15 @@ def _warn_unused_local_siblings() -> None:
             )
 
 
+def normalized_sandbox(value: object) -> str:
+    """``execution.sandbox`` as ExecutionRouter reads it: stripped, lower case, unset or ``""`` = ``"native"``."""
+    return (str(value).strip() if value is not None else "").lower() or "native"
+
+
 def _apply_sandbox_platform_fallback(obj) -> None:
     """execution.sandbox="native" requires macOS (sandbox-exec); fall back to "local" elsewhere."""
     execution = obj.get("execution")
-    configured = execution.get("sandbox", "native") if execution else "native"
+    configured = normalized_sandbox(execution.get("sandbox") if execution else None)
     if configured == "native" and platform != "darwin":
         logger.info(
             f"execution.sandbox='native' requires macOS; current platform is {platform!r}. "

@@ -9,7 +9,7 @@ from typing import Any
 
 from loguru import logger as loguru_logger
 
-from cuga.config import settings
+from cuga.config import normalized_sandbox, settings
 
 logger = logging.getLogger("cuga.demo")
 
@@ -28,7 +28,7 @@ DIGITAL_SALES_DESCRIPTION = (
 
 def _normalize_demo_sandbox_mode() -> None:
     """Native sandbox uses macOS sandbox-exec; demo falls back to local elsewhere."""
-    sandbox = getattr(settings.execution, "sandbox", "native")
+    sandbox = normalized_sandbox(getattr(settings.execution, "sandbox", None))
     if sandbox == "native" and platform.system().lower() != "darwin":
         os.environ["DYNACONF_EXECUTION__SANDBOX"] = "local"
         settings.reload()
@@ -758,7 +758,7 @@ def setup_demo_manage_config(
         policies.append(DOCS_PLAYBOOK)
         policies.append(DOCS_OUTPUT_FORMATTER)
     if demo_type == "demo_skills":
-        if getattr(settings.execution, "sandbox", "native") == "local":
+        if normalized_sandbox(getattr(settings.execution, "sandbox", None)) == "local":
             policies.append(DEMO_SKILLS_SHELL_TOOL_APPROVAL)
     policies.extend(load_cuga_policy_entries_for_demo())
     policies_struct: dict[str, Any] = {"enablePolicies": True, "policies": policies}

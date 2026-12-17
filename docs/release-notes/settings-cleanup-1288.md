@@ -32,6 +32,7 @@ No database table, column or stored value changes. Per-agent settings saved in M
 - `execution.sandbox` (`native | local | opensandbox | e2b | execd`) replaces `advanced_features.sandbox_mode`, `e2b_sandbox` and `opensandbox_sandbox`. It picks where shell tools, filesystem tools and the workspace run.
 - `execution.sandbox = "opensandbox"` alone now runs shell tools and the workspace in OpenSandbox. Before, `sandbox_mode = "opensandbox"` with `opensandbox_sandbox = false` turned shell tools off.
 - `execution.sandbox = "e2b"` keeps the workspace on the host. Before, it got an OpenSandbox workspace when `opensandbox_sandbox` was `true` (the default). That was a bug.
+- `execution.sandbox = "e2b"` has no shell tools, even with `execution.shell_backend = "sandbox"`. Set `shell_backend` to another backend to get them.
 - `e2b_sandbox = true` is now `execution.python_backend = "e2b"`.
 - With no execution plan, an explicit `execution.python_backend` now wins over the Manage execd switch. It already did with a plan.
 - `execution.python_backend`, `filesystem_backend` and `workspace_root` are now declared. An empty value (`""`) means not set.
@@ -42,6 +43,7 @@ No database table, column or stored value changes. Per-agent settings saved in M
 
 - `execution.shell_backend` (`none | sandbox | local | native | opensandbox | e2b | execd`, default `none`) replaces `advanced_features.enable_shell_tool`.
 - `none` means no shell tools (the old `false`). `sandbox` follows `execution.sandbox` (the old `true`). An explicit backend wins.
+- There is no E2B shell backend. With `execution.sandbox = "e2b"`, `shell_backend = "sandbox"` gives no shell tools.
 - The agent's stored `enable_shell_tool` from Manage still applies. `true` means `sandbox`; `false` turns shell tools off.
 - An explicit `execution.filesystem_backend` picks where filesystem tools run. It no longer turns them on. The agent's or the global `enable_filesystem_tools` does that.
 - The prompt offers shell tools only when the chosen backend has them.
@@ -49,12 +51,12 @@ No database table, column or stored value changes. Per-agent settings saved in M
 ### Tracing: `observability.tracing = off | openlit | langfuse`
 
 - One tracing backend at a time. OpenLit and Langfuse can no longer both trace every LLM call.
-- The default is `off`. An unknown value counts as `off`.
+- The default is `off`. An unknown value stops startup. If it comes in through a settings reload, it is logged and tracing is off.
 - OpenLit is still imported only when `tracing = "openlit"`.
 
 ### Other changes
 
-- **Invalid values stop startup.** CUGA now rejects unknown values for `execution.sandbox`, `execution.shell_backend`, `advanced_features.mode`, `execution.e2b.lifecycle`, `strip_harmony_control_tokens` and `supervisor.sub_agent_memory_scope`, and needs a bool for `supervisor.pass_variables_a2a`. Before, an invalid value set through an env var was ignored.
+- **Invalid values stop startup.** CUGA now rejects unknown values for `execution.sandbox`, `execution.shell_backend`, `observability.tracing`, `advanced_features.mode`, `execution.e2b.lifecycle`, `strip_harmony_control_tokens` and `supervisor.sub_agent_memory_scope`, and needs a bool for `supervisor.pass_variables_a2a`. Before, an invalid value set through an env var was ignored.
 - **E2B lifecycle.** `execution.e2b.lifecycle = "ephemeral"` is rejected. It never worked; use `per-call`.
 - **A2A version.** `a2a.agent_version = "0.0.0"` or `""` now reports the installed cuga version in the agent card.
 - **A2A auth.** `a2a.auth_required` and the agent card now say that a gateway in front of CUGA checks the bearer token. CUGA does not check it.

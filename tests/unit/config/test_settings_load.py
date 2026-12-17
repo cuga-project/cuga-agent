@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -266,6 +268,30 @@ def test_native_sandbox_falls_back_off_macos_without_writing_env(cfg):
     cfg.mp.setattr(config, "platform", "darwin")
     config.settings.reload()
     assert config.settings.execution.sandbox == "native"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", ["native", "Native", " NATIVE ", ""])
+def test_native_sandbox_fallback_matches_the_resolver_spelling(cfg, value):
+    cfg.mp.setattr(config, "platform", "linux")
+    cfg.load(f'[execution]\nsandbox = "{value}"\n')
+    assert config.settings.execution.sandbox == "local"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "native"),
+        ("", "native"),
+        ("  ", "native"),
+        ("Native", "native"),
+        (" E2B ", "e2b"),
+        ("local", "local"),
+    ],
+)
+def test_normalized_sandbox(value, expected):
+    assert config.normalized_sandbox(value) == expected
 
 
 def test_model_validators_are_registered_once_across_reloads(cfg):
@@ -1086,6 +1112,18 @@ def test_an_invalid_tracing_backend_fails_validation(cfg, logged, value):
         config.settings.validators.validate(only=["observability.tracing"])
     # An invalid value turns every backend off; it never enables both.
     assert tracing_backend() == "off" and not tracing_is("openlit") and not tracing_is("langfuse")
+
+
+@pytest.mark.unit
+def test_an_invalid_tracing_backend_stops_a_cold_start(tmp_path):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DYNACONF_")}
+    env["DYNACONF_OBSERVABILITY__TRACING"] = "bogus"
+    env.pop(LOCAL_SETTINGS_ENV, None)
+    result = subprocess.run(
+        [sys.executable, "-c", "import cuga.config"], cwd=tmp_path, env=env, capture_output=True, text=True
+    )
+    assert result.returncode != 0
+    assert "ValidationError" in result.stderr and "observability.tracing" in result.stderr
 
 
 @pytest.mark.unit

@@ -599,7 +599,7 @@ tools and `@tracked_tool` functions).
 | `openlit` | OpenLit (OpenTelemetry/OTLP). Set `OTEL_EXPORTER_OTLP_ENDPOINT`; see `deployment/docker-compose/openlit/` for a local stack |
 | `langfuse` | A Langfuse LangChain callback. Set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` |
 
-It replaces `observability.openlit` (now `tracing = "openlit"`) and `advanced_features.langfuse_tracing` (now `tracing = "langfuse"`). Only one backend runs at a time; if you turned on both before, pick one. Any other value fails validation (logged at startup) and turns tracing off.
+It replaces `observability.openlit` (now `tracing = "openlit"`) and `advanced_features.langfuse_tracing` (now `tracing = "langfuse"`). Only one backend runs at a time; if you turned on both before, pick one. Any other value stops startup. If it comes in through a settings reload, it is logged and tracing is off.
 
 ### Configuring the final answer
 
