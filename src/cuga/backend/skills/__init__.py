@@ -12,9 +12,7 @@ Enable OpenSandbox via settings.toml:
 
     [execution]
     sandbox = "opensandbox"   # requires Docker + opensandbox SDK
-
-    [advanced_features]
-    enable_shell_tool = true   # opt-in: shell prompt + run_command / sandbox tools (defaults false)
+    shell_backend = "sandbox"   # opt-in: shell prompt + run_command / sandbox tools (defaults "none")
 
     # uv add opensandbox opensandbox-code-interpreter
 """

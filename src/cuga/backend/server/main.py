@@ -4647,10 +4647,20 @@ _CUGA_LITE_FILESYSTEM_TOOLS: tuple[tuple[str, str], ...] = (
 
 
 async def _runtime_tools_flags(agent_id: Optional[str], use_draft: bool) -> tuple[bool, bool]:
-    """Return (shell_enabled, filesystem_enabled) from agent config or settings fallback."""
+    """Return (shell_enabled, filesystem_enabled) for the agent.
+
+    The agent's stored ``advanced_features.enable_shell_tool`` /
+    ``enable_filesystem_tools`` turn the tools on or off; without a stored shell
+    flag, ``execution.shell_backend`` decides. ``ExecutionRouter.resolve`` gives
+    the answer, so a stored ``enable_shell_tool = true`` follows
+    ``execution.sandbox`` (no shell tools under e2b).
+    """
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionRouter
     from cuga.backend.server.config_store import _parse_agent_id, load_config, load_draft
     from cuga.backend.tools_env.registry.utils.api_utils import get_agent_id
 
+    stored_shell: Optional[bool] = None
+    stored_fs: Optional[bool] = None
     base = _parse_agent_id(agent_id or get_agent_id() or "cuga-default")
     try:
         if use_draft:
@@ -4660,14 +4670,15 @@ async def _runtime_tools_flags(agent_id: Optional[str], use_draft: bool) -> tupl
         if cfg:
             adv = cfg.get("advanced_features")
             if isinstance(adv, dict):
-                return bool(adv.get("enable_shell_tool")), bool(adv.get("enable_filesystem_tools"))
+                if adv.get("enable_shell_tool") is not None:
+                    stored_shell = bool(adv.get("enable_shell_tool"))
+                stored_fs = bool(adv.get("enable_filesystem_tools"))
     except Exception as e:
         logger.debug("tools/list: could not read manage config for runtime tools: {}", e)
-    adv_settings = settings.advanced_features
-    return (
-        bool(getattr(adv_settings, "enable_shell_tool", False)),
-        bool(getattr(adv_settings, "enable_filesystem_tools", False)),
+    plan = ExecutionRouter.resolve(
+        settings, enable_shell_tool=stored_shell, enable_filesystem_tools=stored_fs
     )
+    return plan.shell_backend != "none", plan.filesystem_backend != "none"
 
 
 @app.get("/api/tools/list")

@@ -426,13 +426,13 @@ npx skills add https://github.com/anthropics/skills --skill pptx -a universal
 cuga start demo_skills
 ```
 
-That preset turns on skills for the run and uses **`[execution] sandbox`** in [`settings.toml`](../../src/cuga/settings.toml) (default **`native`**). For **`opensandbox`**, run **`uv sync --extra opensandbox`** first so the client deps are installed and OpenSandbox can be reached.
+That preset turns on skills and shell tools for the run (**`[execution] shell_backend = "sandbox"`**, which follows `execution.sandbox`) and uses **`[execution] sandbox`** in [`settings.toml`](../../src/cuga/settings.toml) (default **`native`**). For **`opensandbox`**, run **`uv sync --extra opensandbox`** first so the client deps are installed and OpenSandbox can be reached.
 
 Skills do not turn off the security checks on generated code. Those checks have their own setting, **`[execution] enforce_code_security`** (default **`true`**), which is separate from `execution.sandbox`: `execution.sandbox` picks where code runs, and `enforce_code_security` picks whether the import allowlist, AST checks and restricted builtins apply. Set it to `false` only for trusted runs such as AppWorld benchmarks.
 
 For Docker/Podman isolation instead, use **`uv sync --group sandbox`** then **`cuga start demo --sandbox`** and enable **`[skills]`**—see [Configurations](#configurations).
 
-For settings you keep beyond a one-off run, configure `[skills]` and `[advanced_features]` in [`settings.toml`](../../src/cuga/settings.toml) (Dynaconf env overrides apply as documented there).
+For settings you keep beyond a one-off run, configure `[skills]` and `[execution]` in [`settings.toml`](../../src/cuga/settings.toml) (Dynaconf env overrides apply as documented there). Skills need shell tools: set **`[execution] shell_backend`** to `sandbox` (follow `execution.sandbox`) or to a backend (`local`, `native`, `opensandbox`, `execd`); the default `none` turns shell tools off. It replaces `advanced_features.enable_shell_tool`.
 
 **Install a sample skill (Anthropic `pptx`)**
 

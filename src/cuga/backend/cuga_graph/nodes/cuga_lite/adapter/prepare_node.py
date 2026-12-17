@@ -471,7 +471,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         # shared runtime_tools orchestrator. Backend selection and gating
         # live in cuga_agent_core (behavior-identical to the previous
         # inline block); filesystem and run_command remain independently
-        # gated by enable_filesystem_tools / enable_shell_tool.
+        # gated by enable_filesystem_tools / execution.shell_backend.
         _runtime_backends = resolve_runtime_backends(settings, configurable)
 
         if _runtime_backends.filesystem != "none" or _runtime_backends.shell != "none":
@@ -819,7 +819,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 special_instructions=special_instructions_final,
                 skills_enabled=skills_enabled,
                 skills_prompt_section=skills_prompt_section,
-                enable_shell_tool=getattr(settings.advanced_features, "enable_shell_tool", False),
+                enable_shell_tool=_runtime_backends.shell != "none",
                 sandbox_env_info=get_sandbox_env_description(),
                 has_knowledge=has_knowledge_tools,
                 few_shot_examples=few_shot_examples,

@@ -42,7 +42,7 @@ Required patches (positive tests)
 ----------------------------------
   settings.skills.enabled = True
   settings.workspace.cuga_folder = str(tmp_path / ".cuga")
-  settings.advanced_features.enable_shell_tool = True
+  settings.execution.shell_backend = "sandbox"
       (skills block cleared at prompt_utils.py:539-541 when False)
   settings.cuga_lite.bind_tools.mode = "tools"
   settings.cuga_lite.bind_tools.tool_names = ["load_skill"]
@@ -190,7 +190,7 @@ async def test_compliance_scorer_produces_correct_score(
     monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
     write_skill(tmp_path, COMPLIANCE_SCORER.name, COMPLIANCE_SCORER.description, COMPLIANCE_SCORER.body)
     monkeypatch.setattr(settings.skills, "enabled", True)
-    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
+    monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
     monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
     monkeypatch.setattr(settings.cuga_lite.bind_tools, "tool_names", ["load_skill"])
     monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
@@ -284,7 +284,7 @@ async def test_parts_catalog_returns_internal_code(
     monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
     write_skill(tmp_path, PARTS_CATALOG.name, PARTS_CATALOG.description, PARTS_CATALOG.body)
     monkeypatch.setattr(settings.skills, "enabled", True)
-    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
+    monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
     monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
     monkeypatch.setattr(settings.cuga_lite.bind_tools, "tool_names", ["load_skill"])
     monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
@@ -374,7 +374,7 @@ async def test_vendor_onboarding_uses_internal_system_names(
     monkeypatch.setattr(settings.workspace, "cuga_folder", str(tmp_path / ".cuga"))
     write_skill(tmp_path, VENDOR_ONBOARDING.name, VENDOR_ONBOARDING.description, VENDOR_ONBOARDING.body)
     monkeypatch.setattr(settings.skills, "enabled", True)
-    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
+    monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
     monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
     monkeypatch.setattr(settings.cuga_lite.bind_tools, "tool_names", ["load_skill"])
     monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)

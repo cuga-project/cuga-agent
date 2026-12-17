@@ -196,7 +196,6 @@ validators = [
     Validator("advanced_features.enable_web_search", default=False),
     Validator("advanced_features.execution_output_max_length", default=35000),
     Validator("advanced_features.context_window_discovery", default=True),
-    Validator("advanced_features.enable_shell_tool", default=False),
     Validator("advanced_features.enable_filesystem_tools", default=False),
     # Where code, shell, filesystem tools and the workspace run; defaults match the shipped values.
     Validator("execution.sandbox", default="native"),
@@ -300,8 +299,9 @@ validators = [
     Validator("skills.enabled", default=False),
     Validator("skills.root", default="cuga", is_in=["cuga", "agents", "global_agents", "global_cuga"]),
     # Explicit execution axes; "" (shipped) means unset: follow execution.sandbox.
+    # shell_backend "none" (shipped) means no shell tools; "sandbox" follows execution.sandbox.
     Validator("execution.python_backend", default=""),
-    Validator("execution.shell_backend", default=None),
+    Validator("execution.shell_backend", default="none"),
     Validator("execution.filesystem_backend", default=""),
     Validator("execution.workspace_root", default=""),
     Validator("advanced_features.builtin_tools", default=["knowledge"]),

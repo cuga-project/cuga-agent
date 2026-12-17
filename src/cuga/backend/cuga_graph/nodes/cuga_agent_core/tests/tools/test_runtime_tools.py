@@ -76,13 +76,22 @@ def test_prompt_tool_dicts_survives_bad_args():
     assert out[0]["name"] == "x"
 
 
-def _settings(*, sandbox="native", python_backend="", filesystem_backend="", workspace_root="", **adv):
-    defaults = dict(enable_shell_tool=False, enable_filesystem_tools=False)
+def _settings(
+    *,
+    sandbox="native",
+    shell_backend="none",
+    python_backend="",
+    filesystem_backend="",
+    workspace_root="",
+    **adv,
+):
+    defaults = dict(enable_filesystem_tools=False)
     defaults.update(adv)
     return SimpleNamespace(
         advanced_features=SimpleNamespace(**defaults),
         execution=SimpleNamespace(
             sandbox=sandbox,
+            shell_backend=shell_backend,
             python_backend=python_backend,
             filesystem_backend=filesystem_backend,
             workspace_root=workspace_root,
@@ -110,18 +119,18 @@ def test_configurable_override_enables_fs():
 
 
 def test_shell_native_when_enabled():
-    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox="native"), {})
+    b = resolve_runtime_backends(_settings(shell_backend="sandbox", sandbox="native"), {})
     assert b.shell == "native"
 
 
 def test_shell_local_when_enabled():
-    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox="local"), {})
+    b = resolve_runtime_backends(_settings(shell_backend="sandbox", sandbox="local"), {})
     assert b.shell == "local"
 
 
 def test_shell_opensandbox_needs_only_the_sandbox_setting():
     """execution.sandbox = "opensandbox" alone means OpenSandbox (no separate flag)."""
-    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox="opensandbox"), {})
+    b = resolve_runtime_backends(_settings(shell_backend="sandbox", sandbox="opensandbox"), {})
     assert b.shell == "opensandbox"
 
 
@@ -133,7 +142,7 @@ def test_e2b_sandbox_agrees_with_the_router():
     """
     from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionRouter
 
-    s = _settings(enable_shell_tool=True, enable_filesystem_tools=True, sandbox="e2b")
+    s = _settings(shell_backend="sandbox", enable_filesystem_tools=True, sandbox="e2b")
     plan = ExecutionRouter.resolve(s)
     b = resolve_runtime_backends(s, {})
     assert b == RuntimeBackends(filesystem="host", shell="none")
@@ -141,14 +150,14 @@ def test_e2b_sandbox_agrees_with_the_router():
 
 
 @pytest.mark.parametrize("sandbox", ["native", "local", "opensandbox", "e2b", "execd"])
-@pytest.mark.parametrize("shell", [False, True])
+@pytest.mark.parametrize("shell", ["none", "sandbox", "local"])
 @pytest.mark.parametrize("fs", [False, True])
 def test_runtime_backends_always_match_the_router(monkeypatch, sandbox, shell, fs):
     from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionRouter
     from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import connection
 
     monkeypatch.setattr(connection, "is_enabled", lambda: False)
-    s = _settings(enable_shell_tool=shell, enable_filesystem_tools=fs, sandbox=sandbox)
+    s = _settings(shell_backend=shell, enable_filesystem_tools=fs, sandbox=sandbox)
     plan = ExecutionRouter.resolve(s)
     b = resolve_runtime_backends(s, {})
     assert (b.filesystem, b.shell) == (plan.filesystem_backend, plan.shell_backend)
@@ -161,24 +170,45 @@ def test_runtime_backends_always_match_the_router(monkeypatch, sandbox, shell, f
     )
 
 
-def test_explicit_filesystem_backend_reaches_the_runtime_tools():
-    """execution.filesystem_backend used to be ignored by the tool injection."""
-    b = resolve_runtime_backends(_settings(filesystem_backend="host"), {})
-    assert b.filesystem == "host"
+def test_explicit_filesystem_backend_picks_where_the_runtime_tools_run():
+    """execution.filesystem_backend picks where; it never turns tools on for an agent whose flag is off."""
+    on = _settings(filesystem_backend="sandbox_remote")
+    assert resolve_runtime_backends(on, {"enable_filesystem_tools": True}).filesystem == "sandbox_remote"
+    assert resolve_runtime_backends(on, {"enable_filesystem_tools": False}).filesystem == "none"
+    assert resolve_runtime_backends(on, {}).filesystem == "none"  # global flag off
+    globally_on = _settings(filesystem_backend="sandbox_remote", enable_filesystem_tools=True)
+    assert resolve_runtime_backends(globally_on, {}).filesystem == "sandbox_remote"
+    assert resolve_runtime_backends(globally_on, {"enable_filesystem_tools": False}).filesystem == "none"
+    # "none" turns them off.
+    off = _settings(filesystem_backend="none", enable_filesystem_tools=True)
+    assert resolve_runtime_backends(off, {"enable_filesystem_tools": True}).filesystem == "none"
     assert resolve_runtime_backends(_settings(filesystem_backend=""), {}).filesystem == "none"
+
+
+@pytest.mark.parametrize("sandbox", ["native", "local", "opensandbox", "execd"])
+def test_shell_backend_sandbox_follows_execution_sandbox(sandbox):
+    assert resolve_runtime_backends(_settings(shell_backend="sandbox", sandbox=sandbox), {}).shell == sandbox
+
+
+def test_shell_backend_none_gives_no_shell_and_an_explicit_backend_wins():
+    assert (
+        resolve_runtime_backends(_settings(shell_backend="none", sandbox="opensandbox"), {}).shell == "none"
+    )
+    explicit = _settings(shell_backend="local", sandbox="opensandbox")
+    assert resolve_runtime_backends(explicit, {}).shell == "local"
 
 
 def test_fs_uses_sandbox_remote_only_with_opensandbox_shell():
     remote = resolve_runtime_backends(
         _settings(
             enable_filesystem_tools=True,
-            enable_shell_tool=True,
+            shell_backend="sandbox",
             sandbox="opensandbox",
         ),
         {},
     )
     host = resolve_runtime_backends(
-        _settings(enable_filesystem_tools=True, enable_shell_tool=True, sandbox="native"),
+        _settings(enable_filesystem_tools=True, shell_backend="sandbox", sandbox="native"),
         {},
     )
     assert remote.filesystem == "sandbox_remote"
@@ -352,7 +382,7 @@ async def test_skill_tool_func_is_awaitable_via_make_tool_awaitable():
 
 
 def test_shell_execd_when_enabled():
-    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox="execd"), {})
+    b = resolve_runtime_backends(_settings(shell_backend="sandbox", sandbox="execd"), {})
     assert b.shell == "execd"
 
 
@@ -365,7 +395,7 @@ def test_execd_filesystem_is_sandbox_backed_without_the_shell_tool():
     be enabled has nothing to do with where those files live.
     """
     b = resolve_runtime_backends(
-        _settings(enable_filesystem_tools=True, enable_shell_tool=False, sandbox="execd"), {}
+        _settings(enable_filesystem_tools=True, shell_backend="none", sandbox="execd"), {}
     )
     assert b.filesystem == "sandbox_execd"
     assert b.shell == "none"
@@ -374,7 +404,7 @@ def test_execd_filesystem_is_sandbox_backed_without_the_shell_tool():
 def test_opensandbox_filesystem_gating_is_unchanged():
     """Guard against the execd branch leaking into the opensandbox path."""
     b = resolve_runtime_backends(
-        _settings(enable_filesystem_tools=True, enable_shell_tool=False, sandbox="opensandbox"),
+        _settings(enable_filesystem_tools=True, shell_backend="none", sandbox="opensandbox"),
         {},
     )
     assert b.filesystem == "host"

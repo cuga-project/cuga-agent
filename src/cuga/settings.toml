@@ -43,8 +43,6 @@ path_segment_index = 1  # Which path segment to use for operation naming (1 = fi
 strip_harmony_control_tokens = "auto"
 execution_output_max_length = 70000  # Maximum characters to show in execution output (prevents token overflow)
 variables_summary_max_length = 12000  # Maximum characters for the "Available Variables" prompt addendum (prevents unbounded growth as sandbox variables accumulate)
-# OpenSandbox shell tools (run_command, write_file, …) and matching prompt guidance. Opt-in: set true when using OpenSandbox shell tools.
-enable_shell_tool = false
 
 [cuga_lite]
 # The CugaLite agent loop (was advanced_features.cuga_lite_*).
@@ -115,6 +113,8 @@ enforce_code_security = true
 python_backend = ""  # "" = follow execution.sandbox | local | e2b | execd
 filesystem_backend = ""  # "" = follow shell_backend | host | sandbox_remote | sandbox_execd | none
 workspace_root = ""  # "" = default workspace folder
+# Shell tools (run_command, ...). Replaces advanced_features.enable_shell_tool.
+shell_backend = "none"  # none | sandbox (follow execution.sandbox) | local | native | opensandbox | e2b | execd
 # Where code, shell, filesystem tools and the workspace run. Backend settings: [execution.execd], [execution.e2b], [execution.opensandbox].
 # Replaces advanced_features.sandbox_mode, e2b_sandbox and opensandbox_sandbox.
 sandbox = "native"  # native | local | opensandbox | e2b | execd

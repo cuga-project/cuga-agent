@@ -119,7 +119,7 @@ def _make_app_manager() -> AppManager:
 def _apply_demo_skills_env() -> None:
     """Turn on skills + shell tools for spawned demo/registry (Dynaconf-style env)."""
     os.environ["DYNACONF_SKILLS__ENABLED"] = "true"
-    os.environ["DYNACONF_ADVANCED_FEATURES__ENABLE_SHELL_TOOL"] = "true"
+    os.environ["DYNACONF_EXECUTION__SHELL_BACKEND"] = "sandbox"
     os.environ["DYNACONF_REFLECTION__ENABLED"] = "true"
 
     # Pass the sandbox on as configured (after the macOS fallback): shell tools,
@@ -133,7 +133,7 @@ def _configured_sandbox() -> str:
 
 def _apply_local_demo_workspace_env() -> None:
     """Demos that use ./cuga_workspace with runtime filesystem tools — not OpenSandbox /tmp paths from settings.toml."""
-    os.environ["DYNACONF_ADVANCED_FEATURES__ENABLE_SHELL_TOOL"] = "false"
+    os.environ["DYNACONF_EXECUTION__SHELL_BACKEND"] = "none"
     if _configured_sandbox() == "opensandbox":
         # Keep the workspace on the host: these demos never start OpenSandbox.
         os.environ["DYNACONF_EXECUTION__SANDBOX"] = "local"

@@ -15,14 +15,13 @@ from cuga.backend.server.workspace_sandbox import (
 def _settings(
     *,
     sandbox: str,
-    enable_shell_tool: bool = False,
+    shell_backend: str = "none",
     enable_filesystem_tools: bool = False,
 ):
     class Adv:
         pass
 
     adv = Adv()
-    adv.enable_shell_tool = enable_shell_tool
     adv.enable_filesystem_tools = enable_filesystem_tools
 
     class Settings:
@@ -32,7 +31,7 @@ def _settings(
             (),
             {
                 "sandbox": sandbox,
-                "shell_backend": None,
+                "shell_backend": shell_backend,
                 "filesystem_backend": "",
                 "python_backend": "",
                 "workspace_root": "",
@@ -66,7 +65,7 @@ def test_workspace_tree_is_native_backed_when_host_shell(monkeypatch) -> None:
         ws,
         "settings",
         _settings(
-            enable_shell_tool=True,
+            shell_backend="sandbox",
             sandbox="native",
             enable_filesystem_tools=True,
         ),
@@ -83,7 +82,7 @@ def test_workspace_tree_is_not_native_when_opensandbox_shell_only(monkeypatch) -
         ws,
         "settings",
         _settings(
-            enable_shell_tool=True,
+            shell_backend="sandbox",
             sandbox="opensandbox",
             enable_filesystem_tools=True,
         ),
@@ -120,13 +119,13 @@ def test_workspace_tree_uses_native_when_sandbox_local(monkeypatch) -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("shell", [False, True])
+@pytest.mark.parametrize("shell", ["none", "sandbox"])
 def test_e2b_sandbox_keeps_the_workspace_off_opensandbox(monkeypatch, shell) -> None:
     """execution.sandbox = "e2b" used to give an OpenSandbox workspace (the OpenSandbox flag was on by default)."""
     from cuga.backend.server import workspace_sandbox as ws
 
     monkeypatch.setattr(
-        ws, "settings", _settings(sandbox="e2b", enable_shell_tool=shell, enable_filesystem_tools=True)
+        ws, "settings", _settings(sandbox="e2b", shell_backend=shell, enable_filesystem_tools=True)
     )
     assert ws.workspace_tree_is_sandbox_backed() is False
     assert ws.workspace_tree_is_native_backed() is True

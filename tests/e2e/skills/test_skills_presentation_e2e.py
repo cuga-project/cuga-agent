@@ -160,7 +160,7 @@ def _make_sdk_agent(
     from cuga.sdk import CugaAgent
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
+    monkeypatch.setattr(settings.execution, "shell_backend", "sandbox")
     # Tools mode: load_skill and run_node_script are bound as function-call tools.
     monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
     monkeypatch.setattr(

@@ -135,4 +135,6 @@ REMOVED_SETTINGS: dict[str, str] = {
     "skills.opensandbox_python_version": "execution.opensandbox.python_version",
     "skills.opensandbox_domain": "execution.opensandbox.domain",
     "skills.opensandbox_timeout_seconds": "execution.opensandbox.timeout_seconds",
+    # Shell tools are picked with execution.shell_backend.
+    "advanced_features.enable_shell_tool": 'execution.shell_backend = "sandbox" (true) or "none" (false)',
 }

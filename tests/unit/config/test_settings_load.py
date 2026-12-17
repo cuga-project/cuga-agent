@@ -845,18 +845,48 @@ def test_cli_passes_the_sandbox_on_as_execution_sandbox(monkeypatch):
     names = ("DYNACONF_EXECUTION__SANDBOX", "DYNACONF_ADVANCED_FEATURES__OPENSANDBOX_SANDBOX")
     names += ("DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE", "DYNACONF_SKILLS__ENABLED")
     names += ("DYNACONF_ADVANCED_FEATURES__ENABLE_SHELL_TOOL", "DYNACONF_REFLECTION__ENABLED")
+    names += ("DYNACONF_EXECUTION__SHELL_BACKEND",)
     for name in names:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(config.settings.execution, "sandbox", "opensandbox")
     cli_main._apply_demo_skills_env()
     assert os.environ["DYNACONF_EXECUTION__SANDBOX"] == "opensandbox"
+    assert os.environ["DYNACONF_EXECUTION__SHELL_BACKEND"] == "sandbox"
     cli_main._apply_local_demo_workspace_env()
     assert os.environ["DYNACONF_EXECUTION__SANDBOX"] == "local"  # these demos never start OpenSandbox
+    assert os.environ["DYNACONF_EXECUTION__SHELL_BACKEND"] == "none"
     for name in (
         "DYNACONF_ADVANCED_FEATURES__OPENSANDBOX_SANDBOX",
         "DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE",
+        "DYNACONF_ADVANCED_FEATURES__ENABLE_SHELL_TOOL",
     ):
         assert name not in os.environ
+
+
+_SHELL_USE_INSTEAD = 'execution.shell_backend = "sandbox" (true) or "none" (false)'
+
+
+def test_shell_tools_are_one_execution_setting():
+    assert config_removed.REMOVED_SETTINGS["advanced_features.enable_shell_tool"] == _SHELL_USE_INSTEAD
+    shipped = tomllib.loads(PACKAGED.read_text())
+    assert "enable_shell_tool" not in shipped["advanced_features"]
+    assert shipped["execution"]["shell_backend"] == "none"
+    keys = list(shipped["execution"])
+    assert keys.index("workspace_root") + 1 == keys.index("shell_backend") == keys.index("sandbox") - 1
+
+
+def test_shell_backend_default_and_env(cfg, logged, tmp_path):
+    text = "\n".join(
+        line for line in PACKAGED.read_text().splitlines() if not line.startswith("shell_backend =")
+    )
+    custom = _write(tmp_path / "settings.toml", text + "\n")
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    # The old name is ignored (with a warning); the Validator default matches the shipped value.
+    cfg.load(DYNACONF_ADVANCED_FEATURES__ENABLE_SHELL_TOOL="true")
+    assert config.settings.execution.shell_backend == "none"
+    assert [m for m in _removed_warnings(logged) if "execution.shell_backend" in m]
+    cfg.load(DYNACONF_EXECUTION__SHELL_BACKEND="sandbox")
+    assert config.settings.execution.shell_backend == "sandbox"
 
 
 def test_hardcoded_demo_startup_retries_keep_the_shipped_value():

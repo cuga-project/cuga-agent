@@ -11,9 +11,7 @@ thread without a per-thread restart.
 Enable via settings:
     [execution]
     sandbox = "native"
-
-    [advanced_features]
-    enable_shell_tool = true
+    shell_backend = "sandbox"
 
 Requires macOS. Raises RuntimeError on other platforms.
 """

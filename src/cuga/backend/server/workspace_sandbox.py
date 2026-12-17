@@ -72,7 +72,7 @@ def workspace_tree_is_native_backed() -> bool:
         return True
     if workspace_tree_is_sandbox_backed():
         return False
-    return bool(getattr(settings.advanced_features, "enable_shell_tool", False))
+    return plan.shell_backend != "none"
 
 
 def _hidden_parts(parts: tuple[str, ...]) -> bool:

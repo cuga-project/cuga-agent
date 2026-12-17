@@ -10,9 +10,7 @@ Each thread workspace gets its own ``.venv`` and ``UV_NO_CONFIG=1`` so
 Enable via settings (automatic on non-macOS when execution.sandbox = "native"):
     [execution]
     sandbox = "local"
-
-    [advanced_features]
-    enable_shell_tool = true
+    shell_backend = "sandbox"
 
 Commands run directly on the host with no filesystem isolation. Always pair
 with a tool approval policy for run_command so the user can approve before

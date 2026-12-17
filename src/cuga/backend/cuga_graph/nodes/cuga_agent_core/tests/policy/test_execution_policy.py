@@ -21,19 +21,19 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy impor
 pytestmark = pytest.mark.unit
 
 
-def _settings(*, sandbox="native", **advanced) -> SimpleNamespace:
-    defaults = dict(enable_shell_tool=False, enable_filesystem_tools=False)
+def _settings(*, sandbox="native", shell_backend="none", **advanced) -> SimpleNamespace:
+    defaults = dict(enable_filesystem_tools=False)
     defaults.update(advanced)
     return SimpleNamespace(
         advanced_features=SimpleNamespace(**defaults),
-        execution=SimpleNamespace(sandbox=sandbox),
+        execution=SimpleNamespace(sandbox=sandbox, shell_backend=shell_backend),
     )
 
 
 def _settings_with_execution(
     *,
     python_backend="",
-    shell_backend=None,
+    shell_backend="none",
     filesystem_backend="",
     workspace_root="",
     sandbox="native",
@@ -99,20 +99,22 @@ def test_empty_strings_mean_unset() -> None:
 
 
 def test_missing_execution_section_uses_the_defaults() -> None:
-    plan = ExecutionRouter.resolve(SimpleNamespace(advanced_features=SimpleNamespace(enable_shell_tool=True)))
-    assert (plan.python_backend, plan.shell_backend, plan.filesystem_backend) == ("local", "native", "none")
+    plan = ExecutionRouter.resolve(SimpleNamespace(advanced_features=SimpleNamespace()))
+    assert (plan.python_backend, plan.shell_backend, plan.filesystem_backend) == ("local", "none", "none")
+    on = ExecutionRouter.resolve(SimpleNamespace(), enable_shell_tool=True)
+    assert on.shell_backend == "native"
 
 
 # ─── shell_backend ──────────────────────────────────────────────────────────
 
 
 def test_shell_backend_none_when_shell_disabled() -> None:
-    plan = ExecutionRouter.resolve(_settings(enable_shell_tool=False))
+    plan = ExecutionRouter.resolve(_settings(shell_backend="none"))
     assert plan.shell_backend == "none"
 
 
 def test_shell_backend_from_sandbox_when_enabled() -> None:
-    plan = ExecutionRouter.resolve(_settings(enable_shell_tool=True, sandbox="opensandbox"))
+    plan = ExecutionRouter.resolve(_settings(shell_backend="sandbox", sandbox="opensandbox"))
     assert plan.shell_backend == "opensandbox"
 
 
@@ -123,7 +125,7 @@ def test_e2b_sandbox_turns_shell_off_and_keeps_the_workspace_on_the_host() -> No
     executor, so the one answer is none, with a fallback note saying why.
     """
     plan = ExecutionRouter.resolve(
-        _settings(enable_shell_tool=True, enable_filesystem_tools=True, sandbox="e2b")
+        _settings(shell_backend="sandbox", enable_filesystem_tools=True, sandbox="e2b")
     )
     assert plan.shell_backend == "none"
     assert plan.filesystem_backend == "host"
@@ -131,7 +133,7 @@ def test_e2b_sandbox_turns_shell_off_and_keeps_the_workspace_on_the_host() -> No
 
 
 def test_shell_backend_native_when_enabled_default_mode() -> None:
-    plan = ExecutionRouter.resolve(_settings(enable_shell_tool=True, sandbox="native"))
+    plan = ExecutionRouter.resolve(_settings(shell_backend="sandbox", sandbox="native"))
     assert plan.shell_backend == "native"
 
 
@@ -152,7 +154,7 @@ def test_filesystem_backend_sandbox_remote_when_shell_is_opensandbox() -> None:
     plan = ExecutionRouter.resolve(
         _settings(
             enable_filesystem_tools=True,
-            enable_shell_tool=True,
+            shell_backend="sandbox",
             sandbox="opensandbox",
         )
     )
@@ -180,16 +182,47 @@ def test_mode_still_wins_over_execution_python_backend() -> None:
     assert plan.python_backend == "local"
 
 
-def test_execution_shell_backend_overrides_advanced_features() -> None:
-    """execution.shell_backend='native' enables shell without enable_shell_tool flag."""
-    plan = ExecutionRouter.resolve(_settings_with_execution(shell_backend="native"))
-    assert plan.shell_backend == "native"
+@pytest.mark.parametrize("sandbox", ["native", "local", "opensandbox", "execd"])
+def test_shell_backend_sandbox_follows_execution_sandbox(sandbox) -> None:
+    plan = ExecutionRouter.resolve(_settings_with_execution(shell_backend="sandbox", sandbox=sandbox))
+    assert plan.shell_backend == sandbox
 
 
-def test_execution_shell_backend_none_overrides_enabled_flag() -> None:
-    """execution.shell_backend='none' disables shell even if enable_shell_tool=True."""
-    plan = ExecutionRouter.resolve(_settings_with_execution(shell_backend="none", enable_shell_tool=True))
+@pytest.mark.parametrize("shell_backend", ["local", "native", "opensandbox", "execd"])
+def test_an_explicit_shell_backend_wins_over_execution_sandbox(shell_backend) -> None:
+    plan = ExecutionRouter.resolve(
+        _settings_with_execution(shell_backend=shell_backend, sandbox="opensandbox")
+    )
+    assert plan.shell_backend == shell_backend
+
+
+@pytest.mark.parametrize("shell_backend", ["none", "", None, " NONE "])
+def test_shell_backend_none_or_unset_gives_no_shell_tools(shell_backend) -> None:
+    plan = ExecutionRouter.resolve(
+        _settings_with_execution(shell_backend=shell_backend, sandbox="opensandbox")
+    )
     assert plan.shell_backend == "none"
+
+
+def test_an_explicit_e2b_shell_backend_is_off() -> None:
+    plan = ExecutionRouter.resolve(_settings_with_execution(shell_backend="e2b"))
+    assert plan.shell_backend == "none"
+    assert any("e2b" in f.lower() for f in plan.fallbacks)
+
+
+def test_the_agent_shell_flag_on_means_sandbox_and_off_wins() -> None:
+    """The stored per-agent enable_shell_tool turns shell tools on or off; never picks where."""
+    on = ExecutionRouter.resolve(_settings(sandbox="opensandbox"), enable_shell_tool=True)
+    assert on.shell_backend == "opensandbox"
+    explicit = ExecutionRouter.resolve(
+        _settings(sandbox="opensandbox", shell_backend="local"), enable_shell_tool=True
+    )
+    assert explicit.shell_backend == "local"
+    for backend in ("sandbox", "local", "native", "opensandbox", "execd"):
+        off = ExecutionRouter.resolve(_settings(shell_backend=backend), enable_shell_tool=False)
+        assert off.shell_backend == "none", backend
+    unset = ExecutionRouter.resolve(_settings(shell_backend="local"), enable_shell_tool=None)
+    assert unset.shell_backend == "local"
 
 
 def test_enable_filesystem_tools_override_wins_over_the_global_flag() -> None:
@@ -198,10 +231,27 @@ def test_enable_filesystem_tools_override_wins_over_the_global_flag() -> None:
     assert (on.filesystem_backend, off.filesystem_backend) == ("host", "none")
 
 
-def test_execution_filesystem_backend_overrides_advanced_features() -> None:
-    """execution.filesystem_backend='host' enables FS without enable_filesystem_tools."""
-    plan = ExecutionRouter.resolve(_settings_with_execution(filesystem_backend="host"))
-    assert plan.filesystem_backend == "host"
+def test_execution_filesystem_backend_picks_where_but_never_turns_tools_on() -> None:
+    """execution.filesystem_backend picks where; the agent's flag (or the global one) turns FS on."""
+    off = ExecutionRouter.resolve(_settings_with_execution(filesystem_backend="host"))
+    assert off.filesystem_backend == "none"
+    stored_off = ExecutionRouter.resolve(
+        _settings_with_execution(filesystem_backend="sandbox_remote", enable_filesystem_tools=True),
+        enable_filesystem_tools=False,
+    )
+    assert stored_off.filesystem_backend == "none"
+    on = ExecutionRouter.resolve(
+        _settings_with_execution(filesystem_backend="sandbox_remote"), enable_filesystem_tools=True
+    )
+    assert on.filesystem_backend == "sandbox_remote"
+
+
+def test_execution_filesystem_backend_none_turns_filesystem_tools_off() -> None:
+    plan = ExecutionRouter.resolve(
+        _settings_with_execution(filesystem_backend="none", enable_filesystem_tools=True),
+        enable_filesystem_tools=True,
+    )
+    assert plan.filesystem_backend == "none"
 
 
 def test_execution_workspace_root_propagates_to_plan() -> None:
@@ -213,10 +263,10 @@ def test_execution_workspace_root_propagates_to_plan() -> None:
 def test_unset_execution_axes_match_a_settings_without_them() -> None:
     """Declared-but-empty execution.* axes behave like absent ones."""
     plan_absent = ExecutionRouter.resolve(
-        _settings(enable_shell_tool=True, sandbox="opensandbox", enable_filesystem_tools=True)
+        _settings(shell_backend="sandbox", sandbox="opensandbox", enable_filesystem_tools=True)
     )
     plan_empty = ExecutionRouter.resolve(
-        _settings_with_execution(enable_shell_tool=True, sandbox="opensandbox", enable_filesystem_tools=True)
+        _settings_with_execution(shell_backend="sandbox", sandbox="opensandbox", enable_filesystem_tools=True)
     )
     assert plan_absent.python_backend == plan_empty.python_backend == "local"
     assert plan_absent.shell_backend == plan_empty.shell_backend == "opensandbox"
@@ -266,25 +316,14 @@ def test_split_execution_note_nonempty_when_both_remote() -> None:
     assert "local" in note.lower() or "sandbox" in note.lower()
 
 
-# ─── Phase 11: legacy deprecation warnings ──────────────────────────────────
-# When execution.shell_backend overrides advanced_features.enable_shell_tool,
-# ExecutionRouter records a deprecation notice in plan.fallbacks.
+# ─── no deprecation path ────────────────────────────────────────────────────
 
 
-def test_legacy_shell_flag_deprecated_when_execution_shell_backend_disagrees() -> None:
-    """execution.shell_backend='none' + advanced_features.enable_shell_tool=True → deprecation."""
-    plan = ExecutionRouter.resolve(_settings_with_execution(shell_backend="none", enable_shell_tool=True))
-    assert plan.shell_backend == "none"
-    assert any("enable_shell_tool" in f.lower() or "deprecated" in f.lower() for f in plan.fallbacks)
-
-
-def test_no_deprecation_when_no_explicit_shell_backend() -> None:
-    """enable_shell_tool without execution.shell_backend never emits deprecation warnings."""
-    plan = ExecutionRouter.resolve(
-        _settings_with_execution(python_backend="e2b", enable_shell_tool=True, sandbox="opensandbox")
-    )
-    assert plan.python_backend == "e2b"
-    assert not any("deprecated" in f.lower() for f in plan.fallbacks)
+def test_explicit_shell_backend_records_no_enable_shell_tool_notice() -> None:
+    """advanced_features.enable_shell_tool is gone; the plan never mentions it."""
+    plan = ExecutionRouter.resolve(_settings_with_execution(shell_backend="none"), enable_shell_tool=True)
+    assert plan.shell_backend == "native"
+    assert not any("enable_shell_tool" in f or "deprecated" in f.lower() for f in plan.fallbacks)
 
 
 # ─── execd ──────────────────────────────────────────────────────────────────
@@ -303,7 +342,7 @@ def test_execd_mode_is_reported_as_the_python_backend():
 
 def test_execd_shell_and_filesystem_follow_the_python():
     plan = ExecutionRouter.resolve(
-        _settings(sandbox="execd", enable_shell_tool=True, enable_filesystem_tools=True)
+        _settings(sandbox="execd", shell_backend="sandbox", enable_filesystem_tools=True)
     )
     assert plan.shell_backend == "execd"
     assert plan.filesystem_backend == "sandbox_execd"
@@ -327,7 +366,7 @@ def test_execd_ui_toggle_overrides_the_configured_sandbox(monkeypatch):
 
     monkeypatch.setattr(connection, "is_enabled", lambda: True)
     plan = ExecutionRouter.resolve(
-        _settings(sandbox="opensandbox", enable_shell_tool=True, enable_filesystem_tools=True)
+        _settings(sandbox="opensandbox", shell_backend="sandbox", enable_filesystem_tools=True)
     )
     assert (plan.python_backend, plan.shell_backend, plan.filesystem_backend) == (
         "execd",

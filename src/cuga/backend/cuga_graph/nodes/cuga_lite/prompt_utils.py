@@ -884,7 +884,7 @@ def create_mcp_prompt(
         enable_todos: If True, includes create_update_todos instructions in the prompt
         skills_enabled: If True, render the skills block (load_skill, available skills list)
         skills_prompt_section: Pre-formatted markdown/XML block from the skills registry
-        enable_shell_tool: If True, include run_command / npm / sandbox workspace bullets in the prompt (OpenSandbox shell tools; defaults False in settings)
+        enable_shell_tool: If True, include run_command / npm / sandbox workspace bullets in the prompt (on when execution.shell_backend gives shell tools)
         sandbox_workspace: Path prefix shown to the agent for sandbox files. Use "/workspace" for opensandbox/e2b (real Docker path) and "." for native/local (relative cwd).
         sandbox_env_info: Human-readable OS/environment string shown to the model when shell tools are enabled (e.g. "macOS 14.5" or "Linux (Ubuntu, Docker container)").
         has_knowledge: If True, include knowledge-base search guidance in the prompt
@@ -922,7 +922,7 @@ def create_mcp_prompt(
         if skills_enabled:
             logger.warning(
                 "Skills are enabled but enable_shell_tool=False; the skills block will be suppressed. "
-                "Set advanced_features.enable_shell_tool=true to activate skills."
+                "Set execution.shell_backend (for example \"sandbox\") to activate skills."
             )
         skills_enabled = False
         skills_prompt_section = ""

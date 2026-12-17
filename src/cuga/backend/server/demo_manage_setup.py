@@ -491,7 +491,8 @@ def setup_demo_manage_config(
     Uses same SSE links as cli for email, crm.
     If tools is provided, uses it; otherwise builds from demo_type and no_email.
     When reset_knowledge is True, wipes all knowledge data (vector DB, metadata, files).
-    When filesystem is True, enables runtime filesystem tools (enable_shell_tool=True).
+    When filesystem is True, enables runtime filesystem tools (enable_filesystem_tools=True).
+    demo_skills also stores the per-agent enable_shell_tool=True (shell tools follow execution.sandbox).
     """
     _normalize_demo_sandbox_mode()
     if demo_type == "demo":

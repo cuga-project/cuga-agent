@@ -71,3 +71,62 @@ def test_reflection_falls_back_to_the_new_global_key(monkeypatch, global_value):
         stored = {"advanced_features": {key: not global_value}}
         merge_feature_flags_defaults(stored)
         assert stored["feature_flags"]["reflection"] is (not global_value)
+
+
+@pytest.fixture
+def _stored_config(monkeypatch):
+    """Serve one stored agent config to ``_runtime_tools_flags``; the Manage execd toggle is off."""
+    from unittest.mock import AsyncMock
+
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import connection
+
+    monkeypatch.setattr(connection, "is_enabled", lambda: False)
+
+    def serve(config: dict) -> None:
+        monkeypatch.setattr(
+            "cuga.backend.server.config_store.load_config", AsyncMock(return_value=(config, 1))
+        )
+
+    return serve
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sandbox", "shell_backend", "stored", "expected"),
+    [
+        # The old per-agent enable_shell_tool = true means shell_backend = "sandbox".
+        ("native", "none", True, True),
+        ("opensandbox", "none", True, True),
+        ("e2b", "none", True, False),  # follows execution.sandbox: no E2B shell backend
+        # The stored flag off wins over an explicit backend.
+        ("native", "local", False, False),
+        # Without a stored flag the global execution.shell_backend decides.
+        ("native", "sandbox", None, True),
+        ("native", "none", None, False),
+    ],
+)
+async def test_stored_enable_shell_tool_is_a_per_agent_shell_backend(
+    monkeypatch, _stored_config, sandbox, shell_backend, stored, expected
+):
+    from cuga.backend.server import main
+
+    monkeypatch.setattr(settings.execution, "sandbox", sandbox)
+    monkeypatch.setattr(settings.execution, "shell_backend", shell_backend)
+    adv = {"enable_filesystem_tools": False}
+    if stored is not None:
+        adv["enable_shell_tool"] = stored
+    _stored_config({"advanced_features": adv})
+    assert await main._runtime_tools_flags("cuga-default", use_draft=False) == (expected, False)
+
+
+@pytest.mark.asyncio
+async def test_explicit_filesystem_backend_does_not_turn_on_stored_off_filesystem_tools(
+    monkeypatch, _stored_config
+):
+    from cuga.backend.server import main
+
+    monkeypatch.setattr(settings.execution, "filesystem_backend", "host")
+    _stored_config({"advanced_features": {"enable_filesystem_tools": False}})
+    assert (await main._runtime_tools_flags("cuga-default", use_draft=False))[1] is False
+    _stored_config({"advanced_features": {"enable_filesystem_tools": True}})
+    assert (await main._runtime_tools_flags("cuga-default", use_draft=False))[1] is True
