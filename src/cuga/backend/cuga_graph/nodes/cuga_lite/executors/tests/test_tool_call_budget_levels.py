@@ -3,7 +3,7 @@
 The design claim these tests defend is that **only the budgets that do not reset
 are bounds**. The per-block cap is a fail-fast latency guard — breaching it is
 recoverable, so the model reflects and gets a fresh block budget — and on its own
-it lets ~cuga_lite.max_steps x max_tool_calls_per_block calls through, which is
+it lets ~cuga_lite.max_steps x tool_calls.max_per_block calls through, which is
 roughly the runaway that motivated the cap. It is the task and thread ceilings
 that actually bound spend.
 """
@@ -44,10 +44,10 @@ def _set_caps(monkeypatch, *, block=0, task=0, thread=0):
     monkeypatch.setattr(
         "cuga.config.settings",
         SimpleNamespace(
-            advanced_features=SimpleNamespace(
-                max_tool_calls_per_block=block,
-                max_tool_calls_per_run=task,
-                max_tool_calls_per_thread=thread,
+            tool_calls=SimpleNamespace(
+                max_per_block=block,
+                max_per_run=task,
+                max_per_thread=thread,
             )
         ),
     )
@@ -71,7 +71,7 @@ def _spend_one_block(limit=10_000):
 
 
 def test_per_block_cap_alone_does_not_bound_the_task(monkeypatch):
-    """This is why max_tool_calls_per_block cannot be the only cap.
+    """This is why tool_calls.max_per_block cannot be the only cap.
 
     Each breach is recoverable, so the model reflects and writes another block
     with a *fresh* block budget. Over cuga_lite.max_steps = 70 blocks that is
@@ -92,7 +92,7 @@ def test_per_block_cap_alone_does_not_bound_the_task(monkeypatch):
 
 def test_task_cap_is_what_actually_bounds_the_same_loop(monkeypatch):
     """Identical 70-block retry loop, now with the task ceiling on: it stops at
-    max_tool_calls_per_run no matter how many times the model reflects and retries."""
+    tool_calls.max_per_run no matter how many times the model reflects and retries."""
     _set_caps(monkeypatch, block=100, task=256, thread=0)
     ToolCallTracker.seed_call_budget(0)
 
@@ -101,7 +101,7 @@ def test_task_cap_is_what_actually_bounds_the_same_loop(monkeypatch):
         made, _fired = _spend_one_block()
         total += made
 
-    assert total == 256, f"task ceiling breached: {total} calls against max_tool_calls_per_run=256"
+    assert total == 256, f"task ceiling breached: {total} calls against max_per_run=256"
     assert ToolCallTracker.get_run_budget_used() == 256
 
 
@@ -314,13 +314,13 @@ def test_shipped_defaults_match_the_in_code_fallbacks():
     import tomllib
 
     settings_path = Path(tracker_module.__file__).resolve().parents[5] / "settings.toml"
-    config = tomllib.loads(settings_path.read_text())["advanced_features"]
+    config = tomllib.loads(settings_path.read_text())["tool_calls"]
     source = Path(tracker_module.__file__).read_text()
 
     for key, expected in (
-        ("max_tool_calls_per_block", 100),
-        ("max_tool_calls_per_run", 256),
-        ("max_tool_calls_per_thread", 2000),
+        ("max_per_block", 100),
+        ("max_per_run", 256),
+        ("max_per_thread", 2000),
     ):
         assert config[key] == expected, f"settings.toml {key}"
         assert f'"{key}", {expected}' in source, f"in-code fallback for {key} must match settings.toml"

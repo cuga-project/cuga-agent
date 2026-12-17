@@ -87,12 +87,12 @@ def _caps(monkeypatch, *, block=0, run=0, thread=0):
     """
     from cuga.config import settings
 
-    caps = {"max_tool_calls_per_run": run, "max_tool_calls_per_thread": thread}
+    caps = {"max_per_run": run, "max_per_thread": thread}
     if block is not None:
-        caps["max_tool_calls_per_block"] = block
+        caps["max_per_block"] = block
     monkeypatch.setattr(
         "cuga.config.settings",
-        _Overlay(settings, advanced_features=_Overlay(settings.advanced_features, **caps)),
+        _Overlay(settings, tool_calls=_Overlay(settings.tool_calls, **caps)),
     )
 
 
@@ -169,7 +169,7 @@ FOUR_CALLS = (
 async def test_default_block_cap_keeps_the_variables_computed_before_the_refused_call(monkeypatch):
     from cuga.config import settings
 
-    assert settings.advanced_features.max_tool_calls_per_block == 100, "runs at the shipped default"
+    assert settings.tool_calls.max_per_block == 100, "runs at the shipped default"
     _caps(monkeypatch, block=None)
     model = _ScriptedModel(
         [
@@ -332,7 +332,7 @@ async def test_fc_calls_made_in_the_final_pass_are_answered_and_the_next_turn_re
 async def test_fc_default_block_cap_refuses_the_101st_call_of_one_turn_and_stays_recoverable(monkeypatch):
     from cuga.config import settings
 
-    assert settings.advanced_features.max_tool_calls_per_block == 100, "runs at the shipped default"
+    assert settings.tool_calls.max_per_block == 100, "runs at the shipped default"
     _caps(monkeypatch, block=None)
     batch = [_tc(i, f"c{i}") for i in range(101)]
     model = _ScriptedModel([AIMessage(content="", tool_calls=batch), AIMessage(content="Echoed 100 of 101.")])

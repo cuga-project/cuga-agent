@@ -109,11 +109,9 @@ class CugaLiteState(BaseModel):
         # above resets on any ok, so alternating revise/ok is unbounded without this.
         # Reset only in prepare_node, alongside tool_calls_used_run.
     )
-    tool_calls_used_run: int = (
-        0  # Counter of tool calls across the task (advanced_features.max_tool_calls_per_run cap)
-    )
+    tool_calls_used_run: int = 0  # Counter of tool calls across the task (tool_calls.max_per_run cap)
     # Never reset by prepare — this is what bounds a whole conversation
-    # (advanced_features.max_tool_calls_per_thread), which the per-turn counter cannot.
+    # (tool_calls.max_per_thread), which the per-turn counter cannot.
     #
     # Same key and same reducer as AgentState so the value crosses the subgraph
     # boundary: CugaLite runs as a compiled subgraph node of the parent graph and

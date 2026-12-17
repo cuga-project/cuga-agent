@@ -873,13 +873,13 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             update_payload["task_todos"] = None
 
         # START -> prepare runs once per graph invocation, i.e. once per user
-        # turn, so this is what makes max_tool_calls_per_run a per-RUN budget (one user turn). Without
+        # turn, so this is what makes tool_calls.max_per_run a per-RUN budget (one user turn). Without
         # it the counter is restored from the checkpoint every turn and a long
         # thread eventually starves: turn N+1 inherits turn N's spend and can
         # begin with no budget at all.
         #
         # tool_calls_used_thread is deliberately NOT reset here — that counter is
-        # the conversation-wide ceiling (max_tool_calls_per_thread), and resetting
+        # the conversation-wide ceiling (tool_calls.max_per_thread), and resetting
         # it would leave a long thread unbounded, which is exactly the gap the
         # per-turn reset opens.
         update_payload["tool_calls_used_run"] = 0

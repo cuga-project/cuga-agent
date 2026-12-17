@@ -38,10 +38,10 @@ def _set_caps(monkeypatch, *, block=0, run=0, thread=0):
     monkeypatch.setattr(
         "cuga.config.settings",
         SimpleNamespace(
-            advanced_features=SimpleNamespace(
-                max_tool_calls_per_block=block,
-                max_tool_calls_per_run=run,
-                max_tool_calls_per_thread=thread,
+            tool_calls=SimpleNamespace(
+                max_per_block=block,
+                max_per_run=run,
+                max_per_thread=thread,
             )
         ),
     )

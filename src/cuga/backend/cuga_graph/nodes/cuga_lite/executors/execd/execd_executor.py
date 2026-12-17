@@ -1066,7 +1066,7 @@ del _cuga_bootstrap
             # non-int would inject syntactically broken Python and surface as a
             # NameError inside the sandbox instead of failing here.
             sandbox_timeout = _block_timeout()
-            tool_timeout = float(getattr(settings.advanced_features, "tool_call_timeout", 30) or 30)
+            tool_timeout = float(getattr(settings.tool_calls, "timeout", 30) or 30)
 
             async with tool_callback.registered_block(remote, thread_id, sandbox_timeout) as block:
                 url = tool_callback.callback_url()

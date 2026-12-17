@@ -97,8 +97,8 @@ def _record_weak_schema_shapes(adapter: Any, tool_calls: list) -> None:
 
 
 def _pagination_audit_enabled() -> bool:
-    """advanced_features.pagination_audit_enabled (default on), read per block."""
-    return bool(getattr(settings.advanced_features, "pagination_audit_enabled", True))
+    """tool_calls.pagination_audit (default on), read per block."""
+    return bool(getattr(settings.tool_calls, "pagination_audit", True))
 
 
 def _needs_shape_tracking(adapter: Any) -> bool:
@@ -199,8 +199,8 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
             timings_only=(track_tool_calls == "timings_only" or not track_tool_calls) and not needs_shape,
         )
         # Tool-call budgets: carry the turn count from earlier steps and the
-        # conversation count from earlier turns, so max_tool_calls_per_run caps the run
-        # and max_tool_calls_per_thread caps the thread. The per-block budget is
+        # conversation count from earlier turns, so tool_calls.max_per_run caps the run
+        # and tool_calls.max_per_thread caps the thread. The per-block budget is
         # opened by the executor, once per code block.
         ToolCallTracker.seed_call_budget(
             getattr(state, "tool_calls_used_run", 0),

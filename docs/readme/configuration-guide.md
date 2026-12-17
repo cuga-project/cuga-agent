@@ -1349,7 +1349,7 @@ result = await agent.invoke("...", execution_mode="codeact")   # per-call overri
 
 Function calling reuses the CodeAct pipeline, and three CodeAct behaviors changed with it in #777:
 
-- **Variables survive a tool-call budget error** (kept by decision in #976). When a call is refused because a budget is spent (`max_tool_calls_per_block`, `max_tool_calls_per_run` or `max_tool_calls_per_thread`), the variables the block computed before that call are kept, as after a timeout or `exit()`. Before, they were dropped with the error. This applies to the local and execd executors, not E2B.
+- **Variables survive a tool-call budget error** (kept by decision in #976). When a call is refused because a budget is spent (`tool_calls.max_per_block`, `tool_calls.max_per_run` or `tool_calls.max_per_thread`), the variables the block computed before that call are kept, as after a timeout or `exit()`. Before, they were dropped with the error. This applies to the local and execd executors, not E2B.
 - **Saved messages keep their type.** `AgentState` message lists (`CugaAgent` and server threads) are saved by their runtime type and rebuilt as the same message classes on load, so an assistant turn keeps its `tool_calls` and a tool reply its `tool_call_id`. Threads saved before the change still load.
 - **CodeAct can read native tool replies.** On a thread that switches modes, results from a function-calling turn reach the next CodeAct turn as `Tool result (<tool>):` text.
 

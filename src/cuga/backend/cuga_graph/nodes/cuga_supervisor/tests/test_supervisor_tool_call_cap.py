@@ -1,6 +1,6 @@
 """The per-run tool-call cap must hold on the supervisor graph too.
 
-The cap (``advanced_features.max_tool_calls_per_run``) was enforced only inside the
+The cap (``tool_calls.max_per_run``) was enforced only inside the
 CugaLite sandbox. The supervisor graph runs its own executor with its own tool
 context, so delegation, skill, runtime and provider tools escaped it entirely —
 for two independent reasons, one per test below.
@@ -37,7 +37,7 @@ def _set_cap(monkeypatch, cap):
     immune to dynaconf state left behind by other tests in the full suite."""
     monkeypatch.setattr(
         "cuga.config.settings",
-        SimpleNamespace(advanced_features=SimpleNamespace(max_tool_calls_per_run=cap)),
+        SimpleNamespace(tool_calls=SimpleNamespace(max_per_run=cap)),
     )
 
 
@@ -205,10 +205,10 @@ def test_default_cap_is_256():
 
     settings_path = Path(tracker_module.__file__).resolve().parents[5] / "settings.toml"
     config = tomllib.loads(settings_path.read_text())
-    assert config["advanced_features"]["max_tool_calls_per_run"] == 256
+    assert config["tool_calls"]["max_per_run"] == 256
 
     source = Path(tracker_module.__file__).read_text()
-    assert '"max_tool_calls_per_run", 256' in source, "in-code fallback must match settings.toml"
+    assert '"max_per_run", 256' in source, "in-code fallback must match settings.toml"
 
 
 @pytest.mark.asyncio
@@ -248,11 +248,7 @@ async def test_supervisor_thread_ceiling_bounds_what_the_task_cap_cannot(monkeyp
     conversation ceiling is what stops the loop."""
     monkeypatch.setattr(
         "cuga.config.settings",
-        SimpleNamespace(
-            advanced_features=SimpleNamespace(
-                max_tool_calls_per_run=1000, max_tool_calls_per_thread=50, max_tool_calls_per_block=0
-            )
-        ),
+        SimpleNamespace(tool_calls=SimpleNamespace(max_per_run=1000, max_per_thread=50, max_per_block=0)),
     )
     _skip_policy(monkeypatch)
     monkeypatch.setattr(

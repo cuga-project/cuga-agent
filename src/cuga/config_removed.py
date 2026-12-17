@@ -89,4 +89,12 @@ REMOVED_SETTINGS: dict[str, str] = {
     "advanced_features.cuga_lite_bind_tools_include_find_tools": "cuga_lite.bind_tools.include_find_tools",
     "advanced_features.cuga_lite_bind_tools_max_count": "cuga_lite.bind_tools.max_count",
     "advanced_features.cuga_lite_bind_tools_pad_to_cap": "cuga_lite.bind_tools.pad_to_cap",
+    # Moved the tool-call budgets and guards to [tool_calls].
+    "advanced_features.tool_call_timeout": "tool_calls.timeout",
+    "advanced_features.max_tool_calls_per_run": "tool_calls.max_per_run",
+    "advanced_features.max_tool_calls_per_block": "tool_calls.max_per_block",
+    "advanced_features.max_tool_calls_per_thread": "tool_calls.max_per_thread",
+    "advanced_features.rejected_call_escalate_after": "tool_calls.rejected_escalate_after",
+    "advanced_features.rejected_call_block_after": "tool_calls.rejected_block_after",
+    "advanced_features.pagination_audit_enabled": "tool_calls.pagination_audit",
 }

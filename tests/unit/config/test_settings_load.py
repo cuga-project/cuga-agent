@@ -490,6 +490,47 @@ def test_cuga_lite_defaults_and_nested_env(cfg, logged, tmp_path):
     assert [m for m in _removed_warnings(logged) if "cuga_lite.nl_auto_continue" in m]
 
 
+_TOOL_CALLS_MOVES = {
+    "tool_call_timeout": ("tool_calls.timeout", 30),
+    "max_tool_calls_per_run": ("tool_calls.max_per_run", 256),
+    "max_tool_calls_per_block": ("tool_calls.max_per_block", 100),
+    "max_tool_calls_per_thread": ("tool_calls.max_per_thread", 2000),
+    "rejected_call_escalate_after": ("tool_calls.rejected_escalate_after", 1),
+    "rejected_call_block_after": ("tool_calls.rejected_block_after", 2),
+    "pagination_audit_enabled": ("tool_calls.pagination_audit", True),
+}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "value"), [(o, n, v) for o, (n, v) in sorted(_TOOL_CALLS_MOVES.items())]
+)
+def test_tool_call_settings_moved_to_tool_calls(old, new, value):
+    assert config_removed.REMOVED_SETTINGS[f"advanced_features.{old}"] == new
+    shipped = tomllib.loads(PACKAGED.read_text())
+    assert old not in shipped["advanced_features"]
+    assert shipped["tool_calls"][new.split(".")[1]] == value
+
+
+def test_tool_calls_defaults_and_env(cfg, logged, tmp_path):
+    shipped = PACKAGED.read_text()
+    start = shipped.index("\n[tool_calls]\n")
+    end = shipped.index("\n[", start + 1)
+    custom = _write(tmp_path / "settings.toml", shipped[:start] + shipped[end:])
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    cfg.load(
+        DYNACONF_TOOL_CALLS__MAX_PER_RUN="7",
+        DYNACONF_ADVANCED_FEATURES__MAX_TOOL_CALLS_PER_BLOCK="3",
+    )
+    s = config.settings
+    # Validator defaults for a missing [tool_calls] table match the shipped values.
+    for new, value in _TOOL_CALLS_MOVES.values():
+        if new != "tool_calls.max_per_run":
+            assert s.tool_calls[new.split(".")[1]] == value
+    assert s.tool_calls.max_per_run == 7
+    assert "max_tool_calls_per_block" not in s.advanced_features
+    assert [m for m in _removed_warnings(logged) if "tool_calls.max_per_block" in m]
+
+
 def test_hardcoded_demo_startup_retries_keep_the_shipped_value():
     from cuga.cli import main as cli_main
 

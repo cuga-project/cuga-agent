@@ -519,7 +519,7 @@ async def call_mcp_function(
             )
             request.args = normalized_args
         # Rejected-call guard (#599): an identical call already rejected
-        # rejected_call_block_after times is refused without reaching the API.
+        # tool_calls.rejected_block_after times is refused without reaching the API.
         # Placed after the api_call trace step so the attempt stays visible.
         short_circuit = rejected_call_guard.check(
             request.app_name, request.function_name, request.args, agent_id=agent_id

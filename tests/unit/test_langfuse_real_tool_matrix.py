@@ -39,7 +39,7 @@ CASES = [
     (True, "badarg"),
     (True, "denied"),
 ]
-# The MCP wrapper times the inner call out (tool_call_timeout); a stock handler gets no end callback for it.
+# The MCP wrapper times the inner call out (tool_calls.timeout); a stock handler gets no end callback for it.
 TIMEOUT_ROUTES = ["mcp"]
 CANCEL_OWNERS = [
     "sdk",
@@ -235,12 +235,12 @@ def _run(mode: str, route: str) -> list[dict]:
             except asyncio.TimeoutError:
                 pass
         elif outcome == "timeout":
-            previous = settings.advanced_features.tool_call_timeout
-            settings.advanced_features.tool_call_timeout = 1
+            previous = settings.tool_calls.timeout
+            settings.tool_calls.timeout = 1
             try:
                 await agent.invoke("Look up a number.", config=config)
             finally:
-                settings.advanced_features.tool_call_timeout = previous
+                settings.tool_calls.timeout = previous
         else:
             await agent.invoke("Look up a number.", config=config)
 

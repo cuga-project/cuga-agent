@@ -72,7 +72,7 @@ async def call_api(
 
     payload = {"function_name": api_name, "app_name": app_name, "args": args}
 
-    timeout_seconds = getattr(settings.advanced_features, "tool_call_timeout", 30)
+    timeout_seconds = getattr(settings.tool_calls, "timeout", 30)
     start_time = time.time()
     result = None
     error_msg = None

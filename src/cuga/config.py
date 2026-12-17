@@ -207,6 +207,15 @@ validators = [
     Validator("advanced_features.execd_execution_timeout", default=120, is_type_of=int, gte=0),
     Validator("cuga_lite.nl_auto_continue", default=False),
     Validator("cuga_lite.find_tools_compact", default=False),
+    # Readers use settings.tool_calls directly, so the table must exist even when a
+    # custom settings.toml has no [tool_calls]. Defaults match the shipped values.
+    Validator("tool_calls.timeout", default=30),
+    Validator("tool_calls.max_per_run", default=256),
+    Validator("tool_calls.max_per_block", default=100),
+    Validator("tool_calls.max_per_thread", default=2000),
+    Validator("tool_calls.rejected_escalate_after", default=1),
+    Validator("tool_calls.rejected_block_after", default=2),
+    Validator("tool_calls.pagination_audit", default=True),
     Validator("advanced_features.strip_harmony_control_tokens", default="auto"),
     Validator("features.chat", default=True),
     Validator("playwright_args", default=[]),

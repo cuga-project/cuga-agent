@@ -104,9 +104,9 @@ def _reset():
 def _caps(monkeypatch, *, block=0, run=0, thread=0):
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.advanced_features, "max_tool_calls_per_block", block, raising=False)
-    monkeypatch.setattr(settings.advanced_features, "max_tool_calls_per_run", run, raising=False)
-    monkeypatch.setattr(settings.advanced_features, "max_tool_calls_per_thread", thread, raising=False)
+    monkeypatch.setattr(settings.tool_calls, "max_per_block", block, raising=False)
+    monkeypatch.setattr(settings.tool_calls, "max_per_run", run, raising=False)
+    monkeypatch.setattr(settings.tool_calls, "max_per_thread", thread, raising=False)
 
 
 async def _run_batch(

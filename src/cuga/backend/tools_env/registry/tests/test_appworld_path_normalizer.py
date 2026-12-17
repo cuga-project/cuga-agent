@@ -218,11 +218,8 @@ async def test_route_normalizes_before_guard_and_call(monkeypatch):
         and srv's module-global settings (endpoint's settings.update call)."""
 
         def __init__(self):
-            self.advanced_features = SimpleNamespace(
-                benchmark="appworld",
-                rejected_call_escalate_after=1,
-                rejected_call_block_after=2,
-            )
+            self.advanced_features = SimpleNamespace(benchmark="appworld")
+            self.tool_calls = SimpleNamespace(rejected_escalate_after=1, rejected_block_after=2)
 
         def update(self, *args, **kwargs):  # tracker enablement — irrelevant here
             pass
