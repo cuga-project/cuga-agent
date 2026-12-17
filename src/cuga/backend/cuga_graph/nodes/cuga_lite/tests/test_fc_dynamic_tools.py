@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter import graph_adapter as ga
-from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.graph_adapter import (
+from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.dynamic_tools import (
     dynamic_tool_names,
     found_tool_names,
     searched_apps,
