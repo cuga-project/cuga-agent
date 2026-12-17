@@ -2,10 +2,9 @@
 
 Two concerns, kept separate:
 
-1. ``resolve_runtime_backends`` must reproduce *exactly* the legacy gating
-   currently inlined in ``cuga_lite_graph`` (the
-   ``_sandbox_mode/_shell_tool_on/_fs_tool_on/_opensandbox_on/_use_sandbox``
-   block). These are the behavior-preservation guards.
+1. ``resolve_runtime_backends`` must take its answer from
+   ``ExecutionRouter.resolve`` (the only resolver), with the agent's stored
+   ``enable_filesystem_tools`` flag as a per-run override.
 2. ``build_runtime_tools`` only *orchestrates* the existing
    ``create_filesystem_tools`` + shell ``create_sandbox_tools`` packages —
    it must not re-implement any tool. We assert the wiring (which backend,
@@ -77,19 +76,21 @@ def test_prompt_tool_dicts_survives_bad_args():
     assert out[0]["name"] == "x"
 
 
-def _settings(**adv) -> SimpleNamespace:
-    defaults = dict(
-        e2b_sandbox=False,
-        opensandbox_sandbox=True,
-        enable_shell_tool=False,
-        sandbox_mode="native",
-        enable_filesystem_tools=False,
-    )
+def _settings(*, sandbox="native", python_backend="", filesystem_backend="", workspace_root="", **adv):
+    defaults = dict(enable_shell_tool=False, enable_filesystem_tools=False)
     defaults.update(adv)
-    return SimpleNamespace(advanced_features=SimpleNamespace(**defaults))
+    return SimpleNamespace(
+        advanced_features=SimpleNamespace(**defaults),
+        execution=SimpleNamespace(
+            sandbox=sandbox,
+            python_backend=python_backend,
+            filesystem_backend=filesystem_backend,
+            workspace_root=workspace_root,
+        ),
+    )
 
 
-# ─── resolve_runtime_backends: exact legacy-gating parity ───────────────────
+# ─── resolve_runtime_backends: the router's answer ──────────────────────────
 
 
 def test_defaults_inject_nothing():
@@ -109,24 +110,62 @@ def test_configurable_override_enables_fs():
 
 
 def test_shell_native_when_enabled():
-    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox_mode="native"), {})
+    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox="native"), {})
     assert b.shell == "native"
 
 
 def test_shell_local_when_enabled():
-    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox_mode="local"), {})
+    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox="local"), {})
     assert b.shell == "local"
 
 
-def test_shell_opensandbox_requires_opensandbox_flag():
-    on = resolve_runtime_backends(
-        _settings(enable_shell_tool=True, sandbox_mode="opensandbox", opensandbox_sandbox=True), {}
+def test_shell_opensandbox_needs_only_the_sandbox_setting():
+    """execution.sandbox = "opensandbox" alone means OpenSandbox (no separate flag)."""
+    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox="opensandbox"), {})
+    assert b.shell == "opensandbox"
+
+
+def test_e2b_sandbox_agrees_with_the_router():
+    """sandbox = "e2b" used to give no shell here and an e2b shell in the router.
+
+    There is no E2B shell executor, so both now say "none" (and the workspace
+    stays on the host rather than in OpenSandbox).
+    """
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionRouter
+
+    s = _settings(enable_shell_tool=True, enable_filesystem_tools=True, sandbox="e2b")
+    plan = ExecutionRouter.resolve(s)
+    b = resolve_runtime_backends(s, {})
+    assert b == RuntimeBackends(filesystem="host", shell="none")
+    assert (plan.filesystem_backend, plan.shell_backend) == (b.filesystem, b.shell)
+
+
+@pytest.mark.parametrize("sandbox", ["native", "local", "opensandbox", "e2b", "execd"])
+@pytest.mark.parametrize("shell", [False, True])
+@pytest.mark.parametrize("fs", [False, True])
+def test_runtime_backends_always_match_the_router(monkeypatch, sandbox, shell, fs):
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionRouter
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import connection
+
+    monkeypatch.setattr(connection, "is_enabled", lambda: False)
+    s = _settings(enable_shell_tool=shell, enable_filesystem_tools=fs, sandbox=sandbox)
+    plan = ExecutionRouter.resolve(s)
+    b = resolve_runtime_backends(s, {})
+    assert (b.filesystem, b.shell) == (plan.filesystem_backend, plan.shell_backend)
+    # The agent's stored flag overrides the global one in both.
+    off = resolve_runtime_backends(s, {"enable_filesystem_tools": False})
+    assert (
+        off.filesystem
+        == ExecutionRouter.resolve(s, enable_filesystem_tools=False).filesystem_backend
+        == "none"
     )
-    off = resolve_runtime_backends(
-        _settings(enable_shell_tool=True, sandbox_mode="opensandbox", opensandbox_sandbox=False), {}
-    )
-    assert on.shell == "opensandbox"
-    assert off.shell == "none"  # _use_sandbox is False without the flag
+
+
+def test_explicit_filesystem_backend_reaches_the_runtime_tools():
+    """execution.filesystem_backend used to be ignored by the tool injection."""
+    b = resolve_runtime_backends(_settings(filesystem_backend="host"), {})
+    assert b.filesystem == "host"
+    assert resolve_runtime_backends(_settings(filesystem_backend=""), {}).filesystem == "none"
 
 
 def test_fs_uses_sandbox_remote_only_with_opensandbox_shell():
@@ -134,13 +173,12 @@ def test_fs_uses_sandbox_remote_only_with_opensandbox_shell():
         _settings(
             enable_filesystem_tools=True,
             enable_shell_tool=True,
-            sandbox_mode="opensandbox",
-            opensandbox_sandbox=True,
+            sandbox="opensandbox",
         ),
         {},
     )
     host = resolve_runtime_backends(
-        _settings(enable_filesystem_tools=True, enable_shell_tool=True, sandbox_mode="native"),
+        _settings(enable_filesystem_tools=True, enable_shell_tool=True, sandbox="native"),
         {},
     )
     assert remote.filesystem == "sandbox_remote"
@@ -217,6 +255,13 @@ def test_none_none_produces_empty_bundle(patch_packages):
     assert bundle.prompt_tools == []
     assert bundle.execution_callables == {}
     assert bundle.app_definitions == []
+
+
+def test_an_unknown_shell_backend_is_not_routed_to_opensandbox(patch_packages):
+    """Only "opensandbox" gets the OpenSandbox executor; anything else is an error."""
+    with pytest.raises(ValueError, match="e2b"):
+        build_runtime_tools(thread_id="t1", backends=RuntimeBackends("none", "e2b"))  # type: ignore[arg-type]
+    assert "shell_label" not in patch_packages
 
 
 def test_host_fs_orchestrates_create_filesystem_tools(patch_packages):
@@ -307,7 +352,7 @@ async def test_skill_tool_func_is_awaitable_via_make_tool_awaitable():
 
 
 def test_shell_execd_when_enabled():
-    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox_mode="execd"), {})
+    b = resolve_runtime_backends(_settings(enable_shell_tool=True, sandbox="execd"), {})
     assert b.shell == "execd"
 
 
@@ -320,24 +365,16 @@ def test_execd_filesystem_is_sandbox_backed_without_the_shell_tool():
     be enabled has nothing to do with where those files live.
     """
     b = resolve_runtime_backends(
-        _settings(enable_filesystem_tools=True, enable_shell_tool=False, sandbox_mode="execd"), {}
+        _settings(enable_filesystem_tools=True, enable_shell_tool=False, sandbox="execd"), {}
     )
     assert b.filesystem == "sandbox_execd"
     assert b.shell == "none"
 
 
-def test_execd_filesystem_does_not_need_the_opensandbox_flag():
-    """``opensandbox_sandbox`` describes a different daemon and must not gate execd."""
-    b = resolve_runtime_backends(
-        _settings(enable_filesystem_tools=True, sandbox_mode="execd", opensandbox_sandbox=False), {}
-    )
-    assert b.filesystem == "sandbox_execd"
-
-
 def test_opensandbox_filesystem_gating_is_unchanged():
     """Guard against the execd branch leaking into the opensandbox path."""
     b = resolve_runtime_backends(
-        _settings(enable_filesystem_tools=True, enable_shell_tool=False, sandbox_mode="opensandbox"),
+        _settings(enable_filesystem_tools=True, enable_shell_tool=False, sandbox="opensandbox"),
         {},
     )
     assert b.filesystem == "host"

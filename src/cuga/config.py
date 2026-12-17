@@ -193,23 +193,30 @@ validators = [
     Validator("advanced_features.local_sandbox", default=True),
     Validator("advanced_features.message_window_limit", default=20),
     Validator("advanced_features.max_input_length", default=50000),
-    Validator("advanced_features.e2b_sandbox_mode", default="per-session"),
-    Validator("advanced_features.e2b_sandbox_idle_ttl", default=600),
-    Validator("advanced_features.e2b_sandbox_max_age", default=86400),
-    Validator("advanced_features.e2b_sandbox_ttl_buffer", default=60),
     Validator("advanced_features.enable_web_search", default=False),
     Validator("advanced_features.execution_output_max_length", default=35000),
     Validator("advanced_features.context_window_discovery", default=True),
     Validator("advanced_features.enable_shell_tool", default=False),
     Validator("advanced_features.enable_filesystem_tools", default=False),
-    Validator("advanced_features.sandbox_mode", default="opensandbox"),
-    Validator("advanced_features.execd_url", default=""),
-    Validator("advanced_features.execd_api_key", default=""),
-    Validator("advanced_features.sandbox_secret_dir", default=""),
-    Validator("advanced_features.execd_verify_ssl", default=True),
-    Validator("advanced_features.execd_package_index", default=""),
-    Validator("advanced_features.sandbox_callback_url", default=""),
-    Validator("advanced_features.execd_execution_timeout", default=120, is_type_of=int, gte=0),
+    # Where code, shell, filesystem tools and the workspace run; defaults match the shipped values.
+    Validator("execution.sandbox", default="native"),
+    Validator("execution.sandbox_timeout", default=30, is_type_of=int, gt=0),
+    Validator("execution.execd.url", default=""),
+    Validator("execution.execd.api_key", default=""),
+    Validator("execution.execd.secret_dir", default=""),
+    Validator("execution.execd.verify_ssl", default=True),
+    Validator("execution.execd.package_index", default=""),
+    Validator("execution.execd.callback_url", default=""),
+    Validator("execution.execd.execution_timeout", default=120, is_type_of=int, gte=0),
+    Validator("execution.e2b.lifecycle", default="per-session"),
+    Validator("execution.e2b.idle_ttl", default=600),
+    Validator("execution.e2b.max_age", default=86400),
+    Validator("execution.e2b.ttl_buffer", default=60),
+    Validator("execution.opensandbox.image", default="opensandbox/code-interpreter:v1.0.2"),
+    Validator("execution.opensandbox.entrypoint", default="/opt/opensandbox/code-interpreter.sh"),
+    # cast=str: Dynaconf parses a nested "3.11" default (and a DYNACONF_ value) to a float.
+    Validator("execution.opensandbox.python_version", default="3.11", cast=str),
+    Validator("execution.opensandbox.timeout_seconds", default=600),
     Validator("cuga_lite.nl_auto_continue", default=False),
     Validator("cuga_lite.find_tools_compact", default=False),
     # Readers use settings.tool_calls directly, so the table must exist even when a
@@ -292,12 +299,11 @@ validators = [
     Validator("mcp_gateway.allowed_hosts", default=[]),
     Validator("skills.enabled", default=False),
     Validator("skills.root", default="cuga", is_in=["cuga", "agents", "global_agents", "global_cuga"]),
-    # Phase 6: explicit execution axes — override advanced_features when set.
-    # None (default) means "read from advanced_features" (full backward-compat).
-    Validator("execution.python_backend", default=None),
+    # Explicit execution axes; "" (shipped) means unset: follow execution.sandbox.
+    Validator("execution.python_backend", default=""),
     Validator("execution.shell_backend", default=None),
-    Validator("execution.filesystem_backend", default=None),
-    Validator("execution.workspace_root", default=None),
+    Validator("execution.filesystem_backend", default=""),
+    Validator("execution.workspace_root", default=""),
     Validator("advanced_features.builtin_tools", default=["knowledge"]),
     Validator("cuga_lite.bind_tools.tool_names", default=[]),
     Validator("cuga_lite.bind_tools.max_count", default=128),
@@ -354,12 +360,6 @@ validators = [
     Validator("agent_spawn.max_task_chars", default=0, is_type_of=int, gte=0),
     Validator("agent_spawn.default_mode", default="sync", is_in=["sync", "async"]),
     Validator("agent_spawn.default_share_workspace", default=False),
-    Validator(
-        "advanced_features.sandbox_execution_timeout",
-        default=30,
-        is_type_of=int,
-        gt=0,
-    ),
     Validator("supervisor.enabled", default=False),
     Validator("supervisor.delegation_execution_timeout", default=300, is_type_of=int, gt=0),
     Validator("supervisor.registry_enabled", default=False),
@@ -472,15 +472,15 @@ def _warn_unused_local_siblings() -> None:
 
 
 def _apply_sandbox_platform_fallback(obj) -> None:
-    """sandbox_mode="native" requires macOS (sandbox-exec); fall back to "local" elsewhere."""
-    advanced = obj.get("advanced_features")
-    configured = advanced.get("sandbox_mode", "opensandbox") if advanced else "opensandbox"
+    """execution.sandbox="native" requires macOS (sandbox-exec); fall back to "local" elsewhere."""
+    execution = obj.get("execution")
+    configured = execution.get("sandbox", "native") if execution else "native"
     if configured == "native" and platform != "darwin":
         logger.info(
-            f"sandbox_mode='native' requires macOS; current platform is {platform!r}. "
-            "Falling back to sandbox_mode='local'."
+            f"execution.sandbox='native' requires macOS; current platform is {platform!r}. "
+            "Falling back to execution.sandbox='local'."
         )
-        obj.set("advanced_features.sandbox_mode", "local")
+        obj.set("execution.sandbox", "local")
 
 
 POST_LOAD_STEPS = [

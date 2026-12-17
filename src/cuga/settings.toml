@@ -34,60 +34,8 @@ enable_todos = false  # Enable todos feature for complex multi-step task managem
 # Set context_window explicitly for unknown gateway aliases or servers that do not publish their window.
 context_window_discovery = true  # Env: DYNACONF_ADVANCED_FEATURES__CONTEXT_WINDOW_DISCOVERY
 enable_filesystem_tools = false  # Enable workspace filesystem tools (read_file, write_file, etc.)
-e2b_sandbox = false           # use E2B cloud sandbox for code execution
-opensandbox_sandbox = true    # use OpenSandbox (Docker) for code execution; requires Docker + opensandbox SDK
-# Remote execd sandbox (sandbox_mode = "execd", or switched on in Manage → Code sandbox).
-# Generated Python (CugaLite and CodeAgent), shell, filesystem tools and the workspace
-# panel then run in a per-thread kernel inside the sandbox. Exception: an explicit
-# execution.python_backend wins over sandbox_mode, so python_backend = "local" keeps
-# generated Python in CUGA even with execd on; leave it unset to get sandbox isolation.
-# Do not set python_backend = "execd" on its own: with the sandbox off, Python then runs
-# in execd while files and the shell stay on the host, so code cannot see the files the
-# agent's file tools write. Turn execd on with sandbox_mode or the Manage switch instead.
-# The connection is picked automatically: the mounted secret (sandbox_secret_dir) when it carries url and api_key,
-# otherwise execd_url / execd_api_key below. Manage shows the switch only when one of them
-# is configured; it never takes a URL or key itself.
-# URL of the code-execution sandbox-api (CUGA never talks to execd directly), e.g.
-# https://sandbox-api-<tenant>.apps.<cluster>. Env: DYNACONF_ADVANCED_FEATURES__EXECD_URL,
-# or DYNACONF_ADVANCED_FEATURES__SANDBOX_URL as set by the sandbox-binding secret.
-# Required when the sandbox is on and no secret is mounted; there is no default.
-execd_url = ""
-# sandbox-api key. Empty for local dev where the sandbox is network-isolated. Plain value or a
-# secret ref (vault://, aws://, env://). Env: DYNACONF_ADVANCED_FEATURES__EXECD_API_KEY,
-# or DYNACONF_ADVANCED_FEATURES__SANDBOX_API_KEY as set by the sandbox-binding secret.
-execd_api_key = ""
-# Kubernetes secret with the sandbox connection, mounted as files. When it holds both a URL and
-# a key it is used instead of execd_url / execd_api_key. URL file:
-# url, execd_url, EXECD_URL or SANDBOX_URL; key file: api_key, apiKey,
-# execd_api_key, EXECD_API_KEY or SANDBOX_API_KEY. Re-read when the files change, so rotation needs no restart.
-# Mount it with `optional: true` so the pod starts without it; without it the sandbox is not offered.
-# Empty (default) = no secret. The deployment that mounts it sets the directory, e.g. /bindings/cuga-sandbox.
-sandbox_secret_dir = ""  # Env: DYNACONF_ADVANCED_FEATURES__SANDBOX_SECRET_DIR
-# TLS verification for execd/sandbox-api calls: true (default; system/certifi CAs), a path to a
-# CA bundle for self-signed routes, or false (insecure; dev only). Env: DYNACONF_ADVANCED_FEATURES__EXECD_VERIFY_SSL
-execd_verify_ssl = true
-# Package index for code in the execd sandbox. Empty = installs fail closed. Add its host
-# to the sandbox network policy — egress is denied by default.
-execd_package_index = ""
-# Address of this CUGA server as the execd sandbox reaches it, e.g. http://cuga.<ns>.svc:7860.
-# Every tool the agent's code calls in the sandbox is POSTed back here to {url}/sandbox/tools/call
-# and runs in CUGA (registry, MCP, SDK tools, todos, ToolGuard, call budget). Required when the
-# sandbox is on: without it no tool can be called from code. The sandbox network policy must allow egress to it.
-# Plain http:// sends block tokens, arguments and results unencrypted, and a token stays valid
-# while its block runs; use it only on a trusted network, otherwise give an https:// address.
-# Env: DYNACONF_ADVANCED_FEATURES__SANDBOX_CALLBACK_URL
-sandbox_callback_url = ""
-# Per-block wall clock in the execd sandbox, in seconds. Longer than sandbox_execution_timeout by
-# default because every tool call in the block is a round trip back to CUGA and counts against it.
-# 0 = use sandbox_execution_timeout. Env: DYNACONF_ADVANCED_FEATURES__EXECD_EXECUTION_TIMEOUT
-execd_execution_timeout = 120
-e2b_sandbox_mode = "per-session"  # E2B sandbox lifecycle: "per-session" = cache per thread_id (default), "single" = shared sandbox for all threads, "per-call" = new sandbox each call
-e2b_sandbox_idle_ttl = 600  # Idle timeout in seconds (default: 10 min) - sandbox expires after this much idle time
-e2b_sandbox_max_age = 86400  # Max age for "single" mode in seconds (24h, 0 = disabled) - prevents week-old sandboxes
-e2b_sandbox_ttl_buffer = 60  # Safety buffer in seconds before E2B timeout (default: 60s)
 message_window_limit = 500  # Maximum number of messages to keep in history (sliding window)
 max_input_length = 20000  # Maximum characters allowed in user input (prevents abuse)
-sandbox_execution_timeout = 30  # Seconds; per-block wall clock for sandbox code execution (incl. embedded LLM calls like find_tools). Env: DYNACONF_ADVANCED_FEATURES__SANDBOX_EXECUTION_TIMEOUT
 path_segment_index = 1  # Which path segment to use for operation naming (1 = first, 2 = second, 3 = third)
 # Strip harmony protocol control tokens (<|channel|>, <|return|>, …) from the final answer.
 # "auto" = only when the final-answer model is a gpt-oss/harmony model (other providers untouched);
@@ -97,14 +45,6 @@ execution_output_max_length = 70000  # Maximum characters to show in execution o
 variables_summary_max_length = 12000  # Maximum characters for the "Available Variables" prompt addendum (prevents unbounded growth as sandbox variables accumulate)
 # OpenSandbox shell tools (run_command, write_file, …) and matching prompt guidance. Opt-in: set true when using OpenSandbox shell tools.
 enable_shell_tool = false
-# Sandbox backend for shell tool execution. Options:
-#   "opensandbox" — Docker-based OpenSandbox (default; requires Docker + opensandbox_sandbox = true)
-#   "native"      — macOS sandbox-exec (no Docker; macOS only; auto-falls back to "local" on Windows/Linux)
-#   "e2b"         — E2B cloud sandbox (requires e2b_sandbox = true)
-#   "local"       — no sandbox (runs directly on host; always pairs with run_command tool approval)
-#   "execd"       — remote execd sandbox for code, shell, filesystem tools and workspace (see execd_url /
-#                   sandbox_secret_dir above). Set by the deployment, it cannot be switched off in the UI.
-sandbox_mode = "native"
 
 [cuga_lite]
 # The CugaLite agent loop (was advanced_features.cuga_lite_*).
@@ -167,10 +107,83 @@ verify_context_fraction = 0.70  # Env: DYNACONF_REFLECTION__VERIFY_CONTEXT_FRACT
 # globals without os/sys/subprocess, and the "code must use a tool or variable" check.
 # When false, all of these are off: generated code gets real builtins, os and sys.
 # The syntax check and code wrapping run either way. This is separate from
-# advanced_features.sandbox_mode (where code runs), and neither changes the other.
+# execution.sandbox (where code runs), and neither changes the other.
 # Skills and benchmark profiles do not turn it off; to reproduce relaxed benchmark runs
 # (for example AppWorld), set it to false (DYNACONF_EXECUTION__ENFORCE_CODE_SECURITY=false).
 enforce_code_security = true
+# Moved here by the settings clean-up:
+python_backend = ""  # "" = follow execution.sandbox | local | e2b | execd
+filesystem_backend = ""  # "" = follow shell_backend | host | sandbox_remote | sandbox_execd | none
+workspace_root = ""  # "" = default workspace folder
+# Where code, shell, filesystem tools and the workspace run. Backend settings: [execution.execd], [execution.e2b], [execution.opensandbox].
+# Replaces advanced_features.sandbox_mode, e2b_sandbox and opensandbox_sandbox.
+sandbox = "native"  # native | local | opensandbox | e2b | execd
+sandbox_timeout = 30  # Seconds; per-block wall clock for sandbox code execution (incl. embedded LLM calls like find_tools). Env: DYNACONF_EXECUTION__SANDBOX_TIMEOUT
+
+[execution.execd]
+# Remote execd sandbox (execution.sandbox = "execd", or switched on in Manage → Code sandbox).
+# Generated Python (CugaLite and CodeAgent), shell, filesystem tools and the workspace
+# panel then run in a per-thread kernel inside the sandbox. Exception: an explicit
+# execution.python_backend wins over execution.sandbox, so python_backend = "local" keeps
+# generated Python in CUGA even with execd on; leave it unset to get sandbox isolation.
+# Do not set python_backend = "execd" on its own: with the sandbox off, Python then runs
+# in execd while files and the shell stay on the host, so code cannot see the files the
+# agent's file tools write. Turn execd on with execution.sandbox or the Manage switch instead.
+# The connection is picked automatically: the mounted secret (secret_dir) when it carries url and api_key,
+# otherwise url / api_key below. Manage shows the switch only when one of them
+# is configured; it never takes a URL or key itself.
+# URL of the code-execution sandbox-api (CUGA never talks to execd directly), e.g.
+# https://sandbox-api-<tenant>.apps.<cluster>. Env: DYNACONF_EXECUTION__EXECD__URL,
+# or DYNACONF_ADVANCED_FEATURES__SANDBOX_URL as set by the sandbox-binding secret.
+# Required when the sandbox is on and no secret is mounted; there is no default.
+url = ""
+# sandbox-api key. Empty for local dev where the sandbox is network-isolated. Plain value or a
+# secret ref (vault://, aws://, env://). Env: DYNACONF_EXECUTION__EXECD__API_KEY,
+# or DYNACONF_ADVANCED_FEATURES__SANDBOX_API_KEY as set by the sandbox-binding secret.
+api_key = ""
+# Kubernetes secret with the sandbox connection, mounted as files. When it holds both a URL and
+# a key it is used instead of url / api_key. URL file:
+# url, execd_url, EXECD_URL or SANDBOX_URL; key file: api_key, apiKey,
+# execd_api_key, EXECD_API_KEY or SANDBOX_API_KEY. Re-read when the files change, so rotation needs no restart.
+# Mount it with `optional: true` so the pod starts without it; without it the sandbox is not offered.
+# Empty (default) = no secret. The deployment that mounts it sets the directory, e.g. /bindings/cuga-sandbox.
+secret_dir = ""  # Env: DYNACONF_EXECUTION__EXECD__SECRET_DIR
+# TLS verification for execd/sandbox-api calls: true (default; system/certifi CAs), a path to a
+# CA bundle for self-signed routes, or false (insecure; dev only). Env: DYNACONF_EXECUTION__EXECD__VERIFY_SSL
+verify_ssl = true
+# Package index for code in the execd sandbox. Empty = installs fail closed. Add its host
+# to the sandbox network policy — egress is denied by default.
+package_index = ""
+# Address of this CUGA server as the execd sandbox reaches it, e.g. http://cuga.<ns>.svc:7860.
+# Every tool the agent's code calls in the sandbox is POSTed back here to {url}/sandbox/tools/call
+# and runs in CUGA (registry, MCP, SDK tools, todos, ToolGuard, call budget). Required when the
+# sandbox is on: without it no tool can be called from code. The sandbox network policy must allow egress to it.
+# Plain http:// sends block tokens, arguments and results unencrypted, and a token stays valid
+# while its block runs; use it only on a trusted network, otherwise give an https:// address.
+# Env: DYNACONF_EXECUTION__EXECD__CALLBACK_URL
+callback_url = ""
+# Per-block wall clock in the execd sandbox, in seconds. Longer than execution.sandbox_timeout by
+# default because every tool call in the block is a round trip back to CUGA and counts against it.
+# 0 = use execution.sandbox_timeout. Env: DYNACONF_EXECUTION__EXECD__EXECUTION_TIMEOUT
+execution_timeout = 120
+
+[execution.e2b]
+lifecycle = "per-session"  # E2B sandbox lifecycle: "per-session" = cache per thread_id (default), "single" = shared sandbox for all threads, "per-call" = new sandbox each call
+idle_ttl = 600  # Idle timeout in seconds (default: 10 min) - sandbox expires after this much idle time
+max_age = 86400  # Max age for "single" mode in seconds (24h, 0 = disabled) - prevents week-old sandboxes
+ttl_buffer = 60  # Safety buffer in seconds before E2B timeout (default: 60s)
+
+[execution.opensandbox]
+# Docker image for sandboxed execution (execution.sandbox = "opensandbox").
+image = "opensandbox/code-interpreter:v1.0.2"
+# Entrypoint script inside the code-interpreter image.
+entrypoint = "/opt/opensandbox/code-interpreter.sh"
+# Python version injected via env into the code-interpreter image.
+python_version = "3.11"
+# OpenSandbox server address; None (env var unset) means localhost:8080.
+domain = "env://OPEN_SANDBOX_DOMAIN"
+# Sandbox lifetime in seconds.
+timeout_seconds = 600
 
 [shortlister]
 # How CugaLite shrinks a large tool set before the model sees it.
@@ -224,24 +237,9 @@ enabled = false
 #   global_cuga   — ~/.config/cuga/skills/
 root = "cuga"
 
-# Docker image for sandboxed execution (advanced_features.opensandbox_sandbox = true).
-opensandbox_image = "opensandbox/code-interpreter:v1.0.2"
-
-# Entrypoint script inside the code-interpreter image.
-opensandbox_entrypoint = "/opt/opensandbox/code-interpreter.sh"
-
-# Python version injected via env into the code-interpreter image.
-opensandbox_python_version = "3.11"
-
-# OpenSandbox server address; None (env var unset) means localhost:8080.
-opensandbox_domain = "env://OPEN_SANDBOX_DOMAIN"
-
-# Sandbox lifetime in seconds.
-opensandbox_timeout_seconds = 600
-
 [supervisor]
 enabled = false  # Enable CugaSupervisor for multi-agent coordination
-delegation_execution_timeout = 300  # Seconds for a supervisor code block including complete child runs; child code blocks keep sandbox_execution_timeout
+delegation_execution_timeout = 300  # Seconds for a supervisor code block including complete child runs; child code blocks keep execution.sandbox_timeout
 config_path = "src/cuga/backend/tools_env/registry/config/supervisor_demo_crm.yaml"  # Path to supervisor YAML config (e.g., "config/supervisor_demo_crm.yaml"). If empty, uses default supervisor setup
 roster_path = ""  # Events roster YAML: seeded into the agent store and served by /run (events.enabled). Not config_path. Env: DYNACONF_SUPERVISOR__ROSTER_PATH
 pass_variables_a2a = false  # When true, A2A delegate tool accepts variables and sends them in request metadata (A2A protocol extension)

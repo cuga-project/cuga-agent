@@ -12,10 +12,12 @@ from .local import LocalExecutor, LocalSandboxExecutor
 from .e2b import E2BExecutor
 from .docker import DockerExecutor
 from .opensandbox import OpenSandboxExecutor
-from .execd import connection as execd_connection
 from .native import NativeSandboxExecutor
 from .base_executor import BaseExecutor, CodeExecutionTimeout, RemoteExecutor
-from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionPlan
+from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import (
+    ExecutionPlan,
+    ExecutionRouter,
+)
 from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import ToolCallTracker, counted_tool_call
 
 
@@ -213,14 +215,12 @@ class CodeExecutor:
 
         if mode is None:
             if plan is not None:
-                # The plan already folds in execution.python_backend, sandbox_mode and
+                # The plan already folds in execution.python_backend, execution.sandbox and
                 # the Manage UI toggle, with an explicit python_backend winning — so it
                 # alone decides, and "local" here stays local even with execd on.
                 mode = plan.python_backend if plan.python_backend in ('e2b', 'execd') else 'local'
-            elif execd_connection.execd_active():
-                mode = 'execd'
             else:
-                mode = 'e2b' if settings.advanced_features.e2b_sandbox else 'local'
+                mode = ExecutionRouter.python_backend(settings)
 
         # Force local execution for short find_tools or load_skill calls — E2B
         # cannot reach these tools from its sandbox. execd can: every callable is
@@ -299,7 +299,7 @@ class CodeExecutor:
                     timeout=(
                         execution_timeout
                         if execution_timeout is not None
-                        else settings.advanced_features.sandbox_execution_timeout
+                        else settings.execution.sandbox_timeout
                     ),
                     **({"raise_on_timeout": True} if execution_timeout is not None else {}),
                 )
@@ -423,7 +423,7 @@ class CodeExecutor:
             result = await executor.execute(
                 wrapped_code=wrapped_code,
                 context_locals=context_locals,
-                timeout=settings.advanced_features.sandbox_execution_timeout,
+                timeout=settings.execution.sandbox_timeout,
             )
             return result, {}
         except Exception as e:
@@ -461,18 +461,12 @@ class CodeExecutor:
         """
         skills_on = _skills_enabled_for_run(state)
         if mode is None:
-            if skills_on:
-                if settings.advanced_features.e2b_sandbox:
-                    mode = 'e2b'
-                elif getattr(settings.advanced_features, 'opensandbox_sandbox', False):
-                    mode = 'opensandbox'
-                else:
-                    mode = 'local'
-            else:
-                mode = 'e2b' if settings.advanced_features.e2b_sandbox else 'local'
-        # When skills + opensandbox_sandbox we temporarily select opensandbox above; CodeAgent still
-        # must not use OpenSandboxExecutor.execute_for_code_agent (it is not implemented — raises).
-        # OpenSandbox remains for shell tools in CugaLite; CodeAgent Python runs locally like eval_with_tools_async.
+            # CodeAgent runs in E2B only when execution.python_backend = "e2b"; every other
+            # backend (with or without skills) runs locally, as before.
+            mode = 'e2b' if ExecutionRouter.python_backend(settings) == 'e2b' else 'local'
+        # CodeAgent must not use OpenSandboxExecutor.execute_for_code_agent (it is not implemented —
+        # raises). OpenSandbox remains for shell tools in CugaLite; CodeAgent Python runs locally
+        # like eval_with_tools_async.
         if mode == 'opensandbox':
             mode = 'local'
 

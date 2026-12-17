@@ -204,7 +204,7 @@ class E2BSandboxCache:
             as_type="span",
             name="create-e2b-sandbox",
             input={
-                "e2b_sandbox_mode": self._mode,
+                "e2b_lifecycle": self._mode,
                 "idle_ttl": self._idle_ttl,
                 "ttl_buffer": self._ttl_buffer,
                 "actual_timeout": actual_timeout,
@@ -421,10 +421,10 @@ def get_sandbox_cache() -> E2BSandboxCache:
     # Configure cache with settings on first access
     if not _cache_configured:
         _sandbox_cache.configure(
-            mode=settings.advanced_features.e2b_sandbox_mode,
-            idle_ttl=settings.advanced_features.e2b_sandbox_idle_ttl,
-            max_age=settings.advanced_features.e2b_sandbox_max_age,
-            ttl_buffer=settings.advanced_features.e2b_sandbox_ttl_buffer,
+            mode=settings.execution.e2b.lifecycle,
+            idle_ttl=settings.execution.e2b.idle_ttl,
+            max_age=settings.execution.e2b.max_age,
+            ttl_buffer=settings.execution.e2b.ttl_buffer,
             cleanup_on_create=True,
             cleanup_frequency=0,
         )
@@ -681,7 +681,7 @@ async def call_api(app_name, api_name, args=None):
         # to string) would inject syntactically broken Python and surface as
         # a NameError at sandbox runtime — fail early with a clear TypeError
         # here instead.
-        sandbox_timeout = int(settings.advanced_features.sandbox_execution_timeout)
+        sandbox_timeout = int(settings.execution.sandbox_timeout)
         complete_code = f"""
 {call_api_helper}
 
@@ -767,11 +767,11 @@ async def execute_code_in_e2b(
         # Generated tool stubs can contain run credentials. Never log the program.
         logger.debug("E2B program size: {} characters", len(code_content))
 
-        # Get or create sandbox based on thread_id and e2b_sandbox_mode
+        # Get or create sandbox based on thread_id and execution.e2b.lifecycle
         loop = asyncio.get_event_loop()
-        sandbox_mode = settings.advanced_features.e2b_sandbox_mode
+        lifecycle = settings.execution.e2b.lifecycle
 
-        if sandbox_mode == "per-session" and thread_id:
+        if lifecycle == "per-session" and thread_id:
             # Use cached sandbox for this thread
             cache = get_sandbox_cache()
             sandbox = cache.get_or_create(thread_id)
@@ -779,7 +779,7 @@ async def execute_code_in_e2b(
             start = time.time()
             execution = await loop.run_in_executor(None, sandbox.run_code, code_content)
             langfuse.update_current_span(metadata={"run_code": time.time() - start})
-        elif sandbox_mode == "single":
+        elif lifecycle == "single":
             # Use single global sandbox (via cache with constant thread_id)
             cache = get_sandbox_cache()
             sandbox = cache.get_or_create(GLOBAL_THREAD_ID)
@@ -789,15 +789,12 @@ async def execute_code_in_e2b(
             langfuse.update_current_span(metadata={"run_code": time.time() - start})
         else:
             # Create ephemeral sandbox (no caching) - default mode (per-call)
-            ttl = (
-                settings.advanced_features.e2b_sandbox_idle_ttl
-                + settings.advanced_features.e2b_sandbox_ttl_buffer
-            )
+            ttl = settings.execution.e2b.idle_ttl + settings.execution.e2b.ttl_buffer
             logger.debug(f"Creating ephemeral E2B sandbox (per-call mode, timeout: {ttl}s)")
             with langfuse.start_as_current_observation(
                 as_type="span",
                 name="create-e2b-sandbox",
-                input={"e2b_sandbox_mode": settings.advanced_features.e2b_sandbox_mode},
+                input={"e2b_lifecycle": settings.execution.e2b.lifecycle},
             ):
                 start = time.time()
                 sandbox = Sandbox.create(timeout=ttl)

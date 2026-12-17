@@ -23,13 +23,13 @@ def mock_state():
 async def test_code_execution_timeout(mock_state, monkeypatch):
     """Test that code execution itself times out correctly.
 
-    Uses a small `advanced_features.sandbox_execution_timeout` (2s) via the
+    Uses a small `execution.sandbox_timeout` (2s) via the
     configurable setting so the test runs in ~3s rather than waiting on the
     production default. Sleeps slightly longer than that.
     """
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 2)
+    monkeypatch.setattr(settings.execution, "sandbox_timeout", 2)
 
     code = """
 import asyncio

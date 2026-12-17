@@ -1,4 +1,4 @@
-"""End-to-end test for sandbox_mode=local with skills enabled.
+"""End-to-end test for execution.sandbox=local with skills enabled.
 
 The agent's `run_command` shell tool MUST land relative-path outputs under
 `<cwd>/cuga_workspace/<safe_thread_id>/`. Two concurrent threads must NOT

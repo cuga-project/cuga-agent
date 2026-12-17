@@ -292,9 +292,9 @@ def test_internal_token_does_not_publish_the_backend_url(cfg, monkeypatch):
 def test_cli_hands_host_to_children_and_reads_the_sandbox_domain(cfg, monkeypatch):
     cli._export_bind_host("10.1.2.3")
     assert os.environ["DYNACONF_SERVER__HOST"] == "10.1.2.3" and "CUGA_HOST" not in os.environ
-    put(monkeypatch, skills={"opensandbox_domain": None})
+    monkeypatch.setitem(settings.execution.opensandbox, "domain", None)
     assert cli._opensandbox_host_port() == ("localhost", 8080)
-    put(monkeypatch, skills={"opensandbox_domain": "sandbox.example:9000"})
+    monkeypatch.setitem(settings.execution.opensandbox, "domain", "sandbox.example:9000")
     assert cli._opensandbox_host_port() == ("sandbox.example", 9000)
 
 

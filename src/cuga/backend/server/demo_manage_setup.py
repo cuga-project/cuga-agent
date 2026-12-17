@@ -28,11 +28,11 @@ DIGITAL_SALES_DESCRIPTION = (
 
 def _normalize_demo_sandbox_mode() -> None:
     """Native sandbox uses macOS sandbox-exec; demo falls back to local elsewhere."""
-    sandbox_mode = getattr(settings.advanced_features, "sandbox_mode", "opensandbox")
-    if sandbox_mode == "native" and platform.system().lower() != "darwin":
-        os.environ["DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE"] = "local"
+    sandbox = getattr(settings.execution, "sandbox", "native")
+    if sandbox == "native" and platform.system().lower() != "darwin":
+        os.environ["DYNACONF_EXECUTION__SANDBOX"] = "local"
         settings.reload()
-        logger.info("Demo sandbox_mode='native' is only supported on macOS; using 'local' instead.")
+        logger.info("Demo execution.sandbox='native' is only supported on macOS; using 'local' instead.")
 
 
 def _get_email_tool() -> dict[str, Any]:
@@ -361,7 +361,7 @@ Replace `<search term>` with a descriptive phrase, using `+` to separate words. 
 
 
 # Require approval for run_command when using the skills / shell-tools demo preset with
-# sandbox_mode = "local" only (native/opensandbox/e2b are not seeded with this policy here).
+# execution.sandbox = "local" only (native/opensandbox/e2b are not seeded with this policy here).
 # Stable id for run_command approval in skills demo / local shell workflows (Manage or preset config).
 DEMO_SKILLS_SHELL_TOOL_APPROVAL: dict[str, Any] = {
     "id": "tool_approval_run_command_local",
@@ -757,8 +757,7 @@ def setup_demo_manage_config(
         policies.append(DOCS_PLAYBOOK)
         policies.append(DOCS_OUTPUT_FORMATTER)
     if demo_type == "demo_skills":
-        _sandbox_mode = getattr(settings.advanced_features, "sandbox_mode", "opensandbox")
-        if _sandbox_mode == "local":
+        if getattr(settings.execution, "sandbox", "native") == "local":
             policies.append(DEMO_SKILLS_SHELL_TOOL_APPROVAL)
     policies.extend(load_cuga_policy_entries_for_demo())
     policies_struct: dict[str, Any] = {"enablePolicies": True, "policies": policies}

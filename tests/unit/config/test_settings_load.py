@@ -151,15 +151,15 @@ def test_a_secret_from_dynaconf_env_is_allowed(cfg, logged):
 _LOCAL = """
 [cuga_lite]
 max_steps = 40
-[advanced_features]
-execd_api_key = "plain-key-value"
+[execution.execd]
+api_key = "plain-key-value"
 [ui]
 brand_name = "sk-abcdefghijklmnopqrstuvwx"
 [a2a]
 agent_url = "https://env://HOST/v1"
 agent_description = "Xk9fQ2mZ7pL4rT8vW1nB6cY3hJ5sD0gA"
-[skills]
-opensandbox_domain = "env://MY_SANDBOX"
+[execution.opensandbox]
+domain = "env://MY_SANDBOX"
 [service_urls]
 backend_url = "db://cuga-url"
 cuga_url = "localhost:9999"
@@ -198,7 +198,7 @@ def test_references_classes_and_defaults_on_a_clean_load(cfg, logged):
     assert s.service_urls.cuga_url == "localhost:9999"
     assert any("service_urls.cuga_url" in m and "CUGA_URL" in m for m in logged)
     flagged = " ".join(m for m in logged if "looks like a secret" in m)
-    for key in ("advanced_features.execd_api_key", "ui.brand_name", "a2a.agent_description"):
+    for key in ("execution.execd.api_key", "ui.brand_name", "a2a.agent_description"):
         assert key in flagged
     assert "cuga_lite.max_steps" not in flagged
     # A fresh single-key get keeps the resolved secret and does not flag it.
@@ -228,7 +228,7 @@ def test_local_file_merges_over_every_shipped_layer(cfg):
     assert names[-1] == "local" and {"model", "mode", "knowledge"} <= set(names)
     assert (s.server_ports.demo, s.cuga_lite.max_steps) == (2222, 40)
     assert list(s.auth.manage_roles) == ["Only"]
-    assert "sandbox_mode" in s.advanced_features and "enabled" in s.knowledge
+    assert "sandbox" in s.execution and "enabled" in s.knowledge
     assert s.agent.planner.model.temperature == 0.77 and s.agent.planner.model.platform
     assert s.features.code_generation == s.knowledge.citation_check == "from-local"
     assert s.storage.embedding.api_key == ""  # empty: not a literal secret
@@ -255,17 +255,17 @@ def test_cwd_settings_toml_warns_and_replaces_the_packaged_file(cfg, logged):
 
 
 def test_native_sandbox_falls_back_off_macos_without_writing_env(cfg):
-    env = "DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE"
+    env = "DYNACONF_EXECUTION__SANDBOX"
     cfg.mp.setattr(config, "platform", "linux")
-    cfg.load('[advanced_features]\nsandbox_mode = "native"\n')
-    assert config.settings.advanced_features.sandbox_mode == "local" and env not in os.environ
+    cfg.load('[execution]\nsandbox = "native"\n')
+    assert config.settings.execution.sandbox == "local" and env not in os.environ
     for value, expected in (("opensandbox", "opensandbox"), ("native", "local")):
         cfg.mp.setenv(env, value)
         config.settings.reload()
-        assert config.settings.advanced_features.sandbox_mode == expected and os.environ[env] == value
+        assert config.settings.execution.sandbox == expected and os.environ[env] == value
     cfg.mp.setattr(config, "platform", "darwin")
     config.settings.reload()
-    assert config.settings.advanced_features.sandbox_mode == "native"
+    assert config.settings.execution.sandbox == "native"
 
 
 def test_model_validators_are_registered_once_across_reloads(cfg):
@@ -693,6 +693,170 @@ def test_browser_workspace_and_cost_map_defaults_and_env(cfg, logged, tmp_path):
     for new, _, _, parsed in _T07_MOVES.values():
         assert config.settings.get(new) == parsed, new
     assert "LITELLM_LOCAL_MODEL_COST_MAP" not in os.environ
+
+
+_OPENSANDBOX_IMAGE = "opensandbox/code-interpreter:v1.0.2"
+# old dotted key -> (new dotted key, shipped value, DYNACONF value for either name, its parsed value)
+_T08_MOVES = {
+    "advanced_features.execd_url": (
+        "execution.execd.url",
+        "",
+        "http://execd.example",
+        "http://execd.example",
+    ),
+    "advanced_features.execd_api_key": ("execution.execd.api_key", "", "k-1", "k-1"),
+    "advanced_features.sandbox_secret_dir": ("execution.execd.secret_dir", "", "/bindings/x", "/bindings/x"),
+    "advanced_features.execd_verify_ssl": ("execution.execd.verify_ssl", True, "false", False),
+    "advanced_features.execd_package_index": (
+        "execution.execd.package_index",
+        "",
+        "https://pypi.x",
+        "https://pypi.x",
+    ),
+    "advanced_features.sandbox_callback_url": (
+        "execution.execd.callback_url",
+        "",
+        "http://cuga:7860",
+        "http://cuga:7860",
+    ),
+    "advanced_features.execd_execution_timeout": ("execution.execd.execution_timeout", 120, "7", 7),
+    "advanced_features.e2b_sandbox_mode": ("execution.e2b.lifecycle", "per-session", "single", "single"),
+    "advanced_features.e2b_sandbox_idle_ttl": ("execution.e2b.idle_ttl", 600, "5", 5),
+    "advanced_features.e2b_sandbox_max_age": ("execution.e2b.max_age", 86400, "6", 6),
+    "advanced_features.e2b_sandbox_ttl_buffer": ("execution.e2b.ttl_buffer", 60, "8", 8),
+    "advanced_features.sandbox_execution_timeout": ("execution.sandbox_timeout", 30, "9", 9),
+    "skills.opensandbox_image": ("execution.opensandbox.image", _OPENSANDBOX_IMAGE, "img:2", "img:2"),
+    "skills.opensandbox_entrypoint": (
+        "execution.opensandbox.entrypoint",
+        "/opt/opensandbox/code-interpreter.sh",
+        "/e.sh",
+        "/e.sh",
+    ),
+    "skills.opensandbox_python_version": ("execution.opensandbox.python_version", "3.11", "3.12", "3.12"),
+    "skills.opensandbox_timeout_seconds": ("execution.opensandbox.timeout_seconds", 600, "11", 11),
+}
+_T08_MERGED = {
+    "advanced_features.sandbox_mode": "execution.sandbox (same value)",
+    "advanced_features.e2b_sandbox": 'execution.python_backend = "e2b" (true) or nothing (false)',
+    "advanced_features.opensandbox_sandbox": 'execution.sandbox = "opensandbox" (true); nothing (false)',
+}
+# Declared for the first time; "" means unset.
+_T08_DECLARED = {
+    "execution.sandbox": "native",
+    "execution.python_backend": "",
+    "execution.filesystem_backend": "",
+    "execution.workspace_root": "",
+}
+
+
+def _shipped_value(data: dict, key: str):
+    for part in key.split("."):
+        data = data[part]
+    return data
+
+
+def test_sandbox_settings_have_twenty_removed_rows():
+    moved = {**{old: new for old, (new, *_) in _T08_MOVES.items()}, "skills.opensandbox_domain": ""}
+    rows = {k: v for k, v in config_removed.REMOVED_SETTINGS.items() if k in {*moved, *_T08_MERGED}}
+    assert len(rows) == 20
+    assert rows["skills.opensandbox_domain"] == "execution.opensandbox.domain"
+    assert {k: rows[k] for k in _T08_MERGED} == _T08_MERGED
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "value"),
+    [(o, n, v) for o, (n, v, _, _) in sorted(_T08_MOVES.items())]
+    + [("skills.opensandbox_domain", "execution.opensandbox.domain", "env://OPEN_SANDBOX_DOMAIN")],
+)
+def test_sandbox_backend_settings_moved_to_execution(old, new, value):
+    assert config_removed.REMOVED_SETTINGS[old] == new
+    shipped = tomllib.loads(PACKAGED.read_text())
+    old_table, old_leaf = old.split(".")
+    assert old_leaf not in shipped[old_table]
+    assert _shipped_value(shipped, new) == value
+
+
+def test_sandbox_choice_is_one_setting():
+    shipped = tomllib.loads(PACKAGED.read_text())
+    for old in _T08_MERGED:
+        assert old.split(".")[1] not in shipped["advanced_features"]
+    for key, value in _T08_DECLARED.items():
+        assert _shipped_value(shipped, key) == value, key
+    # execd_url / execd_api_key stay as file names inside the mounted secret.
+    old_names = (
+        "sandbox_mode",
+        "e2b_sandbox",
+        "opensandbox_sandbox",
+        "sandbox_execution_timeout",
+        "sandbox_secret_dir",
+    )
+    comments = [line for line in PACKAGED.read_text().splitlines() if line.lstrip().startswith("#")]
+    for name in old_names:
+        assert not [c for c in comments if name in c and "Replaces" not in c], name
+
+
+def test_sandbox_defaults_and_env(cfg, logged, tmp_path):
+    shipped = PACKAGED.read_text()
+    start, end = shipped.index("[execution.execd]"), shipped.index("[shortlister]")
+    leaves = (
+        "python_backend =",
+        "filesystem_backend =",
+        "workspace_root =",
+        "sandbox =",
+        "sandbox_timeout =",
+    )
+    text = "\n".join(
+        line for line in (shipped[:start] + shipped[end:]).splitlines() if not line.startswith(leaves)
+    )
+    custom = _write(tmp_path / "settings.toml", text + "\n")
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    cfg.mp.setattr(config, "platform", "darwin")  # keep "native" (the off-macOS fallback is tested above)
+    old_env = {_dynaconf_name(old): env for old, (_, _, env, _) in _T08_MOVES.items()}
+    old_env |= {
+        "DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE": "opensandbox",
+        "DYNACONF_ADVANCED_FEATURES__E2B_SANDBOX": "true",
+        "DYNACONF_ADVANCED_FEATURES__OPENSANDBOX_SANDBOX": "false",
+    }
+    cfg.load(**old_env)
+    s = config.settings
+    # Validator defaults for the missing keys match the shipped values; the old names are ignored.
+    for new, value, *_ in _T08_MOVES.values():
+        assert s.get(new) == value, new
+        assert [m for m in _removed_warnings(logged) if new in m], new
+    for key, value in _T08_DECLARED.items():
+        assert s.get(key) == value, key
+    for old in _T08_MERGED:
+        assert [m for m in _removed_warnings(logged) if old in m], old
+    # The new names apply.
+    new_env = {_dynaconf_name(new): env for new, _, env, _ in _T08_MOVES.values()}
+    new_env |= {"DYNACONF_EXECUTION__SANDBOX": "opensandbox", "DYNACONF_EXECUTION__PYTHON_BACKEND": "e2b"}
+    cfg.load(**new_env)
+    for new, _, _, parsed in _T08_MOVES.values():
+        assert config.settings.get(new) == parsed, new
+    assert (config.settings.execution.sandbox, config.settings.execution.python_backend) == (
+        "opensandbox",
+        "e2b",
+    )
+
+
+def test_cli_passes_the_sandbox_on_as_execution_sandbox(monkeypatch):
+    from cuga.cli import main as cli_main
+
+    names = ("DYNACONF_EXECUTION__SANDBOX", "DYNACONF_ADVANCED_FEATURES__OPENSANDBOX_SANDBOX")
+    names += ("DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE", "DYNACONF_SKILLS__ENABLED")
+    names += ("DYNACONF_ADVANCED_FEATURES__ENABLE_SHELL_TOOL", "DYNACONF_REFLECTION__ENABLED")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(config.settings.execution, "sandbox", "opensandbox")
+    cli_main._apply_demo_skills_env()
+    assert os.environ["DYNACONF_EXECUTION__SANDBOX"] == "opensandbox"
+    cli_main._apply_local_demo_workspace_env()
+    assert os.environ["DYNACONF_EXECUTION__SANDBOX"] == "local"  # these demos never start OpenSandbox
+    for name in (
+        "DYNACONF_ADVANCED_FEATURES__OPENSANDBOX_SANDBOX",
+        "DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE",
+    ):
+        assert name not in os.environ
 
 
 def test_hardcoded_demo_startup_retries_keep_the_shipped_value():

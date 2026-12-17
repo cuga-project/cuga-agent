@@ -60,8 +60,8 @@ from .kernel_templates import (
 
 def _block_timeout() -> int:
     """Seconds a block may run in the sandbox, tool round trips included."""
-    adv = settings.advanced_features
-    return int(getattr(adv, "execd_execution_timeout", 0) or adv.sandbox_execution_timeout)
+    execution = settings.execution
+    return int(getattr(execution.execd, "execution_timeout", 0) or execution.sandbox_timeout)
 
 
 def _redact_url(url: str) -> str:
@@ -272,8 +272,8 @@ class ExecdExecutor(RemoteExecutor):
         url = cls._connection().url.rstrip("/")
         if not url:
             raise RuntimeError(
-                "Sandbox URL is not configured: mount the sandbox secret (sandbox_secret_dir), "
-                "or set DYNACONF_ADVANCED_FEATURES__EXECD_URL / SANDBOX_URL"
+                "Sandbox URL is not configured: mount the sandbox secret (execution.execd.secret_dir), "
+                "or set DYNACONF_EXECUTION__EXECD__URL / DYNACONF_ADVANCED_FEATURES__SANDBOX_URL"
             )
         return url
 
@@ -296,7 +296,7 @@ class ExecdExecutor(RemoteExecutor):
             # anything else is likely an endpoint that should be protected.
             logger.warning(
                 "[ExecdExecutor] execd URL looks like a remote endpoint ({}) but no API key is configured. "
-                "Mount the sandbox secret, or set DYNACONF_ADVANCED_FEATURES__EXECD_API_KEY.",
+                "Mount the sandbox secret, or set DYNACONF_EXECUTION__EXECD__API_KEY.",
                 conn.url,
             )
         headers = {"X-API-Key": conn.api_key} if conn.api_key else {}
@@ -354,12 +354,12 @@ class ExecdExecutor(RemoteExecutor):
 
     @staticmethod
     def _verify_ssl() -> bool | str:
-        """``advanced_features.execd_verify_ssl``: true (default), false, or a CA bundle path.
+        """``execution.execd.verify_ssl``: true (default), false, or a CA bundle path.
 
         On by default: every request carries the sandbox API key, so the server
         must be authenticated. Self-signed routes should name their CA bundle.
         """
-        value = getattr(settings.advanced_features, "execd_verify_ssl", True)
+        value = getattr(settings.execution.execd, "verify_ssl", True)
         if isinstance(value, bool):
             return value
         text = str(value or "").strip()
@@ -563,7 +563,7 @@ class ExecdExecutor(RemoteExecutor):
         """
         name = cls._workspace_name(key)
         workspace = f"/workspace/{name}"
-        index_url = getattr(settings.advanced_features, "execd_package_index", "") or ""
+        index_url = getattr(settings.execution.execd, "package_index", "") or ""
         callback = tool_callback.callback_url()
         logger.info(
             f"[execd:ctx] Bootstrap start context_id={context_id} "
@@ -645,7 +645,7 @@ del _cuga_bootstrap
             if "CUGA_CALLBACK_UNREACHABLE" in output:
                 logger.warning(
                     f"[execd:callback] The sandbox cannot reach CUGA at {callback}: tool calls from "
-                    f"code will fail. Check sandbox_callback_url and the sandbox egress policy. "
+                    f"code will fail. Check execution.execd.callback_url and the sandbox egress policy. "
                     f"({output.strip()[-300:]})"
                 )
             elapsed = int((time.monotonic() - t0) * 1000)
@@ -876,7 +876,7 @@ del _cuga_bootstrap
                 "UV_PYTHON": f"{venv}/bin/python",
             },
         }
-        index_url = getattr(settings.advanced_features, "execd_package_index", "") or ""
+        index_url = getattr(settings.execution.execd, "package_index", "") or ""
         if index_url:
             payload["envs"]["UV_INDEX_URL"] = index_url
             payload["envs"]["PIP_INDEX_URL"] = index_url
@@ -1055,7 +1055,7 @@ del _cuga_bootstrap
             shell_code = (
                 shell_tool_code(
                     workspace,
-                    getattr(settings.advanced_features, "execd_package_index", "") or "",
+                    getattr(settings.execution.execd, "package_index", "") or "",
                     timeout=max(5, min(120, _block_timeout() - 5)),
                 )
                 if "run_command" in in_kernel
@@ -1073,7 +1073,7 @@ del _cuga_bootstrap
                 if remote and not url:
                     raise RuntimeError(
                         "Tools cannot be called from the execd sandbox: set "
-                        "advanced_features.sandbox_callback_url "
+                        "execution.execd.callback_url "
                         "to an address of this server the sandbox can reach"
                     )
                 tools_code = (

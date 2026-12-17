@@ -94,7 +94,7 @@ These settings hold references in `settings.toml`:
 | `connections.ssl_ca_bundle` | connection | `CUGA_SSL_CA_BUNDLE` |
 | `storage.embedding.api_key` | secret | `STORAGE_EMBEDDING_API_KEY` |
 | `storage.embedding.base_url` | connection | `STORAGE_EMBEDDING_BASE_URL` |
-| `skills.opensandbox_domain` | connection | `OPEN_SANDBOX_DOMAIN` |
+| `execution.opensandbox.domain` | connection | `OPEN_SANDBOX_DOMAIN` |
 | `service_urls.cuga_url` | connection | `CUGA_URL` |
 | `service_urls.backend_url` | connection | `CUGA_BACKEND_URL` |
 | `service_urls.api_base` | connection | `CUGA_API_BASE` |
@@ -426,9 +426,9 @@ npx skills add https://github.com/anthropics/skills --skill pptx -a universal
 cuga start demo_skills
 ```
 
-That preset turns on skills for the run and uses **`[advanced_features] sandbox_mode`** in [`settings.toml`](../../src/cuga/settings.toml) (default **`native`**). For **`opensandbox`**, run **`uv sync --extra opensandbox`** first so the client deps are installed and OpenSandbox can be reached.
+That preset turns on skills for the run and uses **`[execution] sandbox`** in [`settings.toml`](../../src/cuga/settings.toml) (default **`native`**). For **`opensandbox`**, run **`uv sync --extra opensandbox`** first so the client deps are installed and OpenSandbox can be reached.
 
-Skills do not turn off the security checks on generated code. Those checks have their own setting, **`[execution] enforce_code_security`** (default **`true`**), which is separate from `sandbox_mode`: `sandbox_mode` picks where code runs, and `enforce_code_security` picks whether the import allowlist, AST checks and restricted builtins apply. Set it to `false` only for trusted runs such as AppWorld benchmarks.
+Skills do not turn off the security checks on generated code. Those checks have their own setting, **`[execution] enforce_code_security`** (default **`true`**), which is separate from `execution.sandbox`: `execution.sandbox` picks where code runs, and `enforce_code_security` picks whether the import allowlist, AST checks and restricted builtins apply. Set it to `false` only for trusted runs such as AppWorld benchmarks.
 
 For Docker/Podman isolation instead, use **`uv sync --group sandbox`** then **`cuga start demo --sandbox`** and enable **`[skills]`**—see [Configurations](#configurations).
 
@@ -1045,10 +1045,12 @@ CUGA automatically proxies `/functions/call` requests to the registry when using
 
 Edit `./src/cuga/settings.toml`:
 ```toml
-[advanced_features]
-e2b_sandbox = true
-e2b_sandbox_mode = "per-session"  # Options: "per-session" | "single" | "per-call"
-e2b_sandbox_ttl = 600  # Cache TTL in seconds (10 minutes)
+[execution]
+python_backend = "e2b"  # Generated Python runs in E2B
+
+[execution.e2b]
+lifecycle = "per-session"  # Options: "per-session" | "single" | "per-call"
+idle_ttl = 600  # Idle timeout in seconds (10 minutes)
 ```
 
 ### Sandbox Modes:
@@ -1086,21 +1088,21 @@ E2B will automatically execute code in cloud sandboxes. You'll see logs indicati
 <details>
 <summary> Remote execd sandbox: isolation model</summary>
 
-With **`[advanced_features] sandbox_mode = "execd"`**, or with the sandbox turned on in **Manage → Code sandbox**, generated Python, `run_command`, the filesystem tools and the workspace panel run in a remote sandbox behind sandbox-api. Connection settings (`execd_url`, `execd_api_key`, `sandbox_secret_dir`, `sandbox_callback_url`, `execd_package_index`) are described in [`settings.toml`](../../src/cuga/settings.toml).
+With **`[execution] sandbox = "execd"`**, or with the sandbox turned on in **Manage → Code sandbox**, generated Python, `run_command`, the filesystem tools and the workspace panel run in a remote sandbox behind sandbox-api. Connection settings (`[execution.execd]` `url`, `api_key`, `secret_dir`, `callback_url`, `package_index`) are described in [`settings.toml`](../../src/cuga/settings.toml).
 
-The connection comes from the deployment: the sandbox secret mounted at `sandbox_secret_dir`, or `execd_url` / `execd_api_key`. **Manage → Code sandbox** appears only when one of them is configured, and only switches the sandbox on or off. It does not take a URL or key.
+The connection comes from the deployment: the sandbox secret mounted at `execution.execd.secret_dir`, or `execution.execd.url` / `execution.execd.api_key`. **Manage → Code sandbox** appears only when one of them is configured, and only switches the sandbox on or off. It does not take a URL or key.
 
 **What keeps conversations apart.** The sandbox does, not CUGA. Each conversation gets its own kernel (a separate process) and its own workspace, `/workspace/<thread_id>`. Code in one conversation cannot read, change or list another conversation's files, and cannot reach execd or Jupyter inside the sandbox. This requires a sandbox-api build that passes its workspace isolation test (`scripts/25_test_workspace_isolation.sh` in the sandbox-api repo).
 
 **What does not.** Inside its own conversation, agent code runs with the same restrictions as under the local executor: safe builtins, the import allowlist, and only its own tools and variables, not the kernel's helpers. CUGA also answers only the tools a code block names, so tool approval sees every tool that runs. These restrictions run in the same process as the code, so they are not a boundary. Treat the sandbox's filesystem and network policy as the security boundary.
 
-**Tools.** Tools run in CUGA, not in the sandbox. The sandbox calls them back at `{sandbox_callback_url}/sandbox/tools/call`. Each code block carries its own signed token, so one conversation cannot call another conversation's tools.
+**Tools.** Tools run in CUGA, not in the sandbox. The sandbox calls them back at `{execution.execd.callback_url}/sandbox/tools/call`. Each code block carries its own signed token, so one conversation cannot call another conversation's tools.
 
 **Before you turn it on:**
 
-- Allow egress from the sandbox only to `sandbox_callback_url` and to the package index. Egress is denied by default.
+- Allow egress from the sandbox only to `execution.execd.callback_url` and to the package index. Egress is denied by default.
 - Use a sandbox-api version that accepts `envs` on `POST /command`. CUGA sends the venv, the package index and the file-tool operands there.
-- Do not put credentials in `execd_package_index`. Agent code can read it.
+- Do not put credentials in `execution.execd.package_index`. Agent code can read it.
 - Packages that a conversation installs go into its own venv. The image's packages are shared.
 - Deleting a conversation releases its kernel. Turning the sandbox off releases the kernels this process holds; kernels from before a restart or on other replicas stay until sandbox-api's TTL. Workspace files stay in the sandbox either way.
 
@@ -1325,7 +1327,7 @@ result = await agent.invoke("...", execution_mode="codeact")   # per-call overri
 - Tool names providers reject (over 64 characters, or with characters outside `[A-Za-z0-9_-]`) are bound under a provider-safe alias; the model calls the alias, the real tool runs, and the reply keeps the alias.
 - A provider that rejects a malformed native call but returns the attempt (Groq `tool_use_failed`) gets it back as a real call; a retryable rejection is retried once, then the turn ends with a clear error.
 - The bundled CodeAct few-shot demos are not sent in function-calling mode; pass your own through `configurable["mcp_few_shot_examples"]`.
-- Tools run in-process and sequentially, on the local executor even when `e2b_sandbox` is on. One turn's calls are one block, bounded by `sandbox_execution_timeout` as a whole; results computed before a timeout are kept. The pre-execute VERIFY gate applies in both modes; reflection is CodeAct-only for now.
+- Tools run in-process and sequentially, on the local executor even when `execution.python_backend = "e2b"`. One turn's calls are one block, bounded by `execution.sandbox_timeout` as a whole; results computed before a timeout are kept. The pre-execute VERIFY gate applies in both modes; reflection is CodeAct-only for now.
 - Each result is kept as a variable (`tool_result_<call id>`): a large result is truncated in the reply to `execution_output_max_length` but survives whole for later turns, and a later CodeAct turn on the same thread can use it by name.
 - Function-calling needs tools bound natively: if `bind_tools` fails or the model does not support it, or the agent has no executable tools, the run stops with a clear error (fail closed) instead of silently answering without tools. A static prompt is ignored in this mode.
 - A thread can switch modes between turns: results from function-calling turns are shown to a later CodeAct turn as text and as variables.
@@ -1336,7 +1338,7 @@ result = await agent.invoke("...", execution_mode="codeact")   # per-call overri
 |---|---|---|
 | Tool-approval policies, pre-execute VERIFY, tool-call budgets, block timeout, variables | Yes | Yes: the same checks, run on the translated block |
 | Reflection | Yes | No (CodeAct only for now) |
-| Execution backend | The configured sandbox | Always the local executor, even with `e2b_sandbox = true` |
+| Execution backend | The configured sandbox | Always the local executor, even with `execution.python_backend = "e2b"` |
 | Step discipline | Yes | Yes |
 | `find_tools` | Called from code | Bound as a native tool when the prompt advertises it |
 | Bundled few-shot demos, static prompt | Yes | Not used |

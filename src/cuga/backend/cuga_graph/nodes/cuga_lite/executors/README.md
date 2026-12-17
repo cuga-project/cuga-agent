@@ -209,7 +209,7 @@ enforce_code_security = true  # default
   reproducing AppWorld benchmark scores.
 
 The syntax check and code wrapping run either way. Skills and benchmark profiles do not
-change this setting, and it does not change `[advanced_features] sandbox_mode` (where
+change this setting, and it does not change `[execution] sandbox` (where
 code runs). Env override: `DYNACONF_EXECUTION__ENFORCE_CODE_SECURITY=false`.
 
 ### E2B Mode
@@ -219,7 +219,7 @@ code runs). Env override: `DYNACONF_EXECUTION__ENFORCE_CODE_SECURITY=false`.
 4. **HTTP-based Tools**: Registry tools accessed via HTTP (no direct system access)
 
 ### Isolation model (execd mode)
-With `sandbox_mode = "execd"` (or the Manage → Code sandbox toggle), generated Python,
+With `execution.sandbox = "execd"` (or the Manage → Code sandbox toggle), generated Python,
 `run_command`, the filesystem tools and the workspace panel run in the remote sandbox
 (`execd/`). CUGA talks only to sandbox-api, never to execd directly.
 
@@ -282,10 +282,10 @@ variants use. So a file that `write_file('/workspace/x.py')` wrote is found by
 - All kernels in the sandbox use one interpreter and the image's site-packages. Each
   thread gets its own venv in its workspace, prepended to `sys.path`, so packages it
   installs shadow the shared ones without affecting other threads.
-- `execd_package_index` is exported into the kernel so pip/uv can use it, so agent code
+- `execution.execd.package_index` is exported into the kernel so pip/uv can use it, so agent code
   can read it. Do not put credentials in that URL.
 - Egress is denied by the sandbox network policy by default. Allow only the CUGA
-  callback (`sandbox_callback_url`) and the package index.
+  callback (`execution.execd.callback_url`) and the package index.
 - Deleting a conversation releases its kernel. Turning the sandbox off releases the
   kernels this process holds; kernels from before a restart or on other replicas stay
   until sandbox-api's TTL. Workspace files stay in the sandbox either way.
@@ -306,9 +306,11 @@ Execution mode is controlled by settings:
 
 ```python
 # In settings.toml or environment
-[advanced_features]
-e2b_sandbox = true  # Enable E2B mode
-e2b_sandbox_mode = "per-session"  # or "single" or "ephemeral"
+[execution]
+python_backend = "e2b"  # Enable E2B mode for generated Python
+
+[execution.e2b]
+lifecycle = "per-session"  # or "single" or "per-call"
 
 [server_ports]
 function_call_host = "http://your-registry-url:8001"  # For E2B registry tools

@@ -33,9 +33,9 @@ def fake_sandbox(monkeypatch):
         )
 
     monkeypatch.setattr(ExecdExecutor, "_client", classmethod(client))
-    monkeypatch.setattr(settings.advanced_features, "sandbox_secret_dir", "", raising=False)
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "https://sandbox.example", raising=False)
-    monkeypatch.setattr(settings.advanced_features, "execd_api_key", "K", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "secret_dir", "", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "https://sandbox.example", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "api_key", "K", raising=False)
     connection.set_runtime_config({"enabled": True})
     ExecdExecutor._contexts.clear()
     ExecdExecutor._thread_of_context.clear()
@@ -104,7 +104,7 @@ async def test_throwaway_context_still_routes_consistently(fake_sandbox):
     ],
 )
 def test_verify_ssl_setting(monkeypatch, value, expected):
-    monkeypatch.setattr(settings.advanced_features, "execd_verify_ssl", value, raising=False)
+    monkeypatch.setattr(settings.execution.execd, "verify_ssl", value, raising=False)
     assert ExecdExecutor._verify_ssl() == expected
 
 

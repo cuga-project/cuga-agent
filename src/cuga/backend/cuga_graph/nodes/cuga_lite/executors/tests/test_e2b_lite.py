@@ -285,9 +285,9 @@ class TestEvalWithToolsAsyncE2B:
             'cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor.settings'
         ) as mock_settings:
             with patch.object(CodeExecutor, '_get_e2b_executor') as mock_get_executor:
-                mock_settings.advanced_features.e2b_sandbox = True
+                mock_settings.execution.python_backend = "e2b"
                 mock_settings.advanced_features.execution_output_max_length = 10000
-                mock_settings.advanced_features.sandbox_execution_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
+                mock_settings.execution.sandbox_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
 
                 mock_executor = MagicMock()
                 mock_executor.execute_for_cuga_lite = AsyncMock(return_value=("42", {'result': 42}))
@@ -323,9 +323,9 @@ class TestEvalWithToolsAsyncE2B:
         with patch(
             'cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor.settings'
         ) as mock_settings:
-            mock_settings.advanced_features.e2b_sandbox = False
+            mock_settings.execution.python_backend = "local"
             mock_settings.advanced_features.execution_output_max_length = 10000
-            mock_settings.advanced_features.sandbox_execution_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
+            mock_settings.execution.sandbox_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
             # Skills off so `_internal_re` isn't injected — keeps `context_locals`
             # empty for this test's bare `y = 20` code, letting the
             # validate_context_usage short-circuit trigger.
@@ -439,9 +439,9 @@ print("Done")  # Prevent auto-print of last line
             'cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor.settings'
         ) as mock_settings:
             with patch.object(CodeExecutor, '_get_e2b_executor') as mock_get_executor:
-                mock_settings.advanced_features.e2b_sandbox = True
+                mock_settings.execution.python_backend = "e2b"
                 mock_settings.advanced_features.execution_output_max_length = 10000
-                mock_settings.advanced_features.sandbox_execution_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
+                mock_settings.execution.sandbox_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
 
                 # Mock E2B executor
                 mock_executor = MagicMock()

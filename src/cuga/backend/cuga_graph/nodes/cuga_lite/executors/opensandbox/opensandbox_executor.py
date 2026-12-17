@@ -1,7 +1,7 @@
 """OpenSandbox executor — provides a persistent sandbox for shell command execution.
 
 OpenSandbox is a remote sandbox service (https://github.com/alibaba/OpenSandbox).
-Requires an OpenSandbox server at ``skills.opensandbox_domain`` (env ``OPEN_SANDBOX_DOMAIN``;
+Requires an OpenSandbox server at ``execution.opensandbox.domain`` (env ``OPEN_SANDBOX_DOMAIN``;
 default: localhost:8080).
 
 The executor does NOT run agent Python code — that runs locally with full tool access.
@@ -16,16 +16,18 @@ It provides sandbox tools injected into the agent's local execution context:
 Sandboxes are cached per thread_id so package installs and files persist across steps.
 
 Enable via settings:
-    [advanced_features]
-    opensandbox_sandbox = true
+    [execution]
+    sandbox = "opensandbox"
+
+    [execution.opensandbox]
+    image = "opensandbox/code-interpreter:v1.0.2"
+    entrypoint = "/opt/opensandbox/code-interpreter.sh"
+    python_version = "3.11"
+    domain = "localhost:8080"
+    timeout_seconds = 600
 
     [skills]
     enabled = true   # required for uploading skill files into the sandbox workspace
-    opensandbox_image = "opensandbox/code-interpreter:v1.0.2"
-    opensandbox_entrypoint = "/opt/opensandbox/code-interpreter.sh"
-    opensandbox_python_version = "3.11"
-    opensandbox_domain = "localhost:8080"
-    opensandbox_timeout_seconds = 600
 """
 
 from __future__ import annotations
@@ -55,7 +57,8 @@ VENV_PATH = "/tmp/.venv"
 
 
 def _cfg():
-    return settings.skills
+    """``[execution.opensandbox]``: image, entrypoint, python_version, domain, timeout_seconds."""
+    return settings.execution.opensandbox
 
 
 def _normalize_sandbox_path(path: str) -> str:
@@ -120,7 +123,7 @@ class OpenSandboxExecutor(RemoteExecutor):
     def _get_connection_config(self):
         from opensandbox.config import ConnectionConfig  # type: ignore[import]
 
-        domain = getattr(_cfg(), "opensandbox_domain", None) or "localhost:8080"
+        domain = getattr(_cfg(), "domain", None) or "localhost:8080"
         return ConnectionConfig(domain=domain)
 
     async def _get_or_create_interpreter(self, thread_id: Optional[str] = None) -> Any:
@@ -145,10 +148,10 @@ class OpenSandboxExecutor(RemoteExecutor):
                     self._sandboxes.pop(key, None)
 
             cfg = _cfg()
-            image = getattr(cfg, "opensandbox_image", "opensandbox/code-interpreter:v1.0.2")
-            timeout_s = int(getattr(cfg, "opensandbox_timeout_seconds", 600))
-            python_version = getattr(cfg, "opensandbox_python_version", "3.11")
-            entrypoint = getattr(cfg, "opensandbox_entrypoint", "/opt/opensandbox/code-interpreter.sh")
+            image = getattr(cfg, "image", "opensandbox/code-interpreter:v1.0.2")
+            timeout_s = int(getattr(cfg, "timeout_seconds", 600))
+            python_version = getattr(cfg, "python_version", "3.11")
+            entrypoint = getattr(cfg, "entrypoint", "/opt/opensandbox/code-interpreter.sh")
             conn = self._get_connection_config()
 
             sandbox = await Sandbox.create(
@@ -169,7 +172,9 @@ class OpenSandboxExecutor(RemoteExecutor):
             )
 
             skill_cuga_folder, skill_enabled = self._skills_config.get(key, (None, None))
-            enabled = skill_enabled if skill_enabled is not None else getattr(_cfg(), "enabled", False)
+            enabled = (
+                skill_enabled if skill_enabled is not None else getattr(settings.skills, "enabled", False)
+            )
             if enabled:
                 try:
                     await self._upload_skills_to_sandbox(interpreter, cuga_folder=skill_cuga_folder)

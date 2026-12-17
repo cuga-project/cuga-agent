@@ -14,8 +14,7 @@ from cuga.backend.server.workspace_sandbox import (
 
 def _settings(
     *,
-    opensandbox_sandbox: bool,
-    sandbox_mode: str,
+    sandbox: str,
     enable_shell_tool: bool = False,
     enable_filesystem_tools: bool = False,
 ):
@@ -23,8 +22,6 @@ def _settings(
         pass
 
     adv = Adv()
-    adv.opensandbox_sandbox = opensandbox_sandbox
-    adv.sandbox_mode = sandbox_mode
     adv.enable_shell_tool = enable_shell_tool
     adv.enable_filesystem_tools = enable_filesystem_tools
 
@@ -34,10 +31,11 @@ def _settings(
             "Exec",
             (),
             {
+                "sandbox": sandbox,
                 "shell_backend": None,
-                "filesystem_backend": None,
-                "python_backend": None,
-                "workspace_root": None,
+                "filesystem_backend": "",
+                "python_backend": "",
+                "workspace_root": "",
             },
         )()
 
@@ -61,16 +59,15 @@ def _factory_follows_patched_settings(monkeypatch):
 
 
 @pytest.mark.unit
-def test_workspace_tree_is_native_backed_when_host_shell_with_opensandbox_flag(monkeypatch) -> None:
+def test_workspace_tree_is_native_backed_when_host_shell(monkeypatch) -> None:
     from cuga.backend.server import workspace_sandbox as ws
 
     monkeypatch.setattr(
         ws,
         "settings",
         _settings(
-            opensandbox_sandbox=True,
             enable_shell_tool=True,
-            sandbox_mode="native",
+            sandbox="native",
             enable_filesystem_tools=True,
         ),
     )
@@ -86,9 +83,8 @@ def test_workspace_tree_is_not_native_when_opensandbox_shell_only(monkeypatch) -
         ws,
         "settings",
         _settings(
-            opensandbox_sandbox=True,
             enable_shell_tool=True,
-            sandbox_mode="opensandbox",
+            sandbox="opensandbox",
             enable_filesystem_tools=True,
         ),
     )
@@ -97,30 +93,43 @@ def test_workspace_tree_is_not_native_when_opensandbox_shell_only(monkeypatch) -
 
 
 @pytest.mark.unit
-def test_workspace_tree_uses_native_when_sandbox_mode_native_without_shell_tools(monkeypatch) -> None:
-    """Default-ish settings: opensandbox_sandbox=true, sandbox_mode=native, shell tools off."""
+def test_workspace_tree_uses_native_when_sandbox_native_without_shell_tools(monkeypatch) -> None:
+    """Default settings: execution.sandbox = native, shell tools off."""
     from cuga.backend.server import workspace_sandbox as ws
 
     monkeypatch.setattr(
         ws,
         "settings",
-        _settings(opensandbox_sandbox=True, sandbox_mode="native"),
+        _settings(sandbox="native"),
     )
     assert ws.workspace_tree_is_native_backed() is True
     assert ws.workspace_tree_is_sandbox_backed() is False
 
 
 @pytest.mark.unit
-def test_workspace_tree_uses_native_when_sandbox_mode_local_with_opensandbox_flag(monkeypatch) -> None:
+def test_workspace_tree_uses_native_when_sandbox_local(monkeypatch) -> None:
     from cuga.backend.server import workspace_sandbox as ws
 
     monkeypatch.setattr(
         ws,
         "settings",
-        _settings(opensandbox_sandbox=True, sandbox_mode="local"),
+        _settings(sandbox="local"),
     )
     assert ws.workspace_tree_is_native_backed() is True
     assert ws.workspace_tree_is_sandbox_backed() is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("shell", [False, True])
+def test_e2b_sandbox_keeps_the_workspace_off_opensandbox(monkeypatch, shell) -> None:
+    """execution.sandbox = "e2b" used to give an OpenSandbox workspace (the OpenSandbox flag was on by default)."""
+    from cuga.backend.server import workspace_sandbox as ws
+
+    monkeypatch.setattr(
+        ws, "settings", _settings(sandbox="e2b", enable_shell_tool=shell, enable_filesystem_tools=True)
+    )
+    assert ws.workspace_tree_is_sandbox_backed() is False
+    assert ws.workspace_tree_is_native_backed() is True
 
 
 def test_sandbox_workspace_root() -> None:

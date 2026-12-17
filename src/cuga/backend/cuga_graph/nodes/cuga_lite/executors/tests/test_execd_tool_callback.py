@@ -333,12 +333,10 @@ async def test_oversized_result_is_an_error_not_a_payload(monkeypatch):
 
 
 def test_callback_url_is_only_the_explicit_setting(monkeypatch):
-    monkeypatch.setattr(
-        settings.advanced_features, "sandbox_callback_url", "http://cuga.ns.svc:7860/", raising=False
-    )
+    monkeypatch.setattr(settings.execution.execd, "callback_url", "http://cuga.ns.svc:7860/", raising=False)
     assert tool_callback.callback_url() == "http://cuga.ns.svc:7860"
     # function_call_host names the tool registry, not this server: no fallback to it (item 26).
-    monkeypatch.setattr(settings.advanced_features, "sandbox_callback_url", "", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "callback_url", "", raising=False)
     monkeypatch.setattr(settings.server_ports, "function_call_host", "http://registry:8001", raising=False)
     assert tool_callback.callback_url() == ""
 

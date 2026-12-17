@@ -370,7 +370,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                     fc_outcomes,
                     output,
                     output_limit=settings.advanced_features.execution_output_max_length,
-                    timeout=settings.advanced_features.sandbox_execution_timeout,
+                    timeout=settings.execution.sandbox_timeout,
                 )
                 # A find_tools listing: the reply carries it, the variables do not.
                 for name in dropped:

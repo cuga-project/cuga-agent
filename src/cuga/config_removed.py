@@ -112,4 +112,27 @@ REMOVED_SETTINGS: dict[str, str] = {
     "advanced_features.use_extension": "browser.use_extension",
     "policy.cuga_folder": "workspace.cuga_folder",
     "observability.litellm_local_model_cost_map": "llm.litellm_local_model_cost_map",
+    # Merged the sandbox choice into execution.sandbox.
+    "advanced_features.sandbox_mode": "execution.sandbox (same value)",
+    "advanced_features.e2b_sandbox": 'execution.python_backend = "e2b" (true) or nothing (false)',
+    "advanced_features.opensandbox_sandbox": 'execution.sandbox = "opensandbox" (true); nothing (false)',
+    # Moved the sandbox backend settings to [execution], [execution.execd], [execution.e2b]
+    # and [execution.opensandbox].
+    "advanced_features.execd_url": "execution.execd.url",
+    "advanced_features.execd_api_key": "execution.execd.api_key",
+    "advanced_features.sandbox_secret_dir": "execution.execd.secret_dir",
+    "advanced_features.execd_verify_ssl": "execution.execd.verify_ssl",
+    "advanced_features.execd_package_index": "execution.execd.package_index",
+    "advanced_features.sandbox_callback_url": "execution.execd.callback_url",
+    "advanced_features.execd_execution_timeout": "execution.execd.execution_timeout",
+    "advanced_features.e2b_sandbox_mode": "execution.e2b.lifecycle",
+    "advanced_features.e2b_sandbox_idle_ttl": "execution.e2b.idle_ttl",
+    "advanced_features.e2b_sandbox_max_age": "execution.e2b.max_age",
+    "advanced_features.e2b_sandbox_ttl_buffer": "execution.e2b.ttl_buffer",
+    "advanced_features.sandbox_execution_timeout": "execution.sandbox_timeout",
+    "skills.opensandbox_image": "execution.opensandbox.image",
+    "skills.opensandbox_entrypoint": "execution.opensandbox.entrypoint",
+    "skills.opensandbox_python_version": "execution.opensandbox.python_version",
+    "skills.opensandbox_domain": "execution.opensandbox.domain",
+    "skills.opensandbox_timeout_seconds": "execution.opensandbox.timeout_seconds",
 }

@@ -715,7 +715,7 @@ async def test_execd_workspace_tools_use_shared_workspace_via_callback(monkeypat
     async def fake_run_shell_command(command, thread_id):
         return f"shell workspace: {thread_id}", "", False
 
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd")
+    monkeypatch.setattr(settings.execution, "sandbox", "execd")
     monkeypatch.setattr(tool_callback, "callback_url", lambda: "http://cuga.test:7860")
     monkeypatch.setattr(tool_callback, "stub_code", record_stub_code)
     monkeypatch.setattr(ExecdExecutor, "_run_remote", staticmethod(fake_run_remote))
@@ -786,7 +786,7 @@ async def test_execd_without_a_callback_url_fails_with_a_clear_message(monkeypat
     state = Mock()
     state.variables_manager = VariablesManager()
     state.service_scope = None
-    with pytest.raises(RuntimeError, match="sandbox_callback_url"):
+    with pytest.raises(RuntimeError, match="execution.execd.callback_url"):
         await ExecdExecutor().execute_for_cuga_lite(
             "async def _async_main():\n    await crm_get_contact(id=1)\n    return locals()",
             {"crm_get_contact": crm_get_contact},
@@ -849,3 +849,67 @@ async def test_find_tools_block_is_not_forced_local_under_execd(mock_state, monk
         mode="execd",
     )
     assert seen.get("ran") is True
+
+
+async def _code_agent_route(monkeypatch, mock_state, *, skills, sandbox, python_backend):
+    """Run eval_for_code_agent with stubbed executors; return where the code went."""
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import connection
+
+    seen: list[str] = []
+
+    async def remote(cls, wrapped_code, state, mode):
+        seen.append(mode)
+        return "remote", {}
+
+    async def local(cls, wrapped_code, context_locals):
+        seen.append("local")
+        return "local", {}
+
+    mock_state.reflection_skills_enabled = skills
+    monkeypatch.setattr(connection, "is_enabled", lambda: False)
+    monkeypatch.setattr(settings.execution, "sandbox", sandbox)
+    monkeypatch.setattr(settings.execution, "python_backend", python_backend)
+    monkeypatch.setattr(CodeExecutor, "_execute_remotely_for_code_agent", classmethod(remote))
+    monkeypatch.setattr(CodeExecutor, "_execute_locally_for_code_agent", classmethod(local))
+    monkeypatch.setattr(CodeExecutor, "_prepare_locals_for_code_agent", classmethod(lambda cls, state: {}))
+    await CodeExecutor.eval_for_code_agent('print(\'{"variable_name": "x", "value": 1}\')', mock_state)
+    return seen
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skills", [False, True])
+@pytest.mark.parametrize("sandbox", ["native", "opensandbox", "e2b"])
+async def test_code_agent_runs_locally_unless_python_backend_is_e2b(monkeypatch, mock_state, skills, sandbox):
+    """CodeAgent with or without skills: OpenSandbox (and the sandbox choice) never takes its Python."""
+    assert await _code_agent_route(
+        monkeypatch, mock_state, skills=skills, sandbox=sandbox, python_backend=""
+    ) == ["local"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skills", [False, True])
+async def test_code_agent_uses_e2b_when_python_backend_is_e2b(monkeypatch, mock_state, skills):
+    route = await _code_agent_route(
+        monkeypatch, mock_state, skills=skills, sandbox="opensandbox", python_backend="e2b"
+    )
+    assert route == ["e2b"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_plan_less_eval_follows_the_router(monkeypatch, mock_state):
+    """Without a plan, eval_with_tools_async asks ExecutionRouter, so python_backend = "e2b" reaches E2B."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import connection
+
+    executor = MagicMock()
+    executor.execute_for_cuga_lite = AsyncMock(return_value=("ok", {}))
+    monkeypatch.setattr(connection, "is_enabled", lambda: False)
+    monkeypatch.setattr(settings.execution, "python_backend", "e2b")
+    monkeypatch.setattr(settings.skills, "enabled", False)
+    monkeypatch.setattr(CodeExecutor, "_get_e2b_executor", classmethod(lambda cls: executor))
+    await CodeExecutor.eval_with_tools_async(code="y = 1\nprint(y)", _locals={}, state=mock_state)
+    executor.execute_for_cuga_lite.assert_called_once()

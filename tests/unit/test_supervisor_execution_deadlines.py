@@ -23,7 +23,7 @@ pytestmark = pytest.mark.unit
 def local_execution(monkeypatch):
     monkeypatch.setattr(settings.execution, "python_backend", "local")
     monkeypatch.setattr(settings.policy, "enabled", False)
-    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 0.02)
+    monkeypatch.setattr(settings.execution, "sandbox_timeout", 0.02)
     monkeypatch.setattr(settings.supervisor, "delegation_execution_timeout", 1)
     monkeypatch.setattr(CodeExecutor, "_local_executor", None)
 

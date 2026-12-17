@@ -207,7 +207,7 @@ class BlockToolCallCounter:
     The executor calls :meth:`reset` at the start of every block; every tool
     invocation path (registry ``call_api``, local ``call_api`` helper,
     combined-provider tools) calls :meth:`increment` before doing any work.
-    When a block is killed at ``sandbox_execution_timeout`` the executor reads
+    When a block is killed at ``execution.sandbox_timeout`` the executor reads
     :meth:`current_count` so it can tell the agent how far the block actually
     got, instead of reporting a bare timeout.
     """

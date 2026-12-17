@@ -15,11 +15,11 @@ _real_probe = sandbox_routes._probe
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
-    adv = settings.advanced_features
-    for name in ("execd_url", "execd_api_key", "sandbox_secret_dir"):
-        monkeypatch.setattr(adv, name, "", raising=False)
-    monkeypatch.setattr(adv, "sandbox_mode", "local", raising=False)
-    monkeypatch.setattr(adv, "sandbox_callback_url", "http://cuga.ns.svc:7860", raising=False)
+    execd = settings.execution.execd
+    for name in ("url", "api_key", "secret_dir"):
+        monkeypatch.setattr(execd, name, "", raising=False)
+    monkeypatch.setattr(settings.execution, "sandbox", "local", raising=False)
+    monkeypatch.setattr(execd, "callback_url", "http://cuga.ns.svc:7860", raising=False)
     saved: list[dict] = []
 
     async def save(config):
@@ -39,7 +39,7 @@ def _isolated(monkeypatch):
 def _mount_secret(monkeypatch, tmp_path):
     (tmp_path / "url").write_text("https://sandbox-api.example")
     (tmp_path / "api_key").write_text("k")
-    monkeypatch.setattr(settings.advanced_features, "sandbox_secret_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(settings.execution.execd, "secret_dir", str(tmp_path), raising=False)
 
 
 @pytest.mark.asyncio
@@ -85,7 +85,7 @@ async def test_a_sandbox_on_can_always_be_switched_off(monkeypatch, tmp_path, _i
     _mount_secret(monkeypatch, tmp_path)
     await put_sandbox_settings(SandboxSettingsBody(enabled=True))
     # The binding went away while the sandbox was on: the switch stays visible.
-    monkeypatch.setattr(settings.advanced_features, "sandbox_secret_dir", "", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "secret_dir", "", raising=False)
     assert connection.status()["available"] is True
 
     result = await put_sandbox_settings(SandboxSettingsBody(enabled=False))
@@ -96,7 +96,7 @@ async def test_a_sandbox_on_can_always_be_switched_off(monkeypatch, tmp_path, _i
 
 @pytest.mark.asyncio
 async def test_settings_url_makes_the_sandbox_available_for_local_development(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "http://localhost:8090", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "http://localhost:8090", raising=False)
 
     assert connection.status()["available"] is True
     result = await put_sandbox_settings(SandboxSettingsBody(enabled=True))
@@ -105,7 +105,7 @@ async def test_settings_url_makes_the_sandbox_available_for_local_development(mo
 
 @pytest.mark.asyncio
 async def test_cannot_switch_off_a_sandbox_the_deployment_requires(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd", raising=False)
+    monkeypatch.setattr(settings.execution, "sandbox", "execd", raising=False)
     with pytest.raises(HTTPException) as exc:
         await put_sandbox_settings(SandboxSettingsBody(enabled=False))
     assert exc.value.status_code == 422
@@ -199,23 +199,23 @@ async def test_a_sandbox_that_does_not_answer_is_not_switched_on(monkeypatch, tm
 async def test_without_a_callback_url_the_sandbox_is_not_switched_on(monkeypatch, tmp_path, _isolated):
     # Every tool call from the sandbox comes back to this address (item 25).
     _mount_secret(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings.advanced_features, "sandbox_callback_url", "", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "callback_url", "", raising=False)
 
     with pytest.raises(HTTPException) as exc:
         await put_sandbox_settings(SandboxSettingsBody(enabled=True))
 
-    assert exc.value.status_code == 422 and "sandbox_callback_url" in exc.value.detail
+    assert exc.value.status_code == 422 and "execution.execd.callback_url" in exc.value.detail
     assert _isolated == []
 
 
 def test_status_names_what_is_missing(monkeypatch):
-    # sandbox_mode = "execd" with nothing configured says so (item 32).
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd", raising=False)
+    # execution.sandbox = "execd" with nothing configured says so (item 32).
+    monkeypatch.setattr(settings.execution, "sandbox", "execd", raising=False)
     assert connection.status()["error"] == "Sandbox URL is not configured"
 
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "http://localhost:8090", raising=False)
-    monkeypatch.setattr(settings.advanced_features, "sandbox_callback_url", "", raising=False)
-    assert "sandbox_callback_url" in connection.status()["error"]
+    monkeypatch.setattr(settings.execution.execd, "url", "http://localhost:8090", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "callback_url", "", raising=False)
+    assert "execution.execd.callback_url" in connection.status()["error"]
 
 
 def _connection_read_fails(monkeypatch):
@@ -230,7 +230,7 @@ def test_status_gives_a_reason_not_the_exception_text(monkeypatch):
     # The exception text can name secret paths: neither the response nor the log gets it.
     from loguru import logger
 
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd", raising=False)
+    monkeypatch.setattr(settings.execution, "sandbox", "execd", raising=False)
     _connection_read_fails(monkeypatch)
     logged: list[str] = []
     sink = logger.add(lambda message: logged.append(str(message)), level="DEBUG")
@@ -340,7 +340,7 @@ async def test_resetting_keeps_the_kernels_of_a_sandbox_the_deployment_requires(
     from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import ExecdExecutor
 
     _mount_secret(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd", raising=False)
+    monkeypatch.setattr(settings.execution, "sandbox", "execd", raising=False)
     released: list[str] = []
 
     async def release(thread_id, agent_id=None, timeout=None):
@@ -381,7 +381,7 @@ async def test_startup_continues_with_the_sandbox_off_when_settings_cannot_be_re
 
 @pytest.mark.asyncio
 async def test_startup_keeps_a_sandbox_the_deployment_requires_when_settings_cannot_be_read(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd", raising=False)
+    monkeypatch.setattr(settings.execution, "sandbox", "execd", raising=False)
 
     async def broken():
         raise ConnectionError("db down")

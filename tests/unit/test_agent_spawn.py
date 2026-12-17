@@ -371,7 +371,7 @@ async def test_nested_spawn_inherits_execution_mode_and_rebinds_filesystem(
     monkeypatch.setattr(settings.policy, "enabled", False)
     monkeypatch.setattr(settings.advanced_features, "enable_filesystem_tools", False)
     monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", False)
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "local")
+    monkeypatch.setattr(settings.execution, "sandbox", "local")
     monkeypatch.setattr(settings.cuga_lite, "execution_mode", "codeact")
     monkeypatch.setattr("cuga.backend.evolve.memory.memory_enabled", AsyncMock(return_value=False))
 

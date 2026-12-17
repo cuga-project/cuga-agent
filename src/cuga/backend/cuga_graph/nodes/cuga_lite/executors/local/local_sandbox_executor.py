@@ -7,9 +7,11 @@ Each thread workspace gets its own ``.venv`` and ``UV_NO_CONFIG=1`` so
 ``uv pip install`` does not merge packages into the Cuga repo's ``pyproject.toml``
 / lockfile (avoids unsatisfiable resolution when skills request extra deps).
 
-Enable via settings (automatic on non-macOS when sandbox_mode = "native"):
+Enable via settings (automatic on non-macOS when execution.sandbox = "native"):
+    [execution]
+    sandbox = "local"
+
     [advanced_features]
-    sandbox_mode = "local"
     enable_shell_tool = true
 
 Commands run directly on the host with no filesystem isolation. Always pair

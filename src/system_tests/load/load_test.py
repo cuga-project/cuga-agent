@@ -52,7 +52,7 @@ class LoadTest(BaseTestServerStream):
             if not cuga_settings.server_ports.function_call_host:
                 raise Exception("settings.server_ports.function_call_host not found in settings.toml")
 
-            self.test_env_vars["DYNACONF_ADVANCED_FEATURES__E2B_SANDBOX"] = "true"
+            self.test_env_vars["DYNACONF_EXECUTION__PYTHON_BACKEND"] = "e2b"
             print("E2B mode enabled")
 
     async def get_agent_state(self, thread_id: str) -> dict:

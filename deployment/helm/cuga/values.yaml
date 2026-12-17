@@ -59,7 +59,7 @@ env:
   # The default is plain HTTP: block tokens, arguments and results are unencrypted and a token
   # stays valid while its block runs. Use it only on a trusted in-cluster network; elsewhere set
   # an HTTPS address here (e.g. through a TLS proxy that still reaches this pod).
-  # DYNACONF_ADVANCED_FEATURES__SANDBOX_CALLBACK_URL: ""
+  # DYNACONF_EXECUTION__EXECD__CALLBACK_URL: ""
 
 # Name of an existing Secret containing sensitive env vars.
 # When set, sensitive keys are sourced via secretKeyRef instead of plain value.
