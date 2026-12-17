@@ -151,7 +151,7 @@ class _CugaLiteLoopAdapter(CoreGraphAdapter):
         return state.chat_messages
 
     def resolve_max_steps(self, state: CugaLiteState, override: Optional[int]) -> int:
-        return override if override is not None else settings.advanced_features.cuga_lite_max_steps
+        return override if override is not None else settings.cuga_lite.max_steps
 
 
 _LITE_LOOP_ADAPTER = _CugaLiteLoopAdapter()

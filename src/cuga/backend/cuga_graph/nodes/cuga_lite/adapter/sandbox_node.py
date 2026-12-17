@@ -416,7 +416,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                         "apps": state.reflection_apps or [],
                         "enable_find_tools": state.reflection_enable_find_tools,
                         "skills_enabled": state.reflection_skills_enabled,
-                        "force_autonomous_mode": settings.advanced_features.force_autonomous_mode,
+                        "force_autonomous_mode": settings.cuga_lite.force_autonomous_mode,
                     }
                     fixed_prompt_chars = rendered_prompt_chars(
                         reflection_prompt(),

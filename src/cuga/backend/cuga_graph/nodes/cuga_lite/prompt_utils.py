@@ -155,7 +155,7 @@ def _coerce_bool_setting(val: Any) -> bool:
 def few_shots_enabled_from_settings() -> bool:
     """Whether MCP few-shots are enabled (prompt block + prefix messages); default True."""
     try:
-        v = getattr(settings.advanced_features, "cuga_lite_enable_few_shots", True)
+        v = getattr(settings.cuga_lite, "few_shots", True)
     except Exception:
         return True
     return _coerce_bool_setting(v)
@@ -249,7 +249,7 @@ def _render_find_tools_markdown(
 
     ``compact``: per tool only its name, its description (cut at FIND_TOOLS_COMPACT_DESC_CHARS) and one line of
     parameter names. The caller decides it per run (``find_tools_compact_enabled``): the setting
-    ``advanced_features.cuga_lite_find_tools_compact`` is on and the run's execution mode is function calling, where
+    ``cuga_lite.find_tools_compact`` is on and the run's execution mode is function calling, where
     the found tools are bound to the model with their full schema. This function does not read the setting, so a
     CodeAct run, where the model has this text alone, always gets the parameter types and the response schema."""
     markdown_lines = [

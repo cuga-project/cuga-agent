@@ -37,9 +37,9 @@ pytestmark = pytest.mark.unit
 def test_settings_toml_defaults_to_codeact_and_no_discipline():
     from cuga.config import settings
 
-    assert settings.advanced_features.cuga_lite_execution_mode == "codeact"
-    assert settings.advanced_features.cuga_lite_step_discipline == "off"
-    assert list(settings.advanced_features.cuga_lite_fc_prompt_fragments) == []
+    assert settings.cuga_lite.execution_mode == "codeact"
+    assert settings.cuga_lite.step_discipline == "off"
+    assert list(settings.cuga_lite.fc_prompt_fragments) == []
 
 
 def test_validators_supply_the_same_defaults_without_the_keys():
@@ -47,15 +47,26 @@ def test_validators_supply_the_same_defaults_without_the_keys():
     from cuga.config import validators
 
     declared = {v.names[0]: v.default for v in validators if v.names}
-    assert declared["advanced_features.cuga_lite_execution_mode"] == "codeact"
-    assert declared["advanced_features.cuga_lite_step_discipline"] == "off"
-    assert declared["advanced_features.cuga_lite_fc_prompt_fragments"] == []
+    assert declared["cuga_lite.execution_mode"] == "codeact"
+    assert declared["cuga_lite.step_discipline"] == "off"
+    assert declared["cuga_lite.fc_prompt_fragments"] == []
 
 
 def test_real_settings_resolve_to_the_defaults():
     assert resolve_execution_mode({}) == EXECUTION_MODE_CODEACT
     assert resolve_step_discipline({}) == STEP_DISCIPLINE_OFF
     assert resolve_fc_prompt_fragments({}) == []
+
+
+def test_resolvers_read_the_cuga_lite_table(monkeypatch):
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.cuga_lite, "execution_mode", "fc")
+    monkeypatch.setattr(settings.cuga_lite, "step_discipline", "one_tool_per_step")
+    monkeypatch.setattr(settings.cuga_lite, "fc_prompt_fragments", ["evidence_first"])
+    assert resolve_execution_mode({}) == EXECUTION_MODE_FUNCTION_CALLING
+    assert resolve_step_discipline({}) == STEP_DISCIPLINE_ONE_TOOL_PER_STEP
+    assert resolve_fc_prompt_fragments({}) == ["evidence_first"]
 
 
 # ── 2. spellings: forgiving in, canonical out, never raising ─────────────────

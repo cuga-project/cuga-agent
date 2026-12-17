@@ -317,7 +317,7 @@ class TestNestedCallSites:
         mock_llm.ainvoke = AsyncMock(return_value=mock_resp)
 
         fake_settings = MagicMock()
-        fake_settings.advanced_features.cuga_lite_nl_auto_continue = True
+        fake_settings.cuga_lite.nl_auto_continue = True
         with patch.object(mod, "settings", fake_settings):
             result = await mod.classify_nl_auto_continue(
                 mock_llm,
@@ -340,7 +340,7 @@ class TestNestedCallSites:
         mock_llm.ainvoke = AsyncMock(return_value=mock_resp)
 
         fake_settings = MagicMock()
-        fake_settings.advanced_features.cuga_lite_nl_auto_continue = True
+        fake_settings.cuga_lite.nl_auto_continue = True
         with patch.object(mod, "settings", fake_settings):
             await mod.classify_nl_auto_continue(
                 mock_llm,

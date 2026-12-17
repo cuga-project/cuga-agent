@@ -275,7 +275,7 @@ async def classify_nl_auto_continue_decision(
     ``evidence`` is what the harness knows about the turn; without it the
     unverified-blocker override never fires and behavior is unchanged.
     """
-    if not getattr(settings.advanced_features, "cuga_lite_nl_auto_continue", True):
+    if not getattr(settings.cuga_lite, "nl_auto_continue", False):
         return AutoContinueDecision(auto_continue=False)
     visible = normalize_assistant_text(assistant_visible)
     reasoning = normalize_assistant_text(reasoning_excerpt)

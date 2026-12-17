@@ -123,7 +123,7 @@ def _note_tool_record(tool_name: str) -> None:
 #
 # The block budget is deliberately NOT a bound: exceeding it is recoverable, so
 # the model reflects and writes another block with a fresh block budget. Without
-# the run ceiling above it, 70 blocks (cuga_lite_max_steps) x 100 calls = 7,000
+# the run ceiling above it, 70 blocks (cuga_lite.max_steps) x 100 calls = 7,000
 # calls would still get through — which is roughly the runaway that motivated
 # this cap in the first place. It exists to break one hung loop in seconds and
 # hand control back, not to bound spend.
@@ -143,7 +143,7 @@ _block_tool_call_budget_context: contextvars.ContextVar[Optional[List[int]]] = c
 )
 
 # Per-execution override of max_tool_calls_per_block. Step discipline
-# (cuga_lite_step_discipline = "one_tool_per_step") sets it to 1 around each
+# (cuga_lite.step_discipline = "one_tool_per_step") sets it to 1 around each
 # code block; None means settings.toml decides.
 _block_tool_call_cap_override_context: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
     "block_tool_call_cap_override", default=None

@@ -2050,10 +2050,10 @@ class CugaAgent:
             execution_mode: How the model drives tools — `"codeact"` (default: the model writes
                 Python that calls tools in the sandbox) or `"function_calling"` (the model emits
                 native tool calls, executed one round-trip at a time). None = use
-                `advanced_features.cuga_lite_execution_mode`. Overridable per invoke()/stream().
+                `cuga_lite.execution_mode`. Overridable per invoke()/stream().
             step_discipline: `"one_tool_per_step"` lets the model run only one tool per step
                 (in both execution modes); `"off"` (default) allows any number. None = use
-                `advanced_features.cuga_lite_step_discipline`. Overridable per invoke()/stream().
+                `cuga_lite.step_discipline`. Overridable per invoke()/stream().
             hooks: Optional experimental lifecycle hooks (``cuga.backend.hooks.AgentHooks`` instances). They run at
                 session_start, on_user_message, before_llm_call, after_llm_call, after_plan, before_tool_call,
                 after_tool_call, before_reply and on_task_end; see the ``cuga.backend.hooks`` docstring. Events

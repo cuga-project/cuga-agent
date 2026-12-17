@@ -4,7 +4,7 @@ Status: merged in #777 (2026-10-18). Follow-ups are tracked in #976.
 
 ## Decision
 
-`cuga_lite_execution_mode = "function_calling"` keeps native function calling on the
+`cuga_lite.execution_mode = "function_calling"` keeps native function calling on the
 model side (tools via `bind_tools`, `tool_calls` in, one `ToolMessage` per call id out)
 and executes the calls through the existing CodeAct sandbox instead of a separate
 `tool_exec` runner. A native turn is translated into a short internal Python block,

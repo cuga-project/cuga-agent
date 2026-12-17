@@ -65,7 +65,7 @@ the two seams this spec makes pluggable.
 | 1 | App-level filtering | `adapter/prepare_node.py:169-224` | `sub_task_app` / `api_intent_relevant_apps` | no |
 | 2 | Prompt collapse to `find_tools` | `adapter/prepare_node.py:225-263` | `total_tool_count > shortlisting_tool_threshold` (35) | no |
 | **3** | **Runtime discovery — `find_tools`** | `helpers/find_tools.py:54-137` → `prompt_utils.py:297-458` | agent calls it | **yes — seam A** |
-| **4** | **Bind-time provider cap** | `bind_tools/cap.py:275-383` → `prompt_utils.py:461-541` | candidates > `cuga_lite_bind_tools_max_count` (128) | **yes — seam B** |
+| **4** | **Bind-time provider cap** | `bind_tools/cap.py:275-383` → `prompt_utils.py:461-541` | candidates > `cuga_lite.bind_tools.max_count` (128) | **yes — seam B** |
 
 ### Seam A — `PromptUtils.find_tools(query, all_tools, all_apps, llm, run_config) -> str`
 
@@ -270,7 +270,7 @@ only sets `strategy = "embedding"` gets it everywhere — the simple case stays 
 
 ### 3.4.1 Why `threshold = top_k = 128`
 
-128 is not an arbitrary number: it is already `cuga_lite_bind_tools_max_count`, the provider cap
+128 is not an arbitrary number: it is already `cuga_lite.bind_tools.max_count`, the provider cap
 that seam B exists to enforce. Reusing it makes one number mean one thing across both seams —
 *"more than 128 candidates is too many; cut to 128."*
 
@@ -517,7 +517,7 @@ config = {"configurable": {"shortlister_top_k": 32, "shortlister_max_results": 5
 Two guards on K, both tested:
 
 - **Seam B clamps to the provider cap regardless.** If `top_k` is configured above
-  `cuga_lite_bind_tools_max_count`, the effective K is the cap — `cap.py`'s existing
+  `cuga_lite.bind_tools.max_count`, the effective K is the cap — `cap.py`'s existing
   `_materialize_shortlist` defense-in-depth clamp already enforces this and must keep working.
   A user-set K can lower the bound list, never raise it past what the provider accepts.
 - **`top_k <= 0` returns no candidates.** `EmbeddingShortlister.shortlist` short-circuits to

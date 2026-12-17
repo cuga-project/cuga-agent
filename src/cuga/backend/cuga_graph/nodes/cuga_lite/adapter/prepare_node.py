@@ -101,7 +101,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         Bundled few-shots only apply when ``find_tools`` shortlisting is active
         (``total_tool_count > shortlisting_tool_threshold``, see settings configurable).
 
-        Disable few-shots entirely via ``advanced_features.cuga_lite_enable_few_shots`` in settings.toml
+        Disable few-shots entirely via ``cuga_lite.few_shots`` in settings.toml
         or ``cuga_lite_enable_few_shots`` in configurable (skips prefix chat few-shots).
         """
         # Reset cross-task state at the start of a fresh conversation.
@@ -791,8 +791,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             dynamic_prompt = render_fc_prompt(
                 instructions=effective_instructions,
                 special_instructions=special_instructions_final,
-                is_autonomous_subtask=settings.advanced_features.force_autonomous_mode
-                or is_autonomous_subtask,
+                is_autonomous_subtask=settings.cuga_lite.force_autonomous_mode or is_autonomous_subtask,
                 step_discipline=_one_per_step,
                 fragments=_fragments,
                 skills_prompt_section=skills_prompt_section if skills_enabled else "",
@@ -813,8 +812,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 instructions=effective_instructions,
                 apps=apps_for_prompt,
                 task_loaded_from_file=task_loaded_from_file,
-                is_autonomous_subtask=settings.advanced_features.force_autonomous_mode
-                or is_autonomous_subtask,
+                is_autonomous_subtask=settings.cuga_lite.force_autonomous_mode or is_autonomous_subtask,
                 prompt_template=adapter._prompt_template,
                 enable_find_tools=enable_find_tools,
                 enable_todos=enable_todos,

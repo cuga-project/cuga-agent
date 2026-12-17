@@ -3,7 +3,7 @@
 The design claim these tests defend is that **only the budgets that do not reset
 are bounds**. The per-block cap is a fail-fast latency guard — breaching it is
 recoverable, so the model reflects and gets a fresh block budget — and on its own
-it lets ~cuga_lite_max_steps x max_tool_calls_per_block calls through, which is
+it lets ~cuga_lite.max_steps x max_tool_calls_per_block calls through, which is
 roughly the runaway that motivated the cap. It is the task and thread ceilings
 that actually bound spend.
 """
@@ -74,7 +74,7 @@ def test_per_block_cap_alone_does_not_bound_the_task(monkeypatch):
     """This is why max_tool_calls_per_block cannot be the only cap.
 
     Each breach is recoverable, so the model reflects and writes another block
-    with a *fresh* block budget. Over cuga_lite_max_steps=70 blocks that is
+    with a *fresh* block budget. Over cuga_lite.max_steps = 70 blocks that is
     70 x 100 = 7,000 calls — the same order as the 7,685-call runaway this cap
     exists to stop. The block guard shortens each stall; it does not bound spend.
     """

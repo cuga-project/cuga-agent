@@ -149,8 +149,9 @@ def test_a_secret_from_dynaconf_env_is_allowed(cfg, logged):
 
 
 _LOCAL = """
+[cuga_lite]
+max_steps = 40
 [advanced_features]
-cuga_lite_max_steps = 40
 execd_api_key = "plain-key-value"
 [ui]
 brand_name = "sk-abcdefghijklmnopqrstuvwx"
@@ -199,7 +200,7 @@ def test_references_classes_and_defaults_on_a_clean_load(cfg, logged):
     flagged = " ".join(m for m in logged if "looks like a secret" in m)
     for key in ("advanced_features.execd_api_key", "ui.brand_name", "a2a.agent_description"):
         assert key in flagged
-    assert "cuga_lite_max_steps" not in flagged
+    assert "cuga_lite.max_steps" not in flagged
     # A fresh single-key get keeps the resolved secret and does not flag it.
     assert s.get("storage", fresh=True).embedding.api_key == s.storage.embedding.api_key == secret
     # Defaults are unchanged.
@@ -219,13 +220,13 @@ def test_local_file_merges_over_every_shipped_layer(cfg):
         '[features]\ncuga_mode = "fast"\ncode_generation = "from-local"\n'
         "[agent.planner.model]\ntemperature = 0.77\n"
         '[knowledge]\ncitation_check = "from-local"\n'
-        '[advanced_features]\ncuga_lite_max_steps = 40\n[auth]\nmanage_roles = ["Only"]\n'
+        '[cuga_lite]\nmax_steps = 40\n[auth]\nmanage_roles = ["Only"]\n'
         '[server_ports]\ndemo = 2222\n[storage.embedding]\napi_key = ""\n',
     )
     cfg.load(CUGA_LOCAL_SETTINGS=str(local))
     s, names = config.settings, [layer.name for layer in config.settings_layers()]
     assert names[-1] == "local" and {"model", "mode", "knowledge"} <= set(names)
-    assert (s.server_ports.demo, s.advanced_features.cuga_lite_max_steps) == (2222, 40)
+    assert (s.server_ports.demo, s.cuga_lite.max_steps) == (2222, 40)
     assert list(s.auth.manage_roles) == ["Only"]
     assert "sandbox_mode" in s.advanced_features and "enabled" in s.knowledge
     assert s.agent.planner.model.temperature == 0.77 and s.agent.planner.model.platform
@@ -445,6 +446,48 @@ def test_dead_and_hardcoded_settings_are_removed(key, use_instead):
     assert config_removed.REMOVED_SETTINGS[key] == use_instead
     table, name = key.split(".")
     assert name not in tomllib.loads(PACKAGED.read_text()).get(table, {})
+
+
+_CUGA_LITE_MOVES = {
+    "cuga_lite_enable_few_shots": "cuga_lite.few_shots",
+    "cuga_lite_max_steps": "cuga_lite.max_steps",
+    "cuga_lite_find_tools_compact": "cuga_lite.find_tools_compact",
+    "cuga_lite_execution_mode": "cuga_lite.execution_mode",
+    "cuga_lite_step_discipline": "cuga_lite.step_discipline",
+    "cuga_lite_fc_prompt_fragments": "cuga_lite.fc_prompt_fragments",
+    "cuga_lite_nl_auto_continue": "cuga_lite.nl_auto_continue",
+    "force_autonomous_mode": "cuga_lite.force_autonomous_mode",
+    **{
+        f"cuga_lite_bind_tools_{name}": f"cuga_lite.bind_tools.{name}"
+        for name in ("mode", "apps", "tool_names", "include_find_tools", "max_count", "pad_to_cap")
+    },
+}
+
+
+@pytest.mark.parametrize(("old", "new"), sorted(_CUGA_LITE_MOVES.items()))
+def test_agent_loop_settings_moved_to_cuga_lite(old, new):
+    assert config_removed.REMOVED_SETTINGS[f"advanced_features.{old}"] == new
+    shipped = tomllib.loads(PACKAGED.read_text())
+    assert old not in shipped["advanced_features"]
+    assert new in _dotted_keys(shipped)
+
+
+def test_cuga_lite_defaults_and_nested_env(cfg, logged, tmp_path):
+    shipped = PACKAGED.read_text()
+    text = shipped.replace("\nnl_auto_continue = false", "\n", 1)
+    assert text != shipped
+    custom = _write(tmp_path / "settings.toml", text)
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    cfg.load(
+        DYNACONF_CUGA_LITE__BIND_TOOLS__MAX_COUNT="7",
+        DYNACONF_ADVANCED_FEATURES__CUGA_LITE_NL_AUTO_CONTINUE="true",
+    )
+    s = config.settings
+    # Validator default for an absent key matches the shipped value (the old code default was True).
+    assert s.cuga_lite.nl_auto_continue is False
+    assert s.cuga_lite.bind_tools.max_count == 7 and s.cuga_lite.bind_tools.tool_names == []
+    assert "cuga_lite_nl_auto_continue" not in s.advanced_features
+    assert [m for m in _removed_warnings(logged) if "cuga_lite.nl_auto_continue" in m]
 
 
 def test_hardcoded_demo_startup_retries_keep_the_shipped_value():

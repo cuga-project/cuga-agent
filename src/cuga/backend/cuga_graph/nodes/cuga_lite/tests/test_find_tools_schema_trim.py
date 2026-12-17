@@ -401,7 +401,7 @@ def test_build_shortlister_payload_still_includes_full_schemas():
     assert tools_as_dict["rich_tool"]["_param_constraints"]["role"] == ["enum: a|b"]
 
 
-# --- compact result (advanced_features.cuga_lite_find_tools_compact, function calling only) ---
+# --- compact result (cuga_lite.find_tools_compact, function calling only) ---
 
 _COMPACT_SCHEMA = {
     "type": "object",
@@ -412,10 +412,10 @@ _COMPACT_SCHEMA = {
 
 @pytest.fixture
 def compact_setting():
-    old = getattr(settings.advanced_features, "cuga_lite_find_tools_compact", False)
-    settings.advanced_features.cuga_lite_find_tools_compact = True
+    old = getattr(settings.cuga_lite, "find_tools_compact", False)
+    settings.cuga_lite.find_tools_compact = True
     yield
-    settings.advanced_features.cuga_lite_find_tools_compact = old
+    settings.cuga_lite.find_tools_compact = old
 
 
 def _compact_tool():
@@ -459,12 +459,12 @@ def test_renderer_ignores_the_setting_without_the_compact_argument(compact_setti
     ],
 )
 def test_compact_follows_the_run_execution_mode(setting_on, mode, expected):
-    old = getattr(settings.advanced_features, "cuga_lite_find_tools_compact", False)
-    settings.advanced_features.cuga_lite_find_tools_compact = setting_on
+    old = getattr(settings.cuga_lite, "find_tools_compact", False)
+    settings.cuga_lite.find_tools_compact = setting_on
     try:
         assert find_tools_compact_enabled(mode) is expected
     finally:
-        settings.advanced_features.cuga_lite_find_tools_compact = old
+        settings.cuga_lite.find_tools_compact = old
 
 
 @pytest.mark.unit

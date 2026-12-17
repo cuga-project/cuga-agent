@@ -10,7 +10,7 @@ Note: when the cap is exceeded, applying it incurs a single shortlister LLM
 round-trip per ``call_model`` invocation. This is intentional — silent
 truncation would corrupt benchmark results comparing native tool-calling vs
 text-mode. Permissive backends (WatsonX, Anthropic via LiteLLM) can disable
-the cap with ``cuga_lite_bind_tools_max_count=0``.
+the cap with ``cuga_lite.bind_tools.max_count = 0``.
 """
 
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -47,12 +47,12 @@ def bind_tools_max_count_from_settings() -> int:
     """Provider-safe cap on the number of tools passed to ``LLM.bind_tools``.
 
     Default 128 matches the strictest common provider limit (Groq, OpenAI). Set
-    ``DYNACONF_ADVANCED_FEATURES__CUGA_LITE_BIND_TOOLS_MAX_COUNT=0`` (or negative)
+    ``DYNACONF_CUGA_LITE__BIND_TOOLS__MAX_COUNT=0`` (or negative)
     to disable the cap entirely — useful for permissive backends like WatsonX or
     LiteLLM routing to Anthropic.
     """
     try:
-        raw = getattr(settings.advanced_features, "cuga_lite_bind_tools_max_count", 128)
+        raw = getattr(settings.cuga_lite.bind_tools, "max_count", 128)
     except Exception:
         return 128
     try:
@@ -74,7 +74,7 @@ def bind_tools_pad_to_cap_from_settings() -> bool:
     to bind as many tools as the provider will accept.
     """
     try:
-        raw = getattr(settings.advanced_features, "cuga_lite_bind_tools_pad_to_cap", False)
+        raw = getattr(settings.cuga_lite.bind_tools, "pad_to_cap", False)
     except Exception:
         return False
     if isinstance(raw, bool):
@@ -332,10 +332,10 @@ async def apply_bind_tools_cap_and_merge(
     if not query_text:
         raise RuntimeError(
             f"cuga_lite_bind_tools_mode={mode!r} produced {bound_in_len} tools but the "
-            f"provider-safe cap (cuga_lite_bind_tools_max_count) is {max_count}. "
+            f"provider-safe cap (cuga_lite.bind_tools.max_count) is {max_count}. "
             f"Shortlisting requires a non-empty user query, but none was provided. Options: "
             f"(a) ensure the first user message is non-empty so the shortlister can run, "
-            f"(b) raise the cap via DYNACONF_ADVANCED_FEATURES__CUGA_LITE_BIND_TOOLS_MAX_COUNT "
+            f"(b) raise the cap via DYNACONF_CUGA_LITE__BIND_TOOLS__MAX_COUNT "
             f"for permissive backends (WatsonX, Anthropic via LiteLLM), or "
             f"(c) set the cap to 0 to disable (Groq/OpenAI will reject)."
         )

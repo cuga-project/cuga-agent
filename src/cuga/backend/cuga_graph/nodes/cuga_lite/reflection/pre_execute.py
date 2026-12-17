@@ -33,7 +33,7 @@ from cuga.backend.cuga_graph.utils.token_counter import clamp_watsonx_completion
 VERIFY_REVISE_STREAK_CAP = 2
 # The streak above only counts *consecutive* revises and is reset by any successful
 # execution, so revise/ok/revise/ok never trips it. Each revise still costs a step
-# against cuga_lite_max_steps plus two LLM calls, so a task could spend its whole
+# against cuga_lite.max_steps plus two LLM calls, so a task could spend its whole
 # budget in the gate and never reach its own work. This is the bound that holds.
 VERIFY_REVISE_TOTAL_CAP = 5
 # The gate runs *before* the block, so unlike post-execution reflection a hung

@@ -69,7 +69,7 @@ def _safe_bind(model: BaseChatModel, tools: List[StructuredTool]) -> Runnable:
 
 def _bind_tools_mode_from_settings() -> str:
     try:
-        m = getattr(settings.advanced_features, "cuga_lite_bind_tools_mode", None)
+        m = getattr(settings.cuga_lite.bind_tools, "mode", None)
         if m is not None and str(m).strip():
             return str(m).strip().lower()
     except Exception:
@@ -79,7 +79,7 @@ def _bind_tools_mode_from_settings() -> str:
 
 def _bind_tools_apps_from_settings():
     try:
-        raw = getattr(settings.advanced_features, "cuga_lite_bind_tools_apps", None)
+        raw = getattr(settings.cuga_lite.bind_tools, "apps", None)
         if raw is None:
             return []
         if isinstance(raw, str):
@@ -93,7 +93,7 @@ def _bind_tools_apps_from_settings():
 
 def _bind_tools_tool_names_from_settings():
     try:
-        raw = getattr(settings.advanced_features, "cuga_lite_bind_tools_tool_names", None)
+        raw = getattr(settings.cuga_lite.bind_tools, "tool_names", None)
         if raw is None:
             return []
         if isinstance(raw, str):
@@ -109,7 +109,7 @@ def _bind_include_find_tools_from_config(cfg: Dict[str, Any]) -> bool:
     v = cfg.get("cuga_lite_bind_tools_include_find_tools")
     if v is None:
         try:
-            v = getattr(settings.advanced_features, "cuga_lite_bind_tools_include_find_tools", False)
+            v = getattr(settings.cuga_lite.bind_tools, "include_find_tools", False)
         except Exception:
             v = False
     if isinstance(v, bool):
@@ -205,14 +205,14 @@ async def resolve_model_with_bind_tools(
     - ``cuga_lite_bind_tools_tool_names``: StructuredTool ``name`` values (``mode=tools`` or ``apps_and_tools``)
     - ``cuga_lite_bind_tools_include_find_tools``: merge ``find_tools`` into ``all`` / ``apps`` / ``tools`` / ``apps_and_tools``
 
-    Settings-only (``settings.advanced_features``, **not** readable from ``configurable`` —
+    Settings-only (``settings.cuga_lite.bind_tools``, **not** readable from ``configurable`` —
     setting these in ``configurable`` is silently ignored and the defaults apply):
 
-    - ``cuga_lite_bind_tools_max_count``: provider-safe cap on the number of tools sent to
+    - ``cuga_lite.bind_tools.max_count``: provider-safe cap on the number of tools sent to
       ``bind_tools``. Default 128 (matches Groq/OpenAI). Set 0 to disable. When the
       candidate list exceeds the cap, the LLM shortlister picks the top-K most relevant
       tools for ``query`` (typically the first user message).
-    - ``cuga_lite_bind_tools_pad_to_cap``: opt-in padding (default ``False``). When the
+    - ``cuga_lite.bind_tools.pad_to_cap``: opt-in padding (default ``False``). When the
       shortlister returns fewer than the cap allows, pad with remaining candidates to fill
       the cap. Off by default because padding pushes the model toward native ``tool_calls``
       mode, which the code-mode flow doesn't fully exercise (measured: 0 tool calls vs 5-7
@@ -221,7 +221,7 @@ async def resolve_model_with_bind_tools(
     Operational cost: when the cap is exceeded, applying it incurs **one extra LLM
     round-trip** (the shortlister) per ``call_model`` invocation. Permissive backends
     (WatsonX, Anthropic via LiteLLM) can avoid this round-trip entirely by setting
-    ``cuga_lite_bind_tools_max_count=0``. Silent truncation is **not** an option — when
+    ``cuga_lite.bind_tools.max_count = 0``. Silent truncation is **not** an option — when
     shortlisting cannot run safely (no user query, shortlister failure, or hallucinated
     names that don't match any candidate), a ``RuntimeError`` is raised so research/
     benchmark runs comparing native tool-calling vs text-mode don't silently degrade.

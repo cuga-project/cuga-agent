@@ -24,7 +24,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.nl_auto_continue_classifier import 
 @pytest.fixture(autouse=True)
 def _enable_auto_continue(monkeypatch):
     """The fast-path is gated by the feature flag; ensure it is on for these tests."""
-    monkeypatch.setattr(mod.settings.advanced_features, "cuga_lite_nl_auto_continue", True, raising=False)
+    monkeypatch.setattr(mod.settings.cuga_lite, "nl_auto_continue", True, raising=False)
 
 
 # ── Real observed stall strings (must be detected as planning) ──────────────
@@ -102,7 +102,7 @@ async def test_non_planning_falls_through_to_llm():
 async def test_disabled_flag_finalizes_planning_text(monkeypatch):
     """With the feature flag off, even planning text must finalize (return False)
     and never consult the LLM classifier — the whole fast-path is gated off."""
-    monkeypatch.setattr(mod.settings.advanced_features, "cuga_lite_nl_auto_continue", False, raising=False)
+    monkeypatch.setattr(mod.settings.cuga_lite, "nl_auto_continue", False, raising=False)
     llm = MagicMock()
     llm.ainvoke = AsyncMock()
     result = await classify_nl_auto_continue(llm, "We need to search student_loan app.", None)

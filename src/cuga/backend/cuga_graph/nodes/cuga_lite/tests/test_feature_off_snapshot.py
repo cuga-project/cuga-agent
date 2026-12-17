@@ -101,8 +101,8 @@ def _quiet(monkeypatch):
     # that I/O), agent spawning, forced autonomous mode and tool binding.
     monkeypatch.setattr("cuga.backend.evolve.memory.memory_enabled", AsyncMock(return_value=False))
     monkeypatch.setattr(settings.agent_spawn, "enabled", False, raising=False)
-    monkeypatch.setattr(settings.advanced_features, "force_autonomous_mode", False, raising=False)
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_mode", "none", raising=False)
+    monkeypatch.setattr(settings.cuga_lite, "force_autonomous_mode", False, raising=False)
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "none", raising=False)
     CALLS.clear()
     yield
     CALLS.clear()

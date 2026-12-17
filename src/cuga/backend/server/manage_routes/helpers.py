@@ -319,10 +319,8 @@ def merge_feature_flags_defaults(config: dict[str, Any]) -> None:
         elif "cuga_lite_max_steps" in stored_adv:
             v = stored_adv["cuga_lite_max_steps"]
             ff["max_steps"] = int(v) if v is not None else 70
-        elif af:
-            ff["max_steps"] = getattr(af, "cuga_lite_max_steps", 70)
         else:
-            ff["max_steps"] = 70
+            ff["max_steps"] = getattr(getattr(settings, "cuga_lite", None), "max_steps", 70)
     if "builtin_tools" not in ff:
         if "builtin_tools" in stored_adv:
             bt = stored_adv["builtin_tools"]

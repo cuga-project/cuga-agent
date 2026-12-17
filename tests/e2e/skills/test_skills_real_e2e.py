@@ -76,9 +76,9 @@ def _make_sdk_agent(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_mode", "tools")
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_bind_tools_tool_names", ["load_skill"])
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "mode", "tools")
+    monkeypatch.setattr(settings.cuga_lite.bind_tools, "tool_names", ["load_skill"])
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False)
     monkeypatch.setattr(settings.policy, "enabled", False)
 
     return CugaAgent(

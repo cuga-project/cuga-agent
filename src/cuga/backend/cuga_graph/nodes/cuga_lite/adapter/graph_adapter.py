@@ -322,7 +322,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
         return (
             state.cuga_lite_max_steps
             if getattr(state, "cuga_lite_max_steps", None) is not None
-            else getattr(settings.advanced_features, "cuga_lite_max_steps", 50)
+            else getattr(settings.cuga_lite, "max_steps", 70)
         )
 
     def get_few_shot_messages(self, state: Any) -> List[Any]:

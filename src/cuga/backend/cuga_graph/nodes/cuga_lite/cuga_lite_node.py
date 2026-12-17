@@ -278,7 +278,7 @@ class CugaLiteNode(BaseNode):
 
         # Use sub_task as the input if available (preferred over state.input)
         task_input = state.sub_task if state.sub_task else state.input
-        is_autonomous_subtask = settings.advanced_features.force_autonomous_mode or (
+        is_autonomous_subtask = settings.cuga_lite.force_autonomous_mode or (
             state.sub_task is not None and state.sub_task.strip() != ""
         )
         logger.info(f"Using task_input: {task_input}")

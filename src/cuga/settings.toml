@@ -26,7 +26,6 @@ appworld_final_answer_plain = true
 mode = 'api'
 use_extension = false
 shortlisting_tool_threshold = 35  # Enable find_tools if total number of tools exceeds this threshold
-cuga_lite_enable_few_shots = true  # MCP few-shots: prompt block + few-shot chat prefix (set false to disable)
 enable_todos = false  # Enable todos feature for complex multi-step task management
 reflection_enabled = false
 pre_execute_verify_enabled = false  # Independent of reflection; eval can hold VERIFY without dropping PLAN reflection
@@ -93,33 +92,8 @@ e2b_sandbox_max_age = 86400  # Max age for "single" mode in seconds (24h, 0 = di
 e2b_sandbox_ttl_buffer = 60  # Safety buffer in seconds before E2B timeout (default: 60s)
 message_window_limit = 500  # Maximum number of messages to keep in history (sliding window)
 max_input_length = 20000  # Maximum characters allowed in user input (prevents abuse)
-cuga_lite_max_steps = 70  # Maximum number of steps (call_model + sandbox cycles) before returning error
 sandbox_execution_timeout = 30  # Seconds; per-block wall clock for sandbox code execution (incl. embedded LLM calls like find_tools). Env: DYNACONF_ADVANCED_FEATURES__SANDBOX_EXECUTION_TIMEOUT
-# bind_tools: generic default is none; resolved model ``gpt-oss-20b`` uses model_runtime_profile.py
-# mode: none | find_tools | all | apps | tools | apps_and_tools  (apps_and_tools = union of app tools + listed names)
-cuga_lite_bind_tools_mode = "none"
-cuga_lite_find_tools_compact = false  # find_tools: per tool only name, description (400 chars) and parameter names. Applies only to a run whose execution mode is function_calling (the found tools are bound with their full schema there); a codeact run keeps the full result
-cuga_lite_bind_tools_apps = []  # mode=apps or apps_and_tools
-cuga_lite_bind_tools_tool_names = []  # mode=tools or apps_and_tools (StructuredTool.name)
-cuga_lite_bind_tools_include_find_tools = false  # Also bind find_tools alongside all/apps/tools/apps_and_tools
-# Cap on tools sent to LLM.bind_tools (0 disables). Over-cap triggers an LLM shortlister; failure raises.
-cuga_lite_bind_tools_max_count = 128
-# Pad shortlister output to fill the cap. Off by default for code-execution mode.
-cuga_lite_bind_tools_pad_to_cap = false
-# Execution mode: codeact (write Python, run it in the sandbox — default) | function_calling (the model
-# issues native tool_calls, the sandbox runs them and replies with ToolMessages). Alias: fc.
-# Per-invoke: config["configurable"]["cuga_lite_execution_mode"]. Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_EXECUTION_MODE
-cuga_lite_execution_mode = "codeact"
-# Step discipline, both modes: off (default) | one_tool_per_step — observe one result before the next call.
-# codeact: only the first tool call in a generated block runs (per-block cap becomes 1). function_calling: only
-# the first tool_call of a turn is attempted; the rest are answered with a "deferred" ToolMessage. Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_STEP_DISCIPLINE
-cuga_lite_step_discipline = "off"
-# Opt-in prompt fragments for function_calling mode. Known: "evidence_first" (call a tool before answering; never
-# answer from prior knowledge). Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FC_PROMPT_FRAGMENTS='["evidence_first"]'
-cuga_lite_fc_prompt_fragments = []
-cuga_lite_nl_auto_continue = false  # When model returns NL with no code, LLM-classify interim vs final; if interim, simulate user "continue" and re-call model
 path_segment_index = 1  # Which path segment to use for operation naming (1 = first, 2 = second, 3 = third)
-force_autonomous_mode = false
 tool_call_timeout = 30  # Timeout in seconds for tool/API calls (sandbox operations). If exceeded, raises TimeoutError
 max_tool_calls_per_run = 256  # Max tool/API calls per run — one user turn (prepare resets it), across every tool path (registry, MCP/SDK providers, plain python tools, skills, runtime fs/shell, agent delegation). 0 disables. Env: DYNACONF_ADVANCED_FEATURES__MAX_TOOL_CALLS_PER_RUN
 max_tool_calls_per_block = 100  # Max tool/API calls in ONE generated code block. Fail-fast guard, not a ceiling: breaching it is recoverable, the model reflects and retries with a fresh block budget — max_tool_calls_per_run above is what actually bounds spend. 0 disables. Env: DYNACONF_ADVANCED_FEATURES__MAX_TOOL_CALLS_PER_BLOCK
@@ -145,6 +119,38 @@ enable_shell_tool = false
 #   "execd"       — remote execd sandbox for code, shell, filesystem tools and workspace (see execd_url /
 #                   sandbox_secret_dir above). Set by the deployment, it cannot be switched off in the UI.
 sandbox_mode = "native"
+
+[cuga_lite]
+# The CugaLite agent loop (was advanced_features.cuga_lite_*).
+few_shots = true  # MCP few-shots: prompt block + few-shot chat prefix (set false to disable)
+max_steps = 70  # Maximum number of steps (call_model + sandbox cycles) before returning error
+find_tools_compact = false  # find_tools: per tool only name, description (400 chars) and parameter names. Applies only to a run whose execution mode is function_calling (the found tools are bound with their full schema there); a codeact run keeps the full result
+# Execution mode: codeact (write Python, run it in the sandbox — default) | function_calling (the model
+# issues native tool_calls, the sandbox runs them and replies with ToolMessages). Alias: fc.
+# Per-invoke: config["configurable"]["cuga_lite_execution_mode"]. Env: DYNACONF_CUGA_LITE__EXECUTION_MODE
+execution_mode = "codeact"
+# Step discipline, both modes: off (default) | one_tool_per_step — observe one result before the next call.
+# codeact: only the first tool call in a generated block runs (per-block cap becomes 1). function_calling: only
+# the first tool_call of a turn is attempted; the rest are answered with a "deferred" ToolMessage. Env: DYNACONF_CUGA_LITE__STEP_DISCIPLINE
+step_discipline = "off"
+# Opt-in prompt fragments for function_calling mode. Known: "evidence_first" (call a tool before answering; never
+# answer from prior knowledge). Env: DYNACONF_CUGA_LITE__FC_PROMPT_FRAGMENTS='["evidence_first"]'
+fc_prompt_fragments = []
+nl_auto_continue = false  # When model returns NL with no code, LLM-classify interim vs final; if interim, simulate user "continue" and re-call model
+force_autonomous_mode = false
+
+[cuga_lite.bind_tools]
+# Which tools are bound to the model with bind_tools.
+# bind_tools: generic default is none; resolved model ``gpt-oss-20b`` uses model_runtime_profile.py
+# mode: none | find_tools | all | apps | tools | apps_and_tools  (apps_and_tools = union of app tools + listed names)
+mode = "none"
+apps = []  # mode=apps or apps_and_tools
+tool_names = []  # mode=tools or apps_and_tools (StructuredTool.name)
+include_find_tools = false  # Also bind find_tools alongside all/apps/tools/apps_and_tools
+# Cap on tools sent to LLM.bind_tools (0 disables). Over-cap triggers an LLM shortlister; failure raises.
+max_count = 128
+# Pad shortlister output to fill the cap. Off by default for code-execution mode.
+pad_to_cap = false
 
 [execution]
 # Enforce the security checks on model-generated Python (true) or relax them (false).

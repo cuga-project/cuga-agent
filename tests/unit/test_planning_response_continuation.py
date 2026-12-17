@@ -25,7 +25,7 @@ pytestmark = pytest.mark.unit
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_planning_reply_continues_before_final_answer(monkeypatch, reply, enabled):
     # Exercise the opt-in and opt-out explicitly without changing the shipped default.
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", enabled)
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", enabled)
     monkeypatch.setattr(settings.policy, "enabled", False)
     monkeypatch.setattr(
         shared_nodes,
