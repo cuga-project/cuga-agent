@@ -136,10 +136,10 @@ else
     CMD_ARGS="$CMD_ARGS --runs $RUNS --output $OUTPUT"
 fi
 
-# Display environment variables if MODEL_NAME is set
-echo "[DEBUG run_profiling.sh] MODEL_NAME in environment: ${MODEL_NAME:-NOT SET}"
-if [ -n "$MODEL_NAME" ]; then
-    echo "Environment: MODEL_NAME=$MODEL_NAME"
+# Display environment variables if DYNACONF_LLM__MODEL_NAME is set
+echo "[DEBUG run_profiling.sh] DYNACONF_LLM__MODEL_NAME in environment: ${DYNACONF_LLM__MODEL_NAME:-NOT SET}"
+if [ -n "$DYNACONF_LLM__MODEL_NAME" ]; then
+    echo "Environment: DYNACONF_LLM__MODEL_NAME=$DYNACONF_LLM__MODEL_NAME"
 fi
 
 # Run the profiler

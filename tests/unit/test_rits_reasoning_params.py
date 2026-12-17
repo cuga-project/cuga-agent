@@ -11,9 +11,6 @@ the setting was simply ignored, so a run looked configured when it was not:
    Mistral on RITS returns ``reasoning``.
 """
 
-import os
-from unittest.mock import patch
-
 import pytest
 
 from cuga.backend.llm.models import _merge_optional_sampling
@@ -51,16 +48,6 @@ def test_include_extra_false_drops_extra_params():
         target, {"extra_params": {"reasoning_effort": "high"}}, keys=("stop",), include_extra=False
     )
     assert "reasoning_effort" not in target
-
-
-def test_reasoning_env_override_is_read():
-    """REASONING_EFFORT mirrors the MODEL_NAME / RITS_BASE_URL override pattern."""
-    # Assert restoration, not absence: patch.dict puts back whatever the test
-    # process inherited, so `is None` passes only on a machine without the var.
-    before = os.environ.get("REASONING_EFFORT")
-    with patch.dict(os.environ, {"REASONING_EFFORT": "high"}):
-        assert os.environ.get("REASONING_EFFORT") == "high"
-    assert os.environ.get("REASONING_EFFORT") == before
 
 
 @pytest.mark.parametrize(

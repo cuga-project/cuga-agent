@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -32,7 +31,7 @@ def test_filesystem_sync_initialized_when_folder_does_not_exist(monkeypatch, tmp
     # a full FastAPI app. This test simulates the relevant conditional block verbatim so that
     # the contract (sync object is created even when the folder is absent) is verifiable without
     # an integration harness. If _init_policy's startup logic changes, update this simulation too.
-    cuga_folder = os.getenv("CUGA_FOLDER", settings.policy.cuga_folder)
+    cuga_folder = settings.policy.cuga_folder
     filesystem_sync_enabled = settings.policy.filesystem_sync
 
     if not filesystem_sync_enabled:

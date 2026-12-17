@@ -1,7 +1,8 @@
 """OpenSandbox executor — provides a persistent sandbox for shell command execution.
 
 OpenSandbox is a remote sandbox service (https://github.com/alibaba/OpenSandbox).
-Requires an OpenSandbox server running at OPEN_SANDBOX_DOMAIN (default: localhost:8080).
+Requires an OpenSandbox server at ``skills.opensandbox_domain`` (env ``OPEN_SANDBOX_DOMAIN``;
+default: localhost:8080).
 
 The executor does NOT run agent Python code — that runs locally with full tool access.
 It provides sandbox tools injected into the agent's local execution context:
@@ -199,11 +200,7 @@ class OpenSandboxExecutor(RemoteExecutor):
         from opensandbox.models import WriteEntry  # type: ignore[import]
         from cuga.backend.skills.loader import discover_skills
 
-        resolved_folder = (
-            cuga_folder
-            or (os.getenv("CUGA_FOLDER") or "").strip()
-            or (settings.policy.cuga_folder or "").strip()
-        )
+        resolved_folder = cuga_folder or (settings.policy.cuga_folder or "").strip()
         skill_entries = discover_skills(resolved_folder or None)
 
         entries_by_path: dict[str, WriteEntry] = {}

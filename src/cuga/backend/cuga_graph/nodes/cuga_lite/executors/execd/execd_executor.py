@@ -431,16 +431,13 @@ class ExecdExecutor(RemoteExecutor):
         the files have to be there. ``.pyc`` and ``.xsd`` are skipped, as the
         other modes skip them.
         """
-        import os
         from pathlib import Path
 
         if not getattr(getattr(settings, "skills", None), "enabled", False):
             return {}
         from cuga.backend.skills.loader import discover_skills
 
-        cuga_folder = (os.getenv("CUGA_FOLDER") or "").strip() or (
-            getattr(settings.policy, "cuga_folder", None) or ""
-        ).strip()
+        cuga_folder = (getattr(settings.policy, "cuga_folder", None) or "").strip()
         files: dict[str, bytes] = {}
         for entry in discover_skills(cuga_folder or None):
             root = Path(entry.source).parent

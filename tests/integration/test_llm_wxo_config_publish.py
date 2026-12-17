@@ -22,6 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from cuga.backend.llm.models import LLMManager, set_current_llm_override
+from cuga.config import settings
 
 # "integration" is not a registered marker in pyproject.toml (--strict-markers would
 # reject it); the provider and settings here are fully mocked, so "unit" is the
@@ -61,7 +62,7 @@ def _vault_settings_module_stub():
     return SimpleNamespace(
         secrets=SimpleNamespace(mode="vault", force_env=False),
         agent=SimpleNamespace(code=SimpleNamespace(model={"platform": "wxo", "max_tokens": 16000})),
-        connections=SimpleNamespace(ssl_ca_bundle=None, llm_http_timeout=None),
+        connections=SimpleNamespace(disable_ssl=None, ssl_ca_bundle=None, llm_http_timeout=None),
     )
 
 
@@ -85,7 +86,8 @@ def reset_llm_state(monkeypatch):
     # _get_base_url gives WXO_INSTANCE_URL env precedence over the configured
     # base_url; clear it (and its siblings) so tests are deterministic
     # regardless of what's ambient on a given machine or CI runner.
-    for key in ("WXO_API_KEY", "WXO_INSTANCE_URL", "MODEL_NAME"):
+    monkeypatch.setitem(settings.llm, "model_name", "")
+    for key in ("WXO_API_KEY", "WXO_INSTANCE_URL"):
         monkeypatch.delenv(key, raising=False)
     yield
     mgr._models.clear()

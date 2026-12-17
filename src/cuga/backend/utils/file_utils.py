@@ -20,8 +20,9 @@ def read_yaml_file(file_path: str, relative: bool = True) -> Union[Dict[str, Any
     - Explicitly handling UTF-8 encoding (avoiding Windows default cp1252)
     - Supporting UTF-8 BOM (Byte Order Mark) via 'utf-8-sig'
     - Providing a fallback for malformed encodings
-    - Expanding environment variables in the content
     - Raising descriptive errors for invalid YAML
+
+    Env vars are not expanded; the MCP servers loader resolves references after parsing.
 
     Args:
         file_path: Path to the YAML file (relative or absolute)
@@ -54,11 +55,8 @@ def read_yaml_file(file_path: str, relative: bool = True) -> Union[Dict[str, Any
 
     content = _read_text_with_encoding(file_path)
 
-    # Expand environment variables like $VAR and ${VAR}
-    expanded_content = os.path.expandvars(content)
-
     try:
-        data = yaml.safe_load(expanded_content)
+        data = yaml.safe_load(content)
     except yaml.YAMLError as e:
         raise ValueError(f"Invalid YAML in '{file_path}': {e}") from e
 

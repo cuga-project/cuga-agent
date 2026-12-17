@@ -9,12 +9,28 @@ from urllib.parse import urlparse
 # third-party imports
 import dynaconf
 from dotenv import find_dotenv, load_dotenv
-from dynaconf import Dynaconf, Validator
+from dynaconf import Validator
 from loguru import logger
+
+from cuga.config_layers import (
+    LOCAL_SETTINGS_FILENAME,
+    Layer,
+    LayerState,
+    find_local_settings,
+    make_layered_settings,
+)
+from cuga.config_refs import (  # noqa: F401 - referenced_* are public API
+    referenced_env_names,
+    referenced_settings,
+    resolve_references,
+    warn_removed_env_names,
+)
 
 # Default HTTP timeout for OpenAI/Azure/OpenRouter LLM clients (seconds).
 # One second above common 60s gateway limits so the client fails cleanly first.
 DEFAULT_LLM_HTTP_TIMEOUT = 61
+# Used when llm.model_file is empty.
+DEFAULT_MODEL_FILE = "settings.openai.toml"
 
 # ---------------------------------------------------------------------------
 # Package root & path helper (must be defined BEFORE first use)
@@ -68,7 +84,22 @@ def _find_config_file(filename: str, env_var_name: str) -> str:
     return package_path  # Return even if it doesn't exist for consistency
 
 
-SETTINGS_TOML_PATH = _find_config_file("settings.toml", "SETTINGS_TOML_PATH")
+def _resolve_settings_toml_path() -> str:
+    """Path of the base ``settings.toml``; warns when a working-directory copy replaces the packaged one."""
+    path = _find_config_file("settings.toml", "SETTINGS_TOML_PATH")
+    env_path = os.getenv("SETTINGS_TOML_PATH")
+    from_env = bool(env_path) and os.path.exists(env_path)
+    package_path = os.path.join(PACKAGE_ROOT, "settings.toml")
+    if not from_env and os.path.abspath(path) != os.path.abspath(package_path):
+        logger.warning(
+            f"Using {path} from the working directory INSTEAD OF the packaged settings.toml: "
+            "every packaged default it does not repeat is lost. Put only the values you want "
+            f"to change in {LOCAL_SETTINGS_FILENAME} instead; it is merged on top of the packaged file."
+        )
+    return path
+
+
+SETTINGS_TOML_PATH = _resolve_settings_toml_path()
 CONFIGURATIONS_DIR = os.environ.get("CUGA_CONFIGURATIONS_DIR", os.path.join(PACKAGE_ROOT, "configurations"))
 MODELS_DIR = os.path.join(CONFIGURATIONS_DIR, "models")
 MODES_DIR = os.path.join(CONFIGURATIONS_DIR, "modes")
@@ -282,6 +313,15 @@ validators = [
     Validator("evolve.async_save", default=True),
     Validator("evolve.timeout", default=30.0),
     Validator("connections.llm_http_timeout", default=DEFAULT_LLM_HTTP_TIMEOUT),
+    Validator("llm.model_file", default=DEFAULT_MODEL_FILE),
+    Validator("llm.model_name", default=""),
+    Validator("llm.reasoning_effort", default=""),
+    Validator("server.host", default="127.0.0.1"),
+    Validator("advanced_features.use_legacy_execution", default=False),
+    Validator("evolve.inherit_llm", default=True),
+    Validator("events.enabled", default=False),
+    Validator("final_answer.instruction_set", default="default"),
+    Validator("final_answer.instructions_base_path", default="./configurations/instructions"),
     # LiteLLM retry resilience
     Validator("llm.resilience.deadline_s", default=120, gt=0),
     Validator("llm.resilience.max_backoff_s", default=30, gt=0),
@@ -306,18 +346,46 @@ validators = [
     Validator("supervisor.enabled", default=False),
     Validator("supervisor.delegation_execution_timeout", default=300, is_type_of=int, gt=0),
     Validator("supervisor.registry_enabled", default=False),
+    Validator("supervisor.roster_path", default=""),
     Validator("supervisor.sub_agent_memory_scope", default="conversation"),
 ]
 
 EVAL_CONFIG_TOML_PATH = _find_config_file("eval_config.toml", "EVAL_CONFIG_TOML_PATH")
 
-base_settings = Dynaconf(
+# Knowledge configuration
+KNOWLEDGE_DIR = os.path.join(CONFIGURATIONS_DIR, "knowledge")
+knowledge_file_path = os.path.join(KNOWLEDGE_DIR, "knowledge_settings.toml")
+
+# Layered load: phase one (settings, eval_config, local) picks the model and mode files;
+# phase two merges settings, eval_config, model, mode, knowledge, local, then DYNACONF_* env.
+
+
+def _local_settings_layer(log: bool = False) -> Layer:
+    path = find_local_settings()
+    if log and path is not None:
+        logger.info(f"Loaded local settings from {path}")
+    return Layer("local", path)
+
+
+def _phase_one_layers() -> list[Layer]:
+    return [
+        Layer("settings", SETTINGS_TOML_PATH),
+        Layer("eval_config", EVAL_CONFIG_TOML_PATH),
+        _local_settings_layer(),
+    ]
+
+
+def _is_user_layer(layer) -> bool:
+    """settings.local.toml, or a settings.toml that is not the packaged one."""
+    if layer.name == "local":
+        return True
+    packaged = os.path.join(PACKAGE_ROOT, "settings.toml")
+    return layer.name == "settings" and os.path.abspath(layer.path) != os.path.abspath(packaged)
+
+
+base_settings, _phase_one_state = make_layered_settings(
+    _phase_one_layers,
     root_path=PACKAGE_ROOT,
-    settings_files=[
-        SETTINGS_TOML_PATH,
-        ENV_FILE_PATH,
-        EVAL_CONFIG_TOML_PATH,
-    ],
     validators=validators,
 )
 logger.info("Running cuga in *{}* mode".format(base_settings.features.cuga_mode))
@@ -326,70 +394,117 @@ if base_settings.advanced_features.tracker_enabled:
 else:
     logger.warning("tracker disabled - logs and trajectory data will not be saved")
 
-# Auto-override sandbox_mode: "native" requires macOS (sandbox-exec); fall back to "local" elsewhere.
-# Does not override if the user has already explicitly set a non-"native" mode via env var.
-_configured_sandbox_mode = getattr(
-    getattr(base_settings, "advanced_features", None), "sandbox_mode", "opensandbox"
-)
-if _configured_sandbox_mode == "native" and platform != "darwin":
-    logger.info(
-        f"sandbox_mode='native' requires macOS; current platform is {platform!r}. "
-        "Falling back to sandbox_mode='local'."
-    )
-    os.environ["DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE"] = "local"
 
-# Read and sanitize the model settings filename (Windows users sometimes include quotes)
-default_llm = os.environ.get("AGENT_SETTING_CONFIG", "settings.openai.toml")
-# Remove inline comments (everything after #) and strip quotes/whitespace
-default_llm = default_llm.split('#')[0].strip().strip('"').strip("'").strip()
-# Fall back to default if the env var was set but empty (e.g. missing GitHub secret)
-if not default_llm:
-    default_llm = "settings.openai.toml"
-logger.info("loaded llm settings *{}*".format(default_llm))
+def _clean_model_file_name(raw) -> str:
+    # Empty means a missing CI secret.
+    return str(raw or "").strip() or DEFAULT_MODEL_FILE
 
-# Resolve absolute config file paths
-models_file_path = os.path.join(MODELS_DIR, default_llm)
-modes_file_path = os.path.join(MODES_DIR, f"{base_settings.features.cuga_mode}.toml")
 
-logger.info(f"Models config path: {models_file_path}")
-logger.info(f"Mode config path:   {modes_file_path}")
+def _select_phase_two_files() -> tuple[str, str, str]:
+    """Choose the model and mode files from phase one. Returns (model name, model path, mode path)."""
+    llm_file = _clean_model_file_name(base_settings.get("llm.model_file", DEFAULT_MODEL_FILE))
+    logger.info("loaded llm settings *{}*".format(llm_file))
 
-# Knowledge configuration
-KNOWLEDGE_DIR = os.path.join(CONFIGURATIONS_DIR, "knowledge")
-knowledge_file_path = os.path.join(KNOWLEDGE_DIR, "knowledge_settings.toml")
+    # Resolve absolute config file paths
+    model_path = os.path.join(MODELS_DIR, llm_file)
+    mode_path = os.path.join(MODES_DIR, f"{base_settings.features.cuga_mode}.toml")
 
-# Fail fast with clear error if files are missing (helps especially on Windows)
-if os.getenv("CUGA_STRICT_CONFIG", "1") == "1":
-    if not os.path.isfile(models_file_path):
-        raise FileNotFoundError(
-            "Could not find models configuration file: "
-            f"{models_file_path}. If you are on Windows and set AGENT_SETTING_CONFIG in CMD, "
-            "do not include surrounding quotes."
+    logger.info(f"Models config path: {model_path}")
+    logger.info(f"Mode config path:   {mode_path}")
+
+    # Fail fast with clear error if files are missing (helps especially on Windows)
+    if os.getenv("CUGA_STRICT_CONFIG", "1") == "1":
+        if not os.path.isfile(model_path):
+            raise FileNotFoundError(
+                "Could not find models configuration file: "
+                f"{model_path}. Check llm.model_file (DYNACONF_LLM__MODEL_FILE); "
+                "if you are on Windows and set it in CMD, do not include surrounding quotes."
+            )
+        if not os.path.isfile(mode_path):
+            raise FileNotFoundError(f"Could not find mode configuration file: {mode_path}.")
+    return llm_file, model_path, mode_path
+
+
+default_llm, models_file_path, modes_file_path = _select_phase_two_files()
+
+
+def _phase_two_layers() -> list[Layer]:
+    return [
+        Layer("settings", SETTINGS_TOML_PATH),
+        Layer("eval_config", EVAL_CONFIG_TOML_PATH),
+        Layer("model", models_file_path),
+        Layer("mode", modes_file_path),
+        Layer("knowledge", knowledge_file_path),
+        _local_settings_layer(log=True),
+    ]
+
+
+def _warn_unused_local_siblings() -> None:
+    """Dynaconf used to load ``<file>.local.toml`` next to each settings file; CUGA no longer does."""
+    chosen = find_local_settings()
+    for layer in _phase_two_layers()[:-1]:
+        if not layer.path:
+            continue
+        stem, ext = os.path.splitext(os.fspath(layer.path))
+        sibling = f"{stem}.local{ext}"
+        if os.path.isfile(sibling) and (chosen is None or os.path.abspath(sibling) != str(chosen)):
+            logger.warning(
+                f"{sibling} is no longer loaded. Move its values to {LOCAL_SETTINGS_FILENAME} in the "
+                "current folder, or point CUGA_LOCAL_SETTINGS at it."
+            )
+
+
+def _apply_sandbox_platform_fallback(obj) -> None:
+    """sandbox_mode="native" requires macOS (sandbox-exec); fall back to "local" elsewhere."""
+    advanced = obj.get("advanced_features")
+    configured = advanced.get("sandbox_mode", "opensandbox") if advanced else "opensandbox"
+    if configured == "native" and platform != "darwin":
+        logger.info(
+            f"sandbox_mode='native' requires macOS; current platform is {platform!r}. "
+            "Falling back to sandbox_mode='local'."
         )
-    if not os.path.isfile(modes_file_path):
-        raise FileNotFoundError(f"Could not find mode configuration file: {modes_file_path}.")
+        obj.set("advanced_features.sandbox_mode", "local")
 
-settings_files = [
-    SETTINGS_TOML_PATH,
-    ENV_FILE_PATH,
-    EVAL_CONFIG_TOML_PATH,
-    models_file_path,
-    modes_file_path,
-    knowledge_file_path,
-]
 
-settings = Dynaconf(
+POST_LOAD_STEPS = [warn_removed_env_names, _apply_sandbox_platform_fallback, resolve_references]
+
+settings, _phase_two_state = make_layered_settings(
+    _phase_two_layers,
+    post_load=POST_LOAD_STEPS,
     root_path=PACKAGE_ROOT,
-    settings_files=settings_files,
     validators=validators,
 )
 
-# Add default enable format in each model configuration
-paths = get_all_paths(settings, "")
-platform_paths = [k for k in paths if "model.platform" in k]
-for k in platform_paths:
-    settings.validators.register(
-        Validator(
+
+def settings_layers() -> list:
+    """The files merged by the last phase-two load, in order."""
+    return list(_phase_two_state.loaded)
+
+
+def phase_one_state() -> LayerState:
+    """Phase-one loader state; ``.merged`` holds the merged file data (before env vars)."""
+    return _phase_one_state
+
+
+# Tracked so reloads can remove them: Dynaconf's duplicate check misses validated validators.
+_model_validators: list[Validator] = []
+
+
+def _unregister_model_validators() -> None:
+    if not _model_validators:
+        return
+    registered = {id(v) for v in _model_validators}
+    settings.validators[:] = [v for v in settings.validators if id(v) not in registered]
+    _model_validators.clear()
+
+
+def _register_model_validators() -> None:
+    # Add default enable format in each model configuration
+    _unregister_model_validators()
+    paths = get_all_paths(settings, "")
+    platform_paths = [k for k in paths if "model.platform" in k]
+    for k in platform_paths:
+        validator = Validator(
             k.lower().replace("platform", "enable_format"),
             default=True
             if "watsonx" in getattr(settings, k.lower())
@@ -397,19 +512,28 @@ for k in platform_paths:
             or "groq" in getattr(settings, k.lower())
             else False,
         )
-    )
+        settings.validators.register(validator)
+        _model_validators.append(validator)
 
-# raises after all possible errors are evaluated
-try:
-    settings.validators.validate_all()
-except dynaconf.ValidationError as e:
-    accumulative_errors = e.details
-    logger.warning(accumulative_errors)
 
-# Fail fast on misspelled [llm.request_params.<profile>] sections or malformed drop specs.
+def _validate_settings() -> None:
+    _register_model_validators()
+    # raises after all possible errors are evaluated
+    try:
+        settings.validators.validate_all()
+    except dynaconf.ValidationError as e:
+        accumulative_errors = e.details
+        logger.warning(accumulative_errors)
+
+    # Fail fast on misspelled [llm.request_params.<profile>] sections or malformed drop specs.
+    validate_llm_request_params(settings)
+
+
 from cuga.backend.llm.request_params import validate_llm_request_params  # noqa: E402
 
-validate_llm_request_params(settings)
+
+_warn_unused_local_siblings()
+_validate_settings()
 
 
 def apply_litellm_local_model_cost_map(enabled: bool) -> None:
@@ -426,13 +550,38 @@ def apply_litellm_local_model_cost_map(enabled: bool) -> None:
         os.environ.pop("LITELLM_LOCAL_MODEL_COST_MAP", None)
 
 
+def _apply_cost_map_setting() -> None:
+    try:
+        apply_litellm_local_model_cost_map(
+            bool(getattr(getattr(settings, "observability", None), "litellm_local_model_cost_map", True))
+        )
+    except Exception:
+        pass
+
+
 # Apply at config load so `import litellm` later sees the offline flag.
-try:
-    apply_litellm_local_model_cost_map(
-        bool(getattr(getattr(settings, "observability", None), "litellm_local_model_cost_map", True))
-    )
-except Exception:
-    pass
+_apply_cost_map_setting()
+
+
+def reload_settings() -> None:
+    """Re-run the whole layered load; unlike ``settings.reload()``, also re-choose model and mode files."""
+    global default_llm, models_file_path, modes_file_path
+    base_settings.reload()
+    try:
+        base_settings.validators.validate_all()
+    except dynaconf.ValidationError as e:
+        logger.warning(e.details)
+    default_llm, models_file_path, modes_file_path = _select_phase_two_files()
+    # Drop the per-model validators first: their defaults were computed from the previous load's platforms.
+    _unregister_model_validators()
+    settings.reload()
+    # reload() skips validators, and dotted lookups misbehave while defaults are missing.
+    try:
+        settings.validators.validate_all()
+    except dynaconf.ValidationError:
+        pass
+    _validate_settings()
+    _apply_cost_map_setting()
 
 
 def get_class(class_path):

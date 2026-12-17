@@ -27,7 +27,7 @@ experiment:
       iterations: 3
       output: "experiments/azure_balanced_{{timestamp}}.json"
       env:
-        MODEL_NAME: null
+        DYNACONF_LLM__MODEL_NAME: null
     
   comparison:
     generate_html: true

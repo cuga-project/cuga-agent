@@ -382,10 +382,12 @@ def test_discovery_uses_the_effective_per_model_tls_setting(config, expected):
 
 
 def test_discovery_honors_global_toml_ca_bundle(monkeypatch):
-    for key in ("CUGA_DISABLE_SSL", "OPENAI_SSL_VERIFY", "CUGA_SSL_CA_BUNDLE"):
-        monkeypatch.delenv(key, raising=False)
-    with patch("cuga.config.settings.connections.ssl_ca_bundle", "/test/global-ca.pem", create=True):
-        assert cw._ssl_verify() == "/test/global-ca.pem"
+    from cuga.config import settings
+
+    monkeypatch.delenv("OPENAI_SSL_VERIFY", raising=False)
+    monkeypatch.setitem(settings.connections, "disable_ssl", None)
+    monkeypatch.setitem(settings.connections, "ssl_ca_bundle", "/test/global-ca.pem")
+    assert cw._ssl_verify() == "/test/global-ca.pem"
 
 
 def test_tls_configuration_is_part_of_the_cache_identity():

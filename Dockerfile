@@ -39,7 +39,7 @@ COPY src/cuga/demo_tools/huggingface/email_template.md /app/cuga_workspace/email
 EXPOSE 7860
 
 # Set host to 0.0.0.0 to allow external connections
-ENV CUGA_HOST=0.0.0.0
+ENV DYNACONF_SERVER__HOST=0.0.0.0
 
 # Override the demo port to match HF Spaces
 ENV DYNACONF_SERVER_PORTS__DEMO=7860

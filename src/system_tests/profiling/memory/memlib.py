@@ -245,7 +245,7 @@ def capture_config() -> dict:
     in the entire cuga package and skew the measurement).
 
     Keys captured:
-    - ``llm_platform``     — derived from ``AGENT_SETTING_CONFIG`` filename
+    - ``llm_platform``     — derived from the ``DYNACONF_LLM__MODEL_FILE`` filename
     - ``policy_enabled``   — ``DYNACONF_POLICY__ENABLED``
     - ``knowledge_enabled``— ``DYNACONF_KNOWLEDGE__ENABLED``
     - ``embeddings_provider`` — ``DYNACONF_KNOWLEDGE__EMBEDDINGS__PROVIDER``
@@ -253,7 +253,7 @@ def capture_config() -> dict:
     - ``python_malloc``    — ``PYTHONMALLOC``
     """
     # Derive LLM platform from the model config filename (e.g. "settings.openai.toml" → "openai")
-    agent_cfg = os.environ.get("AGENT_SETTING_CONFIG", "settings.openai.toml")
+    agent_cfg = os.environ.get("DYNACONF_LLM__MODEL_FILE") or "settings.openai.toml"
     # Strip path, extension, and "settings." prefix to get just the platform token.
     cfg_stem = os.path.basename(agent_cfg).replace("settings.", "").rsplit(".", 1)[0]
 

@@ -39,7 +39,9 @@ async def setup_policy_storage(
         ValueError: If embedding function cannot be initialized
     """
     import time
-    import os
+
+    from cuga.backend.storage.embedding import get_embedding_config
+    from cuga.config_refs import set_by_operator
 
     if unique_name is None:
         unique_name = f"e2e_test_{uuid.uuid4().hex[:8]}"
@@ -47,10 +49,11 @@ async def setup_policy_storage(
     # Add timestamp to ensure uniqueness even with same base name
     unique_name_with_timestamp = f"{unique_name}_{int(time.time() * 1000)}"
 
-    # For tests, prefer local embeddings (more reliable, no API key needed)
-    # But allow override via environment variable
-    final_provider = os.getenv("POLICY_EMBEDDING_PROVIDER", embedding_provider)
-    final_model = os.getenv("POLICY_EMBEDDING_MODEL", embedding_model) or "BAAI/bge-small-en-v1.5"
+    # For tests, prefer local embeddings, but an operator value for [storage.embedding] wins.
+    emb, by_op = get_embedding_config(), set_by_operator
+    final_provider = emb["provider"] if by_op("storage.embedding.provider") else embedding_provider
+    final_model = emb["model"] if by_op("storage.embedding.model") else embedding_model
+    final_model = final_model or "BAAI/bge-small-en-v1.5"
 
     # Get correct embedding dimension for the model
     from cuga.backend.cuga_graph.policy.utils import get_embedding_dimension

@@ -408,6 +408,29 @@ def knowledge_vector_backend_for_settings(settings: Any) -> str:
     return "storage_local"
 
 
+_UNSET = object()
+
+
+def _settings_override(settings_obj: Any, dotted: str) -> Any:
+    """The value of ``dotted`` when :func:`cuga.config_refs.set_by_operator` says so, else ``_UNSET``.
+
+    Only the live ``cuga.config.settings`` has load history; other objects give ``_UNSET``.
+    """
+    import sys
+
+    cuga_config = sys.modules.get("cuga.config")
+    if cuga_config is None or settings_obj is not getattr(cuga_config, "settings", None):
+        return _UNSET
+    current = settings_obj.get(dotted)
+    if current is None:
+        return _UNSET
+    from cuga.config_refs import set_by_operator
+
+    if set_by_operator(dotted):
+        return current
+    return _UNSET
+
+
 def _profile_key(
     env_key: str,
     profile: dict[str, Any],
@@ -429,8 +452,7 @@ def _profile_key(
     left no working way to lower ``embedding_batch_size`` on a
     memory-constrained deployment short of editing TOML inside the image.
 
-    Mirrors the ``CUGA_MAX_INGEST_WORKERS`` escape hatch already used for
-    ingest concurrency below. A bad value fails loudly at startup via the
+    Mirrors the ``max_ingest_workers`` override. A bad value fails loudly at startup via the
     cast plus the range checks in ``__post_init__``.
     """
     raw = os.environ.get(env_key)
@@ -1102,6 +1124,7 @@ class KnowledgeConfig:
         docling = kb.get("docling", {})
         adaptation = kb.get("client_adaptation", {})
 
+        _max_ingest_workers_override = _settings_override(settings, "knowledge.engine.max_ingest_workers")
         persist_dir_str = kb.get("persist_dir", "")
         persist_dir = Path(persist_dir_str) if persist_dir_str else Path.cwd() / ".cuga" / "knowledge"
 
@@ -1185,12 +1208,11 @@ class KnowledgeConfig:
             max_search_attempts=profile_search.get(
                 "max_search_attempts", search.get("max_search_attempts", 3)
             ),
-            # CUGA_MAX_INGEST_WORKERS env wins so CLI/container ops can tune
-            # ingest concurrency without editing TOML. Bad value fails loudly
-            # at startup (int cast + the >=1 check in __post_init__).
+            # An operator-set value wins over the profile; a bad one fails in __post_init__.
             max_ingest_workers=int(
-                os.environ.get("CUGA_MAX_INGEST_WORKERS")
-                or profile_engine.get("max_ingest_workers", engine.get("max_ingest_workers", 2))
+                _max_ingest_workers_override
+                if _max_ingest_workers_override is not _UNSET
+                else profile_engine.get("max_ingest_workers", engine.get("max_ingest_workers", 2))
             ),
             max_pending_tasks=engine.get("max_pending_tasks", 10),
             embedding_batch_size=_profile_key(

@@ -251,7 +251,7 @@ mcpServers:
     args: ["./my_tools.py", "--verbose"]
     env:
       DEBUG: "true"
-      API_KEY: ${YOUR_API_KEY}
+      API_KEY: env://YOUR_API_KEY
 ```
 
 **Production Setup (HTTP)**

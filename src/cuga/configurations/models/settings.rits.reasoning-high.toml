@@ -5,8 +5,8 @@
 # extra_params.reasoning_effort. Completion budgets stay at settings.rits.toml's
 # values so an A/B against it has reasoning as the variable, not the budget.
 #
-# Use with:  AGENT_SETTING_CONFIG="settings.rits.reasoning-high.toml"
-# Or per-run without switching profile:  REASONING_EFFORT=high
+# Use with:  DYNACONF_LLM__MODEL_FILE="settings.rits.reasoning-high.toml"
+# Or per-run without switching profile:  DYNACONF_LLM__REASONING_EFFORT=high
 #
 # Mistral accepts only 'none' and 'high'; low/medium/xhigh/max return a 400 even
 # though the generic validator advertises them. Whether an endpoint HONORS the

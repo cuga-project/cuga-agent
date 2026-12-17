@@ -9,11 +9,15 @@ need a session-scoped pool from the fixture layer.
 
 from __future__ import annotations
 
+import os
 import uuid
 
 import pytest
 
 from .helpers import unique_collection as _unique_collection
+
+# Before cuga.config is imported: a developer's settings.local.toml must not change the tests.
+os.environ["CUGA_LOCAL_SETTINGS"] = "none"
 
 
 # ---------------------------------------------------------------------------

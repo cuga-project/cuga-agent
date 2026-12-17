@@ -30,11 +30,12 @@ git clone https://github.com/cuga-project/cuga-agent.git
 cd cuga-agent
 uv sync --python 3.12
 test -f .env || cp .env.example .env
+test -f settings.local.toml || cp settings.local.example.toml settings.local.toml
 ```
 
 <a id="llm-configuration---advanced-options"></a>
 
-Set your provider, model, and credentials in `.env`. See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for supported providers.
+Set your credentials in `.env`, and your provider and model in the `[llm]` table of `settings.local.toml`. `.env` no longer chooses the model. See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for supported providers.
 
 ```bash
 uv run cuga start manager --crm
@@ -108,14 +109,21 @@ git clone https://github.com/cuga-project/cuga-agent.git
 cd cuga-agent
 uv sync --python 3.12
 test -f .env || cp .env.example .env
+test -f settings.local.toml || cp settings.local.example.toml settings.local.toml
 ```
 
-Edit `.env` to choose a model provider and set its credentials. For an OpenAI endpoint:
+Choose the model in the `[llm]` table of `settings.local.toml`, and set the provider's credentials in `.env`. For an OpenAI endpoint:
+
+```toml
+# settings.local.toml
+[llm]
+model_file = "settings.openai.toml"
+model_name = "your-model-name"
+```
 
 ```dotenv
-AGENT_SETTING_CONFIG=settings.openai.toml
+# .env
 OPENAI_API_KEY=your-api-key
-MODEL_NAME=your-model-name
 ```
 
 ```bash
@@ -141,11 +149,13 @@ For the configuration UI, open `/manage` on the same server. Connect tools, conf
 Point the OpenAI-compatible configuration at your private inference service:
 
 ```dotenv
-AGENT_SETTING_CONFIG=settings.openai.toml
+DYNACONF_LLM__MODEL_FILE=settings.openai.toml
 OPENAI_BASE_URL=http://your-inference-service:8000/v1
 OPENAI_API_KEY=your-endpoint-key
-MODEL_NAME=your-served-model-name
+DYNACONF_LLM__MODEL_NAME=your-served-model-name
 ```
+
+The two `DYNACONF_LLM__*` lines can instead go in `settings.local.toml` as `model_file` and `model_name` under `[llm]`.
 
 Use the model identifier exposed by your server. Hosted providers and private endpoints share the same harness; model capability, task complexity, and your configuration determine accuracy and inference spending.
 

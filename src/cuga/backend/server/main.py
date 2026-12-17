@@ -365,6 +365,25 @@ async def wait_for_saved_knowledge_config(app_state, timeout_s: float = 120.0) -
         )
 
 
+def _mint_internal_token(app_state) -> None:
+    """Atomically write the knowledge MCP internal token; point ``CUGA_INTERNAL_TOKEN_FILE`` at it."""
+    if getattr(app_state, "internal_token", None):
+        return
+    import secrets
+    import tempfile
+
+    token = secrets.token_urlsafe(32)
+    app_state.internal_token = token
+    token_path = Path.cwd() / ".cuga" / ".internal_token"
+    token_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=token_path.parent, delete=False, suffix=".tmp") as tmp:
+        tmp.write(token)
+        tmp_name = tmp.name
+    Path(tmp_name).rename(token_path)
+    token_path.chmod(0o600)
+    os.environ["CUGA_INTERNAL_TOKEN_FILE"] = str(token_path)
+
+
 async def run_knowledge_startup(app_state, kb_config, *, init_fn) -> None:
     """Lifespan knowledge boot: isolate init failures so the server still starts."""
     if kb_config.enabled:
@@ -491,18 +510,10 @@ async def _initialize_default_draft_policy_system():
     emb_cfg = get_embedding_config()
     draft_storage = PolicyStorage(
         collection_name=draft_collection,
-        embedding_provider=os.getenv("STORAGE_EMBEDDING_PROVIDER")
-        or os.getenv("POLICY_EMBEDDING_PROVIDER")
-        or emb_cfg["provider"],
-        embedding_model=os.getenv("STORAGE_EMBEDDING_MODEL")
-        or os.getenv("POLICY_EMBEDDING_MODEL")
-        or emb_cfg["model"],
-        embedding_base_url=os.getenv("STORAGE_EMBEDDING_BASE_URL")
-        or os.getenv("POLICY_EMBEDDING_BASE_URL")
-        or emb_cfg["base_url"],
-        embedding_api_key=os.getenv("STORAGE_EMBEDDING_API_KEY")
-        or os.getenv("POLICY_EMBEDDING_API_KEY")
-        or emb_cfg["api_key"],
+        embedding_provider=emb_cfg["provider"],
+        embedding_model=emb_cfg["model"],
+        embedding_base_url=emb_cfg["base_url"],
+        embedding_api_key=emb_cfg["api_key"],
     )
     await draft_storage.initialize_async()
     policy_system = PolicyConfigurable(storage=draft_storage)
@@ -931,6 +942,22 @@ async def lifespan(app: FastAPI):
         await _close_checkpointer()
 
 
+def _load_run_policies() -> None:
+    """Load the run's policies file, when `cuga start` wrote one, into the InstructionsManager."""
+    try:
+        from cuga.configurations.run_policies import read_run_policies
+
+        policies_content = read_run_policies()
+        if policies_content:
+            from cuga.configurations.instructions_manager import InstructionsManager
+
+            logger.info("Loading the run's workspace policies")
+            InstructionsManager().set_instructions_from_one_file(policies_content)
+            logger.success("✅ Policies loaded successfully")
+    except Exception as e:
+        logger.error(f"Failed to load policies: {e}")
+
+
 @asynccontextmanager
 async def _app_lifespan(app: FastAPI):
     """Asynchronous context manager for application startup and shutdown."""
@@ -946,7 +973,7 @@ async def _app_lifespan(app: FastAPI):
         logger.debug("secrets seed skipped: {}", _seed_err)
 
     # Import the roster YAML into the agent config store, when one is configured. This is what makes
-    # CUGA_SUPERVISOR_ROSTER work without a second runtime path: /run reads the store like the
+    # supervisor.roster_path work without a second runtime path: /run reads the store like the
     # Manage UI does, and the YAML is only ever an import format. Idempotent, so a restart that
     # changes nothing writes nothing; a missing or malformed file degrades to "no supervisor"
     # rather than blocking startup.
@@ -955,25 +982,13 @@ async def _app_lifespan(app: FastAPI):
         from cuga.supervisor_utils.roster_seed import seed_roster
 
         # Behind the master switch: importing a roster is an events-layer behaviour, and a stray
-        # CUGA_SUPERVISOR_ROSTER should not rewrite this instance's agent config store.
+        # supervisor.roster_path should not rewrite this instance's agent config store.
         if _eb.events_enabled():
             await seed_roster()
     except Exception as _roster_err:  # noqa: BLE001 — seeding must never stop the server booting
         logger.warning("roster seed skipped: {}", _roster_err)
 
-    # Load hardcoded policies if configured via environment variable
-    if os.getenv("CUGA_LOAD_POLICIES", "false").lower() in ("true", "1", "yes", "on"):
-        try:
-            policies_content = os.getenv("CUGA_POLICIES_CONTENT", "")
-            if policies_content:
-                from cuga.configurations.instructions_manager import InstructionsManager
-
-                logger.info("Loading hardcoded policies")
-                instructions_manager = InstructionsManager()
-                instructions_manager.set_instructions_from_one_file(policies_content)
-                logger.success("✅ Policies loaded successfully")
-        except Exception as e:
-            logger.error(f"Failed to load policies: {e}")
+    _load_run_policies()
 
     async def _init_policy() -> None:
         # Initialize policy system (only if enabled)
@@ -988,8 +1003,7 @@ async def _app_lifespan(app: FastAPI):
                 await app_state.policy_system.initialize()
                 logger.info("✅ Policy system initialized")
 
-                # Get .cuga folder path from environment or settings
-                cuga_folder = os.getenv("CUGA_FOLDER", settings.policy.cuga_folder)
+                cuga_folder = settings.policy.cuga_folder
 
                 # Check if filesystem sync is enabled (can be disabled globally in settings)
                 filesystem_sync_enabled = settings.policy.filesystem_sync
@@ -1129,30 +1143,7 @@ async def _app_lifespan(app: FastAPI):
         # Start background maintenance tasks (cleanup, purge, reconcile)
         app_state.knowledge_engine.start_background_tasks()
 
-        # Generate internal token for MCP subprocess auth (atomic write)
-        if not getattr(app_state, "internal_token", None):
-            import secrets
-            import tempfile
-
-            token = secrets.token_urlsafe(32)
-            app_state.internal_token = token
-            token_path = Path.cwd() / ".cuga" / ".internal_token"
-            token_path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w", dir=token_path.parent, delete=False, suffix=".tmp"
-            ) as tmp:
-                tmp.write(token)
-                tmp_name = tmp.name
-            Path(tmp_name).rename(token_path)
-            token_path.chmod(0o600)
-            os.environ["CUGA_INTERNAL_TOKEN_FILE"] = str(token_path)
-            if not os.environ.get("CUGA_BACKEND_URL"):
-                auth = getattr(settings, "auth", None)
-                ssl_enabled = bool(
-                    os.environ.get("SSL_KEYFILE", "").strip() and os.environ.get("SSL_CERTFILE", "").strip()
-                )
-                scheme = "https" if ssl_enabled or getattr(auth, "require_https", False) else "http"
-                os.environ["CUGA_BACKEND_URL"] = f"{scheme}://localhost:{os.environ.get('PORT', '7860')}"
+        _mint_internal_token(app_state)
 
         logger.info(f"Knowledge engine started at {kb_config.persist_dir}")
         app_state.set_subsystem_status(
@@ -1225,7 +1216,7 @@ async def _app_lifespan(app: FastAPI):
 
     await asyncio.gather(_init_policy(), _init_knowledge())
 
-    if os.getenv("CUGA_MANAGER_MODE", "").lower() in ("true", "1", "yes", "on"):
+    if os.getenv("CUGA_INTERNAL_MANAGER_MODE", "").lower() in ("true", "1", "yes", "on"):
         try:
             from cuga.backend.server.config_store import load_config
             from cuga.backend.server.managed_mcp import get_managed_mcp_path, write_managed_mcp_yaml
@@ -1757,7 +1748,7 @@ def _build_slash_skill_registry():
     try:
         from cuga.backend.skills import SkillRegistry, discover_skills
 
-        cuga_folder = os.getenv("CUGA_FOLDER", settings.policy.cuga_folder)
+        cuga_folder = settings.policy.cuga_folder
         return SkillRegistry(discover_skills(cuga_folder))
     except Exception:
         logger.exception("Failed to discover skills for slash dispatch")
@@ -2404,6 +2395,10 @@ async def event_stream(
         if handle is not None and entry == "web" and claim_owner
         else None
     )
+    from cuga.backend.server.manage_routes.apply import apply_run_llm_override
+
+    # Task-local, so other agents' runs keep their own models.
+    apply_run_llm_override(run_agent)
     agent_loop_obj = AgentLoop(
         graph=run_agent.graph,
         langfuse_handler=langfuse_handler,
@@ -3929,15 +3924,11 @@ async def save_model_config(
     request: Request,
     current_user: Optional[UserInfo] = Depends(require_auth),
 ):
-    """Endpoint to save model configuration (note: this updates environment variables for current session only)."""
+    """Set llm.model_name for the whole process; lost on the next reload_settings()."""
     try:
         data = await request.json()
-        os.environ["MODEL_PROVIDER"] = data.get("provider", "anthropic")
-        os.environ["MODEL_NAME"] = data.get("model", "claude-3-5-sonnet-20241022")
-        os.environ["MODEL_TEMPERATURE"] = str(data.get("temperature", 0.7))
-        os.environ["MODEL_MAX_TOKENS"] = str(data.get("maxTokens", 4096))
-        os.environ["MODEL_TOP_P"] = str(data.get("topP", 1.0))
-        logger.info("Model configuration updated (session only)")
+        settings.llm["model_name"] = data.get("model", "claude-3-5-sonnet-20241022")
+        logger.info("Model configuration updated (process-wide, until settings reload)")
         return JSONResponse({"status": "success", "message": "Model configuration updated"})
     except Exception as e:
         logger.error(f"Failed to save model config: {e}")
@@ -4415,18 +4406,10 @@ async def save_policies_config(
                 emb_cfg = get_embedding_config()
                 storage = PolicyStorage(
                     collection_name=draft_collection,
-                    embedding_provider=os.getenv("STORAGE_EMBEDDING_PROVIDER")
-                    or os.getenv("POLICY_EMBEDDING_PROVIDER")
-                    or emb_cfg["provider"],
-                    embedding_model=os.getenv("STORAGE_EMBEDDING_MODEL")
-                    or os.getenv("POLICY_EMBEDDING_MODEL")
-                    or emb_cfg["model"],
-                    embedding_base_url=os.getenv("STORAGE_EMBEDDING_BASE_URL")
-                    or os.getenv("POLICY_EMBEDDING_BASE_URL")
-                    or emb_cfg["base_url"],
-                    embedding_api_key=os.getenv("STORAGE_EMBEDDING_API_KEY")
-                    or os.getenv("POLICY_EMBEDDING_API_KEY")
-                    or emb_cfg["api_key"],
+                    embedding_provider=emb_cfg["provider"],
+                    embedding_model=emb_cfg["model"],
+                    embedding_base_url=emb_cfg["base_url"],
+                    embedding_api_key=emb_cfg["api_key"],
                 )
                 await storage.initialize_async()
                 logger.info(f"Created draft storage for POST (collection: {draft_collection})")
@@ -4450,18 +4433,10 @@ async def save_policies_config(
             emb_cfg = get_embedding_config()
             storage = PolicyStorage(
                 collection_name=collection_name,
-                embedding_provider=os.getenv("STORAGE_EMBEDDING_PROVIDER")
-                or os.getenv("POLICY_EMBEDDING_PROVIDER")
-                or emb_cfg["provider"],
-                embedding_model=os.getenv("STORAGE_EMBEDDING_MODEL")
-                or os.getenv("POLICY_EMBEDDING_MODEL")
-                or emb_cfg["model"],
-                embedding_base_url=os.getenv("STORAGE_EMBEDDING_BASE_URL")
-                or os.getenv("POLICY_EMBEDDING_BASE_URL")
-                or emb_cfg["base_url"],
-                embedding_api_key=os.getenv("STORAGE_EMBEDDING_API_KEY")
-                or os.getenv("POLICY_EMBEDDING_API_KEY")
-                or emb_cfg["api_key"],
+                embedding_provider=emb_cfg["provider"],
+                embedding_model=emb_cfg["model"],
+                embedding_base_url=emb_cfg["base_url"],
+                embedding_api_key=emb_cfg["api_key"],
             )
             await storage.initialize_async()
             logger.info(
@@ -5235,7 +5210,7 @@ async def get_skills(current_user: Optional[UserInfo] = Depends(require_chat_acc
     try:
         from cuga.backend.skills import discover_skills
 
-        cuga_folder = os.getenv("CUGA_FOLDER", settings.policy.cuga_folder)
+        cuga_folder = settings.policy.cuga_folder
         entries = discover_skills(cuga_folder)
         return {
             "skills": [

@@ -9,8 +9,8 @@
 # across repeated calls. Note the gateway does NOT validate the value (garbage
 # returns HTTP 200), so the proof is the token delta, not an error response.
 #
-# Use with:  AGENT_SETTING_CONFIG="settings.openai.gemini-reasoning-high.toml"
-#            MODEL_NAME=gcp/gemini-3.8-flash
+# Use with:  DYNACONF_LLM__MODEL_FILE="settings.openai.gemini-reasoning-high.toml"
+#            DYNACONF_LLM__MODEL_NAME=gcp/gemini-3.8-flash
 
 [agent.planner.model]
 platform = "openai"

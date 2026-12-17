@@ -11,8 +11,11 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture(autouse=True)
 def clean_config(monkeypatch):
-    for name in (*llm_config._MODEL_OVERRIDES, "CUGA_EVOLVE_INHERIT_LLM"):
+    from cuga.config import settings
+
+    for name in llm_config._MODEL_OVERRIDES:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(settings.evolve, "inherit_llm", True)
     import litellm
 
     for name in ("api_key", "api_base", "api_version", "headers", "client_session", "aclient_session"):
@@ -97,15 +100,17 @@ async def test_published_config_uses_cuga_secret_resolution(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "variable,value", [("EVOLVE_MODEL_NAME", "custom-model"), ("CUGA_EVOLVE_INHERIT_LLM", "false")]
-)
-async def test_explicit_evolve_configuration_is_preserved(monkeypatch, variable, value):
+@pytest.mark.parametrize("explicit", ["model", "no_inherit"])
+async def test_explicit_evolve_configuration_is_preserved(monkeypatch, explicit):
     from cuga.backend.server import config_store
+    from cuga.config import settings
 
     load = AsyncMock()
     monkeypatch.setattr(config_store, "load_config", load)
-    monkeypatch.setenv(variable, value)
+    if explicit == "model":
+        monkeypatch.setenv("EVOLVE_MODEL_NAME", "custom-model")
+    else:
+        monkeypatch.setitem(settings.evolve, "inherit_llm", False)
     await llm_config.configure_bundled_llm()
     load.assert_not_called()
 

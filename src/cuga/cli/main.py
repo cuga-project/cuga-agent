@@ -47,6 +47,14 @@ The email of my assistant is jane@example.com"""
     return policy
 
 
+def _write_workspace_policies(workspace_abs: str, include_email: bool = False) -> str:
+    """Write the workspace policies to this run's policies file; child processes get only its path."""
+    from cuga.config import DBS_DIR
+    from cuga.configurations.run_policies import write_run_policies
+
+    return write_run_policies(_build_workspace_policies(workspace_abs, include_email=include_email), DBS_DIR)
+
+
 # Services that do not serve the secrets API, so the local-exemption warning does
 # not apply to them.
 _SERVICES_WITHOUT_SECRETS_API = frozenset({"registry", "appworld"})
@@ -162,15 +170,19 @@ def _uv_sync_opensandbox_extra() -> None:
         raise typer.Exit(1) from e
 
 
+def _bind_host(host: Optional[str]) -> str:
+    """``--host`` when given, else ``server.host`` from settings."""
+    return host or str(settings.get("server.host") or "127.0.0.1")
+
+
+def _export_bind_host(host: str) -> None:
+    """Hand ``--host`` to the child server processes as ``server.host``."""
+    os.environ["DYNACONF_SERVER__HOST"] = host
+
+
 def _opensandbox_host_port() -> Tuple[str, int]:
-    # Align with OpenSandboxExecutor._get_connection_config: domain from settings.skills.opensandbox_domain
-    # (see opensandbox_executor.py), then env overrides used by Dynaconf/CLI.
-    raw = (
-        (getattr(settings.skills, "opensandbox_domain", None) or "").strip()
-        or (os.environ.get("OPEN_SANDBOX_DOMAIN") or "").strip()
-        or (os.environ.get("DYNACONF_SKILLS__OPENSANDBOX_DOMAIN") or "").strip()
-        or "localhost:8080"
-    )
+    # Align with OpenSandboxExecutor._get_connection_config.
+    raw = (str(settings.get("skills.opensandbox_domain") or "")).strip() or "localhost:8080"
     if ":" in raw:
         host, port_s = raw.rsplit(":", 1)
         try:
@@ -181,7 +193,7 @@ def _opensandbox_host_port() -> Tuple[str, int]:
 
 
 def _check_opensandbox_reachable() -> bool:
-    """TCP check to OpenSandbox (settings.skills.opensandbox_domain, then env, same host:port as the executor)."""
+    """TCP check to OpenSandbox (settings.skills.opensandbox_domain, same host:port as the executor)."""
     host, port = _opensandbox_host_port()
     try:
         with socket.create_connection((host, port), timeout=2.0):
@@ -201,8 +213,8 @@ def _check_opensandbox_reachable() -> bool:
                 "[cyan]uv pip install opensandbox-server[/cyan]\n"
                 "[cyan]opensandbox-server init-config ~/.sandbox.toml --example docker[/cyan]\n"
                 "[cyan]opensandbox-server[/cyan]\n\n"
-                "Then retry this command. Override the server address with [cyan]OPEN_SANDBOX_DOMAIN[/cyan] or "
-                "[cyan]DYNACONF_SKILLS__OPENSANDBOX_DOMAIN[/cyan] if needed.",
+                "Then retry this command. Override the server address (setting [cyan]skills.opensandbox_domain[/cyan]) "
+                "with the [cyan]OPEN_SANDBOX_DOMAIN[/cyan] env var if needed.",
                 title="[yellow]OpenSandbox not reachable[/yellow]",
                 border_style="yellow",
             )
@@ -755,7 +767,7 @@ def _start_demo_crm_services(
     service_label = "Supervisor Demo" if enable_supervisor else "CRM Demo"
 
     try:
-        os.environ["CUGA_MANAGER_MODE"] = "true"
+        os.environ["CUGA_INTERNAL_MANAGER_MODE"] = "true"
         os.environ["DYNACONF_POLICY__FILESYSTEM_SYNC"] = "false"
         os.environ["MCP_SERVERS_FILE"] = "none"
         _apply_local_demo_workspace_env()
@@ -777,7 +789,7 @@ def _start_demo_crm_services(
 
         workspace_path = cuga_workspace or os.path.join(os.getcwd(), "cuga_workspace")
         workspace_abs = os.path.abspath(workspace_path)
-        os.environ["CUGA_THREAD_WORKSPACE_SEED"] = "crm"
+        os.environ["CUGA_INTERNAL_THREAD_WORKSPACE_SEED"] = "crm"
         app_mgr = _make_app_manager()
         app_mgr.prepare_workspace(workspace_path)
         if sample_memory_data:
@@ -787,9 +799,7 @@ def _start_demo_crm_services(
 
         tool_names = {t.get("name") for t in (tools or [])}
         start_email = (not no_email) and ("email" in tool_names if tools else True)
-        policies_content = _build_workspace_policies(workspace_abs, include_email=start_email)
-        os.environ["CUGA_POLICIES_CONTENT"] = policies_content
-        os.environ["CUGA_LOAD_POLICIES"] = "true"
+        _write_workspace_policies(workspace_abs, include_email=start_email)
         logger.info(f"📋 Policies configured for {service_label}")
 
         start_crm = "crm" in tool_names if tools else True
@@ -801,7 +811,7 @@ def _start_demo_crm_services(
         logger.info("🧹 Checking for existing processes on required ports...")
         kill_processes_by_port(ports_to_clean)
 
-        os.environ["CUGA_HOST"] = host
+        _export_bind_host(host)
         if sandbox:
             logger.info(
                 f"Starting {service_label} with remote sandbox mode enabled (features.local_sandbox=false)"
@@ -943,10 +953,10 @@ def start(
         ...,
         help="Service to start: demo, demo_skills, demo_crm, demo_docs, demo_health, demo_knowledge, demo_supervisor, travel_agent, manager, registry, or appworld",
     ),
-    host: str = typer.Option(
-        "127.0.0.1",
+    host: Optional[str] = typer.Option(
+        None,
         "--host",
-        help="Host to bind to (default: 127.0.0.1). Use 0.0.0.0 to allow external connections.",
+        help="Host to bind to (default: settings server.host, 127.0.0.1). Use 0.0.0.0 to allow external connections.",
     ),
     sandbox: bool = typer.Option(
         False,
@@ -1223,6 +1233,7 @@ def start(
       cuga start registry                 # registry only
       cuga start appworld                 # AppWorld servers
     """
+    host = _bind_host(host)
     validate_service(service)
     _warn_if_secrets_unauthenticated(service)
 
@@ -1352,12 +1363,15 @@ def start(
 
     if service == "manager":
         try:
-            os.environ["CUGA_MANAGER_MODE"] = "true"
+            os.environ["CUGA_INTERNAL_MANAGER_MODE"] = "true"
             os.environ["DYNACONF_POLICY__FILESYSTEM_SYNC"] = "false"
             managed_path = ensure_managed_mcp_file_exists(get_managed_mcp_path())
             os.environ["MCP_SERVERS_FILE"] = "none"
             _apply_local_demo_workspace_env()
-            logger.info(f"Manager mode: policy filesystem sync disabled, MCP_SERVERS_FILE={managed_path}")
+            logger.info(
+                "Manager mode: policy filesystem sync disabled, MCP_SERVERS_FILE=none (database mode), "
+                f"managed file {managed_path}"
+            )
             setup_demo_manage_config(
                 "manager",
                 tools=resolved_tools,
@@ -1368,14 +1382,11 @@ def start(
             app_mgr = _make_app_manager()
             workspace_path = cuga_workspace or os.path.join(os.getcwd(), "cuga_workspace")
             workspace_abs = os.path.abspath(workspace_path)
-            os.environ["CUGA_POLICIES_CONTENT"] = _build_workspace_policies(
-                workspace_abs, include_email=app_email
-            )
-            os.environ["CUGA_LOAD_POLICIES"] = "true"
+            _write_workspace_policies(workspace_abs, include_email=app_email)
             ports_to_kill = app_mgr.ports_for_apps(app_email, False, app_crm, app_docs, app_oak_health)
             ports_to_kill.extend([settings.server_ports.registry, settings.server_ports.demo])
             kill_processes_by_port(ports_to_kill)
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
 
             if app_filesystem or app_crm:
                 app_mgr.prepare_workspace(workspace_path)
@@ -1446,7 +1457,7 @@ def start(
             _apply_local_demo_workspace_env()
         demo_preset = "demo_skills" if service == "demo_skills" else "demo"
         os.environ["CUGA_DEMO_ADVANCED"] = "true"
-        os.environ["CUGA_MANAGER_MODE"] = "true"
+        os.environ["CUGA_INTERNAL_MANAGER_MODE"] = "true"
         os.environ["DYNACONF_POLICY__FILESYSTEM_SYNC"] = "false"
         # An operator who exports MCP_SERVERS_FILE means it — don't overwrite it. Unset still means
         # "none" (managed-config-db mode, serving the demo app), which is what the demo wants.
@@ -1470,7 +1481,7 @@ def start(
             ports_to_clean.extend(app_mgr.ports_for_apps(False, False, False, app_docs, app_oak_health))
             kill_processes_by_port(ports_to_clean)
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             if sandbox:
                 logger.info("Starting demo with remote sandbox mode enabled (features.local_sandbox=false)")
                 os.environ["DYNACONF_FEATURES__LOCAL_SANDBOX"] = "false"
@@ -1535,7 +1546,7 @@ def start(
     if service == "demo_knowledge":
         os.environ["CUGA_DEMO_MODE"] = "knowledge"
         os.environ["CUGA_DEMO_ADVANCED"] = "true"
-        os.environ["CUGA_MANAGER_MODE"] = "true"
+        os.environ["CUGA_INTERNAL_MANAGER_MODE"] = "true"
         os.environ["DYNACONF_POLICY__FILESYSTEM_SYNC"] = "false"
         os.environ["MCP_SERVERS_FILE"] = "none"
         os.environ["DYNACONF_KNOWLEDGE__ENABLED"] = "true"
@@ -1596,7 +1607,7 @@ def start(
             ports_to_clean.extend(app_mgr.ports_for_apps(False, False, False, app_docs, app_oak_health))
             kill_processes_by_port(ports_to_clean)
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             if sandbox:
                 os.environ["DYNACONF_FEATURES__LOCAL_SANDBOX"] = "false"
 
@@ -1642,7 +1653,7 @@ def start(
 
     if service == "demo_docs":
         os.environ["CUGA_DEMO_ADVANCED"] = "true"
-        os.environ["CUGA_MANAGER_MODE"] = "true"
+        os.environ["CUGA_INTERNAL_MANAGER_MODE"] = "true"
         os.environ["DYNACONF_POLICY__FILESYSTEM_SYNC"] = "false"
         os.environ["MCP_SERVERS_FILE"] = "none"
         _apply_local_demo_workspace_env()
@@ -1657,7 +1668,7 @@ def start(
             ports_to_clean.extend(app_mgr.ports_for_apps(False, False, False, True))
             kill_processes_by_port(ports_to_clean)
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             app_mgr.start_docs()
 
             registry_process = app_mgr.start_registry(host)
@@ -1699,7 +1710,7 @@ def start(
 
     if service == "demo_health":
         os.environ["CUGA_DEMO_ADVANCED"] = "true"
-        os.environ["CUGA_MANAGER_MODE"] = "true"
+        os.environ["CUGA_INTERNAL_MANAGER_MODE"] = "true"
         os.environ["CUGA_DEMO_MODE"] = "health"
         os.environ["DYNACONF_POLICY__FILESYSTEM_SYNC"] = "false"
         os.environ["MCP_SERVERS_FILE"] = "none"
@@ -1715,7 +1726,7 @@ def start(
             ports_to_clean.extend(app_mgr.ports_for_apps(False, False, False, False, True))
             kill_processes_by_port(ports_to_clean)
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             if sandbox:
                 logger.info(
                     "Starting demo_health with remote sandbox mode enabled (features.local_sandbox=false)"
@@ -1837,13 +1848,9 @@ def start(
             logger.info(f"   Supervisor config path: {settings.supervisor.config_path}")
 
             # Reset config database and set Travel Agent configuration
-            os.environ["CUGA_MANAGER_MODE"] = "true"
+            os.environ["CUGA_INTERNAL_MANAGER_MODE"] = "true"
             os.environ["DYNACONF_POLICY__FILESYSTEM_SYNC"] = "false"
             os.environ["MCP_SERVERS_FILE"] = "none"
-
-            # Set agent name BEFORE setup so it gets saved to database
-            os.environ["CUGA_AGENT_NAME"] = "Travel Agent"
-            os.environ["CUGA_AGENT_DESCRIPTION"] = "AI-powered corporate travel planning system"
 
             from cuga.backend.server.config_store import (
                 reset_config_db,
@@ -1868,7 +1875,7 @@ def start(
                 except Exception:
                     pass
 
-                llm_cfg = {"model": os.environ.get("MODEL_NAME", "")}
+                llm_cfg = {"model": str(settings.llm.get("model_name") or "")}
                 if llm_api_key_ref:
                     llm_cfg["api_key"] = llm_api_key_ref
 
@@ -1889,7 +1896,7 @@ def start(
             logger.info("🧹 Checking for existing processes on required ports...")
             kill_processes_by_port([app_mgr.registry_port, settings.server_ports.demo])
 
-            os.environ["CUGA_HOST"] = host
+            _export_bind_host(host)
             if sandbox:
                 logger.info("Starting Travel Agent with remote sandbox mode enabled")
                 os.environ["DYNACONF_FEATURES__LOCAL_SANDBOX"] = "false"

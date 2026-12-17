@@ -47,14 +47,3 @@ def test_ingest_semaphore_caps_concurrent_parses():
     asyncio.run(run())
 
     assert peak == 2, f"expected exactly max_ingest_workers (2) in flight, got peak={peak}"
-
-
-def test_env_overrides_max_ingest_workers(monkeypatch):
-    """CUGA_MAX_INGEST_WORKERS env wins over TOML/profile so CLI/container ops
-    can tune concurrency without editing config."""
-    from cuga.backend.knowledge.config import KnowledgeConfig
-
-    monkeypatch.setenv("CUGA_MAX_INGEST_WORKERS", "7")
-    # from_settings just needs a dynaconf-like .get("knowledge", {}) — a dict does.
-    cfg = KnowledgeConfig.from_settings({"knowledge": {"enabled": True}})
-    assert cfg.max_ingest_workers == 7
