@@ -75,6 +75,16 @@ def test_only_the_returned_entries_count_not_the_query_or_descriptions():
     assert found_tool_names(history, EXE) == ["google_mail__send_email"]
 
 
+def test_found_tools_survive_the_follow_up_turn_state_round_trip():
+    """A follow-up turn rebuilds its state from ``AgentState.model_dump()`` (SDK and server). The messages keep their
+    type and tool fields there, so the tools found on an earlier turn are still found."""
+    from cuga.backend.cuga_graph.state.agent_state import AgentState
+
+    dumped = AgentState(input="", url="", chat_messages=_history()).model_dump()
+    revived = AgentState(**dumped).chat_messages
+    assert found_tool_names(revived, EXE) == ["google_mail__send_email", "files__read_file"]
+
+
 def test_nothing_found_at_the_start():
     assert found_tool_names([HumanMessage(content="task")], EXE) == []
 
