@@ -93,7 +93,7 @@ async def state(monkeypatch):
     """The published app state with a shared policy store and a stand-in for the graph build."""
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.secrets, "force_env", False)
+    monkeypatch.setattr(settings.secrets, "mode", "local")
     monkeypatch.setattr(settings.policy, "enabled", True)
     monkeypatch.setattr("cuga.backend.llm.models.create_llm_from_config", lambda config: "llm")
     storage, policy_system = await _policy_storage()
@@ -283,7 +283,7 @@ async def test_policy_file_in_the_cuga_folder_is_enforced_after_startup(monkeypa
     from cuga.backend.storage.checkpoint import CheckpointerHandle
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.secrets, "force_env", True)
+    monkeypatch.setattr(settings.secrets, "mode", "env")
     storage, policy_system = await _policy_storage()
     folder = tmp_path / ".cuga"
     PolicyFilesystemSync(cuga_folder=str(folder)).save_policy_to_file(_approval("folder_approval"))

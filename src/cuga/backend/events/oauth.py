@@ -159,24 +159,25 @@ def _env(app: str, key: str) -> str:
 
 
 def _fernet():
-    """Fernet on ``CUGA_SECRET_KEY``, or None when it is unset. Never raises — an unreadable key
-    must degrade to plaintext, not take the store down.
+    """Fernet on core's ``secrets.db_encryption_key`` (shipped ``env://CUGA_SECRET_KEY``), or None
+    when it is unset. Never raises — an unreadable key must degrade to plaintext, not take the store
+    down.
 
     Built HERE rather than imported from ``cuga.backend.storage.secrets_store``. The events package
-    imports exactly one thing from CUGA core (``resolve_secret``, via the seam) and
-    ``test_core_decoupled`` enforces it, so that the layer can run beside a different CUGA build.
+    imports only the seam's two names from CUGA core (``resolve_secret`` and ``db_encryption_key``)
+    and ``test_core_decoupled`` enforces it, so that the layer can run beside a different CUGA build.
     Same key, same algorithm, same ciphertext — interoperable with core's store, just not coupled
-    to it. The key itself comes through the seam, so ``CUGA_SECRET_KEY=vault://…`` works.
+    to it. The key comes through the seam, so a ``vault://…`` key works.
     """
     try:
         from cryptography.fernet import Fernet
     except Exception:  # noqa: BLE001 — cryptography absent → plaintext, as before
         return None
     try:
-        from .secret_seam import secret as _secret
+        from .secret_seam import db_encryption_key
     except ImportError:  # flat load (tests put the events dir on sys.path)
-        from secret_seam import secret as _secret
-    key = (_secret("CUGA_SECRET_KEY") or "").strip()
+        from secret_seam import db_encryption_key
+    key = (db_encryption_key() or "").strip()
     if not key:
         return None
     try:
@@ -188,7 +189,8 @@ def _fernet():
         # `secrets.token_urlsafe(32)` — right for GATEWAY_TOKEN, rejected by Fernet, which needs
         # 32 url-safe base64 bytes from `Fernet.generate_key()`.
         _log.error(
-            "CUGA_SECRET_KEY is set but is not a valid Fernet key — OAuth app secrets are being "
+            "secrets.db_encryption_key (CUGA_SECRET_KEY) is set but is not a valid Fernet key — "
+            "OAuth app secrets are being "
             "stored UNENCRYPTED. Generate it with: python -c \"from cryptography.fernet import "
             'Fernet; print(Fernet.generate_key().decode())"'
         )
@@ -223,7 +225,7 @@ def _dec_secret(v: str) -> str:
 class OAuthAppStore:
     """Admin-entered OAuth app credentials (client id/secret per provider), so setup is UI-only.
 
-    ``client_secret`` is ENCRYPTED AT REST with CUGA's Fernet (``CUGA_SECRET_KEY``) when a key is
+    ``client_secret`` is ENCRYPTED AT REST with CUGA's Fernet (``secrets.db_encryption_key``) when a key is
     configured — the value is stored as ``fernet:<ciphertext>``. Without a key it stays plaintext,
     which keeps dev and existing rows working; the marker prefix is what lets both live in one
     column, so this needs no migration and rows re-encrypt as they are rewritten.

@@ -12,7 +12,7 @@ from cuga.backend.server.manage_routes.helpers import policies_list_from_config
 def llm_override_for_run(llm_cfg: Any) -> dict[str, Any] | None:
     """The task-local LLM override a run of an agent applies to models built from settings.
 
-    None under ``secrets.force_env``.
+    None when ``secrets.mode`` is ``"env"``.
     """
     from cuga.backend.llm.models import llm_override_for_config
 
@@ -42,20 +42,18 @@ async def apply_published_config(app_state: Any, config: dict[str, Any]) -> None
             from cuga.config import settings
 
             _secrets = getattr(settings, "secrets", None)
-            secrets_mode = getattr(_secrets, "mode", "local") or "local"
-            force_env = bool(getattr(_secrets, "force_env", False))
+            secrets_mode = getattr(_secrets, "mode", "env") or "env"
         except Exception as _e:
             logger.debug(f"Failed to get secrets settings: {_e}")
             secrets_mode = "local"
-            force_env = False
 
-        if force_env:
+        if secrets_mode == "env":
             # Environment-owned deployments must not lose their configured model
             # when a roster/default config has no editor LLM block.
             try:
                 LLMManager()._models.clear()
             except Exception as _e:
-                logger.debug(f"Failed to clear LLM cache (force_env): {_e}")
+                logger.debug(f"Failed to clear LLM cache (secrets.mode = env): {_e}")
             app_state.current_llm = None
         else:
             try:
@@ -124,16 +122,16 @@ def apply_llm_to_state(state: Any, llm_cfg: dict) -> None:
         from cuga.config import settings
 
         _secrets = getattr(settings, "secrets", None)
-        force_env = bool(getattr(_secrets, "force_env", False))
+        env_only = getattr(_secrets, "mode", "env") == "env"
     except Exception as _e:
         logger.debug(f"Failed to get secrets settings: {_e}")
-        force_env = False
+        env_only = False
 
-    if force_env:
+    if env_only:
         try:
             LLMManager()._models.clear()
         except Exception as _e:
-            logger.debug(f"Failed to clear LLM cache (force_env): {_e}")
+            logger.debug(f"Failed to clear LLM cache (secrets.mode = env): {_e}")
         state.current_llm = None
     else:
         try:

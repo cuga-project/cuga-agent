@@ -18,6 +18,7 @@ from cuga.backend.tools_env.registry import mcp_gateway
 from cuga.backend.tools_env.registry.config.config_loader import _create_service_config
 from cuga.backend.tools_env.registry.mcp_manager.mcp_manager import MCPManager
 from cuga.backend.tools_env.registry.utils.api_utils import post_registry_call
+from cuga.config import settings
 
 pytestmark = pytest.mark.unit
 
@@ -77,7 +78,8 @@ def fake(monkeypatch):
         "gateway_settings",
         lambda: {"iam_url": f.url, "iam_verify": True, "gateway_verify": True},
     )
-    monkeypatch.setenv("CUGA_SECRET_KEY", Fernet.generate_key().decode())
+    # The key is read through settings (secrets.db_encryption_key = "env://CUGA_SECRET_KEY").
+    monkeypatch.setattr(settings.secrets, "db_encryption_key", Fernet.generate_key().decode())
     gateway_tokens._cache.clear()
     gateway_tokens._locks.clear()
     yield f
@@ -110,7 +112,7 @@ def test_idp_cookie_expires(fake):
 
 
 def test_no_cookie_without_an_encryption_key(monkeypatch):
-    monkeypatch.delenv("CUGA_SECRET_KEY", raising=False)
+    monkeypatch.setattr(settings.secrets, "db_encryption_key", None)
     assert gateway_tokens.encode_idp_cookie("idp-token", "session-a") is None
     assert not gateway_tokens.user_tokens_available()
 

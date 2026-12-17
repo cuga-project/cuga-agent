@@ -98,8 +98,26 @@ These settings hold references in `settings.toml`:
 | `service_urls.cuga_url` | connection | `CUGA_URL` |
 | `service_urls.backend_url` | connection | `CUGA_BACKEND_URL` |
 | `service_urls.api_base` | connection | `CUGA_API_BASE` |
+| `secrets.db_encryption_key` | secret | `CUGA_SECRET_KEY` |
+| `secrets.vault_token` | secret | `VAULT_TOKEN` |
 
 Set the value in the env var; its `DYNACONF_*` env var also works. A literal value for a **secret** setting in `settings.toml`, `eval_config.toml`, `settings.local.toml`, or the mode or knowledge file stops startup with an error that names the file, the setting and the env var to use (model files are not checked; an empty value is not a literal). A literal **connection** value logs a warning that names the env var.
+
+### Where secrets come from
+
+`secrets.mode` (`DYNACONF_SECRETS__MODE`) picks where a secret reference such as `OPENAI_API_KEY`, `db://name` or `vault://path` is resolved:
+
+| `secrets.mode` | Resolves from | LLM settings saved in the UI |
+|---|---|---|
+| `env` (default) | Env vars only | Ignored; the model comes from the settings files and env |
+| `local` | Vault and AWS (when configured), the DB secrets store, then env vars | Used |
+| `vault` | Vault, then env vars | Used |
+
+It replaces `secrets.force_env`: `force_env = true` is now `mode = "env"`; with `force_env = false`, keep your `mode` (`local` or `vault`).
+
+`secrets.db_encryption_key` is the Fernet key that encrypts the DB secrets store, the signed-in user's IdP token cookie and the events layer's OAuth app secrets. It defaults to `env://CUGA_SECRET_KEY`; all of these use the same key. Generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. When it is unset, the DB secrets store is off and OAuth app secrets are stored unencrypted, as before. `secrets.vault_token` (default `env://VAULT_TOKEN`) is the Vault token used with `secrets.vault_auth_method = "token"`.
+
+If you set `secrets.db_encryption_key_env` to another env var name, set `secrets.db_encryption_key = "env://THAT_NAME"` instead, or the stored secrets cannot be decrypted. Such a deployment encrypted its OAuth app secrets with `CUGA_SECRET_KEY` and its DB secrets with the other name; now both use the one key, so the data written with the other key must be entered again. Likewise, `secrets.vault_token_env = "NAME"` becomes `secrets.vault_token = "env://NAME"`.
 
 ### Env vars that stay in env
 

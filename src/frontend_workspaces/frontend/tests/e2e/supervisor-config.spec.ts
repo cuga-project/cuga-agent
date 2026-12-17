@@ -16,7 +16,7 @@ for (const model of ["", "imported-supervisor-model"]) {
         let body: object = {};
         if (url.pathname === "/api/auth/config") body = { enabled: false, authorization_enabled: false };
         else if (url.pathname === "/api/ui/config") body = { agent_registry: true, hide_cuga_logo: true };
-        else if (url.pathname === "/api/secrets/config") body = { force_env: true, mode: "local" };
+        else if (url.pathname === "/api/secrets/config") body = { force_env: true, mode: "env" };
         else if (url.pathname === "/api/agents") body = { agents: [{ id: "cuga", name: "Roster supervisor", kind: "supervisor" }] };
         else if (url.pathname === "/api/manage/config" && route.request().method() === "POST") {
           published = route.request().postDataJSON().config;

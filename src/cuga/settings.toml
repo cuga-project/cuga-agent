@@ -309,11 +309,9 @@ instance_id = ""  # Override with DYNACONF_SERVICE__INSTANCE_ID env var (e.g. K8
 tenant_id = ""  # Override with DYNACONF_SERVICE__TENANT_ID env var (multi-tenant SaaS)
 
 [secrets]
-mode = "local"  # "local" | "vault"
-force_env = true  # if true, always resolve from os.environ (ignores UI overrides and Vault)
-db_encryption_key_env = "CUGA_SECRET_KEY"
+# Replaces mode + force_env. force_env = true is now mode = "env".
+mode = "env"  # env (env vars only) | local (Vault, AWS, DB, then env) | vault (Vault, then env)
 vault_addr = ""
-vault_token_env = "VAULT_TOKEN"
 vault_auth_method = ""  # "" | token | kubernetes (env: DYNACONF_SECRETS__VAULT_AUTH_METHOD)
 vault_k8s_role = ""
 vault_k8s_mount_path = "kubernetes"
@@ -328,6 +326,9 @@ personal_keys_vault_base = ""  # overrides <cluster>/<tenant> (vault_secret_path
 personal_keys_cache_seconds = 60  # how long the agent process caches a key value
 personal_keys_owner_claim = "sub"  # token claim that identifies the key owner
 aws_region = ""
+# Moved here by the settings clean-up:
+db_encryption_key = "env://CUGA_SECRET_KEY"  # Fernet key for the DB secrets store
+vault_token = "env://VAULT_TOKEN"
 
 [auth]
 enabled = false

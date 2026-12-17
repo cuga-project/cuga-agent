@@ -55,7 +55,7 @@ def test_parse_reference_and_looks_like_secret():
     refs |= {"db://k": ("db", "k"), "vault://c/o#k": ("vault", "c/o#k"), "aws://c/o": ("aws", "c/o")}
     refs |= dict.fromkeys(["https://env://HOST", "env://not a name", "env://", "OPENAI_API_KEY", 5])
     assert {value: config_refs.parse_reference(value) for value in refs} == refs
-    plain = {"auth.role_token_source": "auto", "secrets.vault_token_env": "VAULT_TOKEN"}
+    plain = {"auth.role_token_source": "auto", "secrets.vault_auth_method": "token"}
     plain |= {"x.api_key": "env://X", "x.name": "BAAI/bge-s", "x.url": "https://e.com/" + "long/path/" * 6}
     assert not [key for key, value in plain.items() if config_refs.looks_like_secret(key, value)]
     assert config_refs.looks_like_secret("x.password", "hunter2")
@@ -927,3 +927,65 @@ def test_unused_local_siblings_warn(cfg, logged, tmp_path):
     config._warn_unused_local_siblings()
     assert [m for m in logged if "no longer loaded" in m and str(sibling) in m]
     assert not [m for m in logged if "settings.local.toml is no longer loaded" in m]
+
+
+_SECRETS_MOVES = {
+    "secrets.force_env": 'secrets.mode = "env" (true) or keep secrets.mode (false)',
+    "secrets.db_encryption_key_env": "secrets.db_encryption_key",
+    "secrets.vault_token_env": "secrets.vault_token",
+}
+
+
+@pytest.mark.parametrize(("key", "use_instead"), _SECRETS_MOVES.items())
+def test_secrets_settings_are_mode_and_two_references(key, use_instead):
+    assert config_removed.REMOVED_SETTINGS[key] == use_instead
+    shipped = tomllib.loads(PACKAGED.read_text())["secrets"]
+    assert key.split(".")[1] not in shipped
+    assert shipped["mode"] == "env"
+    assert shipped["db_encryption_key"] == "env://CUGA_SECRET_KEY"
+    assert shipped["vault_token"] == "env://VAULT_TOKEN"
+    assert list(shipped)[-2:] == ["db_encryption_key", "vault_token"]
+
+
+def test_secrets_mode_default_and_env(cfg, logged, tmp_path):
+    text = "\n".join(
+        line for line in PACKAGED.read_text().splitlines() if not line.startswith('mode = "env"')
+    )
+    assert text != PACKAGED.read_text()
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(_write(tmp_path / "settings.toml", text + "\n")))
+    # The old names are ignored (with a warning); the Validator default matches the shipped value.
+    cfg.load(DYNACONF_SECRETS__FORCE_ENV="false", DYNACONF_SECRETS__VAULT_TOKEN_ENV="MY_TOKEN")
+    assert config.settings.secrets.mode == "env"
+    warned = _removed_warnings(logged)
+    assert [m for m in warned if "secrets.force_env" in m and 'secrets.mode = "env"' in m]
+    assert [m for m in warned if "secrets.vault_token_env" in m and "use secrets.vault_token" in m]
+    for mode in ("local", "vault"):
+        cfg.load(DYNACONF_SECRETS__MODE=mode)
+        assert config.settings.secrets.mode == mode
+
+
+def test_encryption_key_and_vault_token_are_references(cfg, logged):
+    key, token = "k" * 44, "t" * 20
+    cfg.load(CUGA_SECRET_KEY=key, VAULT_TOKEN=token)
+    assert (config.settings.secrets.db_encryption_key, config.settings.secrets.vault_token) == (key, token)
+    assert {"CUGA_SECRET_KEY", "VAULT_TOKEN"} <= set(config_refs.referenced_env_names())
+    # A deployment that used another env name points the reference at it.
+    cfg.load('[secrets]\ndb_encryption_key = "env://OTHER_KEY"\n', OTHER_KEY="o" * 44)
+    assert config.settings.secrets.db_encryption_key == "o" * 44
+    cfg.mp.delenv("CUGA_SECRET_KEY")
+    cfg.mp.delenv("VAULT_TOKEN")
+    cfg.load("")
+    assert config.settings.secrets.db_encryption_key is None and config.settings.secrets.vault_token is None
+    # The old name-setting is ignored: the key still comes from secrets.db_encryption_key.
+    cfg.load(DYNACONF_SECRETS__DB_ENCRYPTION_KEY_ENV="OTHER_KEY")
+    assert config.settings.secrets.db_encryption_key is None
+    assert [m for m in _removed_warnings(logged) if "use secrets.db_encryption_key" in m]
+    assert not [m for m in logged if key in m or token in m or "o" * 44 in m]
+
+
+def test_a_literal_encryption_key_in_a_file_stops_startup(cfg):
+    with pytest.raises(config_refs.SecretLiteralError) as excinfo:
+        cfg.load('[secrets]\ndb_encryption_key = "literal-fernet-key-value-0000"\n')
+    message = str(excinfo.value)
+    assert "secrets.db_encryption_key" in message and "CUGA_SECRET_KEY" in message
+    assert "literal-fernet-key-value-0000" not in message

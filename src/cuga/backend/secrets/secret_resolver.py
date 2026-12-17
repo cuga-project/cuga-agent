@@ -40,9 +40,9 @@ def _get_secrets_settings():
 
 def _active_backends():
     sec = _get_secrets_settings()
-    if sec and getattr(sec, "force_env", False):
+    mode = getattr(sec, "mode", "env") if sec else "env"
+    if mode == "env":
         return [EnvBackend()]
-    mode = getattr(sec, "mode", "local") if sec else "local"
     if mode == "vault":
         try:
             from cuga.backend.secrets.backends.vault_backend import VaultBackend

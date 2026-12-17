@@ -18,4 +18,6 @@ SETTING_CLASSES: dict[str, tuple[str, str]] = {
     "service_urls.cuga_url": (CONNECTION, "env://CUGA_URL"),
     "service_urls.backend_url": (CONNECTION, "env://CUGA_BACKEND_URL"),
     "service_urls.api_base": (CONNECTION, "env://CUGA_API_BASE"),
+    "secrets.db_encryption_key": (SECRET, "env://CUGA_SECRET_KEY"),
+    "secrets.vault_token": (SECRET, "env://VAULT_TOKEN"),
 }

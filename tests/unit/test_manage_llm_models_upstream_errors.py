@@ -20,7 +20,7 @@ URL = "/api/manage/llm/models"
 
 @pytest.fixture
 def client(monkeypatch) -> TestClient:
-    # settings.secrets.force_env = true ships by default: the key then comes from the environment
+    # settings.secrets.mode = "env" ships by default: the key then comes from the environment
     # and no draft config is loaded.
     monkeypatch.setenv("OPENAI_API_KEY", API_KEY)
     app = FastAPI()

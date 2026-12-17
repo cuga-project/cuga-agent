@@ -66,7 +66,7 @@ def llm(monkeypatch):
     mgr._pre_instantiated_model = None
     set_current_llm_override(None)
     put(monkeypatch, llm={"model_name": "", "reasoning_effort": ""}, connections={"disable_ssl": None})
-    put(monkeypatch, secrets={"force_env": False, "mode": "local"})
+    put(monkeypatch, secrets={"mode": "local"})
     monkeypatch.delenv("OPENAI_SSL_VERIFY", raising=False)
     yield mgr
     mgr._models.clear()
@@ -153,10 +153,10 @@ def test_a_run_override_disabling_tls_reaches_the_http_clients(llm):
 
 
 @pytest.mark.parametrize("entry", ["published", "patch", "draft"])
-@pytest.mark.parametrize(("force_env", "ambient"), [(False, "ambient"), (True, "ambient"), (False, None)])
-async def test_applying_an_llm_config_never_touches_env(llm, monkeypatch, entry, force_env, ambient):
+@pytest.mark.parametrize(("mode", "ambient"), [("local", "ambient"), ("env", "ambient"), ("local", None)])
+async def test_applying_an_llm_config_never_touches_env(llm, monkeypatch, entry, mode, ambient):
     names = ("MODEL_NAME", "MODEL_TEMPERATURE", "CUGA_DISABLE_SSL")
-    put(monkeypatch, secrets={"force_env": force_env})
+    put(monkeypatch, secrets={"mode": mode})
     monkeypatch.delenv("CUGA_INTERNAL_MANAGER_MODE", raising=False)
     for name in names:
         monkeypatch.setenv(name, ambient) if ambient else monkeypatch.delenv(name, raising=False)
@@ -204,8 +204,8 @@ async def test_event_stream_runs_with_the_run_agents_model(created, monkeypatch)
             pass
 
 
-async def test_force_env_keeps_the_environment_model(created, monkeypatch):
-    put(monkeypatch, secrets={"force_env": True}, llm={"model_name": "deployment-model"})
+async def test_env_mode_keeps_the_environment_model(created, monkeypatch):
+    put(monkeypatch, secrets={"mode": "env"}, llm={"model_name": "deployment-model"})
     state = NS(agent=None, policy_system=None, current_llm="old")
     await apply.apply_published_config(state, {"llm": PUBLISHED})
     apply.apply_llm_to_state(state, PUBLISHED)

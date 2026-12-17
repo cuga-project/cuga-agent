@@ -254,11 +254,9 @@ validators = [
     Validator("storage.checkpoint_prune_interval_minutes", default=60, gte=1),
     Validator("service.instance_id", default=""),
     Validator("service.tenant_id", default=""),
-    Validator("secrets.mode", default="local"),
-    Validator("secrets.force_env", default=False),
-    Validator("secrets.db_encryption_key_env", default="CUGA_SECRET_KEY"),
+    # env: env vars only (the shipped default); local: Vault, AWS, DB, then env; vault: Vault, then env.
+    Validator("secrets.mode", default="env", is_in=["env", "local", "vault"]),
     Validator("secrets.vault_addr", default=""),
-    Validator("secrets.vault_token_env", default="VAULT_TOKEN"),
     Validator("secrets.vault_auth_method", default=""),
     Validator("secrets.vault_k8s_role", default=""),
     Validator("secrets.vault_k8s_mount_path", default="kubernetes"),
@@ -273,6 +271,9 @@ validators = [
     Validator("secrets.personal_keys_cache_seconds", default=60),
     Validator("secrets.personal_keys_owner_claim", default="sub"),
     Validator("secrets.aws_region", default=""),
+    # References: resolved from the named env var at load (None when it is unset).
+    Validator("secrets.db_encryption_key", default="env://CUGA_SECRET_KEY"),
+    Validator("secrets.vault_token", default="env://VAULT_TOKEN"),
     Validator("auth.enabled", default=False),
     # Decision 1 / Option A: with auth off, same-machine callers may reach the secrets
     # and management APIs; remote callers may not. True keeps local/dev/demo installs

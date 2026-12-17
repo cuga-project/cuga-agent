@@ -18,7 +18,6 @@ Common env:
 
     export VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=dev-root
     export DYNACONF_SECRETS__MODE=vault
-    export DYNACONF_SECRETS__FORCE_ENV=false
     export DYNACONF_SECRETS__VAULT_ADDR=http://127.0.0.1:8200
     export DYNACONF_SECRETS__VAULT_AUTH_METHOD=token
 
@@ -59,7 +58,6 @@ def vault_env(monkeypatch):
     monkeypatch.setenv("VAULT_ADDR", os.environ.get("VAULT_ADDR", "http://127.0.0.1:8200"))
     monkeypatch.setenv("VAULT_TOKEN", os.environ.get("VAULT_TOKEN", "dev-root"))
     monkeypatch.setenv("DYNACONF_SECRETS__MODE", "vault")
-    monkeypatch.setenv("DYNACONF_SECRETS__FORCE_ENV", "false")
     monkeypatch.setenv("DYNACONF_SECRETS__VAULT_ADDR", os.environ["VAULT_ADDR"])
     monkeypatch.setenv("DYNACONF_SECRETS__VAULT_AUTH_METHOD", "token")
 

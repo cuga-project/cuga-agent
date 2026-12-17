@@ -91,7 +91,7 @@ async def prepare_runtime(state: Any, config: dict, *, keep_store_when_list_empt
         for tool in tools
         if tool.get("name") and isinstance(tool.get("include"), list) and tool["include"]
     } or None
-    if getattr(getattr(settings, "secrets", None), "force_env", False):
+    if getattr(getattr(settings, "secrets", None), "mode", "env") == "env":
         prepared.current_llm = None
     else:
         llm_cfg = config.get("llm") or {}

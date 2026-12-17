@@ -46,7 +46,8 @@ env:
   DYNACONF_AUTH__IAM_PROXY_SKIP_VERIFY: "false"
   DYNACONF_STORAGE__MODE: "local"
   DYNACONF_STORAGE__POSTGRES_URL: ""
-  DYNACONF_SECRETS__FORCE_ENV: "false"
+  # Where secrets come from: env (env vars only) | local (Vault, AWS, DB, then env) | vault
+  DYNACONF_SECRETS__MODE: "local"
   DYNACONF_SECRETS__VAULT_SKIP_VERIFY: "false"
   DYNACONF_OBSERVABILITY__OPENLIT: "false"
   # Airgapped: bundled OpenLit pricing when empty; LiteLLM uses local cost map.
