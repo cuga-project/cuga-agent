@@ -56,8 +56,12 @@ def names_list_section(app_name: str, app_tools: List[StructuredTool], result_te
     )
 
 
-def render_tools_by_name(app_name: str, app_tools: List[StructuredTool], tool_names: List[str]) -> str:
-    """The find_tools markdown for the tools named in ``tool_names`` (exact name, with or without the app prefix)."""
+def render_tools_by_name(
+    app_name: str, app_tools: List[StructuredTool], tool_names: List[str], compact: bool = False
+) -> str:
+    """The find_tools markdown for the tools named in ``tool_names`` (exact name, with or without the app prefix).
+
+    ``compact`` as for a search result (see ``find_tools_compact_enabled``)."""
     from cuga.backend.cuga_graph.nodes.cuga_lite.shortlister import ShortlistCandidate, render_tools_markdown
 
     by_name = {t.name: t for t in app_tools}
@@ -81,6 +85,7 @@ def render_tools_by_name(app_name: str, app_tools: List[StructuredTool], tool_na
         app_tools,
         "load by name: " + ", ".join(str(n) for n in tool_names),
         notes,
+        compact=compact,
     )
 
 
@@ -198,7 +203,7 @@ async def create_find_tools_tool(
         """
         app_tools = list((app_to_tools_map or {}).get(app_name) or [])
         if tool_names:
-            return render_tools_by_name(app_name, app_tools, list(tool_names))
+            return render_tools_by_name(app_name, app_tools, list(tool_names), compact=compact)
         result = await _search(query, app_name)
         return str(result) + names_list_section(app_name, app_tools, str(result))
 

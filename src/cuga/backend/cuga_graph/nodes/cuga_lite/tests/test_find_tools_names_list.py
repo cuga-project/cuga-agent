@@ -59,6 +59,14 @@ def test_tools_are_loaded_by_exact_name_with_or_without_the_app_prefix_and_unkno
     assert "Not a tool of `google_mail`: nope" in text
 
 
+def test_loading_by_name_follows_compact_like_a_search():
+    full = ft.render_tools_by_name("google_mail", _tools(MAIL), ["list_emails"])
+    short = ft.render_tools_by_name("google_mail", _tools(MAIL), ["list_emails"], compact=True)
+    assert "`google_mail__list_emails`" in short
+    assert "the full schema comes with the tool" in short
+    assert "the full schema comes with the tool" not in full
+
+
 def test_only_the_loaded_tools_count_as_found_not_the_names_in_the_list():
     searched = _result("send a message", "google_mail__send_email") + ft.names_list_section(
         "google_mail", _tools(MAIL), _result("send a message", "google_mail__send_email")
