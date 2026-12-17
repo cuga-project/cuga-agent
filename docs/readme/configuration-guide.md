@@ -98,10 +98,14 @@ These settings hold references in `settings.toml`:
 | `service_urls.cuga_url` | connection | `CUGA_URL` |
 | `service_urls.backend_url` | connection | `CUGA_BACKEND_URL` |
 | `service_urls.api_base` | connection | `CUGA_API_BASE` |
+| `server.ssl_keyfile` | connection | `SSL_KEYFILE` |
+| `server.ssl_certfile` | connection | `SSL_CERTFILE` |
 | `secrets.db_encryption_key` | secret | `CUGA_SECRET_KEY` |
 | `secrets.vault_token` | secret | `VAULT_TOKEN` |
 
 Set the value in the env var; its `DYNACONF_*` env var also works. A literal value for a **secret** setting in `settings.toml`, `eval_config.toml`, `settings.local.toml`, or the mode or knowledge file stops startup with an error that names the file, the setting and the env var to use (model files are not checked; an empty value is not a literal). A literal **connection** value logs a warning that names the env var.
+
+When both `server.ssl_keyfile` and `server.ssl_certfile` are set (env `SSL_KEYFILE` and `SSL_CERTFILE`), `cuga start` serves the main server over HTTPS, and the registry and the knowledge MCP server call it with `https://`. They replace `auth.ssl_keyfile` and `auth.ssl_certfile`, which are no longer read.
 
 ### Where secrets come from
 

@@ -295,6 +295,32 @@ def test_internal_token_does_not_publish_the_backend_url(cfg, monkeypatch):
     assert mcp_server._backend_url() == "https://localhost:8123"
 
 
+@pytest.mark.unit
+def test_tls_readers_serve_https_when_both_files_are_set(cfg):
+    from cuga.backend.tools_env.registry.registry import api_registry_server
+    from cuga.cli.app_manager import AppManager
+
+    runs: list[list[str]] = []
+    manager = AppManager({}, lambda name, cmd, env: runs.append(cmd), *(lambda *a: None,) * 4)
+
+    def readers() -> tuple:
+        manager.start_demo()
+        tls = "--ssl-keyfile" in runs[-1]
+        files = (runs[-1][runs[-1].index("--ssl-keyfile") + 1], runs[-1][-1]) if tls else None
+        scheme = mcp_server._default_backend_url().split(":", 1)[0]
+        return cli._demo_uses_ssl(), files, api_registry_server._internal_demo_scheme(), scheme
+
+    cfg.load(DYNACONF_AUTH__REQUIRE_HTTPS="false")
+    assert readers() == (False, None, "http", "http")
+    cfg.load(SSL_KEYFILE="/certs/k.key", SSL_CERTFILE="/certs/c.crt")
+    assert readers() == (True, ("/certs/k.key", "/certs/c.crt"), "https", "https")
+    # The readers use the setting, not the env var read at call time.
+    cfg.mp.delenv("SSL_KEYFILE")
+    assert readers()[0] is True
+    cfg.load()
+    assert readers() == (False, None, "http", "http")
+
+
 def test_cli_hands_host_to_children_and_reads_the_sandbox_domain(cfg, monkeypatch):
     cli._export_bind_host("10.1.2.3")
     assert os.environ["DYNACONF_SERVER__HOST"] == "10.1.2.3" and "CUGA_HOST" not in os.environ

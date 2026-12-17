@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from cuga.config import DEMO_TOOLS_ROOT, PACKAGE_ROOT, settings
+from cuga.config import DEMO_TOOLS_ROOT, PACKAGE_ROOT, server_ssl_files, settings
 
 
 def _demo_app_path(*parts: str) -> str:
@@ -201,9 +201,7 @@ class AppManager:
 
     def start_demo(self, host: str = "0.0.0.0", sandbox: bool = False):
         """Start demo server. Returns process."""
-        ssl_keyfile = os.environ.get("SSL_KEYFILE", "").strip()
-        ssl_certfile = os.environ.get("SSL_CERTFILE", "").strip()
-        use_ssl = bool(ssl_keyfile and ssl_certfile)
+        ssl_files = server_ssl_files()
 
         app_import = "cuga.backend.server.main:app"
         uvicorn_args = [
@@ -213,8 +211,8 @@ class AppManager:
             "--port",
             str(self.demo_port),
         ]
-        if use_ssl:
-            uvicorn_args += ["--ssl-keyfile", ssl_keyfile, "--ssl-certfile", ssl_certfile]
+        if ssl_files:
+            uvicorn_args += ["--ssl-keyfile", ssl_files[0], "--ssl-certfile", ssl_files[1]]
 
         # Use PACKAGE_ROOT to find the root directory consistently
         project_root = os.path.abspath(os.path.join(PACKAGE_ROOT, "..", ".."))

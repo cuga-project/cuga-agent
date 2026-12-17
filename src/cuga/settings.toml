@@ -336,8 +336,6 @@ session_cookie_name = "cuga_session"
 session_max_age = 3600
 jwks_cache_ttl = 3600
 require_https = false
-ssl_keyfile = ""
-ssl_certfile = ""
 iam_proxy_url = ""
 iam_proxy_skip_verify = false
 iam_proxy_ca_bundle = ""  # PEM bundle path for IAM proxy TLS (independent of oidc_ca_bundle)
@@ -355,6 +353,9 @@ allowed_hosts = []
 
 [server]
 host = "127.0.0.1"  # Address CUGA's servers bind to; 0.0.0.0 allows external connections. Env: DYNACONF_SERVER__HOST
+# Moved here by the settings clean-up:
+ssl_keyfile = "env://SSL_KEYFILE"  # TLS key for the CUGA servers; the path lives in env
+ssl_certfile = "env://SSL_CERTFILE"  # TLS certificate for the CUGA servers; the path lives in env
 
 [service_urls]
 # How one part of CUGA finds another. The addresses live in env; None when unset.

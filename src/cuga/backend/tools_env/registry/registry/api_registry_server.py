@@ -23,7 +23,7 @@ from cuga.backend.tools_env.registry.registry.appworld_path_normalizer import (
 )
 from cuga.backend.tools_env.registry.registry.rejected_call_guard import rejected_call_guard
 from loguru import logger
-from cuga.config import settings
+from cuga.config import server_ssl_files, settings
 
 tracker = ActivityTracker()
 
@@ -35,9 +35,7 @@ default_agent_id = "cuga-default"
 
 def _internal_demo_scheme() -> str:
     auth = getattr(settings, "auth", None)
-    ssl_enabled = bool(
-        os.environ.get("SSL_KEYFILE", "").strip() and os.environ.get("SSL_CERTFILE", "").strip()
-    )
+    ssl_enabled = server_ssl_files() is not None
     return "https" if ssl_enabled or getattr(auth, "require_https", False) else "http"
 
 

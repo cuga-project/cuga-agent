@@ -1086,3 +1086,38 @@ def test_an_invalid_tracing_backend_fails_validation(cfg, logged, value):
         config.settings.validators.validate(only=["observability.tracing"])
     # An invalid value turns every backend off; it never enables both.
     assert tracing_backend() == "off" and not tracing_is("openlit") and not tracing_is("langfuse")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("key", ["ssl_keyfile", "ssl_certfile"])
+def test_server_tls_files_moved_from_auth(key):
+    assert config_removed.REMOVED_SETTINGS[f"auth.{key}"] == f"server.{key}"
+    shipped = tomllib.loads(PACKAGED.read_text())
+    assert key not in shipped["auth"]
+    assert shipped["server"][key] == f"env://{key.upper()}"
+    assert list(shipped["server"]) == ["host", "ssl_keyfile", "ssl_certfile"]
+
+
+@pytest.mark.unit
+def test_server_tls_files_from_a_real_load(cfg, logged):
+    cfg.load()
+    assert (config.settings.server.ssl_keyfile, config.settings.server.ssl_certfile) == (None, None)
+    assert config.server_ssl_files() is None
+    cfg.load(SSL_KEYFILE=" /certs/k.key ", SSL_CERTFILE="/certs/c.crt")
+    assert config.server_ssl_files() == ("/certs/k.key", "/certs/c.crt")
+    assert {"SSL_KEYFILE", "SSL_CERTFILE"} <= set(config_refs.referenced_env_names())
+    # Both files are needed; a blank one turns HTTPS off.
+    cfg.load(SSL_CERTFILE="  ")
+    assert config.server_ssl_files() is None
+    # The old auth.* keys are ignored with a warning.
+    cfg.mp.delenv("SSL_KEYFILE")
+    cfg.mp.delenv("SSL_CERTFILE")
+    cfg.load('[auth]\nssl_keyfile = "/old.key"\nssl_certfile = "/old.crt"\n')
+    assert config.server_ssl_files() is None
+    warned = _removed_warnings(logged)
+    assert [m for m in warned if "auth.ssl_keyfile" in m and "use server.ssl_keyfile" in m]
+    assert [m for m in warned if "auth.ssl_certfile" in m and "use server.ssl_certfile" in m]
+    # A literal path in a settings file is used, with the connection-literal warning.
+    cfg.load('[server]\nssl_keyfile = "/l.key"\nssl_certfile = "/l.crt"\n')
+    assert config.server_ssl_files() == ("/l.key", "/l.crt")
+    assert any("server.ssl_keyfile" in m and "SSL_KEYFILE" in m for m in logged)

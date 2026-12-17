@@ -151,4 +151,7 @@ REMOVED_SETTINGS: dict[str, str] = {
     "final_answer.instructions_base_path": (
         "final_answer.instructions_file = <instructions_base_path>/<instruction_set>/answer.md"
     ),
+    # The server TLS files are server settings, read from env through env:// references.
+    "auth.ssl_keyfile": "server.ssl_keyfile",
+    "auth.ssl_certfile": "server.ssl_certfile",
 }

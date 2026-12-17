@@ -340,8 +340,8 @@ def _trusted_local_origins() -> frozenset[str]:
     open on an unrelated, untrusted site can also reach a loopback server. Only a
     browser sends an Origin header, so a present-but-unlisted Origin is refused; a
     request with no Origin header (curl, scripts, the CLI) is unaffected by this check.
-    Both schemes are listed because start_demo serves TLS when SSL_KEYFILE/SSL_CERTFILE
-    are set (see deployment/certs/README.md).
+    Both schemes are listed because start_demo serves TLS when server.ssl_keyfile and
+    server.ssl_certfile (env SSL_KEYFILE/SSL_CERTFILE) are set (see deployment/certs/README.md).
     """
     try:
         from cuga.config import settings

@@ -19,7 +19,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from cuga.config import PACKAGE_ROOT, TRAJECTORY_DATA_DIR, get_user_data_path, settings
+from cuga.config import PACKAGE_ROOT, TRAJECTORY_DATA_DIR, get_user_data_path, server_ssl_files, settings
 from cuga.configurations.instructions_manager import InstructionsManager
 from cuga.backend.cuga_graph.policy.cli import app as policy_app
 from cuga.cli.purge_cmds import purge_app
@@ -89,7 +89,7 @@ def _warn_if_secrets_unauthenticated(service: str | None = None) -> None:
 
 
 def _demo_uses_ssl() -> bool:
-    return bool(os.environ.get("SSL_KEYFILE", "").strip() and os.environ.get("SSL_CERTFILE", "").strip())
+    return server_ssl_files() is not None
 
 
 def _demo_port() -> int:

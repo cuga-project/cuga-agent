@@ -21,6 +21,7 @@ from cuga.config_layers import (
     make_layered_settings,
 )
 from cuga.config_refs import (  # noqa: F401 - referenced_* are public API
+    env_reference_name,
     referenced_env_names,
     referenced_settings,
     resolve_references,
@@ -286,8 +287,6 @@ validators = [
     Validator("auth.session_max_age", default=3600),
     Validator("auth.jwks_cache_ttl", default=3600),
     Validator("auth.require_https", default=False),
-    Validator("auth.ssl_keyfile", default=""),
-    Validator("auth.ssl_certfile", default=""),
     Validator("auth.oidc_skip_verify", default=False),
     Validator("auth.oidc_ca_bundle", default=""),
     Validator("auth.iam_proxy_url", default=""),
@@ -340,6 +339,8 @@ validators = [
     Validator("llm.model_file", default=DEFAULT_MODEL_FILE),
     Validator("llm.model_name", default=""),
     Validator("server.host", default="127.0.0.1"),
+    Validator("server.ssl_keyfile", default="env://SSL_KEYFILE"),
+    Validator("server.ssl_certfile", default="env://SSL_CERTFILE"),
     Validator("advanced_features.use_legacy_execution", default=False),
     Validator("evolve.inherit_llm", default=True),
     Validator("events.enabled", default=False),
@@ -657,6 +658,24 @@ def resolved_benchmark() -> str:
     """
     val = getattr(getattr(settings, "evaluation", None), "benchmark", None)
     return str(val).strip() if val is not None and str(val).strip() else "default"
+
+
+def _server_file_setting(key: str) -> str:
+    """``server.<key>`` as a stripped path; an ``env://NAME`` value the load did not resolve is read from env."""
+    value = getattr(getattr(settings, "server", None), key, None)
+    text = str(value).strip() if value is not None else ""
+    name = env_reference_name(text) if text else None
+    return (os.environ.get(name) or "").strip() if name else text
+
+
+def server_ssl_files() -> tuple[str, str] | None:
+    """``(keyfile, certfile)`` when both ``server.ssl_keyfile`` and ``server.ssl_certfile`` are set, else ``None``.
+
+    Shipped as ``env://SSL_KEYFILE`` / ``env://SSL_CERTFILE``; when both are set the CUGA servers serve HTTPS.
+    """
+    keyfile = _server_file_setting("ssl_keyfile")
+    certfile = _server_file_setting("ssl_certfile")
+    return (keyfile, certfile) if keyfile and certfile else None
 
 
 if __name__ == "__main__":
