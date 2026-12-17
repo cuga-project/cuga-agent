@@ -1,3 +1,4 @@
+import functools
 import os
 
 # stdlib
@@ -24,6 +25,7 @@ from cuga.config_refs import (  # noqa: F401 - referenced_* are public API
     referenced_settings,
     resolve_references,
     warn_removed_env_names,
+    warn_removed_settings,
 )
 
 # Default HTTP timeout for OpenAI/Azure/OpenRouter LLM clients (seconds).
@@ -466,7 +468,12 @@ def _apply_sandbox_platform_fallback(obj) -> None:
         obj.set("advanced_features.sandbox_mode", "local")
 
 
-POST_LOAD_STEPS = [warn_removed_env_names, _apply_sandbox_platform_fallback, resolve_references]
+POST_LOAD_STEPS = [
+    warn_removed_env_names,
+    functools.partial(warn_removed_settings, user_layer=_is_user_layer),
+    _apply_sandbox_platform_fallback,
+    resolve_references,
+]
 
 settings, _phase_two_state = make_layered_settings(
     _phase_two_layers,

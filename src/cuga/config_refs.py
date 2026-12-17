@@ -1,4 +1,4 @@
-"""Post-load steps for :mod:`cuga.config`: removed env names, secret-class checks, references.
+"""Post-load steps for :mod:`cuga.config`: removed names and keys, secret-class checks, references.
 
 Imported very early: keep it to stdlib, dynaconf and loguru.
 """
@@ -146,6 +146,23 @@ def warn_removed_env_names(_obj: Settings | None = None, environ: Mapping[str, s
         for name in sorted(env):
             if name not in config_removed.REMOVED_ENV_NAMES and regex.fullmatch(name) and _set(env.get(name)):
                 _warn_once(f"{name} was removed; use {replacement}.")
+
+
+def warn_removed_settings(
+    obj: Settings,
+    environ: Mapping[str, str] | None = None,
+    user_layer: Callable[[LoadedLayer], bool] = is_local_layer,
+) -> None:
+    """Post-load step: warn once for each removed settings key a user file or its env var sets.
+
+    Its value is ignored. Uses the layers of the load in progress, so it works on the first load.
+    """
+    state = _state_of(obj)
+    layers = state.loaded if state is not None else []
+    env = os.environ if environ is None else environ
+    for key, replacement in config_removed.REMOVED_SETTINGS.items():
+        if key_set_by_operator(key, layers, env, user_layer=user_layer):
+            _warn_once(f"{key} was removed; use {replacement}.")
 
 
 _MISSING = object()

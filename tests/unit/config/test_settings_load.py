@@ -308,6 +308,118 @@ def test_removed_env_names_warn_once_and_change_nothing(cfg, logged):
     assert config.settings.as_dict() == before and config.default_llm != GROQ
 
 
+OLD_KEY = "removed_t01.old_knob"  # its own table: a cwd settings.toml can append it
+SHIPPED_KEY = "server_ports.demo"  # in the packaged settings.toml
+
+
+def _removed_warnings(logged: list[str]) -> list[str]:
+    return [m for m in logged if " was removed; use " in m]
+
+
+def _without(data: dict, key: str) -> dict:
+    """``data`` (a Settings.as_dict()) without ``key``; Dynaconf keeps env-set nested keys upper-case."""
+    table, leaf = key.split(".")
+    result = {k: v for k, v in data.items() if k.lower() != table}
+    if table.upper() in data:
+        result[table.upper()] = {k: v for k, v in data[table.upper()].items() if k.lower() != leaf}
+        if not result[table.upper()]:
+            del result[table.upper()]
+    return result
+
+
+@pytest.mark.parametrize(
+    ("key", "local", "env", "settings_toml"),
+    [
+        (OLD_KEY, "[removed_t01]\nold_knob = true\n", {}, None),
+        (SHIPPED_KEY, "[server_ports]\ndemo = 1234\n", {}, None),  # a local file overriding a shipped key
+        (OLD_KEY, None, {"DYNACONF_REMOVED_T01__OLD_KNOB": "true"}, None),
+        (SHIPPED_KEY, None, {"DYNACONF_SERVER_PORTS__DEMO": "1234"}, None),
+        (OLD_KEY, None, {}, "\n[removed_t01]\nold_knob = true\n"),  # a cwd settings.toml
+    ],
+    ids=["local", "local-over-shipped", "env", "env-over-shipped", "cwd-settings"],
+)
+def test_removed_settings_warn_once_and_change_nothing(cfg, logged, key, local, env, settings_toml):
+    cfg.mp.setattr(config_removed, "REMOVED_SETTINGS", {key: "new.knob instead"})
+    cfg.load()
+    assert not _removed_warnings(logged)
+    before = config.settings.as_dict()
+    if settings_toml is not None:
+        path = _write(cfg.work / "settings.toml", PACKAGED.read_text() + settings_toml)
+        cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(path))
+    cfg.load(local, **env)
+    config.settings.reload()
+    config.reload_settings()
+    assert _removed_warnings(logged) == [
+        m for m in logged if f"{key} was removed; use new.knob instead." in m
+    ]
+    assert len(_removed_warnings(logged)) == 1
+    assert _without(config.settings.as_dict(), key) == _without(before, key)  # nothing else changed
+
+
+@pytest.mark.parametrize("value", ["", "  "])
+def test_removed_settings_ignore_an_empty_env_var(cfg, logged, value):
+    cfg.mp.setattr(config_removed, "REMOVED_SETTINGS", {OLD_KEY: "new.knob"})
+    cfg.load(DYNACONF_REMOVED_T01__OLD_KNOB=value)
+    config.reload_settings()
+    assert not _removed_warnings(logged)
+
+
+def _first_leaf(data: dict, prefix: str = "") -> str:
+    for k, v in data.items():
+        path = f"{prefix}.{k}" if prefix else str(k).lower()
+        return _first_leaf(v, path) if isinstance(v, dict) and v else path
+    raise AssertionError("empty layer")
+
+
+def test_removed_settings_in_shipped_layers_do_not_warn(cfg, logged):
+    cfg.load()
+    layers = {layer.name: layer for layer in config.settings_layers()}
+    assert {"settings", "model", "mode"} <= set(layers)
+    keys = {_first_leaf(layers[name].data) for name in ("settings", "model", "mode", "knowledge")}
+    cfg.mp.setattr(config_removed, "REMOVED_SETTINGS", dict.fromkeys(keys, "new.knob"))
+    cfg.load()
+    config.reload_settings()
+    assert len(keys) >= 3 and not _removed_warnings(logged)
+
+
+def _shipped_tomls() -> list[Path]:
+    root = Path(config.PACKAGE_ROOT)
+    return [root / "settings.toml", *sorted((root / "configurations").rglob("*.toml"))]
+
+
+def _dotted_keys(data: dict, prefix: str = "") -> set[str]:
+    keys: set[str] = set()
+    for k, v in data.items():
+        path = f"{prefix}.{k}" if prefix else str(k).lower()
+        keys.add(path)
+        if isinstance(v, dict):
+            keys |= _dotted_keys(v, path)
+    return keys
+
+
+def _shipped_removed_keys() -> list[str]:
+    return [
+        f"{path}: {key}"
+        for path in _shipped_tomls()
+        for key in sorted(_dotted_keys(tomllib.loads(path.read_text())))
+        if key in config_removed.REMOVED_SETTINGS
+    ]
+
+
+def test_no_shipped_toml_uses_a_removed_setting(monkeypatch):
+    paths = {path.relative_to(config.PACKAGE_ROOT).as_posix() for path in _shipped_tomls()}
+    assert {"settings.toml", "configurations/models/settings.openai.toml"} <= paths
+    assert "configurations/modes/fast.toml" in paths
+    assert _shipped_removed_keys() == []
+    # The guard catches a row that names a shipped key: in settings.toml, a model profile, a mode overlay.
+    shipped = {SHIPPED_KEY, "agent.planner.model", "features.code_generation"}
+    monkeypatch.setattr(config_removed, "REMOVED_SETTINGS", dict.fromkeys(shipped, "x"))
+    found = _shipped_removed_keys()
+    assert any(f.startswith(str(PACKAGED)) and f.endswith(SHIPPED_KEY) for f in found)
+    assert any("settings.openai.toml: agent.planner.model" in f for f in found)
+    assert any("fast.toml: features.code_generation" in f for f in found)
+
+
 @pytest.mark.parametrize(
     ("env", "expected"),
     [

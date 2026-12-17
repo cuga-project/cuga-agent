@@ -1,4 +1,6 @@
-"""Removed env var names and what to use instead. Their values are ignored; each set name logs a warning.
+"""Removed env var names and settings keys, and what to use instead.
+
+Their values are ignored; each one an operator sets logs a warning.
 
 Pure data with no imports: :mod:`cuga.config` loads it at import time.
 """
@@ -54,3 +56,7 @@ REMOVED_ENV_PATTERNS: dict[str, str] = {
         "or final_answer.instructions (DYNACONF_FINAL_ANSWER__INSTRUCTIONS)"
     ),
 }
+
+# old.dotted.key -> what to use instead. Warns when settings.local.toml (or a non-packaged
+# settings.toml) or its DYNACONF_* env var sets the key. Shipped TOMLs must not use these keys.
+REMOVED_SETTINGS: dict[str, str] = {}
