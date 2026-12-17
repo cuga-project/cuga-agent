@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import dis
+import functools
+import inspect
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -122,11 +125,30 @@ def _outcome(name: str, message: Optional[str], answer: Optional[str]) -> str:
     return "observe"
 
 
+_RETURNS_NONE_OPS = frozenset({"RESUME", "NOP", "LOAD_CONST", "RETURN_CONST", "RETURN_VALUE"})
+
+
+@functools.lru_cache(maxsize=1024)
+def _does_nothing(function: Any) -> bool:
+    """The function's body only returns None (``return None``, ``pass``, a docstring): the default of a base class.
+    Read from the code, so it holds for ``AgentHooks`` and for a host library's own base class alike, whatever the
+    class is called."""
+    try:
+        return all(
+            ins.opname in _RETURNS_NONE_OPS
+            and (ins.opname not in ("LOAD_CONST", "RETURN_CONST") or ins.argval is None)
+            for ins in dis.get_instructions(function)
+        )
+    except Exception:
+        return False
+
+
 def _implements(hook: Any, name: str) -> bool:
-    """The hook has its own ``name`` method, not the default of the base class, which does nothing. The base class is
-    ``AgentHooks``, or a host's class of that name with the same defaults (a policy library that has its own copy)."""
-    owner = next((cls for cls in type(hook).__mro__ if name in vars(cls)), None)
-    return owner is not None and owner.__name__ != "AgentHooks"
+    """The hook has a ``name`` method that does something: not the default of a base class, which only returns None."""
+    method = getattr(type(hook), name, None)
+    if method is None:
+        return callable(getattr(hook, name, None))
+    return not (inspect.isfunction(method) and _does_nothing(method))
 
 
 @contextmanager
@@ -480,11 +502,24 @@ def wrap_tools_with_hooks(
             if span and not span.recorded:  # nothing recorded this call yet: the wrapper knows its result
                 span.update(output=result)
 
+        # The tool observation of this call. With ``record`` the wrapper records the call itself, so a record with
+        # this name from inside the tool is another call. Without it the tool inside records itself, or the recorder
+        # outside (a direct tool) does and its observation is taken (``same_call``).
+        def _observed(args: Dict[str, Any]) -> Any:
+            return tool_observation(
+                tool.name, args, app_name=app_name, accepts_record=not record, same_call=True
+            )
+
+        def _record_own(span: Any, args: Dict[str, Any], started: float, result: Any, error: Any) -> None:
+            if record and span:
+                span.accepts_record = True  # the record that follows is this call's own
+            _record(args, started, result, error)
+
         # The tool observation of the trace is opened before the hooks and closed after them, so the hooks'
         # observations and what the hooks record are nested under the call they are about.
         async def _hooked(*pos: Any, **kwargs: Any) -> Any:
             kwargs, args = _bind(pos, kwargs)
-            with tool_observation(tool.name, args, app_name=app_name) as span:
+            with _observed(args) as span:
                 _before(args)
                 started, result, error = time.time(), None, None
                 try:
@@ -493,7 +528,7 @@ def wrap_tools_with_hooks(
                     error = _failed(args, exc)
                     raise
                 finally:
-                    _record(args, started, result, error)
+                    _record_own(span, args, started, result, error)
                 _traced_result(span, result)
                 return _done(args, result)
 
@@ -502,7 +537,7 @@ def wrap_tools_with_hooks(
 
             def _hooked_sync(*pos: Any, **kwargs: Any) -> Any:
                 kwargs, args = _bind(pos, kwargs)
-                with tool_observation(tool.name, args, app_name=app_name) as span:
+                with _observed(args) as span:
                     _before(args)
                     started, result, error = time.time(), None, None
                     try:
@@ -511,7 +546,7 @@ def wrap_tools_with_hooks(
                         error = _failed(args, exc)
                         raise
                     finally:
-                        _record(args, started, result, error)
+                        _record_own(span, args, started, result, error)
                     _traced_result(span, result)
                     return _done(args, result)
 

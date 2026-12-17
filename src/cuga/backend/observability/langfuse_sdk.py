@@ -480,6 +480,11 @@ class Observation:
         self.kind = kind  # "tool": record_tool_call fills it in; "hook" and "step" are filled by their owner
         self.name = name
         self.recorded = False  # a tool observation that record_tool_call filled in
+        # A tool observation: whether a record_tool_call for this tool name from inside the call is this call's own
+        # record (a tool that records itself) and fills it in. False while only the owner's record may: a record
+        # from inside is then another call of a tool with the same name.
+        self.accepts_record = True
+        self.claimed = False  # an inner wrapper of the same call already took this observation
         self.failed = False
         self._closed = False
 
@@ -672,31 +677,57 @@ def hook_observation(hook_name: str, hook: Any, input: Any) -> Iterator[Observat
 
 @contextmanager
 def tool_observation(
-    tool_name: str, arguments: Any, *, app_name: Optional[str] = None
+    tool_name: str,
+    arguments: Any,
+    *,
+    app_name: Optional[str] = None,
+    accepts_record: bool = True,
+    same_call: bool = False,
 ) -> Iterator[Observation]:
     """Open the ``tool`` observation of a call before the call and its hooks run, and close it after them.
 
     ``record_tool_call`` for the same tool inside the block fills this observation in and makes no second one. The
     block may set the output itself when nothing recorded the call (a call that a hook blocked has none).
 
-    A wrapper inside another wrapper of the same call (lifecycle hooks inside the recorder of a direct tool) gets the
-    observation that is already open. With a caller's stock Langfuse handler on the run nothing is opened: that
-    handler owns the tool observations, and ``record_tool_call`` covers the calls it does not see.
+    Observations are matched to calls by ownership, not by name alone:
+
+    - ``accepts_record=False``: the tool inside does not record itself, so a ``record_tool_call`` with this name from
+      inside the call is another call (a tool that calls a tool of the same name) and gets an observation of its
+      own. The owner sets ``accepts_record`` to true before it records the call itself.
+    - ``same_call=True``: the caller is a wrapper around the same call as the wrapper outside it (lifecycle hooks
+      inside the recorder of a direct tool) and takes the observation that is already open. Only the first such
+      wrapper does; a later one is a new call.
+
+    With a caller's stock Langfuse handler on the run nothing is opened: that handler owns the tool observations,
+    and ``record_tool_call`` covers the calls it does not see.
     """
     current = _open.get()
-    if current is not None and current.kind == "tool" and current.name == tool_name and not current.recorded:
+    if (
+        same_call
+        and current is not None
+        and current.kind == "tool"
+        and current.name == tool_name
+        and not current.recorded
+        and not current.claimed
+    ):
+        current.claimed = True
         yield current
         return
     if not enabled() or _stock_handler_in_run():
         yield Observation(name=tool_name)
         return
-    with _opened(_start(tool_name, "tool", "tool", arguments, {"app": app_name})) as opened:
+    started = _start(tool_name, "tool", "tool", arguments, {"app": app_name})
+    started.accepts_record = accepts_record
+    with _opened(started) as opened:
         yield opened
 
 
 def traced_tool(awaitable_func: Any, tool_name: str, param_names: Optional[list] = None) -> Any:
     """Wrap an awaitable tool that nothing records (``find_tools``) so each call is one ``tool`` observation.
-    Only the trace changes: the call is not added to the tracked tool calls."""
+    Only the trace changes: the call is not added to the tracked tool calls.
+
+    When no observation could be opened before the call (a caller's stock Langfuse handler is on the run, and it
+    does not see this call either), the call is recorded when it ends, with its result, error or cancellation."""
     import functools
 
     @functools.wraps(awaitable_func)
@@ -704,10 +735,22 @@ def traced_tool(awaitable_func: Any, tool_name: str, param_names: Optional[list]
         if not enabled():
             return await awaitable_func(*args, **kwargs)
         arguments = {**dict(zip(param_names or [], args)), **kwargs}
-        with tool_observation(tool_name, arguments) as opened:
-            result = await awaitable_func(*args, **kwargs)
-            if not opened.recorded:
-                opened.update(output=result)
+        started, result, error = time.time(), None, None
+        with tool_observation(tool_name, arguments, accepts_record=False) as opened:
+            try:
+                result = await awaitable_func(*args, **kwargs)
+            except asyncio.CancelledError:
+                error = "cancelled"
+                raise
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}"
+                raise
+            finally:
+                if not opened:
+                    record_tool_call(
+                        tool_name, arguments, result, duration_ms=(time.time() - started) * 1000, error=error
+                    )
+            opened.update(output=result)
             return result
 
     return _traced
@@ -736,7 +779,13 @@ def record_tool_call(
         "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
     }
     current = _open.get()
-    if current is not None and current.kind == "tool" and current.name == tool_name and not current.recorded:
+    if (
+        current is not None
+        and current.kind == "tool"
+        and current.name == tool_name
+        and not current.recorded
+        and current.accepts_record
+    ):
         current.update(input=arguments, output=result, metadata=metadata, error=error)
         current.recorded = True
         return

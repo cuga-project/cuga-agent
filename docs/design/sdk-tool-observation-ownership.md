@@ -105,8 +105,8 @@ cuga.invoke
   step as parent too, but nothing can nest under them.
 - **Hook.** Each call of a hook method that a hook implements is one `span`
   named `hook.<name> (<hook class>)`, with the arguments as input and the decision
-  (outcome, message, answer, details) as output. A method inherited from the
-  `AgentHooks` base class (CUGA's, or a host library's class of that name) gets none. A
+  (outcome, message, answer, details) as output. A method whose body only returns
+  `None` (the default of `AgentHooks`, or of a host library's own base class) gets none. A
   hook that raises is marked as an error. The span is current while the hook
   runs, so Langfuse observations that the hook makes (events, generations,
   `observation(...)` steps, tool calls recorded with `ToolCallTracker`) are its
@@ -116,7 +116,11 @@ cuga.invoke
   owns the tool observations. Hook observations are still made, under the current
   observation.
 - `find_tools` gets a `tool` observation. It is not added to the tracked tool
-  calls.
+  calls. With a caller's stock handler, which does not see this call, it is
+  recorded when it ends.
+- **Same tool name inside a call.** An open tool observation is filled in only by
+  the record of its own call. A tool that calls another tool of the same name
+  keeps its observation, and the inner call gets one of its own under it.
 
 ## Terminal state
 
