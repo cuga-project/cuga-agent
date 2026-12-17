@@ -914,6 +914,13 @@ To add a remote agent via A2A, pass an external config in `agents`: `"analytics"
 
 You can also load agents from YAML with `CugaSupervisor.from_yaml("path/to/config.yaml")`. Enable the supervisor in `settings.toml` under `[supervisor]` when using the server.
 
+### Serving CUGA over A2A
+
+Set `a2a.enabled = true` to mount the A2A router and serve an AgentCard at `/.well-known/agent.json`. The `[a2a]` table in `settings.toml` lists the card fields.
+
+- `a2a.agent_version`: the version in the AgentCard. The shipped placeholder `"0.0.0"` (or an empty value) means the installed `cuga` package version.
+- `a2a.auth_required`: when true, the AgentCard only advertises a bearer security scheme, so A2A clients send a bearer token. CUGA does not check that token itself. Set it to true only when a gateway in front of CUGA checks the token.
+
 ### Agent Client Protocol (ACP) over stdio
 
 CUGA implements stable v1 of the [Agent Client Protocol](https://agentclientprotocol.com/) in both local stdio directions. Install the optional SDK with `pip install "cuga[acp]"` (or `uv sync --extra acp` from this repository).

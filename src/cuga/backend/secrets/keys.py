@@ -55,6 +55,22 @@ def _resolve_key_reference(value: str) -> str | None:
     if scheme == "db":
         logger.warning("secrets.db_encryption_key cannot be a db:// reference: the DB store needs the key")
         return None
+    if scheme == "env":
+        from cuga.config_refs import env_reference_name
+
+        if env_reference_name(value) is None:
+            logger.warning(
+                "secrets.db_encryption_key is not a valid env:// reference: "
+                "write env://NAME with an env var name (letters, digits and underscores)"
+            )
+        else:
+            # The load resolves the setting's env:// reference and _setting follows one more,
+            # so this value is a third env:// reference, which is not followed.
+            logger.warning(
+                "secrets.db_encryption_key: after following its env vars (CUGA_SECRET_KEY by default) "
+                "the value is still an env:// reference; put the key itself in the env var"
+            )
+        return None
     allowed = {"vault": mode in ("local", "vault"), "aws": mode == "local"}
     if not allowed.get(scheme, False):
         logger.warning(

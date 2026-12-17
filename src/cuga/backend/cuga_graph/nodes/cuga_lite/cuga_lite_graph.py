@@ -141,7 +141,7 @@ class CugaLiteState(BaseModel):
 
 class _CugaLiteLoopAdapter(CoreGraphAdapter):
     """Lite seam: messages live on ``chat_messages``; step limit from
-    ``configurable`` override else ``settings.advanced_features``."""
+    ``configurable`` override else ``settings.cuga_lite.max_steps``."""
 
     messages_key = "chat_messages"
 

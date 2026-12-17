@@ -101,3 +101,41 @@ def test_agent_card_no_security_when_auth_off(agent_card_module, base_settings):
     settings_no_auth = {**base_settings, "auth_required": False}
     card = agent_card_module.build_agent_card(settings_no_auth, skills=[])
     assert not card.security_schemes
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("configured", ["0.0.0", "", None, "  "])
+def test_agent_card_placeholder_version_is_the_package_version(
+    agent_card_module, base_settings, monkeypatch, configured
+):
+    monkeypatch.setattr(agent_card_module, "version", lambda name: "9.8.7" if name == "cuga" else "x")
+    card = agent_card_module.build_agent_card({**base_settings, "agent_version": configured}, skills=[])
+    assert card.version == "9.8.7"
+
+
+@pytest.mark.unit
+def test_agent_card_explicit_version_wins(agent_card_module, base_settings, monkeypatch):
+    monkeypatch.setattr(agent_card_module, "version", lambda name: "9.8.7")
+    card = agent_card_module.build_agent_card(base_settings, skills=[])
+    assert card.version == "1.2.3"
+
+
+@pytest.mark.unit
+def test_agent_card_version_without_package_metadata(agent_card_module, base_settings, monkeypatch):
+    def missing(name):
+        raise agent_card_module.PackageNotFoundError(name)
+
+    monkeypatch.setattr(agent_card_module, "version", missing)
+    card = agent_card_module.build_agent_card({**base_settings, "agent_version": "0.0.0"}, skills=[])
+    assert card.version == "0.0.0"
+
+
+@pytest.mark.unit
+def test_router_settings_without_a_version_use_the_package_version():
+    runner = pytest.importorskip("cuga.backend.server.a2a.runner")
+    from importlib.metadata import version
+
+    assert runner._settings_to_card_dict(object())["agent_version"] == ""
+    card_module = pytest.importorskip("cuga.backend.server.a2a.agent_card")
+    card = card_module.build_agent_card(runner._settings_to_card_dict(object()), skills=[])
+    assert card.version == version("cuga")

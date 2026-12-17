@@ -467,8 +467,10 @@ inherit_llm = true           # Evolve uses CUGA's configured LLM unless EVOLVE_*
 enabled = false                                              # Master toggle. When false, the A2A router is not mounted and the package is never imported.
 agent_name = "cuga"                                          # The name advertised in the AgentCard.
 agent_description = "CUGA agent exposed over A2A."           # Free-text description for the AgentCard.
-agent_version = "0.0.0"                                      # Version string for the AgentCard.
+agent_version = "0.0.0"                                      # Version string for the AgentCard. "0.0.0" (placeholder) or "" = the installed cuga package version.
 agent_url = "http://localhost:8000"                          # Public URL clients should hit. Override per-deployment.
-auth_required = false                                        # When true, the AgentCard advertises a bearer security scheme.
+# When true, the AgentCard only advertises a bearer security scheme, so A2A clients send a bearer token.
+# CUGA does not check that token itself: set true only when a gateway in front of CUGA checks it.
+auth_required = false
 skill_ids = ["delegate_task"]                                # Skill IDs surfaced in the AgentCard.
 supervisor_config_path = ""                                  # YAML config for the CugaSupervisor that handles A2A inbound. When empty, a placeholder runner is used.

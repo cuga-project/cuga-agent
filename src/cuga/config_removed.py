@@ -154,4 +154,6 @@ REMOVED_SETTINGS: dict[str, str] = {
     # The server TLS files are server settings, read from env through env:// references.
     "auth.ssl_keyfile": "server.ssl_keyfile",
     "auth.ssl_certfile": "server.ssl_certfile",
+    # Small fixes: a declared key that nothing read; the live setting is features.local_sandbox.
+    "advanced_features.local_sandbox": "features.local_sandbox",
 }

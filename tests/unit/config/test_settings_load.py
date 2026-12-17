@@ -1121,3 +1121,116 @@ def test_server_tls_files_from_a_real_load(cfg, logged):
     cfg.load('[server]\nssl_keyfile = "/l.key"\nssl_certfile = "/l.crt"\n')
     assert config.server_ssl_files() == ("/l.key", "/l.crt")
     assert any("server.ssl_keyfile" in m and "SSL_KEYFILE" in m for m in logged)
+
+
+# --- Small fixes: code defaults match the TOML, enum Validators, dead Validator ---
+
+
+def _validator(key: str):
+    return next(v for v in config.validators if key in v.names)
+
+
+_SHIPPED_DEFAULTS = [
+    "advanced_features.message_window_limit",
+    "advanced_features.max_input_length",
+    "advanced_features.execution_output_max_length",
+    "advanced_features.mode",
+    "advanced_features.strip_harmony_control_tokens",
+    "evolve.enabled",
+    "secrets.mode",
+    "execution.sandbox",
+    "execution.shell_backend",
+    "execution.e2b.lifecycle",
+    "supervisor.sub_agent_memory_scope",
+    "supervisor.pass_variables_a2a",
+]
+
+
+def _shipped(key: str):
+    value = tomllib.loads(PACKAGED.read_text())
+    for part in key.split("."):
+        value = value[part]
+    return value
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("key", _SHIPPED_DEFAULTS)
+def test_code_default_matches_the_shipped_value(key):
+    assert _validator(key).default == _shipped(key)
+
+
+@pytest.mark.unit
+def test_a_removed_line_reads_the_shipped_value(cfg, tmp_path):
+    changed = {
+        "message_window_limit": 500,
+        "max_input_length": 20000,
+        "execution_output_max_length": 70000,
+    }
+    lines = PACKAGED.read_text().splitlines()
+    kept = [line for line in lines if line.split("=")[0].strip() not in changed]
+    # evolve.enabled is the first "enabled =" line after [evolve].
+    evolve = kept.index("[evolve]")
+    assert kept[evolve + 1].startswith("enabled = true")
+    del kept[evolve + 1]
+    cfg.mp.setattr(
+        config, "SETTINGS_TOML_PATH", str(_write(tmp_path / "settings.toml", "\n".join(kept) + "\n"))
+    )
+    cfg.load()
+    for key, value in changed.items():
+        assert config.settings.advanced_features[key] == value
+    assert config.settings.evolve.enabled is True
+
+
+_ENUMS = [
+    (
+        "execution.sandbox",
+        ["native", "local", "opensandbox", "e2b", "execd", "Native", ""],
+        ["natve", "docker"],
+    ),
+    (
+        "execution.shell_backend",
+        ["none", "sandbox", "local", "native", "opensandbox", "e2b", "execd", "LOCAL", ""],
+        ["shell", "true"],
+    ),
+    ("advanced_features.mode", ["api", "web", "hybrid"], ["API", "browser", ""]),
+    ("execution.e2b.lifecycle", ["per-session", "single", "per-call"], ["ephemeral", "per_session"]),
+    (
+        "advanced_features.strip_harmony_control_tokens",
+        ["auto", "true", "false", "on", "off", "Auto", True, False, 1, 0],
+        ["sometimes", 2, -1],
+    ),
+    ("supervisor.sub_agent_memory_scope", ["conversation", "call", "Call", ""], ["thread", "session"]),
+    ("supervisor.pass_variables_a2a", [True, False], ["yes", 1]),
+]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("key", "value", "valid"),
+    [(key, v, True) for key, ok, _ in _ENUMS for v in ok]
+    + [(key, v, False) for key, _, bad in _ENUMS for v in bad],
+)
+def test_enum_validator(key, value, valid):
+    from dynaconf import Dynaconf
+    from dynaconf.validator import ValidationError
+
+    settings = Dynaconf()
+    settings.set(key, value)
+    if valid:
+        _validator(key).validate(settings)
+    else:
+        with pytest.raises(ValidationError, match=key.replace(".", r"\.")):
+            _validator(key).validate(settings)
+
+
+@pytest.mark.unit
+def test_the_load_reports_an_invalid_sandbox(cfg, logged):
+    cfg.load(DYNACONF_EXECUTION__SANDBOX="natve")
+    assert [m for m in logged if "execution.sandbox must be one of" in m and "'natve'" in m]
+
+
+@pytest.mark.unit
+def test_the_dead_advanced_features_local_sandbox_validator_is_gone():
+    assert not [v for v in config.validators if "advanced_features.local_sandbox" in v.names]
+    assert [v for v in config.validators if "features.local_sandbox" in v.names]
+    assert config_removed.REMOVED_SETTINGS["advanced_features.local_sandbox"] == "features.local_sandbox"

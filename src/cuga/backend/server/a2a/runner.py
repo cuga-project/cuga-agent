@@ -83,7 +83,7 @@ def _settings_to_card_dict(a2a_settings: Any) -> dict[str, Any]:
     return {
         "agent_name": getattr(a2a_settings, "agent_name", "cuga"),
         "agent_description": getattr(a2a_settings, "agent_description", "CUGA agent exposed over A2A."),
-        "agent_version": getattr(a2a_settings, "agent_version", "0.0.0"),
+        "agent_version": getattr(a2a_settings, "agent_version", ""),
         "agent_url": getattr(a2a_settings, "agent_url", "http://localhost:8000"),
         "auth_required": getattr(a2a_settings, "auth_required", False),
         "skill_ids": list(getattr(a2a_settings, "skill_ids", []) or []),

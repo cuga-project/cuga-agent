@@ -162,15 +162,17 @@ class ExecutionRouter:
             shell_choice = "none"
         elif enable_shell_tool is True and shell_choice == "none":
             shell_choice = "sandbox"
-        if shell_choice == "sandbox":
+        shell_follows_sandbox = shell_choice == "sandbox"
+        if shell_follows_sandbox:
             shell_choice = (
                 sandbox if sandbox in ("local", "native", "opensandbox", "e2b", "execd") else "native"
             )
         shell_backend: ShellBackend = shell_choice  # type: ignore[assignment]
         if shell_backend == "e2b":
             # There is no E2B shell executor; shell tools stay off rather than
-            # silently running somewhere else.
-            fallbacks.append("shell tools are off: there is no E2B shell backend (execution.sandbox = 'e2b')")
+            # silently running somewhere else. Name the setting that chose e2b.
+            chosen_by = "execution.sandbox" if shell_follows_sandbox else "execution.shell_backend"
+            fallbacks.append(f"shell tools are off: there is no E2B shell backend ({chosen_by} = 'e2b')")
             shell_backend = "none"
 
         # ── filesystem_backend ──────────────────────────────────────────────

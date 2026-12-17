@@ -117,13 +117,13 @@ Executes code in E2B remote sandbox.
 **Features:**
 - Tool serialization for remote execution
 - Variable state management
-- Multiple sandbox modes (per-session, single, ephemeral)
+- Multiple sandbox lifecycles (`execution.e2b.lifecycle`: per-session, single, per-call)
 - HTTP-based registry tool stubs
 
-**Sandbox Modes:**
+**Sandbox lifecycles (`execution.e2b.lifecycle`):**
 - `per-session`: One sandbox per thread_id (cached)
 - `single`: One global sandbox (reused)
-- `ephemeral`: New sandbox per execution (no caching)
+- `per-call`: New sandbox per execution (no caching)
 
 ## Usage Examples
 

@@ -6,6 +6,7 @@ Pure function; no I/O. The output is the JSON served at
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Mapping, Sequence
 
 from cuga.backend.server.a2a._a2a_types import (
@@ -15,6 +16,24 @@ from cuga.backend.server.a2a._a2a_types import (
     HTTPAuthSecurityScheme,
     SecurityScheme,
 )
+
+
+# The shipped a2a.agent_version; it (or an empty value) means "use the installed cuga version".
+PLACEHOLDER_AGENT_VERSION = "0.0.0"
+
+
+def _agent_version(configured: Any) -> str:
+    """Return the configured AgentCard version, or the installed cuga package version.
+
+    The package version is read here, when a card is built, not at import time.
+    """
+    text = str(configured or "").strip()
+    if text and text != PLACEHOLDER_AGENT_VERSION:
+        return text
+    try:
+        return version("cuga")
+    except PackageNotFoundError:
+        return PLACEHOLDER_AGENT_VERSION
 
 
 def _coerce_skill(spec: Mapping[str, Any]) -> AgentSkill:
@@ -51,7 +70,7 @@ def build_agent_card(
                 root=HTTPAuthSecurityScheme(
                     scheme="bearer",
                     bearer_format="JWT",
-                    description="Bearer token used by CUGA's existing chat-access dependency.",
+                    description="Bearer token, checked by a gateway in front of CUGA.",
                 )
             )
         }
@@ -59,7 +78,7 @@ def build_agent_card(
     return AgentCard(
         name=settings.get("agent_name") or "cuga",
         description=settings.get("agent_description") or "CUGA agent exposed over A2A.",
-        version=settings.get("agent_version") or "0.0.0",
+        version=_agent_version(settings.get("agent_version")),
         url=settings.get("agent_url") or "http://localhost",
         capabilities=AgentCapabilities(streaming=True),
         default_input_modes=["text"],

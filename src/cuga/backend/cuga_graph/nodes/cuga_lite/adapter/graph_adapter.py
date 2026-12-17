@@ -847,7 +847,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
         ):
             # Mode violation: never execute code here. Exactly one corrective turn
             # (charged as a step); a second fence is delivered as the answer, so a
-            # fence-happy model cannot loop to cuga_lite_max_steps. Only Python
+            # fence-happy model cannot loop to cuga_lite.max_steps. Only Python
             # blocks count — a ```json or ```text snippet in an answer is fine.
             violations = prior_violations + 1
             logger.warning(

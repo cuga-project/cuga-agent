@@ -284,7 +284,7 @@ def context_fraction_setting(name: str) -> float:
     except (TypeError, ValueError):
         fraction = math.nan
     if not math.isfinite(fraction) or not 0 < fraction <= 1:
-        logger.warning("Invalid {} {!r}; using {}", name, value, DEFAULT_CONTEXT_FRACTION)
+        logger.warning("Invalid reflection.{} {!r}; using {}", name, value, DEFAULT_CONTEXT_FRACTION)
         return DEFAULT_CONTEXT_FRACTION
     return fraction
 

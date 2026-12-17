@@ -132,6 +132,22 @@ def test_e2b_sandbox_turns_shell_off_and_keeps_the_workspace_on_the_host() -> No
     assert any("e2b" in f.lower() for f in plan.fallbacks)
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("shell_backend", "sandbox", "named", "not_named"),
+    [
+        ("sandbox", "e2b", "execution.sandbox = 'e2b'", "execution.shell_backend"),
+        ("e2b", "native", "execution.shell_backend = 'e2b'", "execution.sandbox"),
+    ],
+)
+def test_e2b_shell_note_names_the_setting_that_chose_it(shell_backend, sandbox, named, not_named) -> None:
+    plan = ExecutionRouter.resolve(_settings(shell_backend=shell_backend, sandbox=sandbox))
+    assert plan.shell_backend == "none"
+    note = next(f for f in plan.fallbacks if "E2B shell" in f)
+    assert named in note
+    assert not_named not in note
+
+
 def test_shell_backend_native_when_enabled_default_mode() -> None:
     plan = ExecutionRouter.resolve(_settings(shell_backend="sandbox", sandbox="native"))
     assert plan.shell_backend == "native"

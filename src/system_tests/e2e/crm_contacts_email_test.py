@@ -8,14 +8,13 @@ from system_tests.e2e.base_crm_test import BaseCRMTestServerStream
 class TestCRMContactsEmailWorkflow(BaseCRMTestServerStream):
     """CRM write+email workflow with find_tools OFF.
 
-    The raised thresholds below keep tool shortlisting disabled.
+    The raised threshold below keeps tool shortlisting disabled.
     ``crm_contacts_email_test_find_tools.py`` runs the same query with the default
     threshold so find_tools is exercised; keep the two in sync.
     """
 
     test_env_vars = {
         "DYNACONF_ADVANCED_FEATURES__SHORTLISTING_TOOL_THRESHOLD": "100",
-        "DYNACONF_ADVANCED_FEATURES__LITE_MODE_TOOL_THRESHOLD": "40",
         "DYNACONF_POLICY__ENABLED": "false",
     }
 

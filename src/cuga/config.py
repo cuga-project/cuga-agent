@@ -161,6 +161,39 @@ def get_all_paths(config, parent_key=""):
     return paths
 
 
+def _one_of(*allowed: str, case_insensitive: bool = False, empty: bool = False):
+    """A Validator condition: a string in ``allowed``; "" too when ``empty`` (the readers treat it as unset)."""
+    choices = frozenset(a.lower() for a in allowed) if case_insensitive else frozenset(allowed)
+
+    def condition(value) -> bool:
+        if not isinstance(value, str):
+            return False
+        text = value.strip().lower() if case_insensitive else value
+        return (empty and text == "") or text in choices
+
+    return condition
+
+
+def _one_of_message(key: str, *allowed: str) -> str:
+    return f"{key} must be one of {', '.join(allowed)} but it is {{value!r}}"
+
+
+_SANDBOXES = ("native", "local", "opensandbox", "e2b", "execd")
+_SHELL_BACKENDS = ("none", "sandbox", *_SANDBOXES)
+_E2B_LIFECYCLES = ("per-session", "single", "per-call")
+# harmony_handling_enabled() reads true/false as booleans and these strings case-insensitively.
+_HARMONY_MODES = ("auto", "true", "false", "on", "off", "yes", "no", "1", "0")
+_MEMORY_SCOPES = ("conversation", "call")
+_ADVANCED_MODES = ("api", "web", "hybrid")
+
+
+def _harmony_mode(value) -> bool:
+    # Dynaconf parses a DYNACONF_ value of 1 or 0 to an int; harmony.py reads str(value).
+    if isinstance(value, bool) or (isinstance(value, int) and value in (0, 1)):
+        return True
+    return _one_of(*_HARMONY_MODES, case_insensitive=True)(value)
+
+
 # Use PACKAGE_ROOT for all file paths to ensure they work regardless of where the app is started
 validators = [
     Validator("eval_config.headless", default=False),
@@ -169,6 +202,8 @@ validators = [
     Validator("features.thoughts", default=True),
     Validator("features.code_generation", default="accurate"),
     Validator("advanced_features.registry", default=True),
+    # Readers compare it exactly (settings.advanced_features.mode == "api").
+    Validator("advanced_features.mode", default="api", is_in=list(_ADVANCED_MODES)),
     # One tracing backend at a time: off, openlit (OpenTelemetry/OTLP) or langfuse (LangChain callback).
     Validator("observability.tracing", default="off", is_in=["off", "openlit", "langfuse"]),
     Validator("observability.pricing_json", default=""),
@@ -191,15 +226,21 @@ validators = [
     Validator("advanced_features.tracker_enabled", default=False),
     Validator("advanced_features.run_receipt", default=False),
     Validator("advanced_features.litellm_prompt_caching", default=False),
-    Validator("advanced_features.local_sandbox", default=True),
-    Validator("advanced_features.message_window_limit", default=20),
-    Validator("advanced_features.max_input_length", default=50000),
+    # Defaults match the shipped values.
+    Validator("advanced_features.message_window_limit", default=500),
+    Validator("advanced_features.max_input_length", default=20000),
     Validator("advanced_features.enable_web_search", default=False),
-    Validator("advanced_features.execution_output_max_length", default=35000),
+    Validator("advanced_features.execution_output_max_length", default=70000),
     Validator("advanced_features.context_window_discovery", default=True),
     Validator("advanced_features.enable_filesystem_tools", default=False),
     # Where code, shell, filesystem tools and the workspace run; defaults match the shipped values.
-    Validator("execution.sandbox", default="native"),
+    # Case-insensitive like the resolver; "" means native. A typo used to fall back to native silently.
+    Validator(
+        "execution.sandbox",
+        default="native",
+        condition=_one_of(*_SANDBOXES, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("execution.sandbox", *_SANDBOXES)},
+    ),
     Validator("execution.sandbox_timeout", default=30, is_type_of=int, gt=0),
     Validator("execution.execd.url", default=""),
     Validator("execution.execd.api_key", default=""),
@@ -208,7 +249,7 @@ validators = [
     Validator("execution.execd.package_index", default=""),
     Validator("execution.execd.callback_url", default=""),
     Validator("execution.execd.execution_timeout", default=120, is_type_of=int, gte=0),
-    Validator("execution.e2b.lifecycle", default="per-session"),
+    Validator("execution.e2b.lifecycle", default="per-session", is_in=list(_E2B_LIFECYCLES)),
     Validator("execution.e2b.idle_ttl", default=600),
     Validator("execution.e2b.max_age", default=86400),
     Validator("execution.e2b.ttl_buffer", default=60),
@@ -234,7 +275,14 @@ validators = [
     Validator("reflection.verify_timeout", default=60),
     Validator("reflection.context_fraction", default=0.70),
     Validator("reflection.verify_context_fraction", default=0.70),
-    Validator("advanced_features.strip_harmony_control_tokens", default="auto"),
+    Validator(
+        "advanced_features.strip_harmony_control_tokens",
+        default="auto",
+        condition=_harmony_mode,
+        messages={
+            "condition": _one_of_message("advanced_features.strip_harmony_control_tokens", *_HARMONY_MODES)
+        },
+    ),
     Validator("features.chat", default=True),
     Validator("playwright_args", default=[]),
     Validator("server_ports.registry_host", default=None),
@@ -301,7 +349,12 @@ validators = [
     # Explicit execution axes; "" (shipped) means unset: follow execution.sandbox.
     # shell_backend "none" (shipped) means no shell tools; "sandbox" follows execution.sandbox.
     Validator("execution.python_backend", default=""),
-    Validator("execution.shell_backend", default="none"),
+    Validator(
+        "execution.shell_backend",
+        default="none",
+        condition=_one_of(*_SHELL_BACKENDS, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("execution.shell_backend", *_SHELL_BACKENDS)},
+    ),
     Validator("execution.filesystem_backend", default=""),
     Validator("execution.workspace_root", default=""),
     Validator("advanced_features.builtin_tools", default=["knowledge"]),
@@ -327,7 +380,7 @@ validators = [
     Validator("shortlister.embedding_provider", default="local"),
     Validator("shortlister.embedding_model", default="BAAI/bge-small-en-v1.5"),
     # Evolve integration
-    Validator("evolve.enabled", default=False),
+    Validator("evolve.enabled", default=True),
     Validator("evolve.url", default="http://127.0.0.1:8201/sse"),
     Validator("evolve.mode", default="auto"),
     Validator("evolve.app_name", default="evolve"),
@@ -364,7 +417,14 @@ validators = [
     Validator("supervisor.delegation_execution_timeout", default=300, is_type_of=int, gt=0),
     Validator("supervisor.registry_enabled", default=False),
     Validator("supervisor.roster_path", default=""),
-    Validator("supervisor.sub_agent_memory_scope", default="conversation"),
+    # normalize_memory_scope() lowercases it; "" means conversation.
+    Validator(
+        "supervisor.sub_agent_memory_scope",
+        default="conversation",
+        condition=_one_of(*_MEMORY_SCOPES, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("supervisor.sub_agent_memory_scope", *_MEMORY_SCOPES)},
+    ),
+    Validator("supervisor.pass_variables_a2a", default=False, is_type_of=bool),
 ]
 
 EVAL_CONFIG_TOML_PATH = _find_config_file("eval_config.toml", "EVAL_CONFIG_TOML_PATH")

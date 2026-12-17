@@ -170,6 +170,43 @@ def test_an_unresolved_env_default_is_read_from_env(monkeypatch, secrets):
     assert (keys.db_encryption_key(), keys.vault_token()) == ("k", "t")
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("setting", "env", "expected_text"),
+    [
+        # After _setting follows the env var, the value is still env://: say so, not "secrets.mode".
+        ("env://MY_TEST_KEY", {"MY_TEST_KEY": "env://OTHER_KEY", "OTHER_KEY": "k"}, "still an env://"),
+        ("env://not a name", {}, "not a valid env:// reference"),
+    ],
+)
+def test_an_env_reference_key_warns_what_is_wrong(monkeypatch, secrets, setting, env, expected_text):
+    warnings: list[str] = []
+    monkeypatch.setattr(keys.logger, "warning", lambda message, *args: warnings.append(message.format(*args)))
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    secrets(mode="local", db_encryption_key=setting)
+    assert keys.db_encryption_key() is None
+    assert len(warnings) == 1
+    assert expected_text in warnings[0]
+    assert "secrets.mode" not in warnings[0]
+    assert "OTHER_KEY" not in warnings[0]
+
+
+@pytest.mark.unit
+def test_a_real_load_follows_two_env_references_for_the_key(cfg, logged):
+    """The load resolves env://CUGA_SECRET_KEY; db_encryption_key() follows one more env:// level."""
+    cfg.load(CUGA_SECRET_KEY="env://T15_KEY_A", T15_KEY_A="abc")
+    assert config.settings.secrets.db_encryption_key == "env://T15_KEY_A"
+    assert keys.db_encryption_key() == "abc"
+    # A third level is not followed: the key is unset and the warning says why.
+    cfg.load(CUGA_SECRET_KEY="env://T15_KEY_A", T15_KEY_A="env://T15_KEY_B", T15_KEY_B="abc")
+    assert config.settings.secrets.db_encryption_key == "env://T15_KEY_A"
+    assert keys.db_encryption_key() is None
+    warned = [m for m in logged if "secrets.db_encryption_key" in m]
+    assert [m for m in warned if "still an env:// reference" in m]
+    assert not [m for m in warned if "secrets.mode" in m or "abc" in m]
+
+
 # --- Vault token ---
 
 
