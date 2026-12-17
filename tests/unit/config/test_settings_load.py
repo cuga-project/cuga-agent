@@ -1026,6 +1026,23 @@ def test_tracing_default_and_env(cfg, logged, tmp_path):
         assert [b for b in ("openlit", "langfuse") if tracing_is(b)] == [backend]
 
 
+def test_reasoning_effort_is_llm_thinking_effort(cfg, logged):
+    assert config_removed.REMOVED_SETTINGS["llm.reasoning_effort"] == "llm.thinking.effort (same value)"
+    assert config_removed.REMOVED_ENV_NAMES["REASONING_EFFORT"].startswith("llm.thinking.effort ")
+    assert "DYNACONF_LLM__THINKING__EFFORT" in config_removed.REMOVED_ENV_NAMES["REASONING_EFFORT"]
+    shipped = tomllib.loads(PACKAGED.read_text())
+    assert "reasoning_effort" not in shipped["llm"]
+    assert shipped["llm"]["thinking"]["effort"] == ""
+    # The old key is ignored (with a warning); the new key is read.
+    cfg.load(DYNACONF_LLM__REASONING_EFFORT="high")
+    assert config.settings.llm.thinking.effort == ""
+    assert [
+        m for m in _removed_warnings(logged) if "llm.reasoning_effort" in m and "llm.thinking.effort" in m
+    ]
+    cfg.load(DYNACONF_LLM__THINKING__EFFORT="high")
+    assert config.settings.llm.thinking.effort == "high"
+
+
 @pytest.mark.parametrize("value", ["both", "true", "OpenLit", ""])
 def test_an_invalid_tracing_backend_fails_validation(cfg, logged, value):
     from dynaconf.validator import ValidationError

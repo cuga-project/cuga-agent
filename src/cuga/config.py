@@ -339,7 +339,6 @@ validators = [
     Validator("connections.llm_http_timeout", default=DEFAULT_LLM_HTTP_TIMEOUT),
     Validator("llm.model_file", default=DEFAULT_MODEL_FILE),
     Validator("llm.model_name", default=""),
-    Validator("llm.reasoning_effort", default=""),
     Validator("server.host", default="127.0.0.1"),
     Validator("advanced_features.use_legacy_execution", default=False),
     Validator("evolve.inherit_llm", default=True),

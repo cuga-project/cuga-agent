@@ -67,9 +67,9 @@ Parent folders, including the git repository root, are not searched: run CUGA fr
 
 - `llm.model_file` chooses the model file, for example `settings.groq.toml`. Env: `DYNACONF_LLM__MODEL_FILE`.
 - `llm.model_name` sets the model name for every agent role. Empty means the name in the model file. Env: `DYNACONF_LLM__MODEL_NAME`.
-- `llm.reasoning_effort` sets the reasoning effort (RITS). Env: `DYNACONF_LLM__REASONING_EFFORT`.
+- `llm.thinking.effort` sets the reasoning effort (`low`, `medium` or `high`), sent as `reasoning_effort` to LiteLLM and RITS. RITS sends it even when `llm.thinking.enabled` is false. It replaces `llm.reasoning_effort`. Env: `DYNACONF_LLM__THINKING__EFFORT`.
 
-Put them in the `[llm]` table of `settings.local.toml`, or set the `DYNACONF_LLM__*` env vars. The provider's API key and endpoint (`OPENAI_API_KEY`, `GROQ_API_KEY`, `WATSONX_URL`, ...) stay in `.env`.
+Put them in the `[llm]` (or `[llm.thinking]`) table of `settings.local.toml`, or set the `DYNACONF_LLM__*` env vars. The provider's API key and endpoint (`OPENAI_API_KEY`, `GROQ_API_KEY`, `WATSONX_URL`, ...) stay in `.env`.
 
 ### References: env://, db://, vault://, aws://
 
@@ -141,7 +141,7 @@ These env vars were removed. CUGA ignores their values and logs one warning for 
 |---|---|
 | `AGENT_SETTING_CONFIG` | `llm.model_file` (`DYNACONF_LLM__MODEL_FILE`) |
 | `MODEL_NAME` | `llm.model_name` (`DYNACONF_LLM__MODEL_NAME`) |
-| `REASONING_EFFORT` | `llm.reasoning_effort` (`DYNACONF_LLM__REASONING_EFFORT`) |
+| `REASONING_EFFORT` | `llm.thinking.effort` (`DYNACONF_LLM__THINKING__EFFORT`) |
 | `CUGA_LLM_HTTP_TIMEOUT`, `LLM_HTTP_TIMEOUT` | `connections.llm_http_timeout` (`DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT`) |
 | `STORAGE_EMBEDDING_PROVIDER`, `POLICY_EMBEDDING_PROVIDER` | `storage.embedding.provider` (`DYNACONF_STORAGE__EMBEDDING__PROVIDER`) |
 | `STORAGE_EMBEDDING_MODEL`, `POLICY_EMBEDDING_MODEL` | `storage.embedding.model` (`DYNACONF_STORAGE__EMBEDDING__MODEL`) |

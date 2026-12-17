@@ -414,7 +414,6 @@ llm_http_timeout = 61  # Seconds; OpenAI/Azure/OpenRouter/LiteLLM (see DEFAULT_L
 # Model choice. Put a personal choice in settings.local.toml.
 model_file = "settings.openai.toml"  # Model file under configurations/models/. Env: DYNACONF_LLM__MODEL_FILE
 model_name = ""  # Model name for every agent role; empty = the model file's. Env: DYNACONF_LLM__MODEL_NAME
-reasoning_effort = ""  # Reasoning effort (RITS); empty = not sent. Env: DYNACONF_LLM__REASONING_EFFORT
 # Moved here by the settings clean-up:
 # Prefer LiteLLM bundled model cost map (avoids raw.githubusercontent.com fetch).
 # Env: DYNACONF_LLM__LITELLM_LOCAL_MODEL_COST_MAP
@@ -434,7 +433,8 @@ base_backoff_s = 2  # Initial exponential backoff base (seconds) before jitter. 
 # default, or the model's own timeout) and llm.resilience.deadline_s, which caps every retry, or
 # long answers fail with a timeout. Temperature is not sent while thinking is on.
 enabled = false    # Set true to send reasoning_effort or thinking. Env: DYNACONF_LLM__THINKING__ENABLED
-effort = ""        # Reasoning effort level (e.g. "low", "medium", "high"); sent as reasoning_effort when set. Env: DYNACONF_LLM__THINKING__EFFORT
+# RITS sends effort even when enabled is false.
+effort = ""  # low | medium | high; sent as reasoning_effort (LiteLLM and RITS). Env: DYNACONF_LLM__THINKING__EFFORT
 budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10000); sent as thinking={"type": "enabled", "budget_tokens": N} when > 0. Env: DYNACONF_LLM__THINKING__BUDGET_TOKENS
 
 [llm.request_params]

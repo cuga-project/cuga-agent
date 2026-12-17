@@ -11,7 +11,7 @@ from __future__ import annotations
 _MOVED_TO_SETTINGS: dict[str, str] = {
     "AGENT_SETTING_CONFIG": "llm.model_file",
     "MODEL_NAME": "llm.model_name",
-    "REASONING_EFFORT": "llm.reasoning_effort",
+    "REASONING_EFFORT": "llm.thinking.effort",
     "CUGA_LLM_HTTP_TIMEOUT": "connections.llm_http_timeout",
     "LLM_HTTP_TIMEOUT": "connections.llm_http_timeout",
     "STORAGE_EMBEDDING_PROVIDER": "storage.embedding.provider",
@@ -144,4 +144,6 @@ REMOVED_SETTINGS: dict[str, str] = {
     # One tracing backend at a time: observability.tracing = off | openlit | langfuse.
     "advanced_features.langfuse_tracing": 'observability.tracing = "langfuse"',
     "observability.openlit": 'observability.tracing = "openlit"',
+    # Reasoning effort is one setting, llm.thinking.effort, for LiteLLM and RITS.
+    "llm.reasoning_effort": "llm.thinking.effort (same value)",
 }

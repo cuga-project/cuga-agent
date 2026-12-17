@@ -550,9 +550,11 @@ _PLATFORMS_USING_LLM_MODEL_NAME = frozenset(_DEFAULT_MODEL_NAMES)
 
 
 def _configured_llm_setting(key: str) -> str:
-    """Return ``settings.llm.<key>`` as a stripped string; empty when unset."""
+    """Return ``settings.llm.<key>`` (``key`` may be dotted) as a stripped string; empty when unset."""
     try:
-        value = settings.llm.get(key)
+        value = settings.llm
+        for part in key.split("."):
+            value = value.get(part)
     except Exception:
         return ""
     return str(value).strip() if value else ""
@@ -1478,10 +1480,11 @@ class LLMManager:
                 include_extra=True,
             )
             # Supported values differ per model; RITS rejects an unsupported level with a 400.
-            configured_effort = _configured_llm_setting("reasoning_effort")
+            # RITS sends llm.thinking.effort without checking llm.thinking.enabled.
+            configured_effort = _configured_llm_setting("thinking.effort")
             if configured_effort:
                 rits_params["reasoning_effort"] = configured_effort
-                logger.info(f"Using llm.reasoning_effort from settings: {configured_effort}")
+                logger.info(f"Using llm.thinking.effort from settings: {configured_effort}")
             # Reasoning-preserving subclass, as the openai/openrouter/minimax
             # branches use: plain ChatOpenAI discards the provider's reasoning
             # field during message conversion.

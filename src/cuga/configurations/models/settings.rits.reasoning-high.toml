@@ -6,7 +6,7 @@
 # values so an A/B against it has reasoning as the variable, not the budget.
 #
 # Use with:  DYNACONF_LLM__MODEL_FILE="settings.rits.reasoning-high.toml"
-# Or per-run without switching profile:  DYNACONF_LLM__REASONING_EFFORT=high
+# Or per-run without switching profile:  DYNACONF_LLM__THINKING__EFFORT=high
 #
 # Mistral accepts only 'none' and 'high'; low/medium/xhigh/max return a 400 even
 # though the generic validator advertises them. Whether an endpoint HONORS the

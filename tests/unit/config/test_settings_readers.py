@@ -65,7 +65,8 @@ def llm(monkeypatch):
     mgr._models.clear()
     mgr._pre_instantiated_model = None
     set_current_llm_override(None)
-    put(monkeypatch, llm={"model_name": "", "reasoning_effort": ""}, connections={"disable_ssl": None})
+    put(monkeypatch, llm={"model_name": ""}, connections={"disable_ssl": None})
+    monkeypatch.setitem(settings.llm.thinking, "effort", "")
     put(monkeypatch, secrets={"mode": "local"})
     monkeypatch.delenv("OPENAI_SSL_VERIFY", raising=False)
     yield mgr
@@ -107,10 +108,15 @@ def test_model_name_precedence(llm, monkeypatch, model_settings, platform, setti
         assert llm._get_model_name(model_settings, platform) == expected
 
 
+@pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("effort", ["high", ""])
-def test_reasoning_effort_reaches_the_rits_client(llm, monkeypatch, effort):
+def test_reasoning_effort_reaches_the_rits_client(llm, monkeypatch, effort, enabled):
+    # RITS sends llm.thinking.effort whether or not llm.thinking.enabled is set; old names do nothing.
     monkeypatch.setenv("REASONING_EFFORT", "low")
-    put(monkeypatch, llm={"reasoning_effort": effort})
+    monkeypatch.setenv("DYNACONF_LLM__REASONING_EFFORT", "low")
+    put(monkeypatch, llm={"reasoning_effort": "low"})
+    monkeypatch.setitem(settings.llm.thinking, "effort", effort)
+    monkeypatch.setitem(settings.llm.thinking, "enabled", enabled)
     with patch("cuga.backend.llm.models._get_reasoning_chat_openai") as factory:
         llm._create_llm_instance({"platform": "rits", "model_name": "m", "max_tokens": 1, "url": "http://r"})
     assert factory.return_value.call_args.kwargs.get("reasoning_effort") == (effort or None)
