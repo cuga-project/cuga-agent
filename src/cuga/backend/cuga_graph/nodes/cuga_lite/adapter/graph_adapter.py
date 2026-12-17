@@ -104,6 +104,9 @@ FC_BUDGET_CALL_REPLY = (
 )
 FC_UNANSWERED_CALL_REPLY = "No result was recorded for this call."
 
+# Metadata key: the tools found or called so far in the thread, for dynamic binding (cuga_lite_fc_dynamic_tools).
+FC_FOUND_TOOLS_KEY = "fc_found_tools"
+
 
 def _message_role(m: Any) -> str:
     if isinstance(m, dict):
@@ -401,12 +404,23 @@ class AgentGraphAdapter(CoreGraphAdapter):
             ):
                 # Dynamic binding: find_tools plus the tools found or called so far in this thread,
                 # read from the history on every model call (no shortlister round-trip while under the cap).
+                history = getattr(state, "chat_messages", None)
+                executable = list(ctx["_lc_bind_tools_executable_names"])
+                app_of = ctx.get("_lc_bind_tools_app_of") or {}
+                # Context summarization replaces the early turns of the history, so the found and called
+                # tools are also kept in the metadata, which call_model persists with each step and turn.
+                meta = self.get_metadata(state)
+                known = list(
+                    dict.fromkeys(
+                        [
+                            *(meta.get(FC_FOUND_TOOLS_KEY) or []),
+                            *found_tool_names(history, executable, app_of),
+                        ]
+                    )
+                )
+                self.set_metadata(state, {**meta, FC_FOUND_TOOLS_KEY: known})
                 found = dynamic_tool_names(
-                    getattr(state, "chat_messages", None),
-                    list(ctx["_lc_bind_tools_executable_names"]),
-                    dyn,
-                    ctx.get("_lc_bind_tools_app_of") or {},
-                    bind_tools_max_count_from_settings(),
+                    history, executable, dyn, app_of, bind_tools_max_count_from_settings(), found=known
                 )
                 configurable = {
                     **(configurable or {}),
@@ -930,16 +944,23 @@ def dynamic_tool_names(
     mode: Any,
     app_of: Optional[Dict[str, str]] = None,
     max_count: int = 0,
+    found: Optional[List[str]] = None,
 ) -> List[str]:
     """Tools to bind next to find_tools: ``True`` = the tools found or called so far; ``"apps"`` = every
     executable tool of each app searched (find_tools ``app_name``) or used so far. Executable tools of no app
     are always included.
 
+    ``found`` is the thread's found and called tools when the caller keeps them (they can outlive the history
+    turns that named them); by default they are read from ``messages``.
+
     When the ``"apps"`` set plus find_tools would exceed the bind cap ``max_count`` (> 0), the found and called
     tools are bound instead: over the cap, the shortlister re-ranks against the first user message and could
     drop a tool the thread has already found or used.
     """
-    found = found_tool_names(messages, executable, app_of)
+    if found is None:
+        found = found_tool_names(messages, executable, app_of)
+    else:
+        found = [n for n in found if n in executable]
     # Tools of no app (spawn_agent, get_agent_result and other in-graph tools) are never found by an app
     # search, so they are bound always; without this the prompt names a tool the model cannot call.
     # find_tools itself is bound through cuga_lite_bind_tools_include_find_tools.

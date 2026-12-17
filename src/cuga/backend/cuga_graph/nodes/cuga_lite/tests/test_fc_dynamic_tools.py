@@ -214,3 +214,107 @@ def test_apps_mode_over_the_cap_binds_the_found_tools_instead():
         "get_agent_result",
     ], "at the cap the app-wide set still fits"
     assert len(dynamic_tool_names(_history(), EXE_WITH_IN_GRAPH, "apps", max_count=0)) == 5, "cap off"
+
+
+# -- the bound set over a whole run, through the real CugaLite graph ---------------------------------------------
+
+
+class _Bound:
+    def __init__(self, model):
+        self._model = model
+
+    async def ainvoke(self, messages, config=None, **kwargs):
+        return self._model.next_reply()
+
+
+class _ScriptedModel:
+    """Queued replies; records the tool names bound for each model call."""
+
+    def __init__(self, replies):
+        self._replies = list(replies)
+        self.bound: list = []
+
+    def bind_tools(self, tools, **kwargs):
+        self.bound.append([getattr(t, "name", str(t)) for t in tools])
+        return _Bound(self)
+
+    def next_reply(self):
+        assert self._replies, "the run asked for more model calls than scripted"
+        return self._replies.pop(0)
+
+
+def _crm_provider():
+    def make(name):
+        def run(account_id: str) -> str:
+            return f"{name} {account_id}"
+
+        return StructuredTool.from_function(func=run, name=name, description=f"{name} tool")
+
+    tools = [make(n) for n in ("crm_get_account", "crm_list_contacts", "crm_update_account")]
+    from cuga.backend.cuga_graph.nodes.cuga_lite.providers.base import AppDefinition
+
+    provider = MagicMock()
+    provider.get_all_tools = AsyncMock(return_value=tools)
+    provider.get_apps = AsyncMock(return_value=[AppDefinition(name="crm", description="CRM")])
+    provider.get_tools = AsyncMock(return_value=tools)
+    return provider
+
+
+def _call(name, args, call_id):
+    return AIMessage(
+        content="", tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}]
+    )
+
+
+@pytest.mark.asyncio
+async def test_found_tools_stay_bound_after_context_summarization(monkeypatch):
+    """Summarization replaces the turn where a tool was found; the tool must stay bound for the rest of the run."""
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph import shared_nodes
+    from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_graph import CugaLiteState, create_cuga_lite_graph
+
+    monkeypatch.setattr(settings.advanced_features, "cuga_lite_fc_dynamic_tools", True, raising=False)
+    monkeypatch.setattr(settings.advanced_features, "cuga_lite_find_tools_names_list", True, raising=False)
+    monkeypatch.setattr(settings.policy, "enabled", False, raising=False)
+
+    async def summarize(messages, *args, **kwargs):
+        # Stand-in for apply_context_summarization: a summary replaces all but the last message.
+        if len(messages) <= 3:
+            return messages
+        return [HumanMessage(content="Summary: the CRM tools were found."), messages[-1]]
+
+    monkeypatch.setattr(shared_nodes, "apply_context_summarization", summarize)
+
+    model = _ScriptedModel(
+        [
+            _call(
+                "find_tools",
+                {"app_name": "crm", "tool_names": ["crm_get_account", "crm_list_contacts"]},
+                "c1",
+            ),
+            _call("crm_get_account", {"account_id": "a1"}, "c2"),
+            _call("crm_get_account", {"account_id": "a2"}, "c3"),
+            AIMessage(content="Done."),
+        ]
+    )
+    graph = create_cuga_lite_graph(model=model, tool_provider=_crm_provider(), apps_list=[], thread_id="t")
+    result = await graph.compile(checkpointer=MemorySaver()).ainvoke(
+        CugaLiteState(chat_messages=[HumanMessage(content="Check accounts a1 and a2.")]),
+        config={
+            "configurable": {
+                "thread_id": "fc-summarized",
+                "enable_todos": False,
+                "cuga_lite_execution_mode": "function_calling",
+                "shortlisting_tool_threshold": 0,
+            }
+        },
+    )
+
+    assert result["final_answer"] == "Done."
+    assert len(model.bound) == 4
+    assert "crm_list_contacts" in model.bound[1], "loaded by name on the first call"
+    assert not any("find_tools" in str(getattr(m, "tool_calls", "")) for m in result["chat_messages"]), (
+        "the find_tools turn was summarized away"
+    )
+    assert "crm_list_contacts" in model.bound[3], "found earlier, so still bound after the summary"
