@@ -286,7 +286,6 @@ class TestEvalWithToolsAsyncE2B:
         ) as mock_settings:
             with patch.object(CodeExecutor, '_get_e2b_executor') as mock_get_executor:
                 mock_settings.advanced_features.e2b_sandbox = True
-                mock_settings.advanced_features.code_executor_keep_last_n = -1
                 mock_settings.advanced_features.execution_output_max_length = 10000
                 mock_settings.advanced_features.sandbox_execution_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
 
@@ -325,7 +324,6 @@ class TestEvalWithToolsAsyncE2B:
             'cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor.settings'
         ) as mock_settings:
             mock_settings.advanced_features.e2b_sandbox = False
-            mock_settings.advanced_features.code_executor_keep_last_n = -1
             mock_settings.advanced_features.execution_output_max_length = 10000
             mock_settings.advanced_features.sandbox_execution_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
             # Skills off so `_internal_re` isn't injected — keeps `context_locals`
@@ -442,7 +440,6 @@ print("Done")  # Prevent auto-print of last line
         ) as mock_settings:
             with patch.object(CodeExecutor, '_get_e2b_executor') as mock_get_executor:
                 mock_settings.advanced_features.e2b_sandbox = True
-                mock_settings.advanced_features.code_executor_keep_last_n = -1
                 mock_settings.advanced_features.execution_output_max_length = 10000
                 mock_settings.advanced_features.sandbox_execution_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
 

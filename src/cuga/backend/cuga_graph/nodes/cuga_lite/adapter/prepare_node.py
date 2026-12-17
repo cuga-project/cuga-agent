@@ -401,8 +401,6 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         # bypassing the StructuredTool's args_schema, so nothing flags malformed
         # kwargs before the registry. This detector logs (never mutates) suspect
         # shapes — the dict-as-string bug and friends. See arg_warning.py.
-        _af = getattr(settings, "advanced_features", None)
-        _warn_args = bool(getattr(_af, "cuga_lite_warn_suspect_args", True))
 
         # Direct LangChain tools have no built-in recorder (registry/combined
         # provider tools record inside their own wrappers), so wrap them for
@@ -442,11 +440,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 )
                 _guard_records = bool(getattr(tool_func, "_cuga_toolguard_wrapper", False))
                 _param_names = _tool_param_names(tool)
-                tool_func = make_arg_warning_callable(
-                    tool_func,
-                    getattr(tool, "args_schema", None),
-                    enable=_warn_args,
-                )
+                tool_func = make_arg_warning_callable(tool_func, getattr(tool, "args_schema", None))
                 awaitable_tool = make_tool_awaitable(tool_func)
                 if tool.name in _direct_tool_names and not _decorator_records:
                     awaitable_tool = make_recording_awaitable(

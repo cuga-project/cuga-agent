@@ -337,8 +337,8 @@ class CodeExecutor:
         # TODO: Uncomment this when we have a way to handle single-letter variable names inside loops etc.
         # new_vars = VariableUtils.filter_single_letter_variables(new_vars)
 
-        # Limit variables to keep based on configuration
-        keep_last_n = settings.advanced_features.code_executor_keep_last_n
+        # Keep all new variables (-1); the limit is no longer configurable.
+        keep_last_n = -1
         # The limit applies only to the block's new variables: a reassigned one
         # must always be written back, or the next block sees its old value.
         changed_vars = {k: v for k, v in new_vars.items() if k in changed_keys}

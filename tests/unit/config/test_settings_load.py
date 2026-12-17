@@ -420,6 +420,39 @@ def test_no_shipped_toml_uses_a_removed_setting(monkeypatch):
     assert any("fast.toml: features.code_generation" in f for f in found)
 
 
+_GONE = "nothing; the setting is gone"
+
+
+@pytest.mark.parametrize(
+    ("key", "use_instead"),
+    [
+        ("page_understanding.demo_nocodeui_pu", _GONE),
+        ("advanced_features.web_arena_eval", _GONE),
+        ("supervisor.agent_approval", _GONE),
+        ("secrets.vault_write_enabled", _GONE),
+        ("server_ports.mcp_server", _GONE),
+        ("a2a.auto_approve", _GONE),
+        ("advanced_features.e2b_cleanup_on_create", "nothing; hardcode true"),
+        ("advanced_features.e2b_cleanup_frequency", "nothing; hardcode 0"),
+        ("advanced_features.code_executor_keep_last_n", "nothing; hardcode -1 (keep all)"),
+        ("advanced_features.cuga_lite_warn_suspect_args", "nothing; hardcode true"),
+        ("advanced_features.cuga_lite_blocked_claim_retry", "nothing; hardcode true"),
+        ("server_ports.demo_server_startup_max_retries", "nothing; hardcode 420 (the TOML value)"),
+        ("server_ports.graph_visualization", "nothing; hardcode 8080 in the dev script"),
+    ],
+)
+def test_dead_and_hardcoded_settings_are_removed(key, use_instead):
+    assert config_removed.REMOVED_SETTINGS[key] == use_instead
+    table, name = key.split(".")
+    assert name not in tomllib.loads(PACKAGED.read_text()).get(table, {})
+
+
+def test_hardcoded_demo_startup_retries_keep_the_shipped_value():
+    from cuga.cli import main as cli_main
+
+    assert cli_main._DEMO_SERVER_STARTUP_MAX_RETRIES == 420
+
+
 @pytest.mark.parametrize(
     ("env", "expected"),
     [

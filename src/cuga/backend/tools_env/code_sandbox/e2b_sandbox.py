@@ -425,8 +425,8 @@ def get_sandbox_cache() -> E2BSandboxCache:
             idle_ttl=settings.advanced_features.e2b_sandbox_idle_ttl,
             max_age=settings.advanced_features.e2b_sandbox_max_age,
             ttl_buffer=settings.advanced_features.e2b_sandbox_ttl_buffer,
-            cleanup_on_create=settings.advanced_features.e2b_cleanup_on_create,
-            cleanup_frequency=settings.advanced_features.e2b_cleanup_frequency,
+            cleanup_on_create=True,
+            cleanup_frequency=0,
         )
         _cache_configured = True
 

@@ -258,8 +258,6 @@ def _blocked_override_applies(visible: str, reasoning: str, evidence: Optional[B
     """The unverified-blocker override (issue #610): all conditions must hold."""
     if evidence is None:
         return False
-    if not getattr(settings.advanced_features, "cuga_lite_blocked_claim_retry", True):
-        return False
     if not evidence.tools_available or evidence.code_executed or evidence.retry_used:
         return False
     return looks_like_unverified_blocker(visible, reasoning)

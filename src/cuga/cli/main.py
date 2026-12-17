@@ -96,8 +96,11 @@ def _demo_port() -> int:
     return int(os.environ.get("DYNACONF_SERVER_PORTS__DEMO", str(settings.server_ports.demo)))
 
 
+# `cuga start` waits for the demo Uvicorn process: about this many polls 0.5s apart (~3.5 min).
+_DEMO_SERVER_STARTUP_MAX_RETRIES = 420
+
+
 def _make_app_manager() -> AppManager:
-    sp = settings.server_ports
     return AppManager(
         process_registry=direct_processes,
         run_service=lambda n, c, e: run_direct_service(n, c, env_vars=e),
@@ -107,7 +110,7 @@ def _make_app_manager() -> AppManager:
         wait_http=lambda p, n: wait_for_server(
             p,
             n,
-            max_retries=int(sp.demo_server_startup_max_retries) if p == _demo_port() else 240,
+            max_retries=_DEMO_SERVER_STARTUP_MAX_RETRIES if p == _demo_port() else 240,
             https=_demo_uses_ssl() and p == _demo_port(),
         ),
     )

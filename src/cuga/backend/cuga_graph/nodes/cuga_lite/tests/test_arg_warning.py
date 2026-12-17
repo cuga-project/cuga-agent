@@ -138,7 +138,7 @@ def test_sync_tool_func_yields_sync_wrapper():
     ``run_in_executor`` instead of awaiting it inline on the event loop (which
     a blocking sync tool could otherwise stall). Contract: sync in -> sync out."""
     tf, rec = _sync_recorder()
-    wrapped = make_arg_warning_callable(tf, DirectorModel, enable=True)
+    wrapped = make_arg_warning_callable(tf, DirectorModel)
     assert not inspect.iscoroutinefunction(wrapped)
     result = wrapped(director={"director": "X"})
     assert result == {"ok": True}
@@ -149,7 +149,7 @@ def test_sync_tool_func_yields_sync_wrapper():
 async def test_async_tool_func_yields_async_wrapper():
     """An async ``.coroutine`` callable keeps an awaitable wrapper."""
     tf, rec = _recorder()
-    wrapped = make_arg_warning_callable(tf, DirectorModel, enable=True)
+    wrapped = make_arg_warning_callable(tf, DirectorModel)
     assert inspect.iscoroutinefunction(wrapped)
     result = await wrapped(director={"director": "X"})
     assert result == {"ok": True}
@@ -157,21 +157,15 @@ async def test_async_tool_func_yields_async_wrapper():
 
 
 @pytest.mark.asyncio
-async def test_wrapper_disabled_is_identity():
-    tf, _ = _recorder()
-    assert make_arg_warning_callable(tf, DirectorModel, enable=False) is tf
-
-
-@pytest.mark.asyncio
 async def test_wrapper_no_schema_is_identity():
     tf, _ = _recorder()
-    assert make_arg_warning_callable(tf, None, enable=True) is tf
+    assert make_arg_warning_callable(tf, None) is tf
 
 
 @pytest.mark.asyncio
 async def test_wrapper_forwards_dict_as_string_unchanged():
     tf, rec = _recorder()
-    wrapped = make_arg_warning_callable(tf, DirectorModel, enable=True)
+    wrapped = make_arg_warning_callable(tf, DirectorModel)
     await wrapped(director={"director": "X"})
     assert rec["kwargs"] == {"director": {"director": "X"}}  # NOT coerced
 
@@ -179,7 +173,7 @@ async def test_wrapper_forwards_dict_as_string_unchanged():
 @pytest.mark.asyncio
 async def test_wrapper_forwards_stringized_int_unchanged():
     tf, rec = _recorder()
-    wrapped = make_arg_warning_callable(tf, YearModel, enable=True)
+    wrapped = make_arg_warning_callable(tf, YearModel)
     await wrapped(year="2010")
     assert rec["kwargs"] == {"year": "2010"}  # still a string; no coercion
 
@@ -187,7 +181,7 @@ async def test_wrapper_forwards_stringized_int_unchanged():
 @pytest.mark.asyncio
 async def test_wrapper_forwards_valid_scalar_unchanged():
     tf, rec = _recorder()
-    wrapped = make_arg_warning_callable(tf, DirectorModel, enable=True)
+    wrapped = make_arg_warning_callable(tf, DirectorModel)
     await wrapped(director="Wolfgang Reitherman")
     assert rec["kwargs"] == {"director": "Wolfgang Reitherman"}
 
@@ -195,7 +189,7 @@ async def test_wrapper_forwards_valid_scalar_unchanged():
 @pytest.mark.asyncio
 async def test_wrapper_passes_positional_through_untouched():
     tf, rec = _recorder()
-    wrapped = make_arg_warning_callable(tf, DirectorModel, enable=True)
+    wrapped = make_arg_warning_callable(tf, DirectorModel)
     await wrapped({"director": "X"})
     assert rec["args"] == ({"director": "X"},) and rec["kwargs"] == {}
 
@@ -203,6 +197,6 @@ async def test_wrapper_passes_positional_through_untouched():
 @pytest.mark.asyncio
 async def test_wrapper_preserves_extra_and_optional_keys():
     tf, rec = _recorder()
-    wrapped = make_arg_warning_callable(tf, OptionalModel, enable=True)
+    wrapped = make_arg_warning_callable(tf, OptionalModel)
     await wrapped(a={"a": "hi"}, b="5", extra="keep")
     assert rec["kwargs"] == {"a": {"a": "hi"}, "b": "5", "extra": "keep"}  # all unchanged

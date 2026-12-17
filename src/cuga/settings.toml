@@ -1,6 +1,5 @@
 [page_understanding]
 transformer_path = "cuga.backend.browser_env.page_understanding.pu_transform.PageUnderstandingV1"
-demo_nocodeui_pu = false
 
 [evaluation]
 max_steps = 55
@@ -12,7 +11,6 @@ start_url = "https://opensource-demo.orangehrmlive.com/web/index.php/auth/login"
 cuga_mode = "balanced"
 
 [advanced_features]
-web_arena_eval = false
 use_vision = true
 tracker_enabled = false
 use_legacy_execution = false  # Chat agent uses the legacy (regular chat) execution path
@@ -93,14 +91,10 @@ e2b_sandbox_mode = "per-session"  # E2B sandbox lifecycle: "per-session" = cache
 e2b_sandbox_idle_ttl = 600  # Idle timeout in seconds (default: 10 min) - sandbox expires after this much idle time
 e2b_sandbox_max_age = 86400  # Max age for "single" mode in seconds (24h, 0 = disabled) - prevents week-old sandboxes
 e2b_sandbox_ttl_buffer = 60  # Safety buffer in seconds before E2B timeout (default: 60s)
-e2b_cleanup_on_create = true  # Run periodic cleanup when creating new sandboxes
-e2b_cleanup_frequency = 0  # Check all sandboxes every N get_or_create calls (0 = only on create)
 message_window_limit = 500  # Maximum number of messages to keep in history (sliding window)
 max_input_length = 20000  # Maximum characters allowed in user input (prevents abuse)
-code_executor_keep_last_n = -1  # Number of variables to keep after code execution: -1 = keep all, 1 = keep last 1, 2 = keep last 2, etc.
 cuga_lite_max_steps = 70  # Maximum number of steps (call_model + sandbox cycles) before returning error
 sandbox_execution_timeout = 30  # Seconds; per-block wall clock for sandbox code execution (incl. embedded LLM calls like find_tools). Env: DYNACONF_ADVANCED_FEATURES__SANDBOX_EXECUTION_TIMEOUT
-cuga_lite_warn_suspect_args = true  # Warn (never coerce) when a CugaLite tool kwarg looks malformed for its schema: dict/list where a scalar is required (dict-as-string), or a stringized number. Diagnostic only — args forwarded unchanged. Was Change #4 coercion, now WONTFIX/detection-only (see arg_warning.py). Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_WARN_SUSPECT_ARGS
 # bind_tools: generic default is none; resolved model ``gpt-oss-20b`` uses model_runtime_profile.py
 # mode: none | find_tools | all | apps | tools | apps_and_tools  (apps_and_tools = union of app tools + listed names)
 cuga_lite_bind_tools_mode = "none"
@@ -124,7 +118,6 @@ cuga_lite_step_discipline = "off"
 # answer from prior knowledge). Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FC_PROMPT_FRAGMENTS='["evidence_first"]'
 cuga_lite_fc_prompt_fragments = []
 cuga_lite_nl_auto_continue = false  # When model returns NL with no code, LLM-classify interim vs final; if interim, simulate user "continue" and re-call model
-cuga_lite_blocked_claim_retry = true  # When an NL turn claims tools/data are unavailable but no code has executed and tools ARE bound, retry once with a corrective message instead of finalizing the false refusal (issue #610). Only active when cuga_lite_nl_auto_continue is on.
 path_segment_index = 1  # Which path segment to use for operation naming (1 = first, 2 = second, 3 = third)
 force_autonomous_mode = false
 tool_call_timeout = 30  # Timeout in seconds for tool/API calls (sandbox operations). If exceeded, raises TimeoutError
@@ -237,7 +230,6 @@ enabled = false  # Enable CugaSupervisor for multi-agent coordination
 delegation_execution_timeout = 300  # Seconds for a supervisor code block including complete child runs; child code blocks keep sandbox_execution_timeout
 config_path = "src/cuga/backend/tools_env/registry/config/supervisor_demo_crm.yaml"  # Path to supervisor YAML config (e.g., "config/supervisor_demo_crm.yaml"). If empty, uses default supervisor setup
 roster_path = ""  # Events roster YAML: seeded into the agent store and served by /run (events.enabled). Not config_path. Env: DYNACONF_SUPERVISOR__ROSTER_PATH
-agent_approval = true  # Require user approval before executing any sub-agent (human-in-the-loop)
 pass_variables_a2a = false  # When true, A2A delegate tool accepts variables and sends them in request metadata (A2A protocol extension)
 # Internal sub-agent MemorySaver scope. "conversation" reuses one child checkpoint
 # per parent conversation. "call" starts a fresh checkpoint on every delegation.
@@ -316,7 +308,6 @@ vault_skip_verify = false  # dev only; env VAULT_SKIP_VERIFY=true
 vault_mount = "secret"
 vault_kv_version = ""  # "1" or "2"; empty = KV v2 (use "1" only for KV v1 mounts)
 vault_secret_path = ""  # Base path for secrets (env: DYNACONF_SECRETS__VAULT_SECRET_PATH)
-vault_write_enabled = false
 personal_keys_enabled = false  # users save personal API keys in Vault; needs mode = "vault"
 personal_keys_vault_base = ""  # overrides <cluster>/<tenant> (vault_secret_path without its last segment)
 personal_keys_cache_seconds = 60  # how long the agent process caches a key value
@@ -370,8 +361,6 @@ registry = 8001
 # registry_host = "http://localhost:8001"  # Optional: Full registry URL. Falls back to "http://localhost:{registry}"
 function_call_host = ""  # Optional: URL for E2B to call functions. Falls back to registry_host, then "http://localhost:8001"
 demo = 7860  # CUGA's main server
-# CLI `cuga start` waits for the demo Uvicorn process: max ≈ this × 0.5s between polls (default 360 → ~3 min).
-demo_server_startup_max_retries = 420
 apis_url = 9000
 # apis_host = "http://localhost:9000"  # Optional: Full AppWorld APIs URL. Falls back to "http://localhost:{apis_url}"
 crm_api = 8007
@@ -380,8 +369,6 @@ environment_url = 8000
 filesystem_mcp = 8112
 docs_mcp = 8113
 digital_sales_api = 8000
-mcp_server = 8000
-graph_visualization = 8080
 orchestrate_url = 4321
 trm_url = 8080
 oak_health_api = 8090  # cuga-oak-health OpenAPI (demo_health)
@@ -469,4 +456,3 @@ agent_url = "http://localhost:8000"                          # Public URL client
 auth_required = false                                        # When true, the AgentCard advertises a bearer security scheme.
 skill_ids = ["delegate_task"]                                # Skill IDs surfaced in the AgentCard.
 supervisor_config_path = ""                                  # YAML config for the CugaSupervisor that handles A2A inbound. When empty, a placeholder runner is used.
-auto_approve = false                                         # Simple-runner only: when true, human-in-the-loop interrupts are auto-confirmed and the graph resumes; when false, the interrupt is surfaced to the caller as an input_required event.

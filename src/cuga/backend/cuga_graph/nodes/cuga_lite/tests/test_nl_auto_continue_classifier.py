@@ -211,15 +211,6 @@ async def test_blocked_override_ignores_genuine_completion():
 
 
 @pytest.mark.asyncio
-async def test_blocked_override_disabled_by_flag(monkeypatch):
-    monkeypatch.setattr(mod.settings.advanced_features, "cuga_lite_blocked_claim_retry", False, raising=False)
-    decision = await classify_nl_auto_continue_decision(
-        _finalize_llm(), OBSERVED_BLOCKER_STRINGS[0], None, evidence=_FULL_EVIDENCE
-    )
-    assert decision.auto_continue is False
-
-
-@pytest.mark.asyncio
 async def test_bool_wrapper_never_overrides():
     """The back-compat bool API passes no evidence, so behavior is unchanged."""
     result = await classify_nl_auto_continue(_finalize_llm(), OBSERVED_BLOCKER_STRINGS[0], None)

@@ -90,13 +90,11 @@ def warn_suspect_kwargs(
 def make_arg_warning_callable(
     tool_func: Callable[..., Any],
     input_model: Optional[type[BaseModel]],
-    *,
-    enable: bool,
 ) -> Callable[..., Any]:
     """Wrap a tool callable so keyword arguments are *inspected* against
     ``input_model`` and any suspect shapes are logged before the call. Arguments
-    are forwarded unchanged. Returns ``tool_func`` untouched when disabled or
-    when the tool has no input schema.
+    are forwarded unchanged. Returns ``tool_func`` untouched when the tool has
+    no input schema.
 
     ``prepare_tools_and_apps`` routes both async coroutines (``tool.coroutine``)
     and sync callables (``tool.func`` / ``tool._run``) through here. The wrapper
@@ -106,7 +104,7 @@ def make_arg_warning_callable(
     ``async def`` would make it await inline on the event loop instead of being
     dispatched to a worker thread via ``run_in_executor``, so a blocking sync
     tool could stall the loop (a silent, default-on behavior change)."""
-    if not enable or input_model is None:
+    if input_model is None:
         return tool_func
 
     field_types: Dict[str, Optional[str]] = {

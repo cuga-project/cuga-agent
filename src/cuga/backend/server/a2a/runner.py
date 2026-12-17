@@ -109,12 +109,8 @@ def build_a2a_router_for_settings(
     elif event_stream_func is not None:
         from cuga.backend.server.a2a.simple_runner import SimpleA2ARunner
 
-        auto_approve = bool(getattr(a2a_settings, "auto_approve", False))
-        runner = SimpleA2ARunner(app_state, event_stream_func, auto_approve=auto_approve)
-        logger.info(
-            "A2A inbound: routing requests through simple runner (direct CUGA agent, auto_approve=%s)",
-            auto_approve,
-        )
+        runner = SimpleA2ARunner(app_state, event_stream_func)
+        logger.info("A2A inbound: routing requests through simple runner (direct CUGA agent)")
     else:
         runner = PlaceholderA2ARunner()
         logger.warning(

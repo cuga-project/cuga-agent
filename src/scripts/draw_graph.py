@@ -10,6 +10,8 @@ from cuga.backend.cuga_graph.entry_graph import CugaEntryGraph as DynamicAgentGr
 from cuga.config import PACKAGE_ROOT
 from langchain_core.runnables.graph import Graph
 
+GRAPH_VISUALIZATION_PORT = 8080
+
 
 async def _main():
     agent = DynamicAgentGraph(None)
@@ -24,10 +26,8 @@ async def _main():
     # Start a local HTTP server to serve the files
     graph_viz_dir = os.path.join(PACKAGE_ROOT, "..", "scripts", "graph_visualization")
 
-    from cuga.config import settings
-
     # Find an available port
-    port = settings.server_ports.graph_visualization
+    port = GRAPH_VISUALIZATION_PORT
     while port < 8090:  # Try ports 8080-8089
         try:
             test_socket = socketserver.TCPServer(("", port), http.server.SimpleHTTPRequestHandler)
@@ -36,10 +36,8 @@ async def _main():
         except OSError:
             port += 1
     else:
-        print(
-            f"Could not find an available port. Using port {settings.server_ports.graph_visualization} anyway..."
-        )
-        port = settings.server_ports.graph_visualization
+        print(f"Could not find an available port. Using port {GRAPH_VISUALIZATION_PORT} anyway...")
+        port = GRAPH_VISUALIZATION_PORT
 
     # Change to the graph visualization directory
     os.chdir(graph_viz_dir)

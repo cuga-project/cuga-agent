@@ -80,17 +80,6 @@ async def test_new_self_referencing_variable_does_not_crash_the_block(state):
     assert "loop" not in new_vars
 
 
-@pytest.mark.asyncio
-async def test_reassigned_variable_survives_keep_last_n(state, monkeypatch):
-    from cuga.config import settings
-
-    monkeypatch.setattr(settings.advanced_features, "code_executor_keep_last_n", 1)
-    await run_block(state, 'roommates = {"status": "exception"}')
-    await run_block(state, 'roommates = ["Chris", "Jose"]\ncount = len(roommates)')
-
-    assert state.variables_manager.get_variable("roommates") == ["Chris", "Jose"]
-
-
 def test_snapshot_skips_variables_the_block_does_not_name():
     values = {"big": list(range(5)), "used": 1}
     snapshot = VariableUtils.snapshot_values(values, set(values), code="print(used + 1)")
@@ -143,19 +132,6 @@ def test_changed_keys_handles_self_referencing_values():
     snapshot = VariableUtils.snapshot_values({"loop": loop}, {"loop"})
     assert VariableUtils.changed_keys({"loop": loop}, snapshot) == set()
     assert VariableUtils.changed_keys({"loop": [1]}, snapshot) == {"loop"}
-
-
-@pytest.mark.asyncio
-async def test_keep_last_n_limits_only_new_variables(state, monkeypatch):
-    """Printing the reassigned variable must not let it take the new variable's slot."""
-    from cuga.config import settings
-
-    monkeypatch.setattr(settings.advanced_features, "code_executor_keep_last_n", 1)
-    await run_block(state, 'roommates = {"status": "exception"}')
-    await run_block(state, 'roommates = ["Chris", "Jose"]\ncount = len(roommates)\nprint(roommates)')
-
-    assert state.variables_manager.get_variable("roommates") == ["Chris", "Jose"]
-    assert state.variables_manager.get_variable("count") == 2
 
 
 def test_snapshot_finds_names_that_start_with_a_non_ascii_letter():

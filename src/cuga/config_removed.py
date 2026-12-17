@@ -59,4 +59,19 @@ REMOVED_ENV_PATTERNS: dict[str, str] = {
 
 # old.dotted.key -> what to use instead. Warns when settings.local.toml (or a non-packaged
 # settings.toml) or its DYNACONF_* env var sets the key. Shipped TOMLs must not use these keys.
-REMOVED_SETTINGS: dict[str, str] = {}
+REMOVED_SETTINGS: dict[str, str] = {
+    # Removed dead settings and hardcoded unused knobs.
+    "page_understanding.demo_nocodeui_pu": "nothing; the setting is gone",
+    "advanced_features.web_arena_eval": "nothing; the setting is gone",
+    "advanced_features.e2b_cleanup_on_create": "nothing; hardcode true",
+    "advanced_features.e2b_cleanup_frequency": "nothing; hardcode 0",
+    "advanced_features.code_executor_keep_last_n": "nothing; hardcode -1 (keep all)",
+    "advanced_features.cuga_lite_warn_suspect_args": "nothing; hardcode true",
+    "advanced_features.cuga_lite_blocked_claim_retry": "nothing; hardcode true",
+    "supervisor.agent_approval": "nothing; the setting is gone",
+    "secrets.vault_write_enabled": "nothing; the setting is gone",
+    "server_ports.demo_server_startup_max_retries": "nothing; hardcode 420 (the TOML value)",
+    "server_ports.mcp_server": "nothing; the setting is gone",
+    "server_ports.graph_visualization": "nothing; hardcode 8080 in the dev script",
+    "a2a.auto_approve": "nothing; the setting is gone",
+}
