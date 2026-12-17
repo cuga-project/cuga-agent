@@ -625,31 +625,42 @@ def make_recording_awaitable(
             ),
         )
         token = _direct_tool_recording.set(recording)
-        try:
-            result = await awaitable_func(*args, **kwargs)
-            return result
-        except asyncio.CancelledError:
-            # A cancelled/timed-out call must not be recorded as success.
-            error_msg = "cancelled"
-            raise
-        except Exception as e:
-            error_msg = str(e)
-            raise
-        finally:
-            _direct_tool_recording.reset(token)
-            if not recording.recorded:
-                duration_ms = (time.time() - start_time) * 1000
-                ToolCallTracker.record_call(
-                    tool_name=tool_name,
-                    arguments=merge_tool_call_args(args, kwargs, param_names or []),
-                    result=result,
-                    app_name=app_name,
-                    operation_id=tool_name,
-                    duration_ms=duration_ms,
-                    error=error_msg,
-                    param_names=param_names,
-                    langchain_tool=recording.callback_covered,
-                )
+        arguments = merge_tool_call_args(args, kwargs, param_names or [])
+        # The Langfuse tool observation is open during the call (and the lifecycle hooks inside it), so what the
+        # call records is nested under it; record_call below fills it in.
+        from cuga.backend.observability.langfuse_sdk import tool_observation
+
+        # An inner record with this name fills the observation only when the wrapped function records this same
+        # call (a tracked tool, a ToolGuard wrapper); else it is another call and gets its own observation.
+        with tool_observation(
+            tool_name, arguments, app_name=app_name, accepts_record=recording.accepts_inner_record
+        ) as observed:
+            try:
+                result = await awaitable_func(*args, **kwargs)
+                return result
+            except asyncio.CancelledError:
+                # A cancelled/timed-out call must not be recorded as success.
+                error_msg = "cancelled"
+                raise
+            except Exception as e:
+                error_msg = str(e)
+                raise
+            finally:
+                _direct_tool_recording.reset(token)
+                if not recording.recorded:
+                    observed.accepts_record = True  # the record that follows is this call's own
+                    duration_ms = (time.time() - start_time) * 1000
+                    ToolCallTracker.record_call(
+                        tool_name=tool_name,
+                        arguments=arguments,
+                        result=result,
+                        app_name=app_name,
+                        operation_id=tool_name,
+                        duration_ms=duration_ms,
+                        error=error_msg,
+                        param_names=param_names,
+                        langchain_tool=recording.callback_covered,
+                    )
 
     return _recorded
 
