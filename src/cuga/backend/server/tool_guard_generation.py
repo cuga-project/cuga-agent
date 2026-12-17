@@ -24,7 +24,7 @@ def build_tool_guard_generation_agent(
         tool_provider=tool_provider,
         policy_system=policy_system,
         model=model,
-        cuga_folder=settings.policy.cuga_folder,
+        cuga_folder=settings.workspace.cuga_folder,
         auto_load_policies=False,
         filesystem_sync=False,
     )

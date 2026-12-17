@@ -253,7 +253,7 @@ async def test_graph_roles_get_the_agents_model_and_the_outer_override_is_restor
 
 def test_cuga_folder_reaches_the_skill_registry_and_the_executor(monkeypatch):
     seen: list = []
-    put(monkeypatch, policy={"cuga_folder": "/tmp/cuga-folder"})
+    put(monkeypatch, workspace={"cuga_folder": "/tmp/cuga-folder"})
     for target in ("cuga.backend.skills.discover_skills", "cuga.backend.skills.loader.discover_skills"):
         monkeypatch.setattr(target, lambda folder=None: seen.append(folder) or [])
     monkeypatch.setattr(main, "_skills_effective_enabled", lambda: True)

@@ -2,7 +2,7 @@
 Playwright-based implementations of browser interaction commands.
 
 These helpers are used when *not* running with the Chrome extension (i.e. when
-`settings.advanced_features.use_extension` is False).  They directly manipulate
+`settings.browser.use_extension` is False).  They directly manipulate
 Playwright `Page` objects instead of communicating with the extension.
 """
 

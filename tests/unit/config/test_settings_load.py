@@ -208,7 +208,7 @@ def test_references_classes_and_defaults_on_a_clean_load(cfg, logged):
     switches = [s.advanced_features.use_legacy_execution, s.evolve.inherit_llm, s.events.enabled]
     assert switches == [False, True, False]
     assert (s.storage.embedding.provider, s.storage.embedding.model) == ("local", "BAAI/bge-small-en-v1.5")
-    assert s.policy.cuga_folder == ".cuga"
+    assert s.workspace.cuga_folder == ".cuga"
     knowledge = KnowledgeConfig.from_settings(s)
     assert (knowledge.max_ingest_workers, knowledge.mcp_transport, knowledge.mcp_port) == (4, "http", 8113)
 
@@ -298,6 +298,12 @@ def test_removed_env_names_warn_once_and_change_nothing(cfg, logged):
     removed |= {
         name: "answer.md" for name in ("INSTRUCTIONS_ANSWER__INSTRUCTIONS", "INSTRUCTIONS_plan__instructions")
     }
+    assert (
+        "workspace.cuga_folder" in removed["CUGA_FOLDER"]
+        and "DYNACONF_WORKSPACE__CUGA_FOLDER" in removed["CUGA_FOLDER"]
+    )
+    for name in ("CUGA_POLICIES_CONTENT", "CUGA_LOAD_POLICIES"):
+        assert "workspace.cuga_folder" in removed[name] and "policy.cuga_folder" not in removed[name]
     kept = ("MY_INSTRUCTIONS_ANSWER__INSTRUCTIONS", "INSTRUCTIONS_ANSWER__INSTRUCTIONS_X")
     env = dict.fromkeys([*removed, *kept], "true") | {"AGENT_SETTING_CONFIG": GROQ, "CUGA_HOST": "0.0.0.0"}
     cfg.load(**env)
@@ -638,6 +644,55 @@ def test_resolved_benchmark_reads_settings(cfg, local, env, expected):
     # Not a raw env read: a variable set after the load does not apply until a reload.
     cfg.mp.setenv("DYNACONF_EVALUATION__BENCHMARK", "late")
     assert config.resolved_benchmark() == expected
+
+
+_START_URL = "https://opensource-demo.orangehrmlive.com/web/index.php/auth/login"
+# old dotted key -> (new dotted key, shipped value, DYNACONF value for the old name, its parsed value)
+_T07_MOVES = {
+    "demo_mode.start_url": ("browser.start_url", _START_URL, "https://old.example", "https://old.example"),
+    "advanced_features.use_vision": ("browser.use_vision", True, "false", False),
+    "advanced_features.use_extension": ("browser.use_extension", False, "true", True),
+    "policy.cuga_folder": ("workspace.cuga_folder", ".cuga", "/old/cuga", "/old/cuga"),
+    "observability.litellm_local_model_cost_map": ("llm.litellm_local_model_cost_map", True, "false", False),
+}
+
+
+def _dynaconf_name(key: str) -> str:
+    return "DYNACONF_" + key.upper().replace(".", "__")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "value"), [(o, n, v) for o, (n, v, _, _) in sorted(_T07_MOVES.items())]
+)
+def test_browser_workspace_and_cost_map_settings_moved(old, new, value):
+    assert config_removed.REMOVED_SETTINGS[old] == new
+    shipped = tomllib.loads(PACKAGED.read_text())
+    old_table, old_leaf = old.split(".")
+    assert old_leaf not in shipped.get(old_table, {})
+    new_table, new_leaf = new.split(".")
+    assert shipped[new_table][new_leaf] == value
+    assert "demo_mode" not in shipped
+    assert next(iter(shipped)) == "browser"  # TARGET puts [browser] first
+
+
+def test_browser_workspace_and_cost_map_defaults_and_env(cfg, logged, tmp_path):
+    leaves = tuple(f"{new.split('.')[1]} =" for new, *_ in _T07_MOVES.values())
+    without = "\n".join(line for line in PACKAGED.read_text().splitlines() if not line.startswith(leaves))
+    custom = _write(tmp_path / "settings.toml", without + "\n")
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    cfg.mp.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "unset")  # restored on teardown
+    cfg.load(**{_dynaconf_name(old): env for old, (_, _, env, _) in _T07_MOVES.items()})
+    s = config.settings
+    # Validator defaults for the missing keys match the shipped values; the old names are ignored.
+    for new, value, *_ in _T07_MOVES.values():
+        assert s.get(new) == value, new
+        assert [m for m in _removed_warnings(logged) if new in m], new
+    assert os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
+    # The new names apply, and the cost map is bridged to LiteLLM's env at config load.
+    cfg.load(**{_dynaconf_name(new): env for new, _, env, _ in _T07_MOVES.values()})
+    for new, _, _, parsed in _T07_MOVES.values():
+        assert config.settings.get(new) == parsed, new
+    assert "LITELLM_LOCAL_MODEL_COST_MAP" not in os.environ
 
 
 def test_hardcoded_demo_startup_retries_keep_the_shipped_value():

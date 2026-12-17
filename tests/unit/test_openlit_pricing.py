@@ -56,8 +56,8 @@ def test_init_openlit_passes_local_pricing_json(monkeypatch):
         observability=SimpleNamespace(
             openlit=True,
             pricing_json="",
-            litellm_local_model_cost_map=True,
         ),
+        llm=SimpleNamespace(litellm_local_model_cost_map=True),
         service=SimpleNamespace(tenant_id="", instance_id=""),
     )
 
@@ -84,8 +84,8 @@ def test_init_openlit_uses_settings_pricing_json(tmp_path, monkeypatch):
         observability=SimpleNamespace(
             openlit=True,
             pricing_json=str(custom),
-            litellm_local_model_cost_map=False,
         ),
+        llm=SimpleNamespace(litellm_local_model_cost_map=False),
         service=SimpleNamespace(tenant_id="", instance_id=""),
     )
 

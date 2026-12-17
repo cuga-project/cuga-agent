@@ -12,7 +12,7 @@ Every setting has one home and one name. The table shows where each kind of valu
 | `settings.local.toml` (yours, optional, git-ignored) | Your own non-secret choices, for example the model file and model name. |
 | Env (`.env` or the process environment) | The values of secrets and connection settings, and a few switches listed below. |
 | `DYNACONF_<SECTION>__<KEY>` env vars | Override any setting, for example in a container. |
-| `.cuga/` folder (`policy.cuga_folder`) | Policies and skills. |
+| `.cuga/` folder (`workspace.cuga_folder`) | Policies and skills. |
 
 ### Loading order
 
@@ -132,7 +132,7 @@ These env vars were removed. CUGA ignores their values and logs one warning for 
 | `CUGA_KNOWLEDGE_PORT` | `knowledge.mcp.port` (`DYNACONF_KNOWLEDGE__MCP__PORT`) |
 | `CUGA_KNOWLEDGE_TRANSPORT` | `--transport` on the knowledge MCP server |
 | `CUGA_HOST` | `server.host` (`DYNACONF_SERVER__HOST`) |
-| `CUGA_FOLDER` | `policy.cuga_folder` (`DYNACONF_POLICY__CUGA_FOLDER`) |
+| `CUGA_FOLDER` | `workspace.cuga_folder` (`DYNACONF_WORKSPACE__CUGA_FOLDER`) |
 | `USE_LEGACY_EXECUTION` | `advanced_features.use_legacy_execution` (`DYNACONF_ADVANCED_FEATURES__USE_LEGACY_EXECUTION`) |
 | `CUGA_EVOLVE_INHERIT_LLM` | `evolve.inherit_llm` (`DYNACONF_EVOLVE__INHERIT_LLM`) |
 | `CUGA_EVENTS_ENABLED` | `events.enabled` (`DYNACONF_EVENTS__ENABLED`) |
@@ -141,7 +141,7 @@ These env vars were removed. CUGA ignores their values and logs one warning for 
 | `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` | `<instructions_base_path>/<instruction_set>/answer.md`, or `final_answer.instructions` |
 | `CUGA_THREAD_WORKSPACE_SEED` | `CUGA_INTERNAL_THREAD_WORKSPACE_SEED` (internal) |
 | `DOCSEARCH_LARGE_PAGE_CHARS`, `DOCSEARCH_TIMEOUT` | `--large-page-chars`, `--timeout` on the docs MCP demo server |
-| `CUGA_POLICIES_CONTENT`, `CUGA_LOAD_POLICIES` | The policies folder (`.cuga`, `policy.cuga_folder`); `policy.auto_load_policies` loads it at startup |
+| `CUGA_POLICIES_CONTENT`, `CUGA_LOAD_POLICIES` | The policies folder (`.cuga`, `workspace.cuga_folder`); `policy.auto_load_policies` loads it at startup |
 | `CUGA_MANAGER_MODE` | Nothing: `cuga start manager` sets manager mode itself |
 | `CUGA_AGENT_NAME`, `CUGA_AGENT_DESCRIPTION` | Nothing; they are no longer used |
 
@@ -1152,7 +1152,7 @@ These profiles tune code generation, reflection, and related feature flags. Grap
 
 - Opens inside browser extension like web mode
 - Can execute both API/Tools tasks and web page tasks simultaneously
-- Starts from configurable URL defined in `demo_mode.start_url`
+- Starts from configurable URL defined in `browser.start_url`
 - Most versatile mode for complex workflows combining web and API operations
 
 ## Configuration
@@ -1160,7 +1160,7 @@ These profiles tune code generation, reflection, and related feature flags. Grap
 Edit `./src/cuga/settings.toml`:
 
 ```toml
-[demo_mode]
+[browser]
 start_url = "https://opensource-demo.orangehrmlive.com/web/index.php/auth/login"  # Starting URL for hybrid mode
 
 

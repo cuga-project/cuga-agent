@@ -21,7 +21,7 @@ _MOVED_TO_SETTINGS: dict[str, str] = {
     "CUGA_MAX_INGEST_WORKERS": "knowledge.engine.max_ingest_workers",
     "CUGA_KNOWLEDGE_PORT": "knowledge.mcp.port",
     "CUGA_HOST": "server.host",
-    "CUGA_FOLDER": "policy.cuga_folder",
+    "CUGA_FOLDER": "workspace.cuga_folder",
     "USE_LEGACY_EXECUTION": "advanced_features.use_legacy_execution",
     "CUGA_EVOLVE_INHERIT_LLM": "evolve.inherit_llm",
     "CUGA_EVENTS_ENABLED": "events.enabled",
@@ -42,8 +42,8 @@ REMOVED_ENV_NAMES: dict[str, str] = {
     "CUGA_KNOWLEDGE_TRANSPORT": "--transport on the knowledge MCP server",
     "DOCSEARCH_LARGE_PAGE_CHARS": "--large-page-chars on the docs MCP server",
     "DOCSEARCH_TIMEOUT": "--timeout on the docs MCP server",
-    "CUGA_POLICIES_CONTENT": "the policies folder (.cuga, policy.cuga_folder)",
-    "CUGA_LOAD_POLICIES": "the policies folder (.cuga, policy.cuga_folder) with policy.auto_load_policies",
+    "CUGA_POLICIES_CONTENT": "the policies folder (.cuga, workspace.cuga_folder)",
+    "CUGA_LOAD_POLICIES": "the policies folder (.cuga, workspace.cuga_folder) with policy.auto_load_policies",
     "CUGA_MANAGER_MODE": "`cuga start manager`, which sets manager mode itself",
     "CUGA_AGENT_NAME": "nothing; the agent name is no longer used",
     "CUGA_AGENT_DESCRIPTION": "nothing; the agent description is no longer used",
@@ -106,4 +106,10 @@ REMOVED_SETTINGS: dict[str, str] = {
     # Moved the benchmark settings to [evaluation].
     "advanced_features.benchmark": "evaluation.benchmark",
     "advanced_features.appworld_final_answer_plain": "evaluation.appworld_final_answer_plain",
+    # Moved the browser settings to [browser], cuga_folder to [workspace] and the LiteLLM cost map to [llm].
+    "demo_mode.start_url": "browser.start_url",
+    "advanced_features.use_vision": "browser.use_vision",
+    "advanced_features.use_extension": "browser.use_extension",
+    "policy.cuga_folder": "workspace.cuga_folder",
+    "observability.litellm_local_model_cost_map": "llm.litellm_local_model_cost_map",
 }

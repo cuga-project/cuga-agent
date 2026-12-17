@@ -1003,7 +1003,7 @@ async def _app_lifespan(app: FastAPI):
                 await app_state.policy_system.initialize()
                 logger.info("✅ Policy system initialized")
 
-                cuga_folder = settings.policy.cuga_folder
+                cuga_folder = settings.workspace.cuga_folder
 
                 # Check if filesystem sync is enabled (can be disabled globally in settings)
                 filesystem_sync_enabled = settings.policy.filesystem_sync
@@ -1274,13 +1274,13 @@ async def _app_lifespan(app: FastAPI):
     from cuga.cli import start_extension_browser_if_configured
 
     app_state.tracker = ActivityTracker()
-    if settings.advanced_features.use_extension:
+    if settings.browser.use_extension:
         app_state.env = ExtensionEnv(
             OpenEndedTaskAsync,
             ChromeExtensionCommunicatorHTTP(),
             feedback=[],
             user_data_dir=get_user_data_path(),
-            task_kwargs={"start_url": settings.demo_mode.start_url},
+            task_kwargs={"start_url": settings.browser.start_url},
         )
         start_extension_browser_if_configured()
     else:
@@ -1292,7 +1292,7 @@ async def _app_lifespan(app: FastAPI):
             feedback=[],
             user_data_dir=get_user_data_path(),
             channel="chromium",
-            task_kwargs={"start_url": settings.demo_mode.start_url},
+            task_kwargs={"start_url": settings.browser.start_url},
             pw_extra_args=[
                 *settings.get("PLAYWRIGHT_ARGS", []),
                 f"--disable-extensions-except={app_state.EXTENSION_PATH}",
@@ -1748,7 +1748,7 @@ def _build_slash_skill_registry():
     try:
         from cuga.backend.skills import SkillRegistry, discover_skills
 
-        cuga_folder = settings.policy.cuga_folder
+        cuga_folder = settings.workspace.cuga_folder
         return SkillRegistry(discover_skills(cuga_folder))
     except Exception:
         logger.exception("Failed to discover skills for slash dispatch")
@@ -3152,8 +3152,8 @@ async def auth_userinfo(request: Request):
     return JSONResponse(user.model_dump() | {"can_manage": has_manage_access(user)})
 
 
-if getattr(settings.advanced_features, "use_extension", False):
-    print(settings.advanced_features.use_extension)
+if getattr(settings.browser, "use_extension", False):
+    print(settings.browser.use_extension)
 
     def get_communicator():
         from cuga.backend.browser_env.browser.gym_obs.http_stream_comm import (
@@ -3266,7 +3266,7 @@ async def extension_agent_query(
     return StreamingResponse(event_gen(), media_type="application/jsonlines")
 
 
-if getattr(settings.advanced_features, "use_extension", False):
+if getattr(settings.browser, "use_extension", False):
     app.add_api_route("/extension/agent_query", extension_agent_query, methods=["POST"])
 
 
@@ -5210,7 +5210,7 @@ async def get_skills(current_user: Optional[UserInfo] = Depends(require_chat_acc
     try:
         from cuga.backend.skills import discover_skills
 
-        cuga_folder = settings.policy.cuga_folder
+        cuga_folder = settings.workspace.cuga_folder
         entries = discover_skills(cuga_folder)
         return {
             "skills": [

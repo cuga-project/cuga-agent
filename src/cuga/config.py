@@ -171,7 +171,14 @@ validators = [
     Validator("advanced_features.langfuse_tracing", default=False),
     Validator("observability.openlit", default=False),
     Validator("observability.pricing_json", default=""),
-    Validator("observability.litellm_local_model_cost_map", default=True),
+    Validator("llm.litellm_local_model_cost_map", default=True),
+    Validator(
+        "browser.start_url",
+        default="https://opensource-demo.orangehrmlive.com/web/index.php/auth/login",
+    ),
+    Validator("browser.use_vision", default=True),
+    Validator("browser.use_extension", default=False),
+    Validator("workspace.cuga_folder", default=".cuga"),
     Validator("evaluation.benchmark", default="default"),
     Validator("execution.enforce_code_security", default=True),
     Validator("evaluation.appworld_final_answer_plain", default=True),
@@ -553,11 +560,11 @@ _validate_settings()
 
 def apply_litellm_local_model_cost_map(enabled: bool) -> None:
     """
-    Bridge Dynaconf observability.litellm_local_model_cost_map to LiteLLM's native env.
+    Bridge Dynaconf llm.litellm_local_model_cost_map to LiteLLM's native env.
 
     LiteLLM only treats LITELLM_LOCAL_MODEL_COST_MAP as local when its value.lower()
     == "true". Settings win over any pre-existing native env value.
-    Override via DYNACONF_OBSERVABILITY__LITELLM_LOCAL_MODEL_COST_MAP.
+    Override via DYNACONF_LLM__LITELLM_LOCAL_MODEL_COST_MAP.
     """
     if enabled:
         os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -568,7 +575,7 @@ def apply_litellm_local_model_cost_map(enabled: bool) -> None:
 def _apply_cost_map_setting() -> None:
     try:
         apply_litellm_local_model_cost_map(
-            bool(getattr(getattr(settings, "observability", None), "litellm_local_model_cost_map", True))
+            bool(getattr(getattr(settings, "llm", None), "litellm_local_model_cost_map", True))
         )
     except Exception:
         pass

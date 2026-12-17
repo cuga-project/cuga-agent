@@ -437,7 +437,7 @@ class ExecdExecutor(RemoteExecutor):
             return {}
         from cuga.backend.skills.loader import discover_skills
 
-        cuga_folder = (getattr(settings.policy, "cuga_folder", None) or "").strip()
+        cuga_folder = (getattr(settings.workspace, "cuga_folder", None) or "").strip()
         files: dict[str, bytes] = {}
         for entry in discover_skills(cuga_folder or None):
             root = Path(entry.source).parent

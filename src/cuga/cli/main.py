@@ -477,7 +477,7 @@ def start_extension_browser_if_configured():
     """
     global _playwright_thread, _playwright_started
 
-    use_extension = getattr(getattr(settings, "advanced_features", {}), "use_extension", False)
+    use_extension = getattr(getattr(settings, "browser", {}), "use_extension", False)
     if not use_extension:
         return
 
@@ -516,7 +516,7 @@ def start_extension_browser_if_configured():
                 )
                 # Open a page to the demo start URL (if available), otherwise about:blank
                 try:
-                    start_url = getattr(getattr(settings, "demo_mode", {}), "start_url", None)
+                    start_url = getattr(getattr(settings, "browser", {}), "start_url", None)
                 except Exception:
                     start_url = None
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()

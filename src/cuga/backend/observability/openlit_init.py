@@ -31,10 +31,10 @@ Optional headers (e.g. for authenticated collectors):
 OpenLit defaults to fetching pricing from raw.githubusercontent.com. CUGA always
 passes a local pricing.json from settings.observability.pricing_json (empty =
 bundled under observability/assets/). LiteLLM's remote model cost map is
-controlled by settings.observability.litellm_local_model_cost_map (default true).
+controlled by settings.llm.litellm_local_model_cost_map (default true).
 
     DYNACONF_OBSERVABILITY__PRICING_JSON=/path/to/pricing.json
-    DYNACONF_OBSERVABILITY__LITELLM_LOCAL_MODEL_COST_MAP=true
+    DYNACONF_LLM__LITELLM_LOCAL_MODEL_COST_MAP=true
 
 ## Local testing stack
 
@@ -237,7 +237,7 @@ def init_openlit() -> None:
         settings.toml:  [observability] openlit = true
         env var:        OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
         env var:        DYNACONF_OBSERVABILITY__PRICING_JSON=/path/to/pricing.json
-        env var:        DYNACONF_OBSERVABILITY__LITELLM_LOCAL_MODEL_COST_MAP=true
+        env var:        DYNACONF_LLM__LITELLM_LOCAL_MODEL_COST_MAP=true
     """
     global _initialized
     if _initialized:
@@ -301,7 +301,9 @@ def init_openlit() -> None:
         # Bridge settings → LiteLLM native env (settings win over pre-set native env).
         from cuga.config import apply_litellm_local_model_cost_map
 
-        apply_litellm_local_model_cost_map(bool(getattr(obs, "litellm_local_model_cost_map", True)))
+        apply_litellm_local_model_cost_map(
+            bool(getattr(getattr(settings, "llm", None), "litellm_local_model_cost_map", True))
+        )
 
         try:
             # Pass no otlp_endpoint argument so openlit reads OTEL_EXPORTER_OTLP_ENDPOINT
