@@ -26,8 +26,8 @@ _MOVED_TO_SETTINGS: dict[str, str] = {
     "CUGA_EVOLVE_INHERIT_LLM": "evolve.inherit_llm",
     "CUGA_EVENTS_ENABLED": "events.enabled",
     "CUGA_SUPERVISOR_ROSTER": "supervisor.roster_path",
-    "INSTRUCTIONS_INSTRUCTION_SET": "final_answer.instruction_set",
-    "INSTRUCTIONS_BASE_PATH": "final_answer.instructions_base_path",
+    "INSTRUCTIONS_INSTRUCTION_SET": "final_answer.instructions_file",
+    "INSTRUCTIONS_BASE_PATH": "final_answer.instructions_file",
 }
 
 # OLD_ENV -> what to use instead.
@@ -52,7 +52,7 @@ REMOVED_ENV_NAMES: dict[str, str] = {
 # Full-match regex -> what to use instead: per-section overrides of the removed instructions.toml.
 REMOVED_ENV_PATTERNS: dict[str, str] = {
     r"INSTRUCTIONS_(?i:[a-z0-9_]+__instructions)": (
-        "<final_answer.instructions_base_path>/<final_answer.instruction_set>/answer.md, "
+        "final_answer.instructions_file (a path to an answer.md), "
         "or final_answer.instructions (DYNACONF_FINAL_ANSWER__INSTRUCTIONS)"
     ),
 }
@@ -146,4 +146,9 @@ REMOVED_SETTINGS: dict[str, str] = {
     "observability.openlit": 'observability.tracing = "openlit"',
     # Reasoning effort is one setting, llm.thinking.effort, for LiteLLM and RITS.
     "llm.reasoning_effort": "llm.thinking.effort (same value)",
+    # Final-answer instructions come from one file, final_answer.instructions_file.
+    "final_answer.instruction_set": "final_answer.instructions_file = <instructions_base_path>/<instruction_set>/answer.md",
+    "final_answer.instructions_base_path": (
+        "final_answer.instructions_file = <instructions_base_path>/<instruction_set>/answer.md"
+    ),
 }

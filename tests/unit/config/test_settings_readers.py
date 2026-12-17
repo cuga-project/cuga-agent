@@ -445,11 +445,15 @@ def instructions(tmp_path, monkeypatch):
     return manager
 
 
-def test_instructions_come_from_final_answer_settings(instructions, monkeypatch):
+def test_instructions_come_from_final_answer_settings(instructions, monkeypatch, logged):
+    put(monkeypatch, final_answer={"instructions_file": ""})  # empty: no extra instructions, no file read
+    assert instructions.get_instructions("answer") == ""
+    assert not [m for m in logged if "not found" in m]
+    put(monkeypatch, final_answer={"instructions_file": "configurations/instructions/default/answer.md"})
     assert instructions.get_instructions("answer") == "default answer"
     assert instructions.get_instructions("plan") == ""
     assert instructions.get_all_instruction_keys() == ["plan", "answer"]
-    put(monkeypatch, final_answer={"instruction_set": "concise"})
+    put(monkeypatch, final_answer={"instructions_file": "./configurations/instructions/concise/answer.md"})
     assert instructions.get_instructions("FinalAnswerAgent") == "Be concise."
     instructions.set_instructions_from_one_file("## Answer\nOverride answer.")
     assert instructions.get_instructions("answer") == "Override answer."
@@ -459,15 +463,16 @@ def test_instructions_come_from_final_answer_settings(instructions, monkeypatch)
     assert not instructions.add_key_mapping("bad", "missing") and not instructions.remove_key_mapping("alias")
 
 
-@pytest.mark.parametrize("where", ["instruction_set=../../..", "path=..", "path={up}", "path=../{sib}"])
-def test_outside_instruction_paths_are_rejected(instructions, monkeypatch, tmp_path, logged, where):
+@pytest.mark.parametrize(
+    "path",
+    ["../answer.md", "./configurations/../../answer.md", "{up}/answer.md", "../{sib}/default/answer.md"],
+)
+def test_outside_instruction_paths_are_rejected(instructions, monkeypatch, tmp_path, logged, path):
     sibling = f"{tmp_path.name}_evil"
-    for folder in (tmp_path.parent, tmp_path.parent / "default", tmp_path.parent / sibling / "default"):
+    for folder in (tmp_path.parent, tmp_path.parent / sibling / "default"):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "answer.md").write_text("outside")
-    where = where.replace("path=", "instructions_base_path=").format(up=tmp_path.parent, sib=sibling)
-    key, value = where.split("=", 1)
-    put(monkeypatch, final_answer={key: value})
+    put(monkeypatch, final_answer={"instructions_file": path.format(up=tmp_path.parent, sib=sibling)})
     assert instructions.get_instructions("answer") == ""
     assert any("outside config directory" in m for m in logged)
 

@@ -343,8 +343,7 @@ validators = [
     Validator("advanced_features.use_legacy_execution", default=False),
     Validator("evolve.inherit_llm", default=True),
     Validator("events.enabled", default=False),
-    Validator("final_answer.instruction_set", default="default"),
-    Validator("final_answer.instructions_base_path", default="./configurations/instructions"),
+    Validator("final_answer.instructions_file", default=""),
     # LiteLLM retry resilience
     Validator("llm.resilience.deadline_s", default=120, gt=0),
     Validator("llm.resilience.max_backoff_s", default=30, gt=0),

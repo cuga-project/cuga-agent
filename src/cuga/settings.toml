@@ -286,9 +286,7 @@ api_key = "env://STORAGE_EMBEDDING_API_KEY"  # Optional: API key for the embeddi
 [final_answer]
 # How the final answer is produced. Composer model: [agent.final_answer.model]; composer on/off: features.final_answer.
 instructions = ""  # Guidance for the LLM composer (fills the {{ instructions }} slot; lite mode uses special_instructions instead). Env: DYNACONF_FINAL_ANSWER__INSTRUCTIONS
-# Answer instruction set: <instructions_base_path>/<instruction_set>/answer.md (paths relative to the cuga package).
-instruction_set = "default"
-instructions_base_path = "./configurations/instructions"
+instructions_file = ""  # Path to an answer.md with answer instructions; empty = none
 function = ""      # Dotted path to a pure (str) -> str applied to the delivered answer (idempotent recommended). SECURITY: the target is imported AND CALLED with the answer — point only at trusted code. Env: DYNACONF_FINAL_ANSWER__FUNCTION
 
 [workspace]

@@ -910,13 +910,43 @@ def test_tls_settings_from_a_real_load(cfg, env, expected):
     assert LLMManager()._get_ssl_verify({}) == context_window._ssl_verify() == expected
 
 
-def test_packaged_answer_instructions_load_by_default(cfg, logged):
+def test_no_answer_instructions_by_default(cfg, logged):
     cfg.load()
+    assert config.settings.final_answer.instructions_file == ""
     manager = InstructionsManager()
     cfg.mp.setattr(manager, "_in_memory_cache", {})
-    packaged = Path(config.PACKAGE_ROOT, "configurations", "instructions", "default", "answer.md")
-    assert manager.get_instructions("FinalAnswerAgent") == packaged.read_text().strip()
-    assert packaged.is_file() and not [m for m in logged if "not found" in m]
+    assert manager.get_instructions("FinalAnswerAgent") == ""
+    assert not [m for m in logged if "not found" in m]
+
+
+_INSTRUCTIONS_FILE_USE = (
+    "final_answer.instructions_file = <instructions_base_path>/<instruction_set>/answer.md"
+)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("instruction_set", "concise"), ("instructions_base_path", "./configurations/instructions")],
+)
+def test_instruction_set_and_base_path_are_instructions_file(cfg, logged, key, value):
+    assert config_removed.REMOVED_SETTINGS[f"final_answer.{key}"] == _INSTRUCTIONS_FILE_USE
+    shipped = tomllib.loads(PACKAGED.read_text())["final_answer"]
+    assert key not in shipped and shipped["instructions_file"] == ""
+    for old in ("INSTRUCTIONS_INSTRUCTION_SET", "INSTRUCTIONS_BASE_PATH"):
+        assert "DYNACONF_FINAL_ANSWER__INSTRUCTIONS_FILE" in config_removed.REMOVED_ENV_NAMES[old]
+    assert all(
+        "final_answer.instructions_file" in use for use in config_removed.REMOVED_ENV_PATTERNS.values()
+    )
+    # The old key is ignored (with a warning); the new key is read.
+    cfg.load(**{f"DYNACONF_FINAL_ANSWER__{key.upper()}": value})
+    assert config.settings.final_answer.instructions_file == ""
+    assert [
+        m
+        for m in _removed_warnings(logged)
+        if f"final_answer.{key}" in m and "final_answer.instructions_file" in m
+    ]
+    cfg.load(DYNACONF_FINAL_ANSWER__INSTRUCTIONS_FILE="./answer.md")
+    assert config.settings.final_answer.instructions_file == "./answer.md"
 
 
 def test_unused_local_siblings_warn(cfg, logged, tmp_path):

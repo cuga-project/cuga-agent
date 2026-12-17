@@ -155,8 +155,8 @@ These env vars were removed. CUGA ignores their values and logs one warning for 
 | `CUGA_EVOLVE_INHERIT_LLM` | `evolve.inherit_llm` (`DYNACONF_EVOLVE__INHERIT_LLM`) |
 | `CUGA_EVENTS_ENABLED` | `events.enabled` (`DYNACONF_EVENTS__ENABLED`) |
 | `CUGA_SUPERVISOR_ROSTER` | `supervisor.roster_path` (`DYNACONF_SUPERVISOR__ROSTER_PATH`), the events roster, not `supervisor.config_path` |
-| `INSTRUCTIONS_INSTRUCTION_SET`, `INSTRUCTIONS_BASE_PATH` | `final_answer.instruction_set`, `final_answer.instructions_base_path` |
-| `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` | `<instructions_base_path>/<instruction_set>/answer.md`, or `final_answer.instructions` |
+| `INSTRUCTIONS_INSTRUCTION_SET`, `INSTRUCTIONS_BASE_PATH` | `final_answer.instructions_file` (`DYNACONF_FINAL_ANSWER__INSTRUCTIONS_FILE`) |
+| `INSTRUCTIONS_<SECTION>__INSTRUCTIONS` | `final_answer.instructions_file` (a path to an `answer.md`), or `final_answer.instructions` |
 | `CUGA_THREAD_WORKSPACE_SEED` | `CUGA_INTERNAL_THREAD_WORKSPACE_SEED` (internal) |
 | `DOCSEARCH_LARGE_PAGE_CHARS`, `DOCSEARCH_TIMEOUT` | `--large-page-chars`, `--timeout` on the docs MCP demo server |
 | `CUGA_POLICIES_CONTENT`, `CUGA_LOAD_POLICIES` | The policies folder (`.cuga`, `workspace.cuga_folder`); `policy.auto_load_policies` loads it at startup |
@@ -599,13 +599,14 @@ It replaces `observability.openlit` (now `tracing = "openlit"`) and `advanced_fe
 
 ### Configuring the final answer
 
-Everything about the final answer lives behind four knobs — this table is the map:
+Everything about the final answer lives behind five knobs — this table is the map:
 
 | What | Where | Notes |
 |---|---|---|
 | Which LLM composes it | `[agent.final_answer.model]` (model TOMLs) | existing |
 | Whether the composer runs | `features.final_answer` (mode TOMLs) | `fast` mode disables it |
 | Guidance for the composer | `[final_answer].instructions` | fills the composer prompt's instructions slot — **ignored in default Lite mode**; use `special_instructions` / SDK `final_answer="..."` there |
+| Guidance from a file | `[final_answer].instructions_file` | path to an `answer.md`, relative to the cuga package; empty (the default) = none. See Special Instructions Configuration below |
 | Deterministic shaping | `[final_answer].function` | dotted path to a pure `(str) -> str` — imported **and called** with the answer, so point only at trusted code |
 
 ```toml
@@ -1392,27 +1393,18 @@ Function calling reuses the CodeAct pipeline, and three CodeAct behaviors change
 
 ## How It Works
 
-Custom instructions support `## Plan` for execution guidance and `## Answer` for final-response formatting. Unsectioned text is treated as plan guidance. The default instruction set keeps reusable answer instructions in `answer.md`; runtime plan instructions can be supplied by clients such as Langflow.
+Custom instructions support `## Plan` for execution guidance and `## Answer` for final-response formatting. Unsectioned text is treated as plan guidance. Reusable answer instructions can live in an `answer.md` file; runtime plan instructions can be supplied by clients such as Langflow.
 
 ## Configuration
 
-```
-configurations/
-└── instructions/
-    ├── default/
-    │   └── answer.md
-    └── [other instruction sets]/
-```
-
-Choose the instruction set in the `[final_answer]` table, for example in `settings.local.toml`:
+Point `final_answer.instructions_file` at your `answer.md`, for example in `settings.local.toml`:
 
 ```toml
 [final_answer]
-instruction_set = "default"  # or any instruction set above
-instructions_base_path = "./configurations/instructions"  # relative to the cuga package
+instructions_file = "./my_instructions/answer.md"  # relative to the cuga package; empty = none (the default)
 ```
 
-The answer instructions are read from `<instructions_base_path>/<instruction_set>/answer.md`. The env vars are `DYNACONF_FINAL_ANSWER__INSTRUCTION_SET` and `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_BASE_PATH`. The old `configurations/instructions/instructions.toml` file and its `INSTRUCTIONS_*` env vars are gone (see [Removed env names](#removed-env-names)).
+The path is relative to the cuga package and must stay inside it. The env var is `DYNACONF_FINAL_ANSWER__INSTRUCTIONS_FILE`. An empty value adds no answer instructions. The old `final_answer.instruction_set` and `final_answer.instructions_base_path` keys are removed: set `instructions_file` to `<instructions_base_path>/<instruction_set>/answer.md` instead. The old `configurations/instructions/instructions.toml` file and its `INSTRUCTIONS_*` env vars are gone (see [Removed env names](#removed-env-names)).
 
 </details>
 
