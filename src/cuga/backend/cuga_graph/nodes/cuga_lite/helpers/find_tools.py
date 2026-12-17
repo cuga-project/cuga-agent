@@ -29,8 +29,17 @@ NAMES_LIST_MARKER = "### Other tools in"
 _RESULT_TOOL_HEADER = re.compile(r"^## \d+\. `([^`]+)`", re.M)
 
 
-def names_list_enabled() -> bool:
-    return bool(getattr(settings.advanced_features, "cuga_lite_find_tools_names_list", False))
+def names_list_enabled(execution_mode: Optional[str]) -> bool:
+    """Whether this run's find_tools offers the names list and ``tool_names``.
+
+    True only when the setting is on and the run's resolved execution mode is function calling. There only the
+    found tools are bound, so a tool the model has not loaded cannot be called yet. In CodeAct every tool can be
+    called from code, so the result stays as it was.
+    """
+    return (
+        bool(getattr(settings.advanced_features, "cuga_lite_find_tools_names_list", False))
+        and execution_mode == EXECUTION_MODE_FUNCTION_CALLING
+    )
 
 
 def names_list_section(app_name: str, app_tools: List[StructuredTool], result_text: str) -> str:
@@ -142,6 +151,7 @@ async def create_find_tools_tool(
     llm: Optional[Any] = None,
     initial_user_message: Optional[str] = None,
     compact: bool = False,
+    names_list: bool = False,
 ) -> StructuredTool:
     """Create a find_tools StructuredTool for tool discovery.
 
@@ -152,6 +162,8 @@ async def create_find_tools_tool(
         initial_user_message: First human message in the session; combined with the tool `query` for shortlisting.
         compact: Return the compact result (name, short description, parameter names). Pass
             ``find_tools_compact_enabled(execution_mode)``; the default keeps the full result.
+        names_list: End a result with the names of the app's other tools and accept ``tool_names``. Pass
+            ``names_list_enabled(execution_mode)``; the default keeps the plain find_tools.
 
     Returns:
         StructuredTool configured for finding relevant tools
@@ -247,7 +259,7 @@ async def create_find_tools_tool(
                 "Please retry with a different query."
             )
 
-    with_names = bool(names_list_enabled() and app_to_tools_map)
+    with_names = bool(names_list and app_to_tools_map)
     return StructuredTool.from_function(
         func=find_tools_with_names_func if with_names else find_tools_func,
         name="find_tools",

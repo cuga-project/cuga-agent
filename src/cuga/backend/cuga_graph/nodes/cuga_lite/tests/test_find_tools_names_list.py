@@ -9,6 +9,10 @@ from langchain_core.tools import StructuredTool
 
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.graph_adapter import found_tool_names
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers import find_tools as ft
+from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import (
+    EXECUTION_MODE_CODEACT,
+    EXECUTION_MODE_FUNCTION_CALLING,
+)
 from cuga.backend.cuga_graph.nodes.cuga_lite.shortlister import render_tools_markdown
 from cuga.backend.cuga_graph.nodes.cuga_lite.shortlister.base import ShortlistCandidate
 from cuga.config import settings
@@ -91,9 +95,16 @@ def test_only_the_loaded_tools_count_as_found_not_the_names_in_the_list():
     assert found_tool_names(messages, MAIL) == ["google_mail__send_email", "google_mail__list_emails"]
 
 
-async def _make_tool():
+async def _make_tool(mode=EXECUTION_MODE_FUNCTION_CALLING):
+    """The find_tools tool as prepare builds it for a run in ``mode``."""
     app = type("App", (), {"name": "google_mail"})()
-    return await ft.create_find_tools_tool(_tools(MAIL), [app], {"google_mail": _tools(MAIL)}, llm=None)
+    return await ft.create_find_tools_tool(
+        _tools(MAIL),
+        [app],
+        {"google_mail": _tools(MAIL)},
+        llm=None,
+        names_list=ft.names_list_enabled(mode),
+    )
 
 
 async def _call(tool, args):
@@ -107,6 +118,19 @@ async def test_setting_off_find_tools_has_no_tool_names_argument(monkeypatch):
     monkeypatch.setattr(settings.advanced_features, "cuga_lite_find_tools_names_list", False, raising=False)
     tool = await _make_tool()
     assert "tool_names" not in tool.args
+
+
+@pytest.mark.asyncio
+async def test_setting_on_codeact_keeps_the_plain_find_tools(monkeypatch):
+    """In CodeAct every tool can be called from code, so the result must not say "You cannot call these yet"."""
+    monkeypatch.setattr(settings.advanced_features, "cuga_lite_find_tools_names_list", True, raising=False)
+    assert ft.names_list_enabled(EXECUTION_MODE_CODEACT) is False
+    tool = await _make_tool(EXECUTION_MODE_CODEACT)
+    assert "tool_names" not in tool.args
+    search = AsyncMock(return_value=_result("send", "google_mail__send_email"))
+    with patch.object(ft.PromptUtils, "find_tools", search):
+        out = await _call(tool, {"query": "send", "app_name": "google_mail"})
+    assert ft.NAMES_LIST_MARKER not in out
 
 
 @pytest.mark.asyncio

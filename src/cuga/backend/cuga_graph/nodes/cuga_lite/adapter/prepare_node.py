@@ -30,6 +30,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.find_tools import (
     _web_search_enabled,
     create_find_tools_tool,
     find_tools_compact_enabled,
+    names_list_enabled,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.knowledge import (
     _get_knowledge_tool_scope_context,
@@ -263,6 +264,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 initial_user_message=_first_user_message_text(state.chat_messages),
                 # compact only for a function-calling run: there the found tools are bound with their schema
                 compact=find_tools_compact_enabled(_execution_mode),
+                # the names list only in function calling: there only found tools are bound
+                names_list=names_list_enabled(_execution_mode),
             )
             tools_for_prompt = [find_tool]
             # Add find_tools to tools context for sandbox execution
