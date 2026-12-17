@@ -43,7 +43,7 @@ def tracker_date():
     ],
 )
 def test_created_never_rendered(manager, tracker_date, monkeypatch, benchmark, current_date):
-    monkeypatch.setattr(settings.advanced_features, "benchmark", benchmark, raising=False)
+    monkeypatch.setattr(settings.evaluation, "benchmark", benchmark, raising=False)
     tracker_date.current_date = current_date
     summary = manager.get_variables_summary()
     assert "probe_var" in summary

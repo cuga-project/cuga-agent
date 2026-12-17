@@ -11,7 +11,7 @@ def is_benchmark_mode() -> bool:
     Returns:
         True if benchmark mode is enabled, False otherwise
     """
-    return settings.advanced_features.benchmark != "default"
+    return settings.evaluation.benchmark != "default"
 
 
 def is_relaxed_execution() -> bool:

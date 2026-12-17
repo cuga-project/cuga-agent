@@ -3559,7 +3559,7 @@ class CugaAgent:
 
         _result_variables = VariableBridge.extract_values(result.get("variables_storage", {}) or {})
 
-        if settings.advanced_features.benchmark == "appworld":
+        if settings.evaluation.benchmark == "appworld":
             from cuga.backend.cuga_graph.nodes.answer.final_answer_agent.prompts.load_prompt import (
                 FinalAnswerAppworldOutput,
                 appworld_plain_post_llm_runnable,
@@ -3574,7 +3574,7 @@ class CugaAgent:
             from langchain_core.messages import AIMessage
 
             llm_model = _get_llm_manager().get_model(settings.agent.final_answer.model)
-            appworld_plain = getattr(settings.advanced_features, "appworld_final_answer_plain", False)
+            appworld_plain = settings.evaluation.appworld_final_answer_plain
             invoke_payload = {
                 "input": message if isinstance(message, str) else message[-1].content,
                 "last_planner_answer": final_answer,

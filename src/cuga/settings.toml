@@ -3,6 +3,10 @@ transformer_path = "cuga.backend.browser_env.page_understanding.pu_transform.Pag
 
 [evaluation]
 max_steps = 55
+# Moved here by the settings clean-up:
+benchmark = "default"
+# When benchmark is appworld: use plain `answer:` completion prompts (no JSON) for final formatting
+appworld_final_answer_plain = true
 
 [demo_mode]
 start_url = "https://opensource-demo.orangehrmlive.com/web/index.php/auth/login"
@@ -20,9 +24,6 @@ run_receipt = false  # Attach a per-run token/cost/timing receipt to SDK InvokeR
 litellm_prompt_caching = false  # Env: DYNACONF_ADVANCED_FEATURES__LITELLM_PROMPT_CACHING
 langfuse_tracing = false
 wxo_integration = false
-benchmark = "default"
-# When benchmark is appworld: use plain `answer:` completion prompts (no JSON) for final formatting
-appworld_final_answer_plain = true
 mode = 'api'
 use_extension = false
 shortlisting_tool_threshold = 35  # Enable find_tools if total number of tools exceeds this threshold

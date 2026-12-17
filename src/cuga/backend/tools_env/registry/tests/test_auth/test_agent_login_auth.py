@@ -98,7 +98,7 @@ async def test_captured_token_is_attached_to_later_calls(monkeypatch):
 async def test_agent_login_call_is_captured_end_to_end(monkeypatch):
     """The agent calls the app's /auth/token API itself; the next call carries its token."""
     monkeypatch.setattr(api_registry_module, "AppWorldAuthManager", _NoLoginAllowed)
-    monkeypatch.setattr(settings.advanced_features, "benchmark", "appworld")
+    monkeypatch.setattr(settings.evaluation, "benchmark", "appworld")
     manager, registry = _registry({"spotify": AGENT})
     registry.show_apis_for_app = AsyncMock(
         return_value={"spotify_login_auth_token_post": {"path": "/spotify/auth/token"}}
@@ -206,7 +206,7 @@ async def test_route_stores_login_token_only_in_the_calling_agents_registry(monk
     monkeypatch.setattr(srv, "mcp_manager", manager, raising=False)
     monkeypatch.setattr(srv, "_get_or_create_registry", registry_for)
     monkeypatch.setattr(srv, "rejected_call_guard", RejectedCallGuard())
-    monkeypatch.setattr(settings.advanced_features, "benchmark", "appworld")
+    monkeypatch.setattr(settings.evaluation, "benchmark", "appworld")
 
     request = srv.FunctionCallRequest(app_name="spotify", function_name="login", args={})
     await srv.call_mcp_function(request, agent_id="other-agent")

@@ -586,7 +586,7 @@ async def call_mcp_function(
 
         # Check if this is an /auth/token endpoint call and update stored token
         # Only do this when benchmark is "appworld"
-        if settings.advanced_features.benchmark == "appworld":
+        if settings.evaluation.benchmark == "appworld":
             api_path = api_info.get("path", "")
             is_auth_token_endpoint = api_path.endswith("/auth/token") or "/auth/token" in api_path
 

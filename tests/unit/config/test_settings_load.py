@@ -579,6 +579,67 @@ def test_reflection_defaults_and_env(cfg, logged, tmp_path):
     assert pe.verify_timeout_seconds() == 90.0
 
 
+_EVALUATION_MOVES = {
+    "benchmark": ("evaluation.benchmark", "default"),
+    "appworld_final_answer_plain": ("evaluation.appworld_final_answer_plain", True),
+}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "value"), [(o, n, v) for o, (n, v) in sorted(_EVALUATION_MOVES.items())]
+)
+def test_benchmark_settings_moved_to_evaluation(old, new, value):
+    assert config_removed.REMOVED_SETTINGS[f"advanced_features.{old}"] == new
+    shipped = tomllib.loads(PACKAGED.read_text())
+    assert old not in shipped["advanced_features"]
+    assert shipped["evaluation"][new.split(".")[1]] == value
+
+
+def test_evaluation_defaults_and_env(cfg, logged, tmp_path):
+    shipped = PACKAGED.read_text()
+    without = "\n".join(
+        line
+        for line in shipped.splitlines()
+        if not line.startswith(("benchmark =", "appworld_final_answer_plain ="))
+    )
+    assert "benchmark =" not in without
+    custom = _write(tmp_path / "settings.toml", without + "\n")
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    cfg.load(
+        DYNACONF_ADVANCED_FEATURES__BENCHMARK="appworld",
+        DYNACONF_ADVANCED_FEATURES__APPWORLD_FINAL_ANSWER_PLAIN="false",
+    )
+    s = config.settings
+    # Validator defaults for the missing keys match the shipped values.
+    for new, value in _EVALUATION_MOVES.values():
+        assert s.evaluation[new.split(".")[1]] == value
+    # The old names are ignored, with a warning naming the new ones.
+    assert config.resolved_benchmark() == "default"
+    assert "benchmark" not in s.advanced_features
+    assert [m for m in _removed_warnings(logged) if "evaluation.benchmark" in m]
+    assert [m for m in _removed_warnings(logged) if "evaluation.appworld_final_answer_plain" in m]
+
+
+@pytest.mark.parametrize(
+    ("local", "env", "expected"),
+    [
+        (None, {}, "default"),
+        (None, {"DYNACONF_EVALUATION__BENCHMARK": "appworld"}, "appworld"),
+        (None, {"DYNACONF_EVALUATION__BENCHMARK": "  appworld  "}, "appworld"),
+        (None, {"DYNACONF_EVALUATION__BENCHMARK": ""}, "default"),
+        ('[evaluation]\nbenchmark = "appworld"\n', {}, "appworld"),
+        ('[evaluation]\nbenchmark = "appworld"\n', {"DYNACONF_EVALUATION__BENCHMARK": "bpo"}, "bpo"),
+    ],
+    ids=["shipped", "env", "env-padded", "env-blank", "local-file", "env-over-local-file"],
+)
+def test_resolved_benchmark_reads_settings(cfg, local, env, expected):
+    cfg.load(local, **env)
+    assert config.resolved_benchmark() == expected
+    # Not a raw env read: a variable set after the load does not apply until a reload.
+    cfg.mp.setenv("DYNACONF_EVALUATION__BENCHMARK", "late")
+    assert config.resolved_benchmark() == expected
+
+
 def test_hardcoded_demo_startup_retries_keep_the_shipped_value():
     from cuga.cli import main as cli_main
 

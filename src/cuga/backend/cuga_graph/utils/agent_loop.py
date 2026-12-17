@@ -685,7 +685,7 @@ class AgentLoop:
             if (
                 hasattr(state, 'cuga_lite_metadata')
                 and state.cuga_lite_metadata
-                and settings.advanced_features.benchmark != "appworld"
+                and settings.evaluation.benchmark != "appworld"
             ):
                 metadata = state.cuga_lite_metadata
                 if metadata.get('policy_blocked') or metadata.get('policy_matched'):

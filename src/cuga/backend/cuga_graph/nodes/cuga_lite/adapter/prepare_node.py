@@ -195,7 +195,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 if _web_search_enabled():
                     allowed_apps_names.append("web")
                 # call authenticate_apps for the allowed apps
-                if settings.advanced_features.benchmark == "appworld":
+                if settings.evaluation.benchmark == "appworld":
                     await call_authenticate_apps(force_lite_apps)
                 apps_for_prompt = [app for app in all_apps if app.name in allowed_apps_names]
             else:

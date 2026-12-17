@@ -172,9 +172,9 @@ validators = [
     Validator("observability.openlit", default=False),
     Validator("observability.pricing_json", default=""),
     Validator("observability.litellm_local_model_cost_map", default=True),
-    Validator("advanced_features.benchmark", default="default"),
+    Validator("evaluation.benchmark", default="default"),
     Validator("execution.enforce_code_security", default=True),
-    Validator("advanced_features.appworld_final_answer_plain", default=False),
+    Validator("evaluation.appworld_final_answer_plain", default=True),
     # No is_type_of here: strict validators raise at import time for malformed
     # DYNACONF_FINAL_ANSWER__* env values (outside the ValidationError catch
     # below). The consumers guard non-str values instead (answer_function.py).
@@ -644,16 +644,13 @@ def get_tenant_id() -> str:
 
 
 def resolved_benchmark() -> str:
-    """Benchmark profile (e.g. ``appworld``, ``default``).
+    """Benchmark profile (e.g. ``appworld``, ``default``) from ``evaluation.benchmark``.
 
-    Prefer ``DYNACONF_ADVANCED_FEATURES__BENCHMARK`` from the process environment so
-    values set in the shell or via ``os.environ`` after ``cuga.config`` is imported
-    still apply; then fall back to :attr:`settings.advanced_features.benchmark`.
+    Reads through :data:`settings`, so ``DYNACONF_EVALUATION__BENCHMARK`` and the
+    settings files apply the usual way. A missing or blank value means ``default``.
     """
-    val = os.environ.get("DYNACONF_ADVANCED_FEATURES__BENCHMARK")
-    if val is not None and str(val).strip():
-        return str(val).strip()
-    return str(getattr(getattr(settings, "advanced_features", None), "benchmark", None) or "default")
+    val = getattr(getattr(settings, "evaluation", None), "benchmark", None)
+    return str(val).strip() if val is not None and str(val).strip() else "default"
 
 
 if __name__ == "__main__":

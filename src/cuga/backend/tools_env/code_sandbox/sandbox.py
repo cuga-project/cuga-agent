@@ -445,7 +445,7 @@ if __name__ == "__main__":
         from cuga.backend.utils.code_generator import process_python_file
 
         result = await run_local(code_content)
-        if settings.advanced_features.benchmark == "appworld":
+        if settings.evaluation.benchmark == "appworld":
             process_python_file(file_path, tracker.task_id)
 
         if result.exit_code != 0:
@@ -474,7 +474,7 @@ if __name__ == "__main__":
         ) as session:
             result = session.run(code_content)
             logger.debug(session.config)
-            if settings.advanced_features.benchmark == "appworld":
+            if settings.evaluation.benchmark == "appworld":
                 from evaluation.code_generator import process_python_file
 
                 process_python_file(file_path, tracker.task_id)

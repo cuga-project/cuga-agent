@@ -28,7 +28,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.mark.parametrize("profile", ["appworld", "bpo"])
 def test_benchmark_profile_does_not_relax_execution(monkeypatch, profile):
-    monkeypatch.setattr(settings.advanced_features, "benchmark", profile)
+    monkeypatch.setattr(settings.evaluation, "benchmark", profile)
     assert is_relaxed_execution() is False
     with pytest.raises(ImportError):
         SecurityValidator.validate_imports("import os\n")

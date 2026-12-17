@@ -103,4 +103,7 @@ REMOVED_SETTINGS: dict[str, str] = {
     "advanced_features.reflection_context_fraction": "reflection.context_fraction",
     "advanced_features.pre_execute_verify_context_fraction": "reflection.verify_context_fraction",
     "advanced_features.pre_execute_verify_timeout": "reflection.verify_timeout",
+    # Moved the benchmark settings to [evaluation].
+    "advanced_features.benchmark": "evaluation.benchmark",
+    "advanced_features.appworld_final_answer_plain": "evaluation.appworld_final_answer_plain",
 }
