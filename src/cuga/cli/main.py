@@ -120,7 +120,7 @@ def _apply_demo_skills_env() -> None:
     """Turn on skills + shell tools for spawned demo/registry (Dynaconf-style env)."""
     os.environ["DYNACONF_SKILLS__ENABLED"] = "true"
     os.environ["DYNACONF_ADVANCED_FEATURES__ENABLE_SHELL_TOOL"] = "true"
-    os.environ["DYNACONF_ADVANCED_FEATURES__REFLECTION_ENABLED"] = "true"
+    os.environ["DYNACONF_REFLECTION__ENABLED"] = "true"
 
     sandbox_mode = getattr(settings.advanced_features, "sandbox_mode", "opensandbox")
     if sandbox_mode in ("native", "local"):

@@ -1,7 +1,8 @@
 """Agent configs saved by older versions keep their per-agent ``advanced_features`` keys.
 
-The global ``advanced_features.cuga_lite_max_steps`` setting moved to ``cuga_lite.max_steps``;
-the per-agent key stored in the Manage agent config did not move and must still apply.
+The global ``advanced_features.cuga_lite_max_steps`` setting moved to ``cuga_lite.max_steps``
+and ``advanced_features.reflection_enabled`` moved to ``reflection.enabled``; the per-agent keys
+stored in the Manage agent config did not move and must still apply.
 """
 
 from __future__ import annotations
@@ -57,3 +58,16 @@ def test_max_steps_falls_back_to_the_new_global_key(monkeypatch):
     assert adapter.resolve_max_steps(SimpleNamespace(cuga_lite_max_steps=None), None) == 33
     assert adapter.resolve_max_steps(SimpleNamespace(cuga_lite_max_steps=9), None) == 9
     assert adapter.resolve_max_steps(SimpleNamespace(cuga_lite_max_steps=9), 4) == 4
+
+
+@pytest.mark.parametrize("global_value", [True, False])
+def test_reflection_falls_back_to_the_new_global_key(monkeypatch, global_value):
+    monkeypatch.setattr(settings.reflection, "enabled", global_value)
+    config: dict = {}
+    merge_feature_flags_defaults(config)
+    assert config["feature_flags"]["reflection"] is global_value
+    # A stored per-agent flag still wins over the global setting.
+    for key in ("reflection", "reflection_enabled"):
+        stored = {"advanced_features": {key: not global_value}}
+        merge_feature_flags_defaults(stored)
+        assert stored["feature_flags"]["reflection"] is (not global_value)

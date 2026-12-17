@@ -531,6 +531,54 @@ def test_tool_calls_defaults_and_env(cfg, logged, tmp_path):
     assert [m for m in _removed_warnings(logged) if "tool_calls.max_per_block" in m]
 
 
+_REFLECTION_MOVES = {
+    "reflection_enabled": ("reflection.enabled", False),
+    "pre_execute_verify_enabled": ("reflection.verify", False),
+    "reflection_context_fraction": ("reflection.context_fraction", 0.70),
+    "pre_execute_verify_context_fraction": ("reflection.verify_context_fraction", 0.70),
+    # Read by the code and named in a shipped TOML comment, but never declared.
+    "pre_execute_verify_timeout": ("reflection.verify_timeout", 60),
+}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "value"), [(o, n, v) for o, (n, v) in sorted(_REFLECTION_MOVES.items())]
+)
+def test_reflection_settings_moved_to_reflection(old, new, value):
+    assert config_removed.REMOVED_SETTINGS[f"advanced_features.{old}"] == new
+    shipped = tomllib.loads(PACKAGED.read_text())
+    assert old not in shipped["advanced_features"]
+    assert shipped["reflection"][new.split(".")[1]] == value
+
+
+def test_reflection_defaults_and_env(cfg, logged, tmp_path):
+    shipped = PACKAGED.read_text()
+    start = shipped.index("\n[reflection]\n")
+    end = shipped.index("\n[", start + 1)
+    custom = _write(tmp_path / "settings.toml", shipped[:start] + shipped[end:])
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    cfg.load(
+        DYNACONF_REFLECTION__VERIFY_TIMEOUT="90",
+        DYNACONF_ADVANCED_FEATURES__REFLECTION_ENABLED="true",
+        DYNACONF_ADVANCED_FEATURES__PRE_EXECUTE_VERIFY_TIMEOUT="5",
+    )
+    s = config.settings
+    # Validator defaults for a missing [reflection] table match the shipped values.
+    for new, value in _REFLECTION_MOVES.values():
+        if new != "reflection.verify_timeout":
+            assert s.reflection[new.split(".")[1]] == value
+    # The old timeout name is ignored; only the new key applies.
+    assert s.reflection.verify_timeout == 90
+    assert "reflection_enabled" not in s.advanced_features
+    assert "pre_execute_verify_timeout" not in s.advanced_features
+    assert [m for m in _removed_warnings(logged) if "reflection.enabled" in m]
+    assert [m for m in _removed_warnings(logged) if "reflection.verify_timeout" in m]
+
+    from cuga.backend.cuga_graph.nodes.cuga_lite.reflection import pre_execute as pe
+
+    assert pe.verify_timeout_seconds() == 90.0
+
+
 def test_hardcoded_demo_startup_retries_keep_the_shipped_value():
     from cuga.cli import main as cli_main
 

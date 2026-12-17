@@ -693,8 +693,8 @@ async def _run_sandbox_block(audit_enabled: bool, configurable: dict | None = No
     with (
         patch(target + "CodeExecutor.eval_with_tools_async", new=AsyncMock(side_effect=fake_eval)),
         patch(target + "settings.policy.enabled", new=False),
-        patch(target + "settings.advanced_features.reflection_enabled", new=False),
-        patch(target + "settings.advanced_features.pre_execute_verify_enabled", new=False),
+        patch(target + "settings.reflection.enabled", new=False),
+        patch(target + "settings.reflection.verify", new=False),
         patch(target + "settings.tool_calls.pagination_audit", new=audit_enabled, create=True),
     ):
         node = create_sandbox_node(adapter, base_thread_id="base", base_apps_list=[])

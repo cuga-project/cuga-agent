@@ -132,9 +132,7 @@ async def test_sandbox_verify_sees_newest_history_beyond_30k_chars():
 @pytest.mark.asyncio
 async def test_sandbox_verify_budget_follows_the_context_fraction_setting():
     chain, captured = _capturing_chain("GATE: ok")
-    with patch(
-        f"{SANDBOX}.settings.advanced_features.pre_execute_verify_context_fraction", 0.27, create=True
-    ):
+    with patch(f"{SANDBOX}.settings.reflection.verify_context_fraction", 0.27):
         await _run_node(reflection=False, verify=True, verify_chain=chain)
 
     history = captured["agent_history"]

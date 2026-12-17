@@ -27,13 +27,6 @@ mode = 'api'
 use_extension = false
 shortlisting_tool_threshold = 35  # Enable find_tools if total number of tools exceeds this threshold
 enable_todos = false  # Enable todos feature for complex multi-step task management
-reflection_enabled = false
-pre_execute_verify_enabled = false  # Independent of reflection; eval can hold VERIFY without dropping PLAN reflection
-# pre_execute_verify_timeout = 60  # Seconds for the VERIFY model call before the block runs unverified (default 60). Env: DYNACONF_ADVANCED_FEATURES__PRE_EXECUTE_VERIFY_TIMEOUT
-# Share of the model's context window that reflection / VERIFY inputs may fill (0 < x <= 1). Lower it to cut cost or latency.
-# There is no absolute prompt ceiling: lower these fractions for large-window models.
-reflection_context_fraction = 0.70  # Env: DYNACONF_ADVANCED_FEATURES__REFLECTION_CONTEXT_FRACTION
-pre_execute_verify_context_fraction = 0.70  # Env: DYNACONF_ADVANCED_FEATURES__PRE_EXECUTE_VERIFY_CONTEXT_FRACTION
 # Cache endpoint windows (OpenRouter, watsonx.ai, LiteLLM proxy, vLLM); retry failures after 30 seconds.
 # Off: use LiteLLM's bundled map and MODEL_CONTEXT_SIZES only. A model setting `context_window = N` always wins.
 # Set context_window explicitly for unknown gateway aliases or servers that do not publish their window.
@@ -154,6 +147,16 @@ rejected_escalate_after = 1  # After N identical rejections, further rejections 
 rejected_block_after = 2  # After N identical rejections, further identical calls are refused WITHOUT reaching the API, returning the stored error plus an explicit directive. 0 disables short-circuiting. Env: DYNACONF_TOOL_CALLS__REJECTED_BLOCK_AFTER
 # Pagination audit (#750): after each code block, a list call that returned exactly page_limit items (a full page) without the next page being requested is flagged in the execution output — models otherwise read a full page as the last page. Deterministic and advisory; the tool result itself is untouched.
 pagination_audit = true  # Env: DYNACONF_TOOL_CALLS__PAGINATION_AUDIT
+
+[reflection]
+# Model calls that check the agent's own work. Reflection and VERIFY are separate switches.
+enabled = false
+verify = false  # Independent of reflection; eval can hold VERIFY without dropping PLAN reflection
+verify_timeout = 60  # Seconds for the VERIFY model call before the block runs unverified. Was read but only listed in a comment; now declared. Env: DYNACONF_REFLECTION__VERIFY_TIMEOUT
+# Share of the model's context window that reflection / VERIFY inputs may fill (0 < x <= 1). Lower it to cut cost or latency.
+# There is no absolute prompt ceiling: lower these fractions for large-window models.
+context_fraction = 0.70  # Env: DYNACONF_REFLECTION__CONTEXT_FRACTION
+verify_context_fraction = 0.70  # Env: DYNACONF_REFLECTION__VERIFY_CONTEXT_FRACTION
 
 [execution]
 # Enforce the security checks on model-generated Python (true) or relax them (false).

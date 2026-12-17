@@ -293,10 +293,8 @@ def merge_feature_flags_defaults(config: dict[str, Any]) -> None:
             ff["reflection"] = _bool(stored_adv["reflection"])
         elif "reflection_enabled" in stored_adv:
             ff["reflection"] = _bool(stored_adv["reflection_enabled"])
-        elif af:
-            ff["reflection"] = getattr(af, "reflection_enabled", False)
         else:
-            ff["reflection"] = False
+            ff["reflection"] = getattr(getattr(settings, "reflection", None), "enabled", False)
     if "enable_filesystem_tools" not in ff:
         if "enable_filesystem_tools" in stored_adv:
             ff["enable_filesystem_tools"] = _bool(stored_adv["enable_filesystem_tools"])

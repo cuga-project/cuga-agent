@@ -273,10 +273,10 @@ def model_input_budget_chars(model: Any, fixed_prompt_chars: int, *, context_fra
 
 
 def context_fraction_setting(name: str) -> float:
-    """Read an ``advanced_features`` context fraction; fall back to the default if invalid."""
+    """Read a ``reflection`` context fraction; fall back to the default if invalid."""
     from cuga.config import settings
 
-    value = getattr(settings.advanced_features, name, None)
+    value = getattr(settings.reflection, name, None)
     if value is None or value == "":
         return DEFAULT_CONTEXT_FRACTION
     try:

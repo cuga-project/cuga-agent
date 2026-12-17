@@ -97,4 +97,10 @@ REMOVED_SETTINGS: dict[str, str] = {
     "advanced_features.rejected_call_escalate_after": "tool_calls.rejected_escalate_after",
     "advanced_features.rejected_call_block_after": "tool_calls.rejected_block_after",
     "advanced_features.pagination_audit_enabled": "tool_calls.pagination_audit",
+    # Moved reflection and VERIFY to [reflection].
+    "advanced_features.reflection_enabled": "reflection.enabled",
+    "advanced_features.pre_execute_verify_enabled": "reflection.verify",
+    "advanced_features.reflection_context_fraction": "reflection.context_fraction",
+    "advanced_features.pre_execute_verify_context_fraction": "reflection.verify_context_fraction",
+    "advanced_features.pre_execute_verify_timeout": "reflection.verify_timeout",
 }

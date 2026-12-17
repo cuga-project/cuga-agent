@@ -151,12 +151,12 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
         reflection_enabled = (
             configurable.get("reflection_enabled")
             if "reflection_enabled" in configurable
-            else settings.advanced_features.reflection_enabled
+            else settings.reflection.enabled
         )
         verify_enabled = (
             configurable.get("pre_execute_verify_enabled")
             if "pre_execute_verify_enabled" in configurable
-            else settings.advanced_features.pre_execute_verify_enabled
+            else settings.reflection.verify
         )
 
         # Get existing variables using CugaLiteState's own variables_manager
@@ -431,7 +431,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                         model_input_budget_chars,
                         active_model,
                         fixed_prompt_chars,
-                        context_fraction=context_fraction_setting("reflection_context_fraction"),
+                        context_fraction=context_fraction_setting("context_fraction"),
                     )
                     agent_history, coder_output, skills_prompt_section = await prepare_reflection_context(
                         list(state.chat_messages),
