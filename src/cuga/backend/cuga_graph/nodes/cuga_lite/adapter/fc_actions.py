@@ -30,6 +30,11 @@ What keeps the tool side identical to a direct call:
 - calls that cannot run (no name, unknown tool, unparsable arguments,
   provider-rejected, deferred under step discipline) get their reply decided
   at planning time and emit no code.
+
+With ``code_tool=True`` (hybrid mode) an ``execute_python`` call's ``code`` is
+appended to the block after the turn's other calls, and its reply is what the
+block printed. One code call runs per turn; code the executor would reject is
+answered at planning time, so the turn's other calls still run.
 """
 
 from __future__ import annotations
@@ -41,6 +46,19 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from langchain_core.messages import ToolMessage
+
+from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.execute_python import (
+    EXECUTE_PYTHON_NAME,
+    EXTRA_CODE_CALL_REPLY,
+    MISSING_CODE_REPLY,
+    NO_OUTPUT_REPLY,
+    call_code,
+)
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.code_wrapper import CodeWrapper
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.security import (
+    CodeSyntaxError,
+    SecurityValidator,
+)
 
 FC_PENDING_KEY = "fc_pending"
 """Metadata key: the turn's call plan while the sandbox runs the block; cleared on every sandbox exit."""
@@ -186,6 +204,16 @@ def _pre_decided(content: str) -> Dict[str, str]:
     return {"content": content, "status": "error"}
 
 
+def _code_error(code: str) -> Optional[str]:
+    """Why the executor would reject ``code`` (syntax, a disallowed import or call), else ``None``."""
+    try:
+        SecurityValidator.validate_imports(code)
+        SecurityValidator.validate_wrapped_code(CodeWrapper.wrap_code(code))
+    except (CodeSyntaxError, ImportError, PermissionError) as exc:
+        return str(exc)
+    return None
+
+
 def plan_tool_calls(
     calls: List[Any],
     invalid: List[Any],
@@ -193,6 +221,7 @@ def plan_tool_calls(
     *,
     one_per_step: bool,
     resolve_name: Optional[Callable[[str], str]] = None,
+    code_tool: bool = False,
 ) -> Tuple[Optional[str], List[Dict[str, Any]]]:
     """Translate one turn's calls into ``(block, plan)``.
 
@@ -203,9 +232,13 @@ def plan_tool_calls(
     ``resolve_name`` maps it. ``var`` names the block variable that will hold
     the call's result; ``reply`` is set instead when the call was answered here
     and emits no code. ``block`` is ``None`` when nothing is left to execute.
+
+    With ``code_tool``, an ``execute_python`` call is planned with ``"code": True``:
+    its code goes at the end of the block and its reply is the block's output.
     """
     plan: List[Dict[str, Any]] = []
     lines: List[str] = []
+    code_lines: List[str] = []
     taken: set = set()
 
     for index, call in enumerate(calls):
@@ -228,6 +261,21 @@ def plan_tool_calls(
             # By position, not by success: an error on the first call is the result
             # the model must read before it decides the next one.
             entry["reply"] = _pre_decided(DEFERRED_CALL_MESSAGE)
+            continue
+        if code_tool and name == EXECUTE_PYTHON_NAME:
+            kwargs, arg_error = _coerce_args(raw_args)
+            code = call_code(kwargs) if not arg_error else ""
+            if arg_error:
+                entry["reply"] = _pre_decided(arg_error)
+            elif not code:
+                entry["reply"] = _pre_decided(MISSING_CODE_REPLY)
+            elif code_lines:
+                entry["reply"] = _pre_decided(EXTRA_CODE_CALL_REPLY)
+            elif (error := _code_error(code)) is not None:
+                entry["reply"] = _pre_decided(error)
+            else:
+                entry["code"] = True
+                code_lines = [code.rstrip("\n")]
             continue
         target = name
         if resolve_name is not None:
@@ -288,6 +336,7 @@ def plan_tool_calls(
             }
         )
 
+    lines += code_lines
     block = "\n".join(lines) + "\n" if lines else None
     return block, plan
 
@@ -391,6 +440,16 @@ def _reply_for(
     return ToolMessage(content=budget.take(_stringify(value)), tool_call_id=call_id, name=name)
 
 
+def _code_reply(entry: Dict[str, Any], output: str, budget: _BatchOutputBudget) -> ToolMessage:
+    """Answer an ``execute_python`` call with the block's output; only its code prints."""
+    text = (output or "").strip()
+    return ToolMessage(
+        content=budget.take(text) if text else NO_OUTPUT_REPLY,
+        tool_call_id=entry["id"],
+        name=entry.get("name") or EXECUTE_PYTHON_NAME,
+    )
+
+
 def _is_listing(value: Any) -> bool:
     from cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor import is_find_tools_listing_markdown
 
@@ -416,7 +475,12 @@ def replies_from_execution(
     budget = _BatchOutputBudget(output_limit)
     drop: List[str] = []
     unreached = _unreached_reason(output, timeout)
-    replies = [_reply_for(e, outcomes.get(e["id"]), new_vars, unreached, budget, drop) for e in plan]
+    replies: List[Optional[ToolMessage]] = [
+        None if e.get("code") else _reply_for(e, outcomes.get(e["id"]), new_vars, unreached, budget, drop)
+        for e in plan
+    ]
+    # The code's output goes last on the shared budget, so it cannot crowd out native results.
+    replies = [r if r is not None else _code_reply(e, output, budget) for e, r in zip(plan, replies)]
     keep = {k: v for k, v in new_vars.items() if k not in drop}
     return replies, keep, drop
 

@@ -68,7 +68,10 @@ variables, no observed shapes, no todos). One pipeline closes them at once.
 
 Tracked in #976.
 
-1. A `run_python` tool backed by the same sandbox for data-heavy steps.
+1. A `run_python` tool backed by the same sandbox for data-heavy steps. Done as
+   `cuga_lite_execution_mode = "hybrid"`: an `execute_python(code)` tool whose code
+   `plan_tool_calls` splices into the turn's block after the native calls, answered
+   with the block's printed output (`adapter/execute_python.py`).
 2. Per-thread dynamic binding: remember the shortlist and discovered tools, query on
    the current task rather than the first message.
 3. Function-calling wording for VERIFY, reflection and the empty-reply nudge.

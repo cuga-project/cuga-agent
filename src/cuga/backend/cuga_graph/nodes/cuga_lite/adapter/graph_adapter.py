@@ -32,6 +32,7 @@ from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import (
 from cuga.backend.cuga_graph.utils.harmony import contains_harmony_tokens, strip_harmony_tokens
 from cuga.backend.cuga_graph.utils.tool_result_text import render_tool_result_text
 from cuga.backend.cuga_graph.utils.surrogates import repair_message
+from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.execute_python import EXECUTE_PYTHON_NAME
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     FC_PENDING_KEY,
     plan_tool_calls,
@@ -48,8 +49,9 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.bind_tools import (
     resolve_model_with_bind_tools,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import (
-    EXECUTION_MODE_FUNCTION_CALLING,
+    EXECUTION_MODE_HYBRID,
     STEP_DISCIPLINE_ONE_TOOL_PER_STEP,
+    is_native_execution_mode,
     resolve_execution_mode,
     resolve_step_discipline,
     resolved_runtime_model_name,
@@ -80,6 +82,12 @@ FC_MODE_VIOLATION_CORRECTION = (
     "Code is never run here. Issue the tool call natively instead, or give the final answer as plain text."
 )
 
+HYBRID_MODE_VIOLATION_CORRECTION = (
+    "You wrote a code block in your reply text, and code in reply text is never run. To run Python, call the "
+    f"`{EXECUTE_PYTHON_NAME}` tool with the code as its `code` argument; otherwise give the final answer as "
+    "plain text."
+)
+
 FC_BIND_FAILED = (
     "Function-calling mode could not advertise any tool natively (bind_tools failed or is unsupported "
     "by this model, or there is no executable tool to bind), so no native tool call is possible. "
@@ -89,6 +97,10 @@ FC_BIND_FAILED = (
 FC_VARIABLES_NOTE = (
     "These are results of earlier tool calls in this conversation. Call a tool again only if you "
     "need more than the preview shows."
+)
+HYBRID_VARIABLES_NOTE = (
+    "These are results of earlier steps in this conversation. Use them by name inside "
+    f"`{EXECUTE_PYTHON_NAME}` instead of calling the tool again."
 )
 _CODEACT_VARIABLES_NOTE = "You can use these variables directly by their names."
 
@@ -389,14 +401,18 @@ class AgentGraphAdapter(CoreGraphAdapter):
         # default is bind mode "none". Upgrade only when the *resolved* mode is none
         # — an explicit non-none choice from configurable, a model profile or
         # settings is respected. Additive: no effect in codeact.
-        if self._execution_mode(configurable) == EXECUTION_MODE_FUNCTION_CALLING:
+        if is_native_execution_mode(self._execution_mode(configurable)):
             if self._resolved_bind_mode(configurable) == "none":
                 # Advertise exactly the executable set prepare built (filtered per
                 # sub-task / relevant apps), not the registry-wide catalogue: a tool
                 # the model can see but the sandbox could not call is an
                 # "Unknown tool" reply waiting to happen.
-                names = list((self._tools_context_ref or {}).get("_lc_bind_tools_executable_names") or [])
+                ctx = self._tools_context_ref or {}
+                names = list(ctx.get("_lc_bind_tools_executable_names") or [])
                 if names:
+                    # Reserved overlay tools (hybrid's execute_python) are not in the
+                    # tools context, so they are not in the executable set.
+                    names += [n for n in ctx.get("_lc_bind_tools_reserved_names") or [] if n not in names]
                     configurable = {
                         **(configurable or {}),
                         "cuga_lite_bind_tools_mode": "tools",
@@ -629,8 +645,10 @@ class AgentGraphAdapter(CoreGraphAdapter):
         tool names are in its text, so a matching policy interrupts before the
         sandbox, and the approved block resumes into it.
         """
-        if self._execution_mode(configurable) != EXECUTION_MODE_FUNCTION_CALLING:
+        execution_mode = self._execution_mode(configurable)
+        if not is_native_execution_mode(execution_mode):
             return None
+        hybrid = execution_mode == EXECUTION_MODE_HYBRID
 
         from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.shared_nodes import (
             TOOL_BUDGET_EXHAUSTED_INSTRUCTION,
@@ -655,7 +673,9 @@ class AgentGraphAdapter(CoreGraphAdapter):
             # Outbound only, like call_model's CodeAct path (#600): never persisted. The
             # variables are earlier tool results; the CodeAct closing line would invite
             # the very code block this mode treats as a violation.
-            fc_addendum = variables_addendum.replace(_CODEACT_VARIABLES_NOTE, FC_VARIABLES_NOTE)
+            fc_addendum = variables_addendum.replace(
+                _CODEACT_VARIABLES_NOTE, HYBRID_VARIABLES_NOTE if hybrid else FC_VARIABLES_NOTE
+            )
             for i in range(len(msgs) - 1, -1, -1):
                 if isinstance(msgs[i], HumanMessage):
                     msgs[i] = msgs[i].model_copy(update={"content": _message_text(msgs[i]) + fc_addendum})
@@ -769,6 +789,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 # A provider-safe alias is what the model was shown; the block, and so
                 # the approval scan and VERIFY, call the real tool. The reply keeps the alias.
                 resolve_name=lambda issued: resolve_tool_names(issued, tools),
+                code_tool=hybrid,
             )
             if block is None:
                 # Every call was answered at planning time (no name, unknown tool, bad
@@ -849,14 +870,16 @@ class AgentGraphAdapter(CoreGraphAdapter):
             # (charged as a step); a second fence is delivered as the answer, so a
             # fence-happy model cannot loop to cuga_lite_max_steps. Only Python
             # blocks count — a ```json or ```text snippet in an answer is fine.
+            # In hybrid mode the correction points at execute_python.
             violations = prior_violations + 1
+            correction = HYBRID_MODE_VIOLATION_CORRECTION if hybrid else FC_MODE_VIOLATION_CORRECTION
             logger.warning(
-                "[fc] mode violation: python block emitted in function-calling mode — one corrective turn"
+                "[fc] mode violation: python block emitted in {} mode — one corrective turn", execution_mode
             )
             return Command(
                 goto="call_model",
                 update={
-                    self.messages_key: final_messages + [HumanMessage(content=FC_MODE_VIOLATION_CORRECTION)],
+                    self.messages_key: final_messages + [HumanMessage(content=correction)],
                     "script": None,
                     "final_answer": "",
                     "execution_complete": False,

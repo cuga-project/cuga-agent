@@ -125,6 +125,8 @@ def resolve_bind_tools_fields(
 
 EXECUTION_MODE_CODEACT = "codeact"
 EXECUTION_MODE_FUNCTION_CALLING = "function_calling"
+EXECUTION_MODE_HYBRID = "hybrid"
+"""Function calling plus one ``execute_python`` tool for iterative work (see ``adapter/execute_python.py``)."""
 
 _EXECUTION_MODE_ALIASES: Dict[str, str] = {
     "codeact": EXECUTION_MODE_CODEACT,
@@ -132,7 +134,20 @@ _EXECUTION_MODE_ALIASES: Dict[str, str] = {
     "function_calling": EXECUTION_MODE_FUNCTION_CALLING,
     "function-calling": EXECUTION_MODE_FUNCTION_CALLING,
     "fc": EXECUTION_MODE_FUNCTION_CALLING,
+    "hybrid": EXECUTION_MODE_HYBRID,
 }
+
+NATIVE_EXECUTION_MODES = frozenset({EXECUTION_MODE_FUNCTION_CALLING, EXECUTION_MODE_HYBRID})
+
+
+def is_native_execution_mode(mode: Optional[str]) -> bool:
+    """True when the model drives tools through native ``tool_calls`` (function calling or hybrid).
+
+    Hybrid is function calling with one more tool, so every function-calling rule
+    (FC prompt, native binding, the call -> block translation) applies to it as well.
+    """
+    return mode in NATIVE_EXECUTION_MODES
+
 
 STEP_DISCIPLINE_OFF = "off"
 STEP_DISCIPLINE_ONE_TOOL_PER_STEP = "one_tool_per_step"
@@ -230,7 +245,7 @@ def resolve_execution_mode(
     *,
     settings_mode_fn: Optional[Callable[[], Any]] = None,
 ) -> str:
-    """Resolved execution mode: ``codeact`` or ``function_calling``."""
+    """Resolved execution mode: ``codeact``, ``function_calling`` or ``hybrid``."""
     raw = _layered(
         "cuga_lite_execution_mode", configurable, model_name, settings_mode_fn, EXECUTION_MODE_CODEACT
     )

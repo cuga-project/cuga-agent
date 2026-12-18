@@ -1141,19 +1141,21 @@ See `docs/design/pluggable-shortlister.md` for the full design.
 </details>
 
 <details>
-<summary>🔁 Execution mode: CodeAct or native function calling</summary>
+<summary>🔁 Execution mode: CodeAct, native function calling, or hybrid</summary>
 
 ## What it is
 
 By default CUGA Lite works in **CodeAct**: the model writes a Python block and the sandbox runs it. `cuga_lite_execution_mode = "function_calling"` switches to native tool calls: the model emits `tool_calls`, CUGA translates them into a short internal block that the same sandbox runs (same approval check, VERIFY gate, budgets, tracker, timeout and variables), and replies with one `ToolMessage` per call id, so the model reads the results before it calls again or answers. The block is never shown to the model or persisted; its transcript stays native. Tools are advertised through `bind_tools`; a short dedicated prompt replaces the CodeAct prompt.
 
-**Step discipline** (`cuga_lite_step_discipline = "one_tool_per_step"`) works in both modes: only the first tool call of a step is attempted — success or error, that is the result the model reads before it decides the next call. CodeAct keeps the block's variables (including that first result); function-calling answers the extra calls with a "deferred" reply.
+`cuga_lite_execution_mode = "hybrid"` is function calling plus one more native tool, `execute_python(code)`. The model calls tools natively for a single lookup or action, and calls `execute_python` for iterative work (paging through results, looping over items, filtering, counting, acting on every item of a list) that would otherwise take one round trip per call. The code joins the same sandbox block as the turn's native calls, so it goes through the same approval check, VERIFY gate, budgets and timeout. Inside it every tool is an async function under its real name, earlier results are variables (`tool_result_<call id>`), and the variables it creates persist. The reply is what the code printed, followed by the variables summary CodeAct shows.
+
+**Step discipline** (`cuga_lite_step_discipline = "one_tool_per_step"`) works in every mode: only the first tool call of a step is attempted — success or error, that is the result the model reads before it decides the next call. CodeAct keeps the block's variables (including that first result); function-calling answers the extra calls with a "deferred" reply. In hybrid, `execute_python` code is held to the same limit: it can make one tool call per step.
 
 ## Configuration
 
 | Key | Default | Values |
 |---|---|---|
-| `cuga_lite_execution_mode` | `"codeact"` | `codeact` \| `function_calling` (alias `fc`) |
+| `cuga_lite_execution_mode` | `"codeact"` | `codeact` \| `function_calling` (alias `fc`) \| `hybrid` |
 | `cuga_lite_step_discipline` | `"off"` | `off` \| `one_tool_per_step` |
 | `cuga_lite_fc_prompt_fragments` | `[]` | Opt-in prompt lines for function-calling mode. `evidence_first`: call a tool before answering, never answer from prior knowledge |
 
@@ -1176,21 +1178,23 @@ result = await agent.invoke("...", execution_mode="codeact")   # per-call overri
 - Each result is kept as a variable (`tool_result_<call id>`): a large result is truncated in the reply to `execution_output_max_length` but survives whole for later turns, and a later CodeAct turn on the same thread can use it by name.
 - Function-calling needs tools bound natively: if `bind_tools` fails or the model does not support it, or the agent has no executable tools, the run stops with a clear error (fail closed) instead of silently answering without tools. A static prompt is ignored in this mode.
 - A thread can switch modes between turns: results from function-calling turns are shown to a later CodeAct turn as text and as variables.
+- Hybrid follows every function-calling rule above, including failing closed when no executable tool is bound. In addition: one `execute_python` call runs per turn (a second is answered without running), it runs after the turn's native calls, and code the executor would reject (a syntax error, a disallowed import or call) is answered at planning time, so the turn's other calls still run. The code may only compute, without calling a tool. A fenced code block in reply text is still never run; the correction points the model at `execute_python`. Its code runs on the local executor with the usual import restrictions. `execute_python` is bound in every bind mode except `find_tools`, and the bind cap never drops it. `find_tools` keeps its full result in hybrid, whatever `cuga_lite_find_tools_compact` says, because a found tool the cap left unbound is called from `execute_python`.
 
 ## What each mode supports
 
-| | CodeAct | Function calling |
-|---|---|---|
-| Tool-approval policies, pre-execute VERIFY, tool-call budgets, block timeout, variables | Yes | Yes: the same checks, run on the translated block |
-| Reflection | Yes | No (CodeAct only for now) |
-| Execution backend | The configured sandbox | Always the local executor, even with `e2b_sandbox = true` |
-| Step discipline | Yes | Yes |
-| `find_tools` | Called from code | Bound as a native tool when the prompt advertises it |
-| Bundled few-shot demos, static prompt | Yes | Not used |
-| Spawned sub-agents (`agent_spawn`) | Yes | Known gaps, see #1123 |
-| Supervisor sub-agent | Yes | Yes |
-| The supervisor itself | Yes | No (the supervisor always runs CodeAct) |
-| Switching modes between turns of one thread | Yes | Yes |
+| | CodeAct | Function calling | Hybrid |
+|---|---|---|---|
+| Tool-approval policies, pre-execute VERIFY, tool-call budgets, block timeout, variables | Yes | Yes: the same checks, run on the translated block | Yes, including tools called from `execute_python` code |
+| Running model-written code | Yes, every step | No | Yes, through `execute_python` |
+| Reflection | Yes | No (CodeAct only for now) | No |
+| Execution backend | The configured sandbox | Always the local executor, even with `e2b_sandbox = true` | Same as function calling |
+| Step discipline | Yes | Yes | Yes |
+| `find_tools` | Called from code | Bound as a native tool when the prompt advertises it | Same as function calling |
+| Bundled few-shot demos, static prompt | Yes | Not used | Not used |
+| Spawned sub-agents (`agent_spawn`) | Yes | Known gaps, see #1123 | Same as function calling |
+| Supervisor sub-agent | Yes | Yes | Yes |
+| The supervisor itself | Yes | No (the supervisor always runs CodeAct) | No |
+| Switching modes between turns of one thread | Yes | Yes | Yes |
 
 ## CodeAct changes that came with function calling
 

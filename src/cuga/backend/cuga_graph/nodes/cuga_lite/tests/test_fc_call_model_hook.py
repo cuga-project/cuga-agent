@@ -443,6 +443,24 @@ async def test_bind_advertises_the_executable_set_prepare_recorded():
 
 
 @pytest.mark.asyncio
+async def test_hybrid_binds_nothing_when_no_tool_is_executable():
+    """execute_python alone is not a reason to bind: with no executable tool the run fails closed."""
+    resolve = AsyncMock(return_value="BOUND")
+    with patch.object(ga, "resolve_model_with_bind_tools", new=resolve):
+        adapter = _adapter(
+            tools_context_ref={
+                "_lc_bind_tools_executable_names": [],
+                "_lc_bind_tools_reserved_names": ["execute_python"],
+            }
+        )
+        bound = await adapter.resolve_bind_tools(
+            _state(), object(), {"cuga_lite_execution_mode": "hybrid"}, None
+        )
+
+    assert bound is None and resolve.await_count == 0
+
+
+@pytest.mark.asyncio
 async def test_refuses_when_no_tools_are_bound():
     """bind_tools failed / unsupported / nothing to bind: call_model hands the unbound model
     through. Native tool calling is impossible, so stop — do not degrade to text."""
