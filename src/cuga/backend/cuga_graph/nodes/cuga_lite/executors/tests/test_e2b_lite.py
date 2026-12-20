@@ -275,6 +275,7 @@ class TestExecuteInE2BSandbox:
 class TestEvalWithToolsAsyncE2B:
     """Test suite for eval_with_tools_async with E2B integration."""
 
+    @pytest.mark.unit
     @pytest.mark.asyncio
     async def test_eval_with_e2b_enabled(self):
         """Test eval_with_tools_async routes to E2B when enabled."""
@@ -314,6 +315,7 @@ class TestEvalWithToolsAsyncE2B:
                 assert "## result" in output
                 assert "Value Preview: 42" in output
 
+    @pytest.mark.unit
     @pytest.mark.asyncio
     async def test_eval_with_e2b_disabled(self):
         """Test local execution when E2B is disabled."""
@@ -380,6 +382,7 @@ result = 42"""
 class TestE2BWithVariablesAndTools:
     """Test suite for E2B execution with variables and async tool functions."""
 
+    @pytest.mark.unit
     @pytest.mark.asyncio
     async def test_e2b_with_variables_and_tools(self):
         """Test that E2B execution can access variables and call async tools from _locals."""

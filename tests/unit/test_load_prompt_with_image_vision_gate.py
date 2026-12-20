@@ -19,6 +19,8 @@ import pytest
 from cuga.backend.llm.utils.helpers import load_prompt_with_image, model_supports_vision
 from cuga.config import settings
 
+pytestmark = pytest.mark.unit
+
 
 PROMPT_DIR = os.path.abspath(
     os.path.join(

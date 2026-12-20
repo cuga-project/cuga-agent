@@ -25,6 +25,7 @@ from cuga.config_refs import (  # noqa: F401 - referenced_* are public API
     referenced_env_names,
     referenced_settings,
     resolve_references,
+    stop_on_removed_isolation_settings,
     warn_removed_env_names,
     warn_removed_settings,
 )
@@ -180,6 +181,8 @@ def _one_of_message(key: str, *allowed: str) -> str:
 
 _SANDBOXES = ("native", "local", "opensandbox", "e2b", "execd")
 _SHELL_BACKENDS = ("none", "sandbox", *_SANDBOXES)
+_PYTHON_BACKENDS = ("local", "e2b", "execd")
+_FILESYSTEM_BACKENDS = ("host", "sandbox_remote", "sandbox_execd", "none")
 _E2B_LIFECYCLES = ("per-session", "single", "per-call")
 # harmony_handling_enabled() reads true/false as booleans and these strings case-insensitively.
 _HARMONY_MODES = ("auto", "true", "false", "on", "off", "yes", "no", "1", "0")
@@ -187,11 +190,14 @@ _MEMORY_SCOPES = ("conversation", "call")
 _ADVANCED_MODES = ("api", "web", "hybrid")
 
 
+def _bool_or_01(value) -> bool:
+    # Dynaconf parses a DYNACONF_ value of 1 or 0 to an int.
+    return isinstance(value, bool) or (isinstance(value, int) and value in (0, 1))
+
+
 def _harmony_mode(value) -> bool:
-    # Dynaconf parses a DYNACONF_ value of 1 or 0 to an int; harmony.py reads str(value).
-    if isinstance(value, bool) or (isinstance(value, int) and value in (0, 1)):
-        return True
-    return _one_of(*_HARMONY_MODES, case_insensitive=True)(value)
+    # harmony.py reads str(value), so the ints 1 and 0 work like "1" and "0".
+    return _bool_or_01(value) or _one_of(*_HARMONY_MODES, case_insensitive=True)(value)
 
 
 # Use PACKAGE_ROOT for all file paths to ensure they work regardless of where the app is started
@@ -255,10 +261,14 @@ validators = [
     Validator("execution.e2b.ttl_buffer", default=60),
     Validator("execution.opensandbox.image", default="opensandbox/code-interpreter:v1.0.2"),
     Validator("execution.opensandbox.entrypoint", default="/opt/opensandbox/code-interpreter.sh"),
-    # cast=str: Dynaconf parses a nested "3.11" default (and a DYNACONF_ value) to a float.
+    # cast=str: Dynaconf parses a nested "3.11" default to a float. An env value parses to a
+    # float too, and cast=str then gives "3.1" for 3.10, so quote it:
+    # DYNACONF_EXECUTION__OPENSANDBOX__PYTHON_VERSION='"3.10"'.
     Validator("execution.opensandbox.python_version", default="3.11", cast=str),
     Validator("execution.opensandbox.timeout_seconds", default=600),
     Validator("cuga_lite.nl_auto_continue", default=False),
+    Validator("cuga_lite.max_steps", default=70),
+    Validator("cuga_lite.force_autonomous_mode", default=False),
     Validator("cuga_lite.find_tools_compact", default=False),
     # Readers use settings.tool_calls directly, so the table must exist even when a
     # custom settings.toml has no [tool_calls]. Defaults match the shipped values.
@@ -346,16 +356,27 @@ validators = [
     Validator("mcp_gateway.allowed_hosts", default=[]),
     Validator("skills.enabled", default=False),
     Validator("skills.root", default="cuga", is_in=["cuga", "agents", "global_agents", "global_cuga"]),
-    # Explicit execution axes; "" (shipped) means unset: follow execution.sandbox.
+    # Explicit execution axes, read case-insensitively like the router; "" (shipped) means unset.
+    # python_backend "": local, or execd when execution.sandbox = "execd".
     # shell_backend "none" (shipped) means no shell tools; "sandbox" follows execution.sandbox.
-    Validator("execution.python_backend", default=""),
+    Validator(
+        "execution.python_backend",
+        default="",
+        condition=_one_of(*_PYTHON_BACKENDS, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("execution.python_backend", *_PYTHON_BACKENDS)},
+    ),
     Validator(
         "execution.shell_backend",
         default="none",
         condition=_one_of(*_SHELL_BACKENDS, case_insensitive=True, empty=True),
         messages={"condition": _one_of_message("execution.shell_backend", *_SHELL_BACKENDS)},
     ),
-    Validator("execution.filesystem_backend", default=""),
+    Validator(
+        "execution.filesystem_backend",
+        default="",
+        condition=_one_of(*_FILESYSTEM_BACKENDS, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("execution.filesystem_backend", *_FILESYSTEM_BACKENDS)},
+    ),
     Validator("execution.workspace_root", default=""),
     Validator("advanced_features.builtin_tools", default=["knowledge"]),
     Validator("cuga_lite.bind_tools.tool_names", default=[]),
@@ -424,7 +445,12 @@ validators = [
         condition=_one_of(*_MEMORY_SCOPES, case_insensitive=True, empty=True),
         messages={"condition": _one_of_message("supervisor.sub_agent_memory_scope", *_MEMORY_SCOPES)},
     ),
-    Validator("supervisor.pass_variables_a2a", default=False, is_type_of=bool),
+    Validator(
+        "supervisor.pass_variables_a2a",
+        default=False,
+        condition=_bool_or_01,
+        messages={"condition": "supervisor.pass_variables_a2a must be true or false but it is {value!r}"},
+    ),
 ]
 
 EVAL_CONFIG_TOML_PATH = _find_config_file("eval_config.toml", "EVAL_CONFIG_TOML_PATH")
@@ -573,6 +599,7 @@ def _log_secrets_mode(obj) -> None:
 POST_LOAD_STEPS = [
     warn_removed_env_names,
     functools.partial(warn_removed_settings, user_layer=_is_user_layer),
+    functools.partial(stop_on_removed_isolation_settings, user_layer=_is_user_layer),
     _apply_sandbox_platform_fallback,
     resolve_references,
     _log_secrets_mode,

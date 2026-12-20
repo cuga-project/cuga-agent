@@ -10,6 +10,8 @@ from cuga.backend.cuga_graph.state.agent_state import AgentState, VariablesManag
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors import CodeExecutor
 from cuga.backend.cuga_graph.nodes.cuga_lite.providers.registry import call_api
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def mock_state():

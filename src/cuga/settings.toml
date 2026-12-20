@@ -109,7 +109,7 @@ verify_context_fraction = 0.70  # Env: DYNACONF_REFLECTION__VERIFY_CONTEXT_FRACT
 # (for example AppWorld), set it to false (DYNACONF_EXECUTION__ENFORCE_CODE_SECURITY=false).
 enforce_code_security = true
 # Moved here by the settings clean-up:
-python_backend = ""  # "" = follow execution.sandbox | local | e2b | execd
+python_backend = ""  # "" = local, or execd when execution.sandbox = "execd" | local | e2b | execd
 filesystem_backend = ""  # "" = follow shell_backend | host | sandbox_remote | sandbox_execd | none
 workspace_root = ""  # "" = default workspace folder
 # Shell tools (run_command, ...). Replaces advanced_features.enable_shell_tool.

@@ -146,17 +146,32 @@ def test_mode_still_wins_over_execution_python_backend() -> None:
         ("execd", "sandbox", None, "execd"),
         ("e2b", "sandbox", None, "none"),  # there is no E2B shell executor
         ("opensandbox", "local", None, "local"),  # an explicit backend wins
+        ("opensandbox", "Local", None, "local"),  # read in any case, like the validator
         ("opensandbox", "none", None, "none"),
         # A stored per-agent enable_shell_tool = true means shell_backend = "sandbox"; false turns it off.
         ("opensandbox", "none", True, "opensandbox"),
         ("opensandbox", "local", False, "none"),
     ],
 )
-def test_execution_shell_backend_choice(sandbox, shell_backend, stored, expected) -> None:
-    plan = ExecutionRouter.resolve(
-        _settings_with_execution(shell_backend=shell_backend, sandbox=sandbox), enable_shell_tool=stored
-    )
+def test_execution_shell_backend_choice(sandbox, shell_backend, stored, expected, monkeypatch) -> None:
+    from loguru import logger
+
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy import execution_policy
+
+    monkeypatch.setattr(execution_policy, "_warned", set())
+    warnings: list[str] = []
+    sink = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        for _ in range(2):
+            plan = ExecutionRouter.resolve(
+                _settings_with_execution(shell_backend=shell_backend, sandbox=sandbox),
+                enable_shell_tool=stored,
+            )
+    finally:
+        logger.remove(sink)
     assert plan.shell_backend == expected
+    # Turning shell tools off for e2b logs one warning, however often the plan is resolved.
+    assert len([m for m in warnings if "no E2B shell backend" in m]) == (1 if sandbox == "e2b" else 0)
 
 
 def test_execution_filesystem_backend_picks_where_but_never_turns_tools_on() -> None:
@@ -164,7 +179,7 @@ def test_execution_filesystem_backend_picks_where_but_never_turns_tools_on() -> 
     off = ExecutionRouter.resolve(_settings_with_execution(filesystem_backend="host"))
     assert off.filesystem_backend == "none"
     on = ExecutionRouter.resolve(
-        _settings_with_execution(filesystem_backend="sandbox_remote"), enable_filesystem_tools=True
+        _settings_with_execution(filesystem_backend="Sandbox_Remote"), enable_filesystem_tools=True
     )
     assert on.filesystem_backend == "sandbox_remote"
 

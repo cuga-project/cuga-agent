@@ -102,8 +102,15 @@ def test_shipped_references_are_classified():
     [
         (None, {"DYNACONF_LLM__MODEL_FILE": "settings.missing.toml"}, FileNotFoundError, "llm.model_file"),
         ("[llm\nmodel_file = 1\n", {}, ValueError, "Invalid TOML settings.local.toml"),
+        # A removed sandbox key that asked for isolation stops the load: ignored, code would run on the host.
+        (
+            '[advanced_features]\nsandbox_mode = "opensandbox"\n',
+            {"DYNACONF_ADVANCED_FEATURES__E2B_SANDBOX": "true"},
+            config_refs.RemovedIsolationSettingError,
+            'sandbox_mode execution.sandbox = "opensandbox" e2b_sandbox execution.python_backend = "e2b"',
+        ),
     ],
-    ids=["missing-model-file", "toml-syntax-error"],
+    ids=["missing-model-file", "toml-syntax-error", "removed-isolation-setting"],
 )
 def test_load_errors(cfg, local, env, error, words):
     with pytest.raises(error) as excinfo:
@@ -317,15 +324,27 @@ def _removed_warnings(logged: list[str]) -> list[str]:
     return [m for m in logged if " was removed; use " in m]
 
 
+OLD_TABLE = "[removed_t01]\nold_knob = true\n"
+
+
 @pytest.mark.parametrize(
-    ("local", "env"),
-    [("[removed_t01]\nold_knob = true\n", {}), (None, {"DYNACONF_REMOVED_T01__OLD_KNOB": "true"})],
-    ids=["local", "env"],
+    ("local", "env", "user_toml"),
+    [
+        (OLD_TABLE, {}, None),
+        (None, {"DYNACONF_REMOVED_T01__OLD_KNOB": "true"}, None),
+        (None, {}, OLD_TABLE),  # a user settings.toml (SETTINGS_TOML_PATH) in place of the packaged one
+    ],
+    ids=["local", "env", "user-settings-toml"],
 )
-def test_removed_settings_warn_once_and_change_nothing(cfg, logged, local, env):
+def test_removed_settings_warn_once_and_change_nothing(cfg, logged, local, env, user_toml):
     cfg.mp.setattr(config_removed, "REMOVED_SETTINGS", {OLD_KEY: "new.knob instead"})
+    custom = _write(cfg.work / "custom-settings.toml", PACKAGED.read_text())
+    if user_toml is not None:
+        cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
     cfg.load()
     before = config.settings.as_dict()
+    if user_toml is not None:
+        custom.write_text(PACKAGED.read_text() + "\n" + user_toml)
     cfg.load(local, **env)
     config.reload_settings()
     hits = _removed_warnings(logged)
@@ -423,6 +442,10 @@ def _validator(key: str):
         "execution.shell_backend",
         "execution.e2b.lifecycle",
         "supervisor.sub_agent_memory_scope",
+        "cuga_lite.nl_auto_continue",
+        "cuga_lite.max_steps",
+        "cuga_lite.force_autonomous_mode",
+        "evaluation.appworld_final_answer_plain",
     ],
 )
 def test_code_default_matches_the_shipped_value(key):
@@ -440,6 +463,14 @@ def test_code_default_matches_the_shipped_value(key):
         ("advanced_features.mode", "hybrid", "browser"),
         ("execution.e2b.lifecycle", "per-call", "per_session"),
         ("supervisor.sub_agent_memory_scope", "call", "thread"),
+        ("execution.python_backend", "E2B", "docker"),
+        ("execution.filesystem_backend", "Sandbox_Execd", "remote"),
+        ("advanced_features.strip_harmony_control_tokens", "Auto", "maybe"),
+        ("advanced_features.strip_harmony_control_tokens", 1, 2),
+        # Dynaconf parses a DYNACONF_ value of 1 or 0 to an int.
+        ("supervisor.pass_variables_a2a", True, "true"),
+        ("supervisor.pass_variables_a2a", 1, 2),
+        ("supervisor.pass_variables_a2a", 0, "yes"),
     ],
 )
 def test_enum_validator(key, good, bad):

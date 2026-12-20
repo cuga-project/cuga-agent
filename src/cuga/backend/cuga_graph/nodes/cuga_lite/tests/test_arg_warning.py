@@ -23,6 +23,8 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.arg_warning import (
     warn_suspect_kwargs,
 )
 
+pytestmark = pytest.mark.unit
+
 DirectorModel = create_model("DirectorInput", director=(str, Field(...)))
 YearModel = create_model("YearInput", year=(int, Field(...)))
 OptionalModel = create_model("OptInput", a=(str, Field(...)), b=(Optional[int], Field(default=None)))

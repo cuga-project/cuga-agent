@@ -20,6 +20,8 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.nl_auto_continue_classifier import 
     looks_like_unverified_blocker,
 )
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture(autouse=True)
 def _enable_auto_continue(monkeypatch):

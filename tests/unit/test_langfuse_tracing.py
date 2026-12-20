@@ -303,6 +303,7 @@ class TestSdkCallbackDedup:
         assert id(agent_level) not in flattened_ids
 
 
+@pytest.mark.unit
 class TestNestedCallSites:
     @pytest.mark.asyncio
     async def test_nl_auto_continue_passes_invoke_config(self):

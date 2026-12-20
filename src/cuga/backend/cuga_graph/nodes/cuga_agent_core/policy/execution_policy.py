@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import Any, List, Literal, Optional
 
+from loguru import logger
 from pydantic import BaseModel, Field
 
 PythonBackend = Literal["local", "e2b", "execd"]
@@ -80,9 +81,24 @@ def _explicit(exec_cfg: Any, name: str) -> Optional[str]:
     return value or None
 
 
+def _explicit_choice(exec_cfg: Any, name: str) -> Optional[str]:
+    """An ``[execution]`` backend name in lower case (the validators accept any case), or None when unset."""
+    value = _explicit(exec_cfg, name)
+    return value.lower() if value is not None else None
+
+
+_warned: set[str] = set()
+
+
+def _warn_once(message: str) -> None:
+    if message not in _warned:
+        _warned.add(message)
+        logger.warning(message)
+
+
 def configured_sandbox(settings: Any) -> str:
     """``execution.sandbox`` as configured, before the Manage UI execd toggle."""
-    return (_explicit(getattr(settings, "execution", None), "sandbox") or "native").lower()
+    return _explicit_choice(getattr(settings, "execution", None), "sandbox") or "native"
 
 
 def effective_sandbox(settings: Any) -> str:
@@ -103,7 +119,7 @@ class ExecutionRouter:
         An explicit ``execution.python_backend`` wins; else execd (chosen with
         ``execution.sandbox`` or the Manage UI toggle); else local.
         """
-        explicit = _explicit(getattr(settings, "execution", None), "python_backend")
+        explicit = _explicit_choice(getattr(settings, "execution", None), "python_backend")
         if explicit is not None:
             return explicit  # type: ignore[return-value]
         return "execd" if effective_sandbox(settings) == "execd" else "local"
@@ -134,8 +150,8 @@ class ExecutionRouter:
         exec_cfg = getattr(settings, "execution", None)
         fallbacks: List[str] = []
 
-        explicit_shell = _explicit(exec_cfg, "shell_backend")
-        explicit_fs = _explicit(exec_cfg, "filesystem_backend")
+        explicit_shell = _explicit_choice(exec_cfg, "shell_backend")
+        explicit_fs = _explicit_choice(exec_cfg, "filesystem_backend")
         explicit_root = _explicit(exec_cfg, "workspace_root")
 
         sandbox = effective_sandbox(settings)
@@ -157,7 +173,7 @@ class ExecutionRouter:
         # execution.shell_backend turns shell tools on and picks where they run
         # ("sandbox" = follow execution.sandbox). The agent's stored flag only
         # turns them on (meaning "sandbox") or off; it never picks where.
-        shell_choice = (explicit_shell or "none").lower()
+        shell_choice = explicit_shell or "none"
         if enable_shell_tool is False:
             shell_choice = "none"
         elif enable_shell_tool is True and shell_choice == "none":
@@ -172,7 +188,9 @@ class ExecutionRouter:
             # There is no E2B shell executor; shell tools stay off rather than
             # silently running somewhere else. Name the setting that chose e2b.
             chosen_by = "execution.sandbox" if shell_follows_sandbox else "execution.shell_backend"
-            fallbacks.append(f"shell tools are off: there is no E2B shell backend ({chosen_by} = 'e2b')")
+            note = f"shell tools are off: there is no E2B shell backend ({chosen_by} = 'e2b')"
+            fallbacks.append(note)
+            _warn_once(f"{note}. Set execution.shell_backend to another backend to get shell tools.")
             shell_backend = "none"
 
         # ── filesystem_backend ──────────────────────────────────────────────

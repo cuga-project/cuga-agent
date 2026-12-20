@@ -18,6 +18,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+pytestmark = pytest.mark.unit
+
 
 def _build_mock_adapter(stale_ref: list[dict]) -> MagicMock:
     adapter = MagicMock()

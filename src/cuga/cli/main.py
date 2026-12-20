@@ -126,7 +126,10 @@ def _make_app_manager() -> AppManager:
 def _apply_demo_skills_env() -> None:
     """Turn on skills + shell tools for spawned demo/registry (Dynaconf-style env)."""
     os.environ["DYNACONF_SKILLS__ENABLED"] = "true"
-    os.environ["DYNACONF_EXECUTION__SHELL_BACKEND"] = "sandbox"
+    # Keep a shell backend the operator picked; only turn shell tools on when they are off.
+    shell_backend = str(getattr(settings.execution, "shell_backend", "") or "").strip().lower()
+    if shell_backend in ("", "none"):
+        os.environ["DYNACONF_EXECUTION__SHELL_BACKEND"] = "sandbox"
     os.environ["DYNACONF_REFLECTION__ENABLED"] = "true"
 
     # Pass the sandbox on as configured (after the macOS fallback): shell tools,

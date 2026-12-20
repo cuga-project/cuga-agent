@@ -33,6 +33,10 @@ class SecretLiteralError(ValueError):
     """A settings file holds a literal value for a secret-class setting."""
 
 
+class RemovedIsolationSettingError(ValueError):
+    """An operator still sets a removed sandbox key that asked for isolation."""
+
+
 def parse_reference(value: Any) -> tuple[str, str] | None:
     """Return ``(scheme, target)`` when ``value`` is a whole-value reference, else ``None``."""
     if not isinstance(value, str):
@@ -163,6 +167,52 @@ def warn_removed_settings(
     for key, replacement in config_removed.REMOVED_SETTINGS.items():
         if key_set_by_operator(key, layers, env, user_layer=user_layer):
             _warn_once(f"{key} was removed; use {replacement}.")
+
+
+# Removed keys whose value asked for isolation; ignoring them would run model code on the host.
+_NOT_ISOLATED_SANDBOXES = frozenset({"", "native", "local"})
+
+
+def _isolation_replacement(key: str, value: Any) -> str | None:
+    """The setting to use instead when the removed ``key`` with ``value`` asked for isolation."""
+    if key == "advanced_features.sandbox_mode":
+        text = str(value if value is not None else "").strip().lower()
+        return None if text in _NOT_ISOLATED_SANDBOXES else f'execution.sandbox = "{text}"'
+    if key == "advanced_features.e2b_sandbox":
+        on = value is True or (isinstance(value, int) and value == 1) or str(value).strip().lower() in _TRUE
+        return 'execution.python_backend = "e2b"' if on else None
+    return None
+
+
+_ISOLATION_KEYS = ("advanced_features.sandbox_mode", "advanced_features.e2b_sandbox")
+
+
+def stop_on_removed_isolation_settings(
+    obj: Settings,
+    environ: Mapping[str, str] | None = None,
+    user_layer: Callable[[LoadedLayer], bool] = is_local_layer,
+) -> None:
+    """Post-load step: stop the load when an operator still sets a removed sandbox key to isolation.
+
+    Only a user file or the key's ``DYNACONF_*`` env var counts, as in :func:`warn_removed_settings`.
+    Other removed keys only warn.
+    """
+    state = _state_of(obj)
+    layers = state.loaded if state is not None else []
+    env = os.environ if environ is None else environ
+    problems = []
+    for key in _ISOLATION_KEYS:
+        if not key_set_by_operator(key, layers, env, user_layer=user_layer):
+            continue
+        value = obj.get(key)
+        replacement = _isolation_replacement(key, value)
+        if replacement is not None:
+            problems.append(f"{key} = {value!r}: set {replacement}")
+    if problems:
+        raise RemovedIsolationSettingError(
+            "These removed settings asked for a sandbox, but they are no longer read, so model code "
+            f"would run on the host: {'; '.join(problems)}. Remove the old key."
+        )
 
 
 _MISSING = object()

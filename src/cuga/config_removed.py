@@ -115,7 +115,8 @@ REMOVED_SETTINGS: dict[str, str] = {
     # Merged the sandbox choice into execution.sandbox.
     "advanced_features.sandbox_mode": "execution.sandbox (same value)",
     "advanced_features.e2b_sandbox": 'execution.python_backend = "e2b" (true) or nothing (false)',
-    "advanced_features.opensandbox_sandbox": 'execution.sandbox = "opensandbox" (true); nothing (false)',
+    # It only mattered with sandbox_mode = "opensandbox"; the shipped true with native did nothing.
+    "advanced_features.opensandbox_sandbox": 'nothing; execution.sandbox = "opensandbox" picks OpenSandbox',
     # Moved the sandbox backend settings to [execution], [execution.execd], [execution.e2b]
     # and [execution.opensandbox].
     "advanced_features.execd_url": "execution.execd.url",

@@ -297,6 +297,15 @@ def test_cli_hands_host_to_children_and_reads_the_sandbox_domain(cfg, monkeypatc
     assert cli._opensandbox_host_port() == ("localhost", 8080)
     monkeypatch.setitem(settings.execution.opensandbox, "domain", "sandbox.example:9000")
     assert cli._opensandbox_host_port() == ("sandbox.example", 9000)
+    demo_env = ["DYNACONF_SKILLS__ENABLED", "DYNACONF_REFLECTION__ENABLED", "DYNACONF_EXECUTION__SANDBOX"]
+    demo_env.append("DYNACONF_EXECUTION__SHELL_BACKEND")
+    for configured, exported in (("none", "sandbox"), ("local", None)):  # demos keep a chosen shell
+        for name in demo_env:
+            monkeypatch.setenv(name, "")  # recorded, so the test's undo removes it again
+            monkeypatch.delenv(name)
+        monkeypatch.setitem(settings.execution, "shell_backend", configured)
+        cli._apply_demo_skills_env()
+        assert os.environ.get("DYNACONF_EXECUTION__SHELL_BACKEND") == exported
 
 
 @pytest.mark.parametrize(

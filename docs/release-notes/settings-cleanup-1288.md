@@ -4,6 +4,8 @@ This release renames, merges and removes many settings in `settings.toml`. Old n
 
 The full list of removed names is at the end of this note. Read the data note and the behaviour changes first.
 
+One exception to "warn and ignore": if `settings.local.toml`, your own `settings.toml` or a `DYNACONF_*` env var still sets `advanced_features.sandbox_mode` to a sandbox (anything but `""`, `native` or `local`), or sets `advanced_features.e2b_sandbox = true`, CUGA does not start. Ignoring these keys would run model code on the host. The error names the setting to use instead: `execution.sandbox = "<the same value>"`, or `execution.python_backend = "e2b"`. Set it and remove the old key.
+
 ## Data note: the encryption key
 
 `secrets.db_encryption_key = "env://CUGA_SECRET_KEY"` replaces `secrets.db_encryption_key_env`.
@@ -30,7 +32,7 @@ No database table, column or stored value changes. Per-agent settings saved in M
 ### Sandbox: one `execution.sandbox` setting
 
 - `execution.sandbox` (`native | local | opensandbox | e2b | execd`) replaces `advanced_features.sandbox_mode`, `e2b_sandbox` and `opensandbox_sandbox`. It picks where shell tools, filesystem tools and the workspace run.
-- `execution.sandbox = "opensandbox"` alone now runs shell tools and the workspace in OpenSandbox. Before, `sandbox_mode = "opensandbox"` with `opensandbox_sandbox = false` turned shell tools off.
+- `execution.sandbox = "opensandbox"` moves the workspace to OpenSandbox. It does not turn shell tools on: `execution.shell_backend` is `none` by default. With `shell_backend = "sandbox"`, shell tools run in OpenSandbox too. `opensandbox_sandbox` is gone; before, it only mattered with `sandbox_mode = "opensandbox"`.
 - `execution.sandbox = "e2b"` keeps the workspace on the host. Before, it got an OpenSandbox workspace when `opensandbox_sandbox` was `true` (the default). That was a bug.
 - `execution.sandbox = "e2b"` has no shell tools, even with `execution.shell_backend = "sandbox"`. Set `shell_backend` to another backend to get them.
 - `e2b_sandbox = true` is now `execution.python_backend = "e2b"`.
@@ -44,7 +46,7 @@ No database table, column or stored value changes. Per-agent settings saved in M
 - `execution.shell_backend` (`none | sandbox | local | native | opensandbox | e2b | execd`, default `none`) replaces `advanced_features.enable_shell_tool`.
 - `none` means no shell tools (the old `false`). `sandbox` follows `execution.sandbox` (the old `true`). An explicit backend wins.
 - There is no E2B shell backend. With `execution.sandbox = "e2b"`, `shell_backend = "sandbox"` gives no shell tools.
-- The agent's stored `enable_shell_tool` from Manage still applies. `true` means `sandbox`; `false` turns shell tools off.
+- The agent's stored `enable_shell_tool` from Manage still applies to the tools list (`/api/tools/list`) and the execution router: `true` means `sandbox`; `false` turns shell tools off. The agent run path does not pass the stored flag (as before this release), so runs follow `execution.shell_backend`.
 - An explicit `execution.filesystem_backend` picks where filesystem tools run. It no longer turns them on. The agent's or the global `enable_filesystem_tools` does that.
 - The prompt offers shell tools only when the chosen backend has them.
 
@@ -56,11 +58,11 @@ No database table, column or stored value changes. Per-agent settings saved in M
 
 ### Other changes
 
-- **Invalid values stop startup.** CUGA now rejects unknown values for `execution.sandbox`, `execution.shell_backend`, `observability.tracing`, `advanced_features.mode`, `execution.e2b.lifecycle`, `strip_harmony_control_tokens` and `supervisor.sub_agent_memory_scope`, and needs a bool for `supervisor.pass_variables_a2a`. Before, an invalid value set through an env var was ignored.
+- **Invalid values stop startup.** CUGA now rejects unknown values for `execution.sandbox`, `execution.shell_backend`, `observability.tracing`, `advanced_features.mode`, `execution.e2b.lifecycle`, `execution.python_backend`, `execution.filesystem_backend`, `strip_harmony_control_tokens` and `supervisor.sub_agent_memory_scope`, and needs a bool (or `1`/`0`) for `supervisor.pass_variables_a2a`. Before, an invalid value set through an env var was ignored.
 - **E2B lifecycle.** `execution.e2b.lifecycle = "ephemeral"` is rejected. It never worked; use `per-call`.
 - **A2A version.** `a2a.agent_version = "0.0.0"` or `""` now reports the installed cuga version in the agent card.
 - **A2A auth.** `a2a.auth_required` and the agent card now say that a gateway in front of CUGA checks the bearer token. CUGA does not check it.
-- **Code defaults match `settings.toml`.** When a key is missing, these now use the shipped value: `evolve.enabled` (`true`), `message_window_limit` (`500`), `max_input_length` (`20000`), `execution_output_max_length` (`70000`), `cuga_lite.nl_auto_continue` (`false`), `cuga_lite.max_steps` (`70`) and `evaluation.appworld_final_answer_plain` (`true`). This only matters if your `settings.toml` leaves them out.
+- **Code defaults match `settings.toml`.** When a key is missing, these now use the shipped value: `evolve.enabled` (`true`), `message_window_limit` (`500`), `max_input_length` (`20000`), `execution_output_max_length` (`70000`), `cuga_lite.nl_auto_continue` (`false`), `cuga_lite.max_steps` (`70`), `cuga_lite.force_autonomous_mode` (`false`) and `evaluation.appworld_final_answer_plain` (`true`). This only matters if your `settings.toml` leaves them out.
 - **Tool-call settings.** The `[tool_calls]` settings now have defaults in code, so a `settings.toml` without the table still loads.
 - **Benchmark.** `resolved_benchmark` reads `evaluation.benchmark` through settings, not `os.environ`. A `DYNACONF_*BENCHMARK` env var set after `cuga.config` is imported is no longer seen. Set it before startup.
 - **Reasoning effort.** RITS now sends `llm.thinking.effort` as `reasoning_effort`. As before, it sends it even when `llm.thinking.enabled` is `false`.
@@ -72,7 +74,7 @@ No database table, column or stored value changes. Per-agent settings saved in M
 ## Data migration
 
 - Schema change: none. No table, column, index, stored value format or data location changes. Only settings names change.
-- Existing rows after upgrade: unchanged. Per-agent settings saved in Manage keep their flat names under `advanced_features` (`enable_todos`, `reflection_enabled`/`reflection`, `enable_filesystem_tools`, `shortlisting_tool_threshold`, `cuga_lite_max_steps`/`max_steps`, `enable_shell_tool`) and still apply; only the fallback to the global setting uses the new key. A stored `enable_shell_tool = true` means `execution.shell_backend = "sandbox"`. Policy storage (`policy.collection_name`, `policy.policy_db_path`) is unchanged.
+- Existing rows after upgrade: unchanged. Per-agent settings saved in Manage keep their flat names under `advanced_features` (`enable_todos`, `reflection_enabled`/`reflection`, `enable_filesystem_tools`, `shortlisting_tool_threshold`, `cuga_lite_max_steps`/`max_steps`, `enable_shell_tool`) and still apply; only the fallback to the global setting uses the new key. A stored `enable_shell_tool = true` means `execution.shell_backend = "sandbox"` in the tools list (`/api/tools/list`) and the router; agent runs do not read the stored flag (as before). Policy storage (`policy.collection_name`, `policy.policy_db_path`) is unchanged.
 - Upgrade path: none needed, because no schema changes. One manual step for encrypted secrets: a deployment that set `secrets.db_encryption_key_env` to a name other than `CUGA_SECRET_KEY` must set `secrets.db_encryption_key = "env://THAT_NAME"`, and enter again the secrets that were encrypted with the other key.
 - Old and new version on the same database: works. Neither version changes the schema or the stored agent config keys.
 - Downgrade: the previous release still starts on the same database. Its settings files must use the old names again.
@@ -165,7 +167,7 @@ Set the new key in `settings.local.toml`, or with its `DYNACONF_*` env var (for 
 |---|---|
 | `advanced_features.sandbox_mode` | `execution.sandbox` (same value) |
 | `advanced_features.e2b_sandbox` | `execution.python_backend = "e2b"` (true) or nothing (false) |
-| `advanced_features.opensandbox_sandbox` | `execution.sandbox = "opensandbox"` (true); nothing (false) |
+| `advanced_features.opensandbox_sandbox` | nothing; `execution.sandbox = "opensandbox"` picks OpenSandbox |
 
 ### Sandbox backends: `[execution]`, `[execution.execd]`, `[execution.e2b]`, `[execution.opensandbox]`
 
