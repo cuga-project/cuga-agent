@@ -548,11 +548,34 @@ def _apply_sandbox_platform_fallback(obj) -> None:
         obj.set("execution.sandbox", "local")
 
 
+_SECRETS_MODE_SOURCES = {
+    "local": "Vault and AWS (when configured), the DB secrets store, then env vars",
+    "vault": "Vault, then env vars",
+}
+_logged_secrets_mode: list[str] = []  # the mode seen by the last load
+
+
+def _log_secrets_mode(obj) -> None:
+    """Log the mode when ``secrets.mode`` is not ``env``; a settings file or env var may set it."""
+    secrets = obj.get("secrets")
+    mode = str((secrets.get("mode") if secrets else None) or "env").strip().lower()
+    if _logged_secrets_mode[-1:] == [mode]:
+        return  # reloads log again only when the mode changes
+    _logged_secrets_mode[:] = [mode]
+    source = _SECRETS_MODE_SOURCES.get(mode)
+    if source is None:
+        return
+    logger.info(
+        f"secrets.mode = {mode!r}: secrets are resolved from {source}. Set secrets.mode = 'env' for env vars only."
+    )
+
+
 POST_LOAD_STEPS = [
     warn_removed_env_names,
     functools.partial(warn_removed_settings, user_layer=_is_user_layer),
     _apply_sandbox_platform_fallback,
     resolve_references,
+    _log_secrets_mode,
 ]
 
 settings, _phase_two_state = make_layered_settings(

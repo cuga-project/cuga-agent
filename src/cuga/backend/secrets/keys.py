@@ -16,12 +16,24 @@ from typing import Any
 from loguru import logger
 
 
+_settings_error_logged = False
+# Resolved vault:// and aws:// keys, by reference: each resolution builds a backend and logs in.
+# secrets.mode is still checked on every call; failures are not cached, so the next call tries again.
+_resolved_references: dict[str, str] = {}
+
+
 def _secrets_settings() -> Any:
+    global _settings_error_logged
     try:
         from cuga.config import settings
 
         return getattr(settings, "secrets", None)
-    except Exception:
+    except Exception as e:
+        if not _settings_error_logged:
+            _settings_error_logged = True
+            logger.warning(
+                "Could not read settings.secrets ({}); the key and token are unset", type(e).__name__
+            )
         return None
 
 
@@ -79,6 +91,9 @@ def _resolve_key_reference(value: str) -> str | None:
             mode,
         )
         return None
+    cached = _resolved_references.get(value)
+    if cached is not None:
+        return cached
     try:
         if scheme == "vault":
             from cuga.backend.secrets.backends.vault_backend import VaultBackend
@@ -94,7 +109,10 @@ def _resolve_key_reference(value: str) -> str | None:
     except Exception as e:
         logger.warning("secrets.db_encryption_key: the {} backend failed ({})", scheme, type(e).__name__)
         return None
-    return (resolved or "").strip() or None
+    key = (resolved or "").strip() or None
+    if key is not None:
+        _resolved_references[value] = key
+    return key
 
 
 def db_encryption_key() -> str | None:

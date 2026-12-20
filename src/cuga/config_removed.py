@@ -138,7 +138,7 @@ REMOVED_SETTINGS: dict[str, str] = {
     # Shell tools are picked with execution.shell_backend.
     "advanced_features.enable_shell_tool": 'execution.shell_backend = "sandbox" (true) or "none" (false)',
     # Where secrets come from is one secrets.mode; the key and the token are env:// references.
-    "secrets.force_env": 'secrets.mode = "env" (true) or keep secrets.mode (false)',
+    "secrets.force_env": 'secrets.mode = "env" (true); secrets.mode = "local", or your old mode (false)',
     "secrets.db_encryption_key_env": "secrets.db_encryption_key",
     "secrets.vault_token_env": "secrets.vault_token",
     # One tracing backend at a time: observability.tracing = off | openlit | langfuse.

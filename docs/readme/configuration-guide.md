@@ -117,7 +117,7 @@ When both `server.ssl_keyfile` and `server.ssl_certfile` are set (env `SSL_KEYFI
 | `local` | Vault and AWS (when configured), the DB secrets store, then env vars | Used |
 | `vault` | Vault, then env vars | Used |
 
-It replaces `secrets.force_env`: `force_env = true` is now `mode = "env"`; with `force_env = false`, keep your `mode` (`local` or `vault`).
+It replaces `secrets.force_env`: `force_env = true` is now `mode = "env"`; `force_env = false` is now `mode = "local"` (the old default mode), or your old `mode` (`local` or `vault`) if you set one. A `mode` of `local` or `vault` set in a settings file or env var used to be overridden by the shipped `force_env = true`; it now takes effect, and CUGA logs the mode at startup.
 
 `secrets.db_encryption_key` is the Fernet key that encrypts the DB secrets store, the signed-in user's IdP token cookie and the events layer's OAuth app secrets. It defaults to `env://CUGA_SECRET_KEY`; all of these use the same key. Generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. When it is unset, the DB secrets store is off and OAuth app secrets are stored unencrypted, as before. `secrets.vault_token` (default `env://VAULT_TOKEN`) is the Vault token used with `secrets.vault_auth_method = "token"`.
 

@@ -20,11 +20,11 @@ No database table, column or stored value changes. Per-agent settings saved in M
 ### Secrets: `secrets.mode = env | local | vault`
 
 - `secrets.mode` alone picks where secrets come from. `secrets.force_env` is gone. The default is now `env`.
-- `force_env = true` (the old default) is now `mode = "env"`. With `force_env = false`, keep your `mode`.
+- `force_env = true` (the old default) is now `mode = "env"`. `force_env = false` is now `mode = "local"` (the old default mode), or your old `mode` if you set one.
 - `secrets.mode` accepts only `env`, `local` or `vault`. Any other value stops startup. `aws` is not a mode; use `local`, which reads AWS when it is configured.
-- If you set `DYNACONF_SECRETS__MODE=local` or `vault` but did not set `DYNACONF_SECRETS__FORCE_ENV=false`, CUGA used env vars only, because `force_env` was `true` by default. Now CUGA really uses `local` or `vault`. Set `mode = "env"` to keep the old behaviour.
-- Personal API keys need `secrets.mode = "vault"`. With the old `mode = "vault"` and `force_env = true`, they were on. That config is now `mode = "env"`, so personal keys are off. Set `mode = "vault"` to turn them on again.
-- Helm, `deploy-openshift.sh` and `openshift.example.env` now set `DYNACONF_SECRETS__MODE=local`. This is what they did before.
+- If you set `secrets.mode = "local"` or `"vault"` in `settings.local.toml` or your own `settings.toml`, or with `DYNACONF_SECRETS__MODE`, but did not set `force_env = false`, CUGA used env vars only, because the shipped `force_env = true` overrode the mode. Now that mode takes effect. CUGA logs one startup line that names the mode and where secrets come from. Set `mode = "env"` to keep the old behaviour.
+- With the old `mode = "vault"` and `force_env = true`, CUGA used env vars only, but personal API keys were on. After the upgrade the same config keeps `mode = "vault"` (`force_env` is ignored), so CUGA now resolves secrets from Vault, then env vars, and personal API keys stay on as before. Personal API keys need `secrets.mode = "vault"` and `secrets.personal_keys_enabled = true`. Set `mode = "env"` for env vars only; personal API keys are then off.
+- Helm, `deploy-openshift.sh` and `openshift.example.env` now set `DYNACONF_SECRETS__MODE=local`. This is what they did before. `deploy-openshift.sh` warns when your env still sets `DYNACONF_SECRETS__FORCE_ENV` or `DYNACONF_SECRETS__VAULT_TOKEN_ENV`. With `DYNACONF_SECRETS__FORCE_ENV=true` and no `DYNACONF_SECRETS__MODE`, it passes `DYNACONF_SECRETS__MODE=env`.
 - `/api/secrets/config` still returns `force_env`. It is now computed from the mode.
 
 ### Sandbox: one `execution.sandbox` setting
@@ -199,7 +199,7 @@ Set the new key in `settings.local.toml`, or with its `DYNACONF_*` env var (for 
 
 | Old key | Use instead |
 |---|---|
-| `secrets.force_env` | `secrets.mode = "env"` (true), or keep `secrets.mode` (false) |
+| `secrets.force_env` | `secrets.mode = "env"` (true); `secrets.mode = "local"`, or your old mode (false) |
 | `secrets.db_encryption_key_env` | `secrets.db_encryption_key` (`env://NAME`) |
 | `secrets.vault_token_env` | `secrets.vault_token` (`env://NAME`) |
 
