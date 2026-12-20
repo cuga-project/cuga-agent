@@ -79,3 +79,70 @@ def test_keys_read_the_secrets_settings(monkeypatch, key, value, mode, env, expe
     assert result == expected
     assert bool(warnings) == warns
     assert vault_calls == (["cuga/key"] if expected == "from-vault" else [])
+
+
+class _UnreadableSettings:
+    @property
+    def secrets(self):
+        raise RuntimeError("settings failed to load")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("failure", "expected_vault_calls", "expected_warnings"),
+    [
+        # The backend failure is not cached: the second call tries Vault again.
+        ("backend_raises", ["cuga/key", "cuga/key"], ["the vault backend failed (RuntimeError)"] * 2),
+        # settings.secrets cannot be read: the key is unset, and the warning is logged once.
+        ("settings_unreadable", [], ["Could not read settings.secrets (RuntimeError)"]),
+    ],
+)
+def test_keys_failures_leave_the_key_unset(monkeypatch, failure, expected_vault_calls, expected_warnings):
+    from loguru import logger
+
+    from cuga.backend.secrets import keys
+
+    monkeypatch.setattr(config.settings.secrets, "mode", "vault")
+    monkeypatch.setattr(config.settings.secrets, "db_encryption_key", "vault://cuga/key")
+    monkeypatch.setattr(keys, "_resolved_references", {})
+    monkeypatch.setattr(keys, "_settings_error_logged", False)
+    vault_calls = []
+
+    def failing_get(self, path):
+        vault_calls.append(path)
+        raise RuntimeError("vault is down")
+
+    monkeypatch.setattr(VaultBackend, "__init__", lambda self: None)
+    monkeypatch.setattr(VaultBackend, "available", lambda self: True)
+    monkeypatch.setattr(VaultBackend, "get", failing_get)
+    if failure == "settings_unreadable":
+        monkeypatch.setattr(config, "settings", _UnreadableSettings())
+    warnings = []
+    sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
+    try:
+        results = [keys.db_encryption_key(), keys.db_encryption_key()]
+    finally:
+        logger.remove(sink)
+    assert results == [None, None]
+    assert vault_calls == expected_vault_calls
+    assert len(warnings) == len(expected_warnings)
+    for message, expected in zip(warnings, expected_warnings):
+        assert expected in message
+
+
+@pytest.mark.unit
+def test_non_env_secrets_mode_is_logged_once_per_mode(monkeypatch):
+    from loguru import logger
+
+    monkeypatch.setattr(config, "_logged_secrets_mode", [])
+    messages = []
+    sink = logger.add(lambda m: messages.append((m.record["level"].name, m.record["message"])), level="DEBUG")
+    try:
+        for mode in ("vault", "vault", "env", "local"):
+            config._log_secrets_mode({"secrets": {"mode": mode, "vault_token": "s3cr3t-token"}})
+    finally:
+        logger.remove(sink)
+    assert [level for level, _ in messages] == ["INFO", "INFO"]
+    assert "secrets.mode = 'vault'" in messages[0][1]
+    assert "secrets.mode = 'local'" in messages[1][1]
+    assert not any("s3cr3t-token" in text for _, text in messages)
