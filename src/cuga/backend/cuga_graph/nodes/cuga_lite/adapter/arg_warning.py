@@ -16,7 +16,6 @@ import typing
 from typing import Any, Callable, Dict, Optional
 
 from loguru import logger
-from pydantic import BaseModel
 
 _PY_TO_JSONSCHEMA = {
     str: "string",
@@ -89,7 +88,7 @@ def warn_suspect_kwargs(
 
 def make_arg_warning_callable(
     tool_func: Callable[..., Any],
-    input_model: Optional[type[BaseModel]],
+    input_model: Any,
     *,
     enable: bool,
 ) -> Callable[..., Any]:
@@ -102,17 +101,33 @@ def make_arg_warning_callable(
     and sync callables (``tool.func`` / ``tool._run``) through here. The wrapper
     preserves the sync/async nature of ``tool_func``: an async tool gets an
     async wrapper, a sync tool a sync wrapper. This matters because the result
-    is handed to ``make_tool_awaitable`` — wrapping a *sync* callable in an
+    is handed to ``make_tool_awaitable`` -- wrapping a *sync* callable in an
     ``async def`` would make it await inline on the event loop instead of being
     dispatched to a worker thread via ``run_in_executor``, so a blocking sync
-    tool could stall the loop (a silent, default-on behavior change)."""
+    tool could stall the loop (a silent, default-on behavior change).
+
+    ``input_model`` may be a Pydantic ``BaseModel`` subclass (the common case)
+    or a plain JSON-schema ``dict`` (e.g. ``args_schema`` from
+    ``langchain.mcp.MCPAdapter`` tools).  Both are handled; anything else
+    (unexpected third type) is treated as "no schema" and skips the wrapper."""
     if not enable or input_model is None:
         return tool_func
 
-    field_types: Dict[str, Optional[str]] = {
-        name: jsonschema_type(f.annotation) for name, f in input_model.model_fields.items()
-    }
-    model_name = getattr(input_model, "__name__", "tool")
+    if isinstance(input_model, dict):
+        # JSON-schema dict -- e.g. MCPAdapter sets args_schema to the raw schema.
+        # Properties already carry jsonschema type names, so no mapping needed.
+        props = input_model.get("properties", {})
+        field_types: Dict[str, Optional[str]] = {
+            name: prop.get("type") for name, prop in props.items()
+        }
+        model_name = "tool"
+    elif hasattr(input_model, "model_fields"):
+        field_types = {
+            name: jsonschema_type(f.annotation) for name, f in input_model.model_fields.items()
+        }
+        model_name = getattr(input_model, "__name__", "tool")
+    else:
+        return tool_func
 
     # Only the kwargs path carries the dict-as-string shapes; positional calls
     # are left alone to avoid mis-reading bound arguments.

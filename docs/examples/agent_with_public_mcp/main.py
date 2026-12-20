@@ -2,22 +2,19 @@
 
 import asyncio
 
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp import Client
+from langchain.mcp import MCPAdapter
 
 from cuga import CugaAgent
 
 # The cuga-apps hosted "knowledge" server (Wikipedia / arXiv / Semantic Scholar tools). It scales to zero, so the
 # first request after idle can take a few seconds.
-MCP_SERVERS = {
-    "cuga_knowledge": {
-        "url": "https://cuga-apps-mcp-knowledge.1gxwxi8kos9y.us-east.codeengine.appdomain.cloud/mcp",
-        "transport": "streamable_http",
-    }
-}
+MCP_URL = "https://cuga-apps-mcp-knowledge.1gxwxi8kos9y.us-east.codeengine.appdomain.cloud/mcp"
 
 
 async def load_tools():
-    return await MultiServerMCPClient(MCP_SERVERS).get_tools()
+    async with MCPAdapter(Client(MCP_URL)) as adapter:
+        return await adapter.list_tools()
 
 
 async def main() -> None:
