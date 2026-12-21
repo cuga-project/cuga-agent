@@ -35,7 +35,7 @@ test -f settings.local.toml || cp settings.local.example.toml settings.local.tom
 
 <a id="llm-configuration---advanced-options"></a>
 
-Set your credentials in `.env`, and your provider and model in the `[llm]` table of `settings.local.toml`. `.env` no longer chooses the model. See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for supported providers.
+Set your credentials in `.env`, and your provider and model in the `[llm]` table of `settings.local.toml`. The old model variables in `.env` (`MODEL_NAME`, `AGENT_SETTING_CONFIG`) are ignored, but `DYNACONF_LLM__*` variables, in `.env` or the environment, still override `settings.local.toml`, so remove or update them when you move the model to the local file. See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for supported providers.
 
 ```bash
 uv run cuga start manager --crm

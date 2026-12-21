@@ -117,8 +117,26 @@ def key_set_by_operator(
     environ: Mapping[str, str],
     user_layer: Callable[[LoadedLayer], bool] = is_local_layer,
 ) -> bool:
-    """Whether a user file or the ``DYNACONF_*`` env var set ``key``."""
-    return bool(winning_user_layers(layers, key, user_layer)) or _set(environ.get(dynaconf_env_name(key)))
+    """Whether a user file or a ``DYNACONF_*`` env var set ``key``."""
+    return bool(winning_user_layers(layers, key, user_layer)) or _env_sets(key, environ)
+
+
+def _env_sets(key: str, environ: Mapping[str, str]) -> bool:
+    """Whether the ``DYNACONF_*`` var of ``key``, or of a parent table whose value holds ``key``, is set."""
+    parts = key.split(".")
+    for depth in range(len(parts), 0, -1):
+        raw = environ.get(dynaconf_env_name(".".join(parts[:depth])))
+        if not _set(raw):
+            continue
+        if depth == len(parts):
+            return True
+        try:
+            parsed = parse_conf_data(raw, tomlfy=True)
+        except Exception:
+            continue
+        if isinstance(parsed, Mapping) and _lookup(parsed, ".".join(parts[depth:])) is not _MISSING:
+            return True
+    return False
 
 
 def set_by_operator(key: str, environ: Mapping[str, str] | None = None) -> bool:
@@ -153,19 +171,17 @@ _MISSING = object()
 
 def _lookup(data: Mapping[str, Any], dotted: str) -> Any:
     current: Any = data
-    for index, part in enumerate(dotted.split(".")):
+    for part in dotted.split("."):
         if not isinstance(current, Mapping):
             return _MISSING
-        if index == 0:
-            # Top-level keys are case-insensitive (Dynaconf upper-cases them).
-            matches = [k for k in current if str(k).lower() == part]
-            if not matches:
-                return _MISSING
-            current = current[matches[0]]
-        elif part in current:
+        if part in current:
             current = current[part]
-        else:
+            continue
+        # Keys are case-insensitive at every depth, as Dynaconf reads them ([STORAGE.EMBEDDING] API_KEY).
+        matches = [k for k in current if str(k).lower() == part.lower()]
+        if not matches:
             return _MISSING
+        current = current[matches[0]]
     return current
 
 
@@ -335,6 +351,10 @@ def resolve_references(obj: Settings) -> None:
     state = _state_of(obj)
     if state is not None and state.loading_key is not None:
         # A single-key load re-read only one table; the others hold resolved values already.
+        # Drop that table's old records first so a reference it no longer holds is not reported.
+        key = state.loading_key
+        for path in [p for p in _referenced if p == key or p.startswith((f"{key}.", f"{key}["))]:
+            del _referenced[path]
         _referenced.update(seen)
         return
     _referenced.clear()

@@ -30,7 +30,7 @@ from cuga.backend.server.demo_manage_setup import (
 )
 from cuga.backend.server.managed_mcp import ensure_managed_mcp_file_exists, get_managed_mcp_path
 from cuga.cli.app_manager import AppManager
-from cuga.cli.knowledge_cmds import knowledge_app
+from cuga.cli.knowledge_cmds import client_host, knowledge_app
 
 instructions_manager = InstructionsManager()
 
@@ -109,6 +109,7 @@ def _make_app_manager() -> AppManager:
             n,
             max_retries=int(sp.demo_server_startup_max_retries) if p == _demo_port() else 240,
             https=_demo_uses_ssl() and p == _demo_port(),
+            host=_probe_host() if p in (_demo_port(), int(sp.registry)) else "127.0.0.1",
         ),
     )
 
@@ -175,8 +176,18 @@ def _bind_host(host: Optional[str]) -> str:
     return host or str(settings.get("server.host") or "127.0.0.1")
 
 
+_exported_host: Optional[str] = None  # the host handed to the child servers, if any
+
+
+def _probe_host() -> str:
+    """Address the readiness checks call for the demo and registry servers, which bind ``server.host``."""
+    return client_host(_exported_host or _bind_host(None))
+
+
 def _export_bind_host(host: str) -> None:
     """Hand ``--host`` to the child server processes as ``server.host``."""
+    global _exported_host
+    _exported_host = host
     os.environ["DYNACONF_SERVER__HOST"] = host
 
 
@@ -361,6 +372,7 @@ def wait_for_server(
     max_retries: int = None,
     retry_interval: float = 0.5,
     https: bool = False,
+    host: str = "127.0.0.1",
 ):
     """
     Wait for a server to be ready by pinging its health endpoint.
@@ -371,6 +383,7 @@ def wait_for_server(
         max_retries: Maximum number of retry attempts (default: 120 on Unix, 300 on Windows)
         retry_interval: Time in seconds between retries (default: 0.5)
         https: Whether to use HTTPS (default: False)
+        host: Address to call; an IPv6 address needs brackets (default: 127.0.0.1)
 
     Raises:
         TimeoutError: If the server doesn't become ready within max_retries attempts
@@ -380,7 +393,7 @@ def wait_for_server(
         max_retries = 300 if platform.system() == "Windows" else 120
 
     scheme = "https" if https else "http"
-    url = f"{scheme}://127.0.0.1:{port}/"
+    url = f"{scheme}://{host}:{port}/"
 
     for attempt in range(max_retries):
         if attempt > 0 and attempt % 20 == 0:

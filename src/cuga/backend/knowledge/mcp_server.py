@@ -43,10 +43,11 @@ def _default_backend_url() -> str:
 
 def _backend_url() -> str:
     """``service_urls.backend_url`` (env ``CUGA_BACKEND_URL``), or the main server's address."""
+    from cuga.backend.secrets import resolve_store_reference
     from cuga.config import settings
 
     service_urls = settings.get("service_urls")
-    configured = service_urls.get("backend_url") if service_urls else None
+    configured = resolve_store_reference(service_urls.get("backend_url") if service_urls else None)
     return resolve_env_value("CUGA_BACKEND_URL", configured, _default_backend_url()).rstrip("/")
 
 

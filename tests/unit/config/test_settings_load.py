@@ -14,6 +14,7 @@ import cuga.config as config
 from cuga import config_classes, config_refs, config_removed
 from cuga.backend.knowledge.config import KnowledgeConfig
 from cuga.backend.llm import context_window
+from cuga.backend.llm import models
 from cuga.backend.llm.models import LLMManager
 from cuga.cli.main import _opensandbox_host_port
 from cuga.config_layers import LOCAL_SETTINGS_ENV, LoadedLayer, find_local_settings
@@ -23,7 +24,7 @@ pytestmark = pytest.mark.unit
 
 GROQ = "settings.groq.toml"
 PACKAGED = Path(config.PACKAGE_ROOT, "settings.toml")
-SECRET = '[storage.embedding]\napi_key = "sk-literal-value-0000"\n'
+SECRET = '[storage.embedding]\napi_key = "sk-literal-value-0000"\n'  # pragma: allowlist secret
 
 
 def _write(path: Path, text: str) -> Path:
@@ -57,7 +58,11 @@ def test_parse_reference_and_looks_like_secret():
     refs |= dict.fromkeys(["https://env://HOST", "env://not a name", "env://", "OPENAI_API_KEY", 5])
     assert {value: config_refs.parse_reference(value) for value in refs} == refs
     plain = {"auth.role_token_source": "auto", "secrets.vault_token_env": "VAULT_TOKEN"}
-    plain |= {"x.api_key": "env://X", "x.name": "BAAI/bge-s", "x.url": "https://e.com/" + "long/path/" * 6}
+    plain |= {
+        "x.api_key": "env://X",  # pragma: allowlist secret
+        "x.name": "BAAI/bge-s",
+        "x.url": "https://e.com/" + "long/path/" * 6,
+    }
     assert not [key for key, value in plain.items() if config_refs.looks_like_secret(key, value)]
     assert config_refs.looks_like_secret("x.password", "hunter2")
 
@@ -78,6 +83,13 @@ def test_who_set_a_key():
         (shipped, {"DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS": "2"}, [], True),
         (shipped, {"DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS": "  "}, [], False),
         (shipped, {"CUGA_MAX_INGEST_WORKERS": "2"}, [], False),  # a removed name never counts
+        (
+            shipped,
+            {"DYNACONF_KNOWLEDGE__ENGINE": '@json {"max_ingest_workers": 1}'},
+            [],
+            True,
+        ),  # parent table
+        (shipped, {"DYNACONF_KNOWLEDGE__ENGINE": '@json {"other": 1}'}, [], False),  # parent without the key
     ]
     user = lambda layer: layer.name in ("local", "custom")  # noqa: E731
     for layers, env, live, by_op in rows:
@@ -124,10 +136,14 @@ def test_precedence_dynaconf_then_user_file_then_shipped_files(cfg, tmp_path):
     assert config_refs.set_by_operator("knowledge.mcp.transport")
 
 
-@pytest.mark.parametrize("where", ["local", "cwd-settings"])
+@pytest.mark.parametrize("where", ["local", "local-uppercase", "cwd-settings"])
 def test_a_literal_secret_in_a_settings_file_stops_the_load(cfg, logged, where):
     if where == "local":
         path = _write(cfg.work / "settings.local.toml", SECRET)
+    elif where == "local-uppercase":  # Dynaconf reads nested keys in any case
+        path = _write(
+            cfg.work / "settings.local.toml", SECRET.replace("storage.embedding", "STORAGE.EMBEDDING").upper()
+        )
     else:
         text = PACKAGED.read_text().replace('"env://STORAGE_EMBEDDING_API_KEY"', '"sk-literal-value-0000"')
         path = _write(cfg.work / "settings.toml", text)
@@ -144,7 +160,7 @@ def test_a_literal_secret_in_a_settings_file_stops_the_load(cfg, logged, where):
 
 
 def test_a_secret_from_dynaconf_env_is_allowed(cfg, logged):
-    cfg.load(DYNACONF_STORAGE__EMBEDDING__API_KEY="sk-literal-value-0000")
+    cfg.load(DYNACONF_STORAGE__EMBEDDING__API_KEY="sk-literal-value-0000")  # pragma: allowlist secret
     assert config.settings.storage.embedding.api_key == "sk-literal-value-0000"
     assert not [m for m in logged if "storage.embedding.api_key" in m]
 
@@ -152,12 +168,12 @@ def test_a_secret_from_dynaconf_env_is_allowed(cfg, logged):
 _LOCAL = """
 [advanced_features]
 cuga_lite_max_steps = 40
-execd_api_key = "plain-key-value"
+execd_api_key = "plain-key-value"  # pragma: allowlist secret
 [ui]
-brand_name = "sk-abcdefghijklmnopqrstuvwx"
+brand_name = "sk-abcdefghijklmnopqrstuvwx"  # pragma: allowlist secret
 [a2a]
 agent_url = "https://env://HOST/v1"
-agent_description = "Xk9fQ2mZ7pL4rT8vW1nB6cY3hJ5sD0gA"
+agent_description = "Xk9fQ2mZ7pL4rT8vW1nB6cY3hJ5sD0gA"  # pragma: allowlist secret
 [skills]
 opensandbox_domain = "env://MY_SANDBOX"
 [service_urls]
@@ -171,7 +187,7 @@ listed = ["env://MY_API", "x"]
 
 
 def test_references_classes_and_defaults_on_a_clean_load(cfg, logged):
-    secret = "sk-abcdefghijklmnopqrstuv"
+    secret = "sk-abcdefghijklmnopqrstuv"  # pragma: allowlist secret
     env = {"CUGA_SSL_CA_BUNDLE": "/certs/ca.pem", "STORAGE_EMBEDDING_API_KEY": secret, "HOST": "example.com"}
     env |= {"MY_SANDBOX": "sandbox.example:9000", "DYNACONF_SERVICE_URLS__API_BASE": "env://MY_API"}
     env |= {"MY_API": "http://api.example", "DYNACONF_KNOWLEDGE__SEARCH__RAG_PROFILE": "max_quality"}
@@ -252,6 +268,10 @@ def test_cwd_settings_toml_warns_and_replaces_the_packaged_file(cfg, logged):
     cfg.load()
     assert config.settings.get("server_ports.demo") is None
     assert config.settings_layers()[0].path == resolved
+    # The file has no [connections]: TLS and timeout fall back to their defaults.
+    manager = LLMManager()
+    assert manager._get_ssl_verify({}) is True and context_window._ssl_verify() is True
+    assert manager._get_http_timeout({}) == models._DEFAULT_LLM_HTTP_TIMEOUT
 
 
 def test_native_sandbox_falls_back_off_macos_without_writing_env(cfg):
@@ -266,6 +286,23 @@ def test_native_sandbox_falls_back_off_macos_without_writing_env(cfg):
     cfg.mp.setattr(config, "platform", "darwin")
     config.settings.reload()
     assert config.settings.advanced_features.sandbox_mode == "native"
+
+
+def test_native_sandbox_from_a_reference_falls_back_off_macos(cfg):
+    cfg.mp.setattr(config, "platform", "linux")
+    cfg.load('[advanced_features]\nsandbox_mode = "env://MY_SANDBOX"\n', MY_SANDBOX="native")
+    assert config.settings.advanced_features.sandbox_mode == "local"
+
+
+def test_a_fresh_table_load_drops_its_old_reference_records(cfg):
+    cfg.load(
+        '[storage.embedding]\napi_key = "env://MY_KEY"\n[skills]\nopensandbox_domain = "env://MY_SANDBOX"\n'  # pragma: allowlist secret
+    )
+    assert {"MY_KEY", "MY_SANDBOX"} <= set(config_refs.referenced_env_names())
+    _write(cfg.work / "settings.local.toml", '[storage.embedding]\napi_key = ""\n')
+    config.settings.get("storage", fresh=True)
+    names = config_refs.referenced_env_names()
+    assert "MY_KEY" not in names and "MY_SANDBOX" in names  # only the refreshed table's records change
 
 
 def test_model_validators_are_registered_once_across_reloads(cfg):

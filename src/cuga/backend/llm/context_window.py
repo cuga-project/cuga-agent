@@ -311,17 +311,20 @@ def resolve_ssl_verify(model_settings: Optional[Mapping], connections: Any) -> A
     5. True
     """
     model_settings = model_settings or {}
-    if _is_set(model_settings.get("disable_ssl")) or _is_set(connections.disable_ssl):
+    # A working-folder settings.toml replaces the packaged one and may omit these keys.
+    disable_ssl = getattr(connections, "disable_ssl", None)
+    ca_bundle = getattr(connections, "ssl_ca_bundle", None)
+    if _is_set(model_settings.get("disable_ssl")) or _is_set(disable_ssl):
         return False
     if os.environ.get("OPENAI_SSL_VERIFY", "true").lower() in ("false", "0", "no"):
         return False
-    return _bundle(model_settings.get("ssl_ca_bundle")) or _bundle(connections.ssl_ca_bundle) or True
+    return _bundle(model_settings.get("ssl_ca_bundle")) or _bundle(ca_bundle) or True
 
 
 def _ssl_verify() -> Any:
     from cuga.config import settings
 
-    return resolve_ssl_verify(None, settings.connections)
+    return resolve_ssl_verify(None, getattr(settings, "connections", None))
 
 
 def _auth_scope(headers: Mapping) -> str:

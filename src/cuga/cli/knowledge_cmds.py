@@ -33,10 +33,15 @@ knowledge_app = typer.Typer(
 _WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "[::]"})
 
 
-def _client_host(bind_host: object) -> str:
-    """Address a client uses to reach a server bound to ``bind_host``."""
+def client_host(bind_host: object) -> str:
+    """Address, ready for a URL, that a client uses to reach a server bound to ``bind_host``.
+
+    A wildcard or empty host gives ``127.0.0.1``; an IPv6 address gets brackets.
+    """
     host = str(bind_host or "").strip()
-    return "127.0.0.1" if host in _WILDCARD_HOSTS else host
+    if host in _WILDCARD_HOSTS:
+        return "127.0.0.1"
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
 def _cuga_server_base_url() -> str:
@@ -44,13 +49,14 @@ def _cuga_server_base_url() -> str:
 
     A wildcard or empty bind host connects to ``127.0.0.1``.
     """
+    from cuga.backend.secrets import resolve_store_reference
     from cuga.config import settings
 
     service_urls = settings.get("service_urls")
-    api_base = service_urls.get("api_base") if service_urls else None
+    api_base = resolve_store_reference(service_urls.get("api_base") if service_urls else None)
     if api_base:
         return str(api_base).rstrip("/")
-    host = _client_host(settings.get("server.host"))
+    host = client_host(settings.get("server.host"))
     return f"http://{host}:{settings.get('server_ports.demo') or 7860}"
 
 

@@ -172,7 +172,11 @@ async def test_applying_an_llm_config_never_touches_env(llm, monkeypatch, entry,
 
 
 async def test_published_config_reaches_llm_creation_and_each_run(created):
-    assert apply.llm_override_for_run(PUBLISHED) == {"model": "published-model", "disable_ssl": True}
+    assert apply.llm_override_for_run(PUBLISHED) == {
+        "model": "published-model",
+        "disable_ssl": True,
+        "provider": "openai",
+    }
     assert apply.llm_override_for_run({"model": "  ", "disable_ssl": False}) is None
     assert apply.llm_override_for_run(None) is None
     await apply.apply_published_config(NS(agent=None, policy_system=None), {"llm": PUBLISHED})
@@ -212,6 +216,16 @@ async def test_force_env_keeps_the_environment_model(created, monkeypatch):
     assert state.current_llm is None
     assert apply.apply_run_llm_override(NS(llm_config={"model": "agent-model"})) is None
     assert role_model()["model"] == "deployment-model"
+
+
+def test_a_role_on_another_provider_keeps_its_model(created):
+    set_current_llm_override(
+        apply.llm_override_for_run({"provider": "groq", "model": "groq-model", "disable_ssl": True})
+    )
+    role = role_model()  # ROLE is an openai role
+    assert role["model"] == "file-model" and role["disable_ssl"] is True
+    set_current_llm_override(apply.llm_override_for_run({"provider": "OpenAI", "model": "same-provider"}))
+    assert role_model()["model"] == "same-provider"
 
 
 async def test_concurrent_runs_keep_their_own_models(created):
@@ -265,7 +279,12 @@ def test_cuga_folder_reaches_the_skill_registry_and_the_executor(monkeypatch):
 
 
 async def test_embedding_settings_reach_both_policy_storages(monkeypatch):
-    embedding = {"provider": "openai", "model": "m-1", "api_key": "key-1", "base_url": "https://emb.example"}
+    embedding = {
+        "provider": "openai",
+        "model": "m-1",
+        "api_key": "key-1",  # pragma: allowlist secret
+        "base_url": "https://emb.example",
+    }
     for key, value in embedding.items():
         monkeypatch.setitem(settings.storage.embedding, key, value)
     starts = {"configurable": lambda: configurable.create_agent_policy_system("a")}
@@ -289,7 +308,22 @@ def test_internal_token_does_not_publish_the_backend_url(cfg, monkeypatch):
     assert mcp_server._backend_url() == "https://localhost:8123"
 
 
+def test_readiness_checks_call_the_host_the_servers_bind(cfg, monkeypatch):
+    probed: list[tuple[int, str]] = []
+    cfg.mp.setattr(cli, "_exported_host", None)
+    monkeypatch.setattr(cli, "wait_for_server", lambda port, name, host, **_: probed.append((port, host)))
+    manager = cli._make_app_manager()
+    registry, demo = int(settings.server_ports.registry), cli._demo_port()
+    for host, expected in (("127.0.0.2", "127.0.0.2"), ("0.0.0.0", "127.0.0.1"), ("::1", "[::1]")):
+        cli._export_bind_host(host)
+        probed.clear()
+        for port in (registry, demo, 8999):
+            manager._wait_http(port, "server")
+        assert probed == [(registry, expected), (demo, expected), (8999, "127.0.0.1")], host
+
+
 def test_cli_hands_host_to_children_and_reads_the_sandbox_domain(cfg, monkeypatch):
+    cfg.mp.setattr(cli, "_exported_host", None)
     cli._export_bind_host("10.1.2.3")
     assert os.environ["DYNACONF_SERVER__HOST"] == "10.1.2.3" and "CUGA_HOST" not in os.environ
     put(monkeypatch, skills={"opensandbox_domain": None})
@@ -305,9 +339,13 @@ def test_cli_hands_host_to_children_and_reads_the_sandbox_domain(cfg, monkeypatc
         (None, False, None, "http://localhost:7860"),
         (None, True, "8080", "https://localhost:8080"),
         ("CUGA_BACKEND_URL", False, None, "http://localhost:7860"),  # the registry's unresolved value
+        ("db://cuga-url", False, None, "https://stored.example"),  # a store reference resolves at use
+        ("vault://missing", False, None, "http://localhost:7860"),  # not found: the default
     ],
 )
 def test_knowledge_backend_url(cfg, monkeypatch, backend_url, require_https, port, expected):
+    stored = {"db://cuga-url": "https://stored.example/"}
+    monkeypatch.setattr("cuga.backend.secrets.secret_resolver.resolve_secret", stored.get)
     put(monkeypatch, auth={"require_https": require_https}, service_urls={"backend_url": backend_url})
     if port:
         cfg.mp.setenv("PORT", port)
@@ -333,9 +371,13 @@ def test_knowledge_mcp_entry_point(monkeypatch):
         ("https://cuga.example:8443/", "10.0.0.5", 9999, "https://cuga.example:8443"),
         (None, "10.0.0.5", 7999, "http://10.0.0.5:7999"),
         *[(None, host, 7860, "http://127.0.0.1:7860") for host in ("0.0.0.0", "::", "[::]", "", None)],
+        *[(None, host, 7860, "http://[::1]:7860") for host in ("::1", "[::1]")],
+        ("db://cuga-api", "10.0.0.5", 7860, "https://stored.example"),
     ],
 )
 def test_knowledge_cli_server_address(monkeypatch, api_base, host, port, expected):
+    stored = {"db://cuga-api": "https://stored.example/"}
+    monkeypatch.setattr("cuga.backend.secrets.secret_resolver.resolve_secret", stored.get)
     put(monkeypatch, service_urls={"api_base": api_base}, server={"host": host}, server_ports={"demo": port})
     assert knowledge_cmds._cuga_server_base_url() == expected
 

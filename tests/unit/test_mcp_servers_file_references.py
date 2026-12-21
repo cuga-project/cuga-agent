@@ -1,5 +1,6 @@
 """MCP servers files: parsed first, then references resolved value by value."""
 
+import copy
 import os
 
 import pytest
@@ -46,8 +47,9 @@ def _all_allowed_fields(ref):
     ],
 )
 def test_field_references(logged, server, expected, warned_fields):
+    before = copy.deepcopy(server)  # resolution changes the data in place
     resolved, _ = references.resolve_references({"mcpServers": {"tool": server}})
-    assert resolved["mcpServers"]["tool"] == (server if expected is None else expected)
+    assert resolved["mcpServers"]["tool"] == (before if expected is None else expected)
     assert len(logged) == len(warned_fields)
     assert all(field in message for field, message in zip(warned_fields, logged))
     assert all("env://" in m for m in logged if "$" in m)
@@ -83,6 +85,21 @@ def test_file_is_parsed_before_values_resolve(tmp_path, logged, monkeypatch):
     for text in ("services:\n  - crm:\n      url: env://MCP_T_VAL\n", "- crm:\n    url: env://MCP_T_VAL\n"):
         path.write_text(text)
         assert load_service_configs(str(path))["crm"].url == V
+
+
+def test_yaml_aliases_resolve_once_and_self_references_load(tmp_path, logged, monkeypatch):
+    monkeypatch.setenv("MCP_T_OUTER", "env://MCP_T_INNER")
+    monkeypatch.setenv("MCP_T_INNER", "actual")
+    path = tmp_path / "mcp_servers.yaml"
+    path.write_text(
+        "x-env: &env {TOKEN: env://MCP_T_OUTER}\nmcpServers:\n"
+        "  a: {command: run, env: *env}\n  b: {command: run, env: *env}\n"
+        "  c:\n    command: run\n    x-meta: &meta\n      self: *meta\n"
+    )
+    tools = load_service_configs(str(path))
+    assert tools["a"].env == tools["b"].env == {"TOKEN": "env://MCP_T_INNER"}  # not resolved a second time
+    assert tools["c"].command == "run"
+    assert references.referenced_names(yaml.safe_load(path.read_text())) == ["env://MCP_T_OUTER"]
 
 
 def test_referenced_names_lists_references_without_resolving(logged):

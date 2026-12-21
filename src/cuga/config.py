@@ -466,7 +466,8 @@ def _apply_sandbox_platform_fallback(obj) -> None:
         obj.set("advanced_features.sandbox_mode", "local")
 
 
-POST_LOAD_STEPS = [warn_removed_env_names, _apply_sandbox_platform_fallback, resolve_references]
+# References resolve before the fallback so sandbox_mode = "env://..." holding "native" falls back too.
+POST_LOAD_STEPS = [warn_removed_env_names, resolve_references, _apply_sandbox_platform_fallback]
 
 settings, _phase_two_state = make_layered_settings(
     _phase_two_layers,

@@ -81,6 +81,9 @@ class _Walker:
     def __init__(self, resolve: bool) -> None:
         self.resolve = resolve
         self.references: List[str] = []
+        # Containers already walked. A YAML alias shares one container between entries (or with
+        # itself): walking it again would resolve substituted values twice, or never end.
+        self._walked: set[int] = set()
 
     def _record(self, ref: str) -> None:
         if ref not in self.references:
@@ -91,6 +94,10 @@ class _Walker:
             logger.warning(message)
 
     def walk(self, server: str, node: Any, path: FieldPath) -> Any:
+        if isinstance(node, (dict, list)):
+            if id(node) in self._walked:
+                return node
+            self._walked.add(id(node))
         if isinstance(node, dict):
             for key in list(node):
                 node[key] = self.walk(server, node[key], path + (key,))

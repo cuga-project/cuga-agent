@@ -1,5 +1,5 @@
 import re
-from typing import Tuple
+from typing import Any, Tuple
 
 from loguru import logger
 
@@ -129,3 +129,16 @@ def resolve_secret(
         except Exception as e:
             logger.debug("Secret backend {} get failed: {}", getattr(backend, "scheme", "?"), e)
     return None
+
+
+_STORE_SCHEMES = ("db://", "vault://", "aws://")
+
+
+def resolve_store_reference(value: Any) -> Any:
+    """Resolve a ``db://``, ``vault://`` or ``aws://`` setting value now; other values are returned as is.
+
+    Settings keep these references at load (only ``env://`` resolves then). ``None`` when not found.
+    """
+    if isinstance(value, str) and value.strip().startswith(_STORE_SCHEMES):
+        return resolve_secret(value)
+    return value

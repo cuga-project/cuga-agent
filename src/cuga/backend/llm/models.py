@@ -508,6 +508,7 @@ def set_current_llm_override(override: Optional[Dict[str, Any]]) -> None:
 def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
     """The model and disable_ssl override an agent's ``llm_config`` gives roles that build their own model.
 
+    ``provider`` is kept so :meth:`LLMManager.get_model` applies the model only to roles on that provider.
     Returns None when ``secrets.force_env`` is set or there is nothing to override.
     """
     if not isinstance(llm_cfg, dict):
@@ -520,6 +521,9 @@ def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
         override["model"] = model
     if as_flag(llm_cfg.get("disable_ssl"), False):
         override["disable_ssl"] = True
+    provider = str(llm_cfg.get("provider") or "").strip()
+    if override and provider:
+        override["provider"] = provider
     return override or None
 
 
@@ -1188,7 +1192,7 @@ class LLMManager:
         """
         from cuga.backend.llm.context_window import resolve_ssl_verify
 
-        return resolve_ssl_verify(model_settings, settings.connections)
+        return resolve_ssl_verify(model_settings, getattr(settings, "connections", None))
 
     def _get_http_timeout(self, model_settings: Dict[str, Any]) -> float:
         """Return HTTP timeout (seconds) for OpenAI, Azure, OpenRouter, and LiteLLM clients.
@@ -1204,7 +1208,7 @@ class LLMManager:
         per_model = _parse_timeout(model_settings.get("timeout"))
         if per_model is not None:
             return per_model
-        configured = _parse_timeout(settings.connections.llm_http_timeout)
+        configured = _parse_timeout(getattr(getattr(settings, "connections", None), "llm_http_timeout", None))
         if configured is not None:
             return configured
         return _DEFAULT_LLM_HTTP_TIMEOUT
@@ -1726,7 +1730,11 @@ class LLMManager:
         Args:
             model_settings: Model configuration dictionary (must contain max_tokens)
         """
-        override = get_current_llm_override()
+        override = dict(get_current_llm_override() or {})
+        provider = override.pop("provider", None)
+        if provider and str(provider).lower() != str(model_settings.get("platform") or "").lower():
+            # The agent's model belongs to another provider; the role keeps its own model and connection.
+            override.pop("model", None)
         if override:
             to_dict = getattr(model_settings, "to_dict", None)
             d = (to_dict() if callable(to_dict) else dict(model_settings)).copy()
