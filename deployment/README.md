@@ -199,6 +199,17 @@ helm upgrade cuga ./deployment/helm/cuga \
 helm list
 ```
 
+### Renamed environment variables
+
+CUGA no longer reads `MODEL_NAME` or `AGENT_SETTING_CONFIG`. Rename them before you upgrade:
+
+| Old name | New name |
+| --- | --- |
+| `MODEL_NAME` | `DYNACONF_LLM__MODEL_NAME` |
+| `AGENT_SETTING_CONFIG` | `DYNACONF_LLM__MODEL_FILE` |
+
+The chart and `deploy-local.sh` stop with an error when `env` or `.env` still sets an old name, because the pod would otherwise start on the default model.
+
 ## Persistence
 
 The `dbs` directory stores config, policies, conversation history, and memory. A PersistentVolumeClaim is enabled by default so data survives pod restarts.

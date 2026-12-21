@@ -242,14 +242,27 @@ async def test_force_env_keeps_the_environment_model(created, monkeypatch):
     assert role_model()["model"] == "deployment-model"
 
 
-def test_a_role_on_another_provider_keeps_its_model(created):
-    set_current_llm_override(
-        apply.llm_override_for_run({"provider": "groq", "model": "groq-model", "disable_ssl": True})
+def test_a_role_on_another_platform_keeps_its_model_and_tls(created, monkeypatch):
+    def role_for(llm_config: dict) -> dict:
+        set_current_llm_override(apply.llm_override_for_run(llm_config))
+        return role_model()  # ROLE is an openai role
+
+    # Local mode: the main loop runs on the model file's platform, whatever provider was saved.
+    put(monkeypatch, agent={"code": {"model": {"platform": "groq"}}})
+    role = role_for({"provider": "openai", "model": "published-model", "disable_ssl": True})
+    assert role["model"] == "file-model" and not role.get("disable_ssl")
+    put(monkeypatch, agent={"code": {"model": {"platform": "OpenAI"}}})
+    assert role_for({"provider": "groq", "model": "published-model"})["model"] == "published-model"
+    # Other modes: the saved provider is what the main loop uses.
+    put(monkeypatch, secrets={"mode": "vault"})
+    role = role_for({"provider": "groq", "model": "groq-model", "disable_ssl": True})
+    assert role["model"] == "file-model" and not role.get("disable_ssl")
+    role = role_for({"provider": "openai", "model": "same-provider", "disable_ssl": True})
+    assert role["model"] == "same-provider" and role["disable_ssl"] is True
+    # The agent's own endpoint is not copied to the roles, so its model is not either.
+    assert (
+        apply.llm_override_for_run({"provider": "openai", "model": "m", "base_url": "https://gw/v1"}) is None
     )
-    role = role_model()  # ROLE is an openai role
-    assert role["model"] == "file-model" and role["disable_ssl"] is True
-    set_current_llm_override(apply.llm_override_for_run({"provider": "OpenAI", "model": "same-provider"}))
-    assert role_model()["model"] == "same-provider"
 
 
 async def test_concurrent_runs_keep_their_own_models(created):
@@ -286,7 +299,7 @@ async def test_graph_roles_get_the_agents_model_and_the_outer_override_is_restor
     graph = CugaEntryGraph(None, llm_config={"model": "draft-model"}, supervisor_enabled=False)
     set_current_llm_override(outer := {"model": "outer-run-model"})
     await graph.build_graph()
-    assert seen == [{"model": "draft-model"}] and get_current_llm_override() is outer
+    assert seen == [{"model": "draft-model", "provider": "openai"}] and get_current_llm_override() is outer
 
 
 def test_cuga_folder_reaches_the_skill_registry_and_the_executor(monkeypatch):

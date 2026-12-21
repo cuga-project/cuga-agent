@@ -35,6 +35,8 @@ def test_crm_then_digital_sales_use_separate_configs(monkeypatch, tmp_path_facto
     monkeypatch.setenv("DYNACONF_STORAGE__MODE", "prod")
     monkeypatch.setenv("DYNACONF_STORAGE__LOCAL_DB_PATH", str(external_db))
     monkeypatch.setenv("DYNACONF_KNOWLEDGE__ENABLED", "false")
+    # mcp_servers.yaml reads the server URL from this variable; an unset URL skips the server.
+    monkeypatch.setenv("E2E_DIGITAL_SALES_OPENAPI_URL", "http://localhost:8000/openapi.json")
     monkeypatch.setattr(stack_fixtures, "allocate_stability_env", lambda **kw: {})
     monkeypatch.setattr(stack_fixtures, "cleanup_ports", lambda ports: None)
     monkeypatch.setattr(stack_fixtures, "_snapshot_server_urls", lambda: [])

@@ -33,6 +33,10 @@ class SecretLiteralError(ValueError):
     """A settings file holds a literal value for a secret-class setting."""
 
 
+class RemovedEnvNameError(ValueError):
+    """A removed env var that must not be ignored silently is set."""
+
+
 def parse_reference(value: Any) -> tuple[str, str] | None:
     """Return ``(scheme, target)`` when ``value`` is a whole-value reference, else ``None``."""
     if not isinstance(value, str):
@@ -158,6 +162,12 @@ def set_by_operator(key: str, environ: Mapping[str, str] | None = None) -> bool:
 def warn_removed_env_names(_obj: Settings | None = None, environ: Mapping[str, str] | None = None) -> None:
     """Post-load step: warn once for each removed env var that is set. Its value is ignored."""
     env = os.environ if environ is None else environ
+    fatal = sorted(name for name in config_removed.FATAL_REMOVED_ENV_NAMES if _set(env.get(name)))
+    if fatal:
+        raise RemovedEnvNameError(
+            "; ".join(f"{name} was removed; use {config_removed.REMOVED_ENV_NAMES[name]}" for name in fatal)
+            + ". Its value is not read, so unset it after moving the value."
+        )
     for old, replacement in config_removed.REMOVED_ENV_NAMES.items():
         if _set(env.get(old)):
             _warn_once(f"{old} was removed; use {replacement}.")
@@ -208,7 +218,16 @@ def _literal_sources(obj: Settings, key: str) -> list[str]:
 
 def check_setting_classes(obj: Settings) -> None:
     """Raise on a literal secret in a settings file; warn on a literal connection value."""
+    state = _state_of(obj)
     for key, (kind, default_ref) in config_classes.SETTING_CLASSES.items():
+        for layer in state.loaded if state is not None else []:
+            value = _lookup(layer.data, key)
+            if layer.name not in _UNCHECKED_LAYERS and isinstance(value, str) and not value.strip():
+                # An older settings.toml with key = "" replaces the packaged reference.
+                _warn_once(
+                    f"{key} is empty in {layer.path}, which replaces {default_ref}: "
+                    f"{env_reference_name(default_ref) or 'its env var'} is not read. Remove the line to use it."
+                )
         sources = _literal_sources(obj, key)
         if not sources:
             continue
@@ -273,10 +292,15 @@ def _leaves(data: Any, prefix: str = ""):
 
 
 def warn_secret_looking_local_values(obj: Settings) -> None:
-    """Warn about values in ``settings.local.toml`` that look like secrets."""
+    """Warn about values that look like secrets in the user's files (``settings.local.toml`` or a
+    working-folder ``settings.toml``)."""
+    import sys
+
+    cuga_config = sys.modules.get("cuga.config")
+    user_layer = getattr(cuga_config, "_is_user_layer", is_local_layer)
     state = _state_of(obj)
     for layer in state.loaded if state is not None else []:
-        if layer.name != "local":
+        if not user_layer(layer):
             continue
         for path, value in _leaves(layer.data):
             if path in config_classes.SETTING_CLASSES:

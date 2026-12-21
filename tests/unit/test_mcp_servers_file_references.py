@@ -27,32 +27,53 @@ def logged(monkeypatch):
 V = "https://resolved.example"
 
 
-def _all_allowed_fields(ref):
-    fields = {"url": ref, "readiness_url": ref, "auth": {"type": "bearer", "value": ref}, "env": {"A": ref}}
-    return fields | {"environment": {"B": ref}, "gateway": {"instance_url": ref}}
+SKIP = object()  # the entry is removed with an error
+
+
+def _all_allowed_fields(ref, resolved=None):
+    """Every field that reads a reference: addresses resolve at load (to ``resolved``), credentials never."""
+    address = ref if resolved is None else resolved
+    fields = {"url": address, "readiness_url": address, "auth": {"type": "bearer", "value": ref}}
+    fields |= {"env": {"A": ref}, "environment": {"B": ref}, "gateway": {"instance_url": address}}
+    return fields | {"cwd": address, "args": ["--dir", address]}
 
 
 @pytest.mark.parametrize(
     ("server", "expected", "warned_fields"),
     [
-        (_all_allowed_fields("env://MCP_T_VAL"), _all_allowed_fields(V), []),
-        ({"url": "$MCP_T_VAL", "env": {"A": "${MCP_T_VAL}"}}, None, ["'url'", "'env.A'"]),
+        (_all_allowed_fields("env://MCP_T_VAL"), _all_allowed_fields("env://MCP_T_VAL", V), []),
+        ({"url": "$MCP_T_VAL", "env": {"A": "${MCP_T_VAL}"}}, SKIP, ["'url'", "'env.A'"]),
         ({"url": "http://localhost:${MCP_T_VAL}/sse"}, None, ["'url'"]),
         ({"url": "u", "description": "$MCP_T_VAL"}, None, ["'description'"]),
         ({"url": "http://h/env://MCP_T_VAL", "description": "env://MCP_T_VAL"}, None, ["'url'", "'descr"]),
         ({"auth": {"value": "db://k"}, "env": {"A": "vault://c/a#k", "B": "aws://c/b"}}, None, []),
         ({"url": "u", "description": "db://k"}, None, ["'description'"]),
-        ({"env": {"K": "env://MCP_T_UNSET"}}, None, ["'env.K'"]),
+        ({"env": {"K": "env://MCP_T_UNSET"}}, SKIP, ["'env.K'"]),
+        ({"auth": {"type": "bearer", "value": "env://MCP_T_UNSET"}}, SKIP, ["'auth.value'"]),
+        ({"url": "env://MCP_T_UNSET"}, SKIP, ["'url'"]),
+        ({"command": "run", "cwd": "env://MCP_T_UNSET"}, None, ["'cwd'"]),  # warns, not skipped
+        ({"command": "run", "args": ["$HOME_DIR/x"]}, None, ["'args[0]'"]),
+        (
+            {"url": "u", "auth": {"type": "basic", "value": "pa$$word"}},
+            None,
+            ["'auth.value'"],
+        ),  # $ inside text
         ({"url": "http://x/a%2Fb%2F", "description": "costs $5"}, None, []),
     ],
 )
 def test_field_references(logged, server, expected, warned_fields):
-    before = copy.deepcopy(server)  # resolution changes the data in place
+    before = copy.deepcopy(server)
     resolved, _ = references.resolve_references({"mcpServers": {"tool": server}})
-    assert resolved["mcpServers"]["tool"] == (before if expected is None else expected)
-    assert len(logged) == len(warned_fields)
-    assert all(field in message for field, message in zip(warned_fields, logged))
-    assert all("env://" in m for m in logged if "$" in m)
+    assert server == before  # the parsed input is not changed
+    if expected is SKIP:
+        assert "tool" not in resolved["mcpServers"]
+        assert len(logged) == 1 and "Skipping MCP server 'tool'" in logged[0]
+        assert all(field in logged[0] for field in warned_fields)
+    else:
+        assert resolved["mcpServers"]["tool"] == (before if expected is None else expected)
+        assert len(logged) == len(warned_fields)
+        assert all(field in message for field, message in zip(warned_fields, logged))
+    assert all("env://" in m for m in logged if "$" in m and "pa$$word" not in m)
 
 
 @pytest.mark.parametrize("os_name", ["nt", "posix"])
@@ -79,7 +100,8 @@ def test_file_is_parsed_before_values_resolve(tmp_path, logged, monkeypatch):
     tool = load_service_configs(str(path))["stdio_tool"]
     logger.remove(sink)
     assert (
-        tool.env == {"WHOLE": hostile, "OTHER": "kept"} and tool.description == "prefix $MCP_T_HOSTILE suffix"
+        tool.env == {"WHOLE": "env://MCP_T_HOSTILE", "OTHER": "kept"}  # resolved when the server starts
+        and tool.description == "prefix $MCP_T_HOSTILE suffix"
     )
     assert any("references: env://MCP_T_HOSTILE" in m for m in debug)
     for text in ("services:\n  - crm:\n      url: env://MCP_T_VAL\n", "- crm:\n    url: env://MCP_T_VAL\n"):
@@ -87,18 +109,18 @@ def test_file_is_parsed_before_values_resolve(tmp_path, logged, monkeypatch):
         assert load_service_configs(str(path))["crm"].url == V
 
 
-def test_yaml_aliases_resolve_once_and_self_references_load(tmp_path, logged, monkeypatch):
+def test_yaml_aliases_resolve_from_the_original_value_and_self_references_load(tmp_path, logged, monkeypatch):
     monkeypatch.setenv("MCP_T_OUTER", "env://MCP_T_INNER")
     monkeypatch.setenv("MCP_T_INNER", "actual")
     path = tmp_path / "mcp_servers.yaml"
-    path.write_text(
-        "x-env: &env {TOKEN: env://MCP_T_OUTER}\nmcpServers:\n"
-        "  a: {command: run, env: *env}\n  b: {command: run, env: *env}\n"
-        "  c:\n    command: run\n    x-meta: &meta\n      self: *meta\n"
+    path.write_text(  # the anchor is first met outside an address field, then shared by two entries
+        "mcpServers:\n  a: {command: run, x-args: &args [env://MCP_T_OUTER]}\n"
+        "  b: {command: run, args: *args}\n  c: {command: run, args: *args}\n"
+        "  d:\n    command: run\n    x-meta: &meta\n      self: *meta\n"
     )
     tools = load_service_configs(str(path))
-    assert tools["a"].env == tools["b"].env == {"TOKEN": "env://MCP_T_INNER"}  # not resolved a second time
-    assert tools["c"].command == "run"
+    assert tools["b"].args == tools["c"].args == ["env://MCP_T_INNER"]  # resolved once, from the file value
+    assert tools["d"].command == "run"
     assert references.referenced_names(yaml.safe_load(path.read_text())) == ["env://MCP_T_OUTER"]
 
 
@@ -122,3 +144,24 @@ def test_managed_mcp_file_is_never_expanded(tmp_path, monkeypatch):
     write_managed_mcp_yaml({"tools": [{**tool, "transport": "sse"}]}, path)
     server = read_managed_mcp_servers(path)["typed"]
     assert server["url"] == tool["url"] and server["description"] == tool["description"]
+
+
+def test_credentials_keep_their_reference_until_used(tmp_path, monkeypatch, logged):
+    from cuga.backend.server.demo_setup_utils.registry_tools import custom_registry_tools
+    from cuga.backend.tools_env.registry.mcp_manager.adapter import apply_authentication
+    from cuga.backend.tools_env.registry.mcp_manager.mcp_manager import MCPManager
+
+    monkeypatch.undo()  # the fixture's resolve_secret guard; this test resolves on purpose
+    monkeypatch.setenv("T_TOKEN", "ABC123DEF456")  # looks like an env var name once resolved
+    path = tmp_path / "mcp_servers.yaml"
+    path.write_text(
+        "mcpServers:\n  crm:\n    url: http://h/sse\n    auth: {type: bearer, value: env://T_TOKEN}\n"
+    )
+    monkeypatch.setenv("MCP_SERVERS_FILE", str(path))
+    saved = custom_registry_tools()
+    assert saved[0]["auth"]["value"] == "env://T_TOKEN"  # the demo agent config never holds the token
+    auth = load_service_configs(str(path))["crm"].auth
+    headers: dict = {}
+    apply_authentication(auth, headers, {})
+    assert headers == {"Authorization": "Bearer ABC123DEF456"}  # pragma: allowlist secret
+    assert MCPManager._trm_headers(auth) == {"bearer": "ABC123DEF456"}  # pragma: allowlist secret

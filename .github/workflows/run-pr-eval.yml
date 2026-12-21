@@ -210,6 +210,10 @@ jobs:
           OPENAI_BASE_URL: ${{ steps.command.outputs.provider == 'litellm' && vars.LITELLM_BASE_URL || '' }}
           RITS_API_KEY: ${{ steps.command.outputs.provider == 'rits' && secrets.RITS_API_KEY || '' }}
           RITS_BASE_URL: ${{ steps.command.outputs.provider == 'rits' && vars.RITS_BASE_URL || '' }}
+          # Pick the model file of the requested provider, so CUGA does not fall back to the default
+          # model file. With provider=litellm and no model_name, CUGA uses the model in
+          # settings.litellm.toml (or vars.MODEL_NAME); the external script may report another name.
+          DYNACONF_LLM__MODEL_FILE: settings.${{ steps.command.outputs.provider }}.toml
           DYNACONF_LLM__MODEL_NAME: ${{ steps.command.outputs.model_name || vars.MODEL_NAME }}
           # The pinned external eval script may read MODEL_NAME itself, so keep it. Same value as
           # DYNACONF_LLM__MODEL_NAME; CUGA uses the new name and logs that both are set.

@@ -48,6 +48,15 @@ set -a
 source "$ENV_FILE"
 set +a
 
+for pair in "MODEL_NAME:DYNACONF_LLM__MODEL_NAME" "AGENT_SETTING_CONFIG:DYNACONF_LLM__MODEL_FILE"; do
+  old_name="${pair%%:*}"
+  new_name="${pair#*:}"
+  if [[ -n "${!old_name:-}" ]]; then
+    echo "Error: $old_name is no longer read. Rename it to $new_name (see the Upgrade section in deployment/README.md)."
+    exit 1
+  fi
+done
+
 GROQ_KEY="${GROQ_API_KEY:-}"
 OPENAI_KEY="${OPENAI_API_KEY:-}"
 

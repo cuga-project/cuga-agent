@@ -92,9 +92,8 @@ def _resolve_settings_toml_path() -> str:
     package_path = os.path.join(PACKAGE_ROOT, "settings.toml")
     if not from_env and os.path.abspath(path) != os.path.abspath(package_path):
         logger.warning(
-            f"Using {path} from the working directory INSTEAD OF the packaged settings.toml: "
-            "every packaged default it does not repeat is lost. Put only the values you want "
-            f"to change in {LOCAL_SETTINGS_FILENAME} instead; it is merged on top of the packaged file."
+            f"Merging {path} from the working directory on top of the packaged settings.toml. "
+            f"Put the values you want to change in {LOCAL_SETTINGS_FILENAME} instead."
         )
     return path
 
@@ -367,9 +366,21 @@ def _local_settings_layer(log: bool = False) -> Layer:
     return Layer("local", path)
 
 
+def _settings_layers() -> list[Layer]:
+    """The packaged settings.toml, then a working-folder or ``SETTINGS_TOML_PATH`` file merged on top.
+
+    An older copy of settings.toml then still gets the packaged keys and ``env://`` references it lacks.
+    """
+    packaged = os.path.join(PACKAGE_ROOT, "settings.toml")
+    layers = [Layer("settings", packaged)]
+    if os.path.abspath(SETTINGS_TOML_PATH) != os.path.abspath(packaged):
+        layers.append(Layer("settings", SETTINGS_TOML_PATH))
+    return layers
+
+
 def _phase_one_layers() -> list[Layer]:
     return [
-        Layer("settings", SETTINGS_TOML_PATH),
+        *_settings_layers(),
         Layer("eval_config", EVAL_CONFIG_TOML_PATH),
         _local_settings_layer(),
     ]
@@ -430,7 +441,7 @@ default_llm, models_file_path, modes_file_path = _select_phase_two_files()
 
 def _phase_two_layers(log: bool = True) -> list[Layer]:
     return [
-        Layer("settings", SETTINGS_TOML_PATH),
+        *_settings_layers(),
         Layer("eval_config", EVAL_CONFIG_TOML_PATH),
         Layer("model", models_file_path),
         Layer("mode", modes_file_path),

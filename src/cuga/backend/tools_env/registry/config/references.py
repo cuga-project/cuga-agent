@@ -1,7 +1,14 @@
 """Resolve ``env://NAME`` references in a parsed MCP servers file, one value at a time.
 
-``$NAME``, ``${NAME}`` (and ``%NAME%`` on Windows) are not expanded; they log a warning.
-Secret-store references (``db://``, ``vault://``, ``aws://``) are only recorded; consumers resolve them.
+Fields that hold an address (``url``, ``readiness_url``, ``gateway.instance_url``, ``cwd`` and
+``args`` items) resolve a whole-value ``env://NAME`` at load. Credentials (``auth.value`` and the
+values under ``env``) keep the reference: the consumer resolves it with ``resolve_secret`` when it
+is used, so the plaintext never lands in a saved agent config. Secret-store references
+(``db://``, ``vault://``, ``aws://``) are only recorded; consumers resolve them.
+
+``$NAME``, ``${NAME}`` (and ``%NAME%`` on Windows) are not expanded; they log a warning. A server
+entry whose ``url``, ``auth.value`` or ``env`` value is exactly such a reference, or an
+``env://NAME`` whose variable is not set, is skipped with an error: it would send the text as is.
 """
 
 from __future__ import annotations
@@ -18,17 +25,32 @@ _WHOLE_ENV_SCHEME = re.compile(rf"^env://(?P<name>{_NAME})$")
 # Shell-style references that are not expanded: $name, ${name}, and %name% on Windows.
 _DOLLAR_REF = re.compile(r"\$([A-Za-z_]\w*)|\$\{([A-Za-z_]\w*)\}", re.ASCII)
 _PERCENT_REF = re.compile(r"%(\w+)%", re.ASCII)
-_ALLOWED_FIELDS = "url, auth.value, env, gateway.instance_url or readiness_url"
+_ALLOWED_FIELDS = "url, readiness_url, gateway.instance_url, cwd, args items, auth.value or env"
 _SECRET_SCHEMES = ("db://", "vault://", "aws://")
 _ENV_FIELD_KEYS = ("env", "environment")
 
 FieldPath = Tuple[Any, ...]
 
 
-def _is_allowed_field(path: FieldPath) -> bool:
-    if path in (("url",), ("readiness_url",), ("auth", "value"), ("gateway", "instance_url")):
+def _resolves_at_load(path: FieldPath) -> bool:
+    """Address fields: a whole-value ``env://NAME`` is replaced by the variable's value at load."""
+    if path in (("url",), ("readiness_url",), ("gateway", "instance_url"), ("cwd",)):
         return True
-    return len(path) == 2 and path[0] in _ENV_FIELD_KEYS
+    return len(path) == 2 and path[0] == "args" and isinstance(path[1], int)
+
+
+def _resolves_at_use(path: FieldPath) -> bool:
+    """Credential fields: the reference is kept and resolved by the consumer when used."""
+    return path == ("auth", "value") or (len(path) == 2 and path[0] in _ENV_FIELD_KEYS)
+
+
+def _is_allowed_field(path: FieldPath) -> bool:
+    return _resolves_at_load(path) or _resolves_at_use(path)
+
+
+def _must_resolve(path: FieldPath) -> bool:
+    """Fields whose unresolved reference skips the server entry (the text would be sent as is)."""
+    return path == ("url",) or _resolves_at_use(path)
 
 
 def _field_label(path: FieldPath) -> str:
@@ -76,14 +98,18 @@ def server_entries(data: Any) -> Iterator[Tuple[str, dict]]:
 
 
 class _Walker:
-    """Walks the server entries; records references and, when ``resolve`` is set, resolves them."""
+    """Walks one server entry; records references and, when ``resolve`` is set, resolves them.
+
+    The input is never changed: containers are rebuilt, so a YAML alias shared by several fields
+    or entries is read from its original value each time. A container that contains itself is
+    returned as it is when it is reached again.
+    """
 
     def __init__(self, resolve: bool) -> None:
         self.resolve = resolve
         self.references: List[str] = []
-        # Containers already walked. A YAML alias shares one container between entries (or with
-        # itself): walking it again would resolve substituted values twice, or never end.
-        self._walked: set[int] = set()
+        self.problems: List[str] = []  # unresolved references that skip the current entry
+        self._active: set[int] = set()
 
     def _record(self, ref: str) -> None:
         if ref not in self.references:
@@ -95,17 +121,15 @@ class _Walker:
 
     def walk(self, server: str, node: Any, path: FieldPath) -> Any:
         if isinstance(node, (dict, list)):
-            if id(node) in self._walked:
+            if id(node) in self._active:
                 return node
-            self._walked.add(id(node))
-        if isinstance(node, dict):
-            for key in list(node):
-                node[key] = self.walk(server, node[key], path + (key,))
-            return node
-        if isinstance(node, list):
-            for index, item in enumerate(node):
-                node[index] = self.walk(server, item, path + (index,))
-            return node
+            self._active.add(id(node))
+            try:
+                if isinstance(node, dict):
+                    return {key: self.walk(server, value, path + (key,)) for key, value in node.items()}
+                return [self.walk(server, item, path + (index,)) for index, item in enumerate(node)]
+            finally:
+                self._active.discard(id(node))
         if isinstance(node, str):
             return self._value(server, node, path)
         return node
@@ -117,7 +141,7 @@ class _Walker:
         if allowed:
             name = _whole_env_name(text)
             if name is not None:
-                return self._env_value(server, field, value, name)
+                return self._env_value(server, field, value, name, path)
         if text.startswith(_SECRET_SCHEMES):
             # Resolved by the consumer when first used, never at load.
             self._record(text)
@@ -132,31 +156,68 @@ class _Walker:
                 f"MCP server '{server}' field '{field}': an env:// reference is only read as the whole "
                 f"value of {_ALLOWED_FIELDS}; it is left as is"
             )
-        for written, name in _shell_refs(value):
+        refs = _shell_refs(value)
+        if refs and _must_resolve(path) and len(refs) == 1 and refs[0][0] == text:
+            self.problems.append(f"field '{field}' is {text}, which is not expanded; use env://{refs[0][1]}")
+            return value
+        for written, name in refs:
             self._warn(
                 f"MCP server '{server}' field '{field}': {written} is not expanded; use a whole-value "
                 f"env://{name} in {_ALLOWED_FIELDS}"
             )
         return value
 
-    def _env_value(self, server: str, field: str, value: str, name: str) -> str:
+    def _env_value(self, server: str, field: str, value: str, name: str, path: FieldPath) -> str:
         self._record(f"env://{name}")
         if not self.resolve:
             return value
         resolved = os.environ.get(name)
         if resolved is None:
-            logger.warning(
-                f"MCP server '{server}' field '{field}': env var {name} is not set; value left as is"
-            )
+            if _must_resolve(path):
+                self.problems.append(f"field '{field}': env var {name} is not set")
+            else:
+                logger.warning(
+                    f"MCP server '{server}' field '{field}': env var {name} is not set; value left as is"
+                )
             return value
-        return resolved
+        # Credentials keep the reference; the consumer resolves it when it is used.
+        return value if _resolves_at_use(path) else resolved
+
+
+def _entry_slots(data: Any) -> Iterator[Tuple[str, dict, Any]]:
+    """(server name, container, key) for each entry :func:`server_entries` yields."""
+    if isinstance(data, dict):
+        mcp_servers = data.get("mcpServers")
+        if isinstance(mcp_servers, dict):
+            for name, entry in mcp_servers.items():
+                if isinstance(entry, dict):
+                    yield str(name), mcp_servers, name
+        legacy = data.get("services")
+    else:
+        legacy = data if isinstance(data, list) else None
+    if isinstance(legacy, list):
+        for item in legacy:
+            if isinstance(item, dict):
+                for name, entry in item.items():
+                    if isinstance(entry, dict):
+                        yield str(name), item, name
 
 
 def resolve_references(data: Any) -> Tuple[Any, List[str]]:
-    """Resolve env var references in place. Returns the data and the references used, in order."""
+    """Resolve the address references of each server entry. Returns the data and the references used.
+
+    Each entry is replaced by its resolved copy; an entry with an unresolved credential or URL is
+    removed, with an error naming the field.
+    """
     walker = _Walker(resolve=True)
-    for server, entry in server_entries(data):
-        walker.walk(server, entry, ())
+    for server, container, key in list(_entry_slots(data)):
+        walker.problems = []
+        resolved = walker.walk(server, container[key], ())
+        if walker.problems:
+            logger.error(f"Skipping MCP server '{server}': {'; '.join(walker.problems)}")
+            del container[key]
+        else:
+            container[key] = resolved
     return data, walker.references
 
 

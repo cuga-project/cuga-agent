@@ -520,9 +520,17 @@ class MCPManager:
         # Convert it to a success response format
         return {"success": trm_output_schema, "failure": {"error": "string"}}
 
+    @staticmethod
+    def _trm_headers(auth: Auth) -> dict:
+        """TRM auth header; ``auth.value`` may be a reference (env://, db://, ...) resolved now."""
+        from cuga.backend.secrets import resolve_secret
+
+        value = resolve_secret(auth.value) if auth.value else None
+        return {auth.type: value} if value else {}
+
     async def _get_trm_tools(self, app_name: str, url: str, app_tools: List[str], auth: Auth):
         async with httpx.AsyncClient() as client:
-            response = await client.get(url + '/api/v1/tools/', headers={auth.type: auth.value})
+            response = await client.get(url + '/api/v1/tools/', headers=self._trm_headers(auth))
             tools = response.json()
         for tool in tools:
             if tool['name'] in app_tools:
@@ -553,7 +561,7 @@ class MCPManager:
                         "type": tool_type,
                         "function": f"{tool['binding'][tool_type]['function']}",
                     },
-                    headers={auth.type: auth.value},
+                    headers=self._trm_headers(auth),
                 )
                 response_json = response.json()
             return [TextContent(text=response_json['data']['tool_output'], type='text')]

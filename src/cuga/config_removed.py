@@ -34,7 +34,7 @@ REMOVED_ENV_NAMES: dict[str, str] = {
         old: f"{key} in settings.local.toml or DYNACONF_{key.upper().replace('.', '__')}"
         for old, key in _MOVED_TO_SETTINGS.items()
     },
-    "POLICY_EMBEDDING_API_KEY": "STORAGE_EMBEDDING_API_KEY",
+    "POLICY_EMBEDDING_API_KEY": "STORAGE_EMBEDDING_API_KEY",  # pragma: allowlist secret
     "POLICY_EMBEDDING_BASE_URL": "STORAGE_EMBEDDING_BASE_URL",
     "CUGA_THREAD_WORKSPACE_SEED": "CUGA_INTERNAL_THREAD_WORKSPACE_SEED",
     "CUGA_KNOWLEDGE_TRANSPORT": "--transport on the knowledge MCP server",
@@ -54,3 +54,7 @@ REMOVED_ENV_PATTERNS: dict[str, str] = {
         "or final_answer.instructions (DYNACONF_FINAL_ANSWER__INSTRUCTIONS)"
     ),
 }
+
+# Removed names that stop startup instead of warning: ignoring them silently drops what the
+# operator configured (CUGA_FOLDER: the agent would run without the operator's policies).
+FATAL_REMOVED_ENV_NAMES: frozenset[str] = frozenset({"CUGA_FOLDER"})

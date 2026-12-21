@@ -14,7 +14,6 @@ import cuga.config as config
 from cuga import config_classes, config_refs, config_removed
 from cuga.backend.knowledge.config import KnowledgeConfig
 from cuga.backend.llm import context_window
-from cuga.backend.llm import models
 from cuga.backend.llm.models import LLMManager
 from cuga.cli.main import _opensandbox_host_port
 from cuga.config_layers import LOCAL_SETTINGS_ENV, LoadedLayer, find_local_settings
@@ -259,21 +258,42 @@ def test_local_file_merges_over_every_shipped_layer(cfg):
     assert s.server_ports.demo == 2223 and s.server_ports.registry
 
 
-def test_cwd_settings_toml_warns_and_replaces_the_packaged_file(cfg, logged):
+def test_cwd_settings_toml_is_merged_over_the_packaged_file(cfg, logged):
     assert config._resolve_settings_toml_path() == str(PACKAGED)
-    assert not any("INSTEAD OF" in m for m in logged)
+    assert not any("on top of the packaged" in m for m in logged)
     cwd_file = _write(cfg.work / "settings.toml", '[features]\ncuga_mode = "balanced"\n')
     resolved = config._resolve_settings_toml_path()
     assert Path(resolved).resolve() == cwd_file.resolve()
-    assert any("settings.local.toml" in m and "INSTEAD OF" in m for m in logged)
+    assert any("settings.local.toml" in m and "on top of the packaged" in m for m in logged)
     cfg.mp.setattr(config, "SETTINGS_TOML_PATH", resolved)
     cfg.load()
-    assert config.settings.get("server_ports.demo") is None
-    assert config.settings_layers()[0].path == resolved
-    # The file has no [connections]: TLS and timeout fall back to their defaults.
+    assert config.settings.features.cuga_mode == "balanced"
+    assert config.settings.get("server_ports.demo") == 7860  # packaged defaults are kept
+    assert [layer.path for layer in config.settings_layers()[:2]] == [str(PACKAGED), resolved]
     manager = LLMManager()
     assert manager._get_ssl_verify({}) is True and context_window._ssl_verify() is True
-    assert manager._get_http_timeout({}) == models._DEFAULT_LLM_HTTP_TIMEOUT
+    assert manager._get_http_timeout({}) == 61
+
+
+def test_a_previous_release_settings_toml_keeps_the_new_references(cfg, logged):
+    """v0.4.7's settings.toml in the working folder: the env vars behind the new references still apply."""
+    old = _write(
+        cfg.work / "settings.toml", (Path(__file__).parent / "data" / "settings.v0.4.7.toml").read_text()
+    )
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(old))
+    env = {
+        "CUGA_DISABLE_SSL": "true",
+        "CUGA_SSL_CA_BUNDLE": "/ca.pem",
+        "CUGA_BACKEND_URL": "https://backend.example",
+        "CUGA_API_BASE": "https://api.example",
+    }
+    cfg.load(**env)
+    assert context_window._ssl_verify() is False  # CUGA_DISABLE_SSL
+    assert config.settings.connections.ssl_ca_bundle == "/ca.pem"
+    assert config.settings.service_urls.backend_url == "https://backend.example"
+    assert config.settings.service_urls.api_base == "https://api.example"
+    # Its api_key = "" replaces the packaged reference, so STORAGE_EMBEDDING_API_KEY is not read: say so.
+    assert any("storage.embedding.api_key is empty" in m and "STORAGE_EMBEDDING_API_KEY" in m for m in logged)
 
 
 def test_native_sandbox_falls_back_off_macos_without_writing_env(cfg):
@@ -332,7 +352,9 @@ def test_removed_env_names_warn_once_and_change_nothing(cfg, logged):
     assert not [m for m in logged if "was removed" in m]
     before = config.settings.as_dict()
     removed = {
-        name: f"{name} was removed; use {use}." for name, use in config_removed.REMOVED_ENV_NAMES.items()
+        name: f"{name} was removed; use {use}."
+        for name, use in config_removed.REMOVED_ENV_NAMES.items()
+        if name not in config_removed.FATAL_REMOVED_ENV_NAMES
     }
     removed |= {
         name: "answer.md" for name in ("INSTRUCTIONS_ANSWER__INSTRUCTIONS", "INSTRUCTIONS_plan__instructions")
@@ -346,6 +368,23 @@ def test_removed_env_names_warn_once_and_change_nothing(cfg, logged):
         assert len(hits) == 1 and words in hits[0], name
     assert not [m for m in logged if any(f" {name} was removed" in m for name in kept)]
     assert config.settings.as_dict() == before and config.default_llm != GROQ
+
+
+def test_secret_looking_values_in_a_working_folder_settings_toml_warn(cfg, logged):
+    cwd_file = _write(
+        cfg.work / "settings.toml", '[advanced_features]\nexecd_api_key = "plain-key-value"\n'
+    )  # pragma: allowlist secret
+    cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(cwd_file))
+    cfg.load()
+    assert any("advanced_features.execd_api_key" in m and "looks like a secret" in m for m in logged)
+    assert not any("looks like a secret" in m and str(PACKAGED) in m for m in logged)
+
+
+def test_cuga_folder_stops_startup(cfg):
+    with pytest.raises(
+        config_refs.RemovedEnvNameError, match="CUGA_FOLDER was removed; use policy.cuga_folder"
+    ):
+        cfg.load(CUGA_FOLDER="/srv/policies")
 
 
 @pytest.mark.parametrize(

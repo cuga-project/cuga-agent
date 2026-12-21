@@ -505,15 +505,41 @@ def set_current_llm_override(override: Optional[Dict[str, Any]]) -> None:
     _current_llm_override.set(override)
 
 
+def _main_loop_platform(llm_cfg: Dict[str, Any]) -> str:
+    """The platform :func:`create_llm_from_config` builds the agent's main model on.
+
+    With ``secrets.mode = "local"`` (or ``force_env``) it is the platform of the model file
+    (``agent.code.model.platform``), not the provider saved in ``llm_cfg``.
+    """
+    platform = str(llm_cfg.get("provider") or "openai")
+    secrets_cfg = getattr(settings, "secrets", None)
+    use_env = secrets_cfg and (
+        getattr(secrets_cfg, "force_env", False) or getattr(secrets_cfg, "mode", "local") == "local"
+    )
+    if use_env:
+        try:
+            code_model = settings.agent.code.model
+            toml_platform = code_model.get("platform") if hasattr(code_model, "get") else None
+        except Exception:
+            toml_platform = None
+        if toml_platform:
+            platform = str(toml_platform)
+    return platform
+
+
 def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
     """The model and disable_ssl override an agent's ``llm_config`` gives roles that build their own model.
 
-    ``provider`` is kept so :meth:`LLMManager.get_model` applies the model only to roles on that provider.
-    Returns None when ``secrets.force_env`` is set or there is nothing to override.
+    ``provider`` (the platform the agent's main model really runs on) is kept so
+    :meth:`LLMManager.get_model` applies the override only to roles on that platform.
+    Returns None when ``secrets.force_env`` is set, when the agent has its own ``base_url`` (the
+    endpoint is not copied to the roles), or when there is nothing to override.
     """
     if not isinstance(llm_cfg, dict):
         return None
     if bool(getattr(getattr(settings, "secrets", None), "force_env", False)):
+        return None
+    if str(llm_cfg.get("base_url") or "").strip():
         return None
     override: Dict[str, Any] = {}
     model = str(llm_cfg.get("model") or "").strip()
@@ -521,9 +547,8 @@ def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
         override["model"] = model
     if as_flag(llm_cfg.get("disable_ssl"), False):
         override["disable_ssl"] = True
-    provider = str(llm_cfg.get("provider") or "").strip()
-    if override and provider:
-        override["provider"] = provider
+    if override:
+        override["provider"] = _main_loop_platform(llm_cfg)
     return override or None
 
 
@@ -1733,8 +1758,10 @@ class LLMManager:
         override = dict(get_current_llm_override() or {})
         provider = override.pop("provider", None)
         if provider and str(provider).lower() != str(model_settings.get("platform") or "").lower():
-            # The agent's model belongs to another provider; the role keeps its own model and connection.
+            # The agent's model runs on another platform: the role keeps its own model and connection,
+            # including certificate checks (connections.disable_ssl turns them off for every call).
             override.pop("model", None)
+            override.pop("disable_ssl", None)
         if override:
             to_dict = getattr(model_settings, "to_dict", None)
             d = (to_dict() if callable(to_dict) else dict(model_settings)).copy()
