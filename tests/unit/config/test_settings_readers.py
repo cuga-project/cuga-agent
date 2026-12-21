@@ -148,6 +148,20 @@ def test_tls_verify_order(monkeypatch, model_settings, disable, bundle, openai_v
     assert context_window.resolve_ssl_verify(model_settings, connections) == expected
 
 
+def test_tls_verify_reads_the_store_only_for_values_it_needs(monkeypatch):
+    looked_up: list[str] = []
+    monkeypatch.setattr(
+        "cuga.backend.secrets.secret_resolver.resolve_secret", lambda ref: looked_up.append(ref)
+    )
+    monkeypatch.setenv("OPENAI_SSL_VERIFY", "true")
+    connections = NS(disable_ssl=None, ssl_ca_bundle="vault://cuga/ca#path")
+    assert context_window.resolve_ssl_verify({"disable_ssl": True}, connections) is False
+    assert context_window.resolve_ssl_verify({"ssl_ca_bundle": "/m.pem"}, connections) == "/m.pem"
+    monkeypatch.setenv("OPENAI_SSL_VERIFY", "false")
+    assert context_window.resolve_ssl_verify({}, connections) is False
+    assert looked_up == []
+
+
 def test_a_run_override_disabling_tls_reaches_the_http_clients(llm):
     set_current_llm_override({"disable_ssl": True})
     with (
@@ -353,7 +367,8 @@ def test_cli_hands_host_to_children_and_reads_the_sandbox_domain(cfg, monkeypatc
         sys.modules, "opensandbox.config", NS(ConnectionConfig=lambda domain: NS(domain=domain))
     )
     monkeypatch.setattr(sandbox, "_cfg", lambda: NS(opensandbox_domain="db://sandbox-address"))
-    assert sandbox.OpenSandboxExecutor._get_connection_config(None).domain == "stored.example:9100"
+    config = asyncio.run(sandbox.OpenSandboxExecutor._get_connection_config(None))
+    assert config.domain == "stored.example:9100"
 
 
 @pytest.mark.parametrize(

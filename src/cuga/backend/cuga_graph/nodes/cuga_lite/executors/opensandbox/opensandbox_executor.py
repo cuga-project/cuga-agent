@@ -117,12 +117,14 @@ class OpenSandboxExecutor(RemoteExecutor):
     # Sandbox lifecycle                                                    #
     # ------------------------------------------------------------------ #
 
-    def _get_connection_config(self):
+    async def _get_connection_config(self):
         from opensandbox.config import ConnectionConfig  # type: ignore[import]
 
         from cuga.backend.secrets import resolve_store_reference  # db://, vault://, aws:// resolve at use
 
-        domain = resolve_store_reference(getattr(_cfg(), "opensandbox_domain", None)) or "localhost:8080"
+        # A store lookup blocks (db:// waits on a worker thread), so keep it off the event loop.
+        configured = getattr(_cfg(), "opensandbox_domain", None)
+        domain = await asyncio.to_thread(resolve_store_reference, configured) or "localhost:8080"
         return ConnectionConfig(domain=domain)
 
     async def _get_or_create_interpreter(self, thread_id: Optional[str] = None) -> Any:
@@ -151,7 +153,7 @@ class OpenSandboxExecutor(RemoteExecutor):
             timeout_s = int(getattr(cfg, "opensandbox_timeout_seconds", 600))
             python_version = getattr(cfg, "opensandbox_python_version", "3.11")
             entrypoint = getattr(cfg, "opensandbox_entrypoint", "/opt/opensandbox/code-interpreter.sh")
-            conn = self._get_connection_config()
+            conn = await self._get_connection_config()
 
             sandbox = await Sandbox.create(
                 image,

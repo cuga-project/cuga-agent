@@ -280,9 +280,12 @@ env-check: ## Check .env has the required keys (offline, no network)
 	echo "required:"; \
 	for k in $(REQUIRED); do v=$$(get $$k); \
 	  if [ -z "$$v" ]; then echo "  ✗ $$k — missing/empty"; miss=1; else echo "  ✓ $$k"; fi; done; \
-	if [ -n "$$(get DYNACONF_LLM__MODEL_FILE)" ]; then echo "  ✓ DYNACONF_LLM__MODEL_FILE"; \
-	elif [ -f settings.local.toml ] && uv run --no-sync python -c 'import sys, tomllib; low = lambda d: {str(k).lower(): v for k, v in d.items()} if isinstance(d, dict) else {}; llm = low(low(tomllib.load(open("settings.local.toml", "rb"))).get("llm")); sys.exit(not str(llm.get("model_file") or "").strip())' 2>/dev/null; then echo "  ✓ llm.model_file (settings.local.toml)"; \
-	else echo "  ✗ DYNACONF_LLM__MODEL_FILE — missing/empty (or model_file in settings.local.toml [llm])"; miss=1; fi; \
+	py=$$( [ -x $(PY) ] && echo $(PY) || command -v python3 ); \
+	src=$$($$py scripts/check_model_file.py "$$(get DYNACONF_LLM__MODEL_FILE)"); rc=$$?; \
+	if [ -z "$$py" ]; then echo "  ? model file — not checked (no Python found)"; \
+	elif [ $$rc -eq 0 ]; then echo "  ✓ $$src"; \
+	elif [ $$rc -eq 2 ]; then echo "  ? model file — not checked ($$src)"; \
+	else echo "  ✗ DYNACONF_LLM__MODEL_FILE — missing/empty (or model_file in [llm] of the local settings file)"; miss=1; fi; \
 	echo "optional:"; \
 	for k in $(OPTIONAL); do v=$$(get $$k); \
 	  if [ -z "$$v" ]; then echo "  · $$k — not set"; else echo "  ✓ $$k"; fi; done; \
