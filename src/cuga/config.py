@@ -26,6 +26,7 @@ from cuga.config_refs import (  # noqa: F401 - referenced_* are public API
     referenced_settings,
     resolve_references,
     stop_on_removed_isolation_settings,
+    _warn_once,
     warn_removed_env_names,
     warn_removed_settings,
 )
@@ -179,6 +180,8 @@ def _one_of_message(key: str, *allowed: str) -> str:
     return f"{key} must be one of {', '.join(allowed)} but it is {{value!r}}"
 
 
+_TRACING_MODES = ("off", "openlit", "langfuse")
+_SECRETS_MODES = ("env", "local", "vault")
 _SANDBOXES = ("native", "local", "opensandbox", "e2b", "execd")
 _SHELL_BACKENDS = ("none", "sandbox", *_SANDBOXES)
 _PYTHON_BACKENDS = ("local", "e2b", "execd")
@@ -211,7 +214,12 @@ validators = [
     # Readers compare it exactly (settings.advanced_features.mode == "api").
     Validator("advanced_features.mode", default="api", is_in=list(_ADVANCED_MODES)),
     # One tracing backend at a time: off, openlit (OpenTelemetry/OTLP) or langfuse (LangChain callback).
-    Validator("observability.tracing", default="off", is_in=["off", "openlit", "langfuse"]),
+    Validator(
+        "observability.tracing",
+        default="off",
+        is_in=list(_TRACING_MODES),
+        messages={"operations": _one_of_message("observability.tracing", *_TRACING_MODES)},
+    ),
     Validator("observability.pricing_json", default=""),
     Validator("llm.litellm_local_model_cost_map", default=True),
     Validator(
@@ -314,7 +322,12 @@ validators = [
     Validator("service.instance_id", default=""),
     Validator("service.tenant_id", default=""),
     # env: env vars only (the shipped default); local: Vault, AWS, DB, then env; vault: Vault, then env.
-    Validator("secrets.mode", default="env", is_in=["env", "local", "vault"]),
+    Validator(
+        "secrets.mode",
+        default="env",
+        is_in=list(_SECRETS_MODES),
+        messages={"operations": _one_of_message("secrets.mode", *_SECRETS_MODES)},
+    ),
     Validator("secrets.vault_addr", default=""),
     Validator("secrets.vault_auth_method", default=""),
     Validator("secrets.vault_k8s_role", default=""),
@@ -790,7 +803,12 @@ def server_ssl_files() -> tuple[str, str] | None:
     """
     keyfile = _server_file_setting("ssl_keyfile")
     certfile = _server_file_setting("ssl_certfile")
-    return (keyfile, certfile) if keyfile and certfile else None
+    if keyfile and certfile:
+        return keyfile, certfile
+    if keyfile or certfile:
+        missing = "server.ssl_certfile" if keyfile else "server.ssl_keyfile"
+        _warn_once(f"Only one TLS file is set; {missing} is empty, so the CUGA servers serve plain HTTP.")
+    return None
 
 
 if __name__ == "__main__":

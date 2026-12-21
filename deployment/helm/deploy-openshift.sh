@@ -297,9 +297,9 @@ STORAGE_MODE="${DYNACONF_STORAGE__MODE:-local}"
 SECRETS_MODE_DEFAULT=local
 if [[ -n "${DYNACONF_SECRETS__FORCE_ENV:-}" ]]; then
   echo "WARNING: DYNACONF_SECRETS__FORCE_ENV is removed and ignored; set DYNACONF_SECRETS__MODE instead (env, local or vault)." >&2
-  FORCE_ENV_LOWER="$(printf '%s' "${DYNACONF_SECRETS__FORCE_ENV}" | tr '[:upper:]' '[:lower:]')"
-  if [[ "$FORCE_ENV_LOWER" == true && -z "${DYNACONF_SECRETS__MODE:-}" ]]; then
-    echo "WARNING: DYNACONF_SECRETS__FORCE_ENV=true: passing DYNACONF_SECRETS__MODE=env." >&2
+  FORCE_ENV_LOWER="$(printf '%s' "${DYNACONF_SECRETS__FORCE_ENV}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  if [[ ( "$FORCE_ENV_LOWER" == true || "$FORCE_ENV_LOWER" == 1 ) && -z "${DYNACONF_SECRETS__MODE:-}" ]]; then
+    echo "WARNING: DYNACONF_SECRETS__FORCE_ENV=${DYNACONF_SECRETS__FORCE_ENV}: passing DYNACONF_SECRETS__MODE=env." >&2
     SECRETS_MODE_DEFAULT=env
   fi
 fi
