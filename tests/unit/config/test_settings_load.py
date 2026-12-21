@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 import cuga.config as config
 from cuga import config_classes, config_refs, config_removed
@@ -337,6 +338,10 @@ def test_unused_local_siblings_warn(cfg, logged, tmp_path):
     sibling = _write(tmp_path / "eval_config.local.toml", "")
     cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(_write(cfg.work / "settings.toml", "")))
     _write(cfg.work / "settings.local.toml", "")  # the chosen local file: no warning for it
+    infos: list[str] = []
+    sink = logger.add(lambda m: infos.append(str(m)), level="INFO")
     config._warn_unused_local_siblings()
+    logger.remove(sink)
+    assert not [m for m in infos if "Loaded local settings" in m]  # logged once, by the load itself
     assert [m for m in logged if "no longer loaded" in m and str(sibling) in m]
     assert not [m for m in logged if "settings.local.toml is no longer loaded" in m]

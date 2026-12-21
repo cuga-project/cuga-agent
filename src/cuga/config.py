@@ -428,21 +428,21 @@ def _select_phase_two_files() -> tuple[str, str, str]:
 default_llm, models_file_path, modes_file_path = _select_phase_two_files()
 
 
-def _phase_two_layers() -> list[Layer]:
+def _phase_two_layers(log: bool = True) -> list[Layer]:
     return [
         Layer("settings", SETTINGS_TOML_PATH),
         Layer("eval_config", EVAL_CONFIG_TOML_PATH),
         Layer("model", models_file_path),
         Layer("mode", modes_file_path),
         Layer("knowledge", knowledge_file_path),
-        _local_settings_layer(log=True),
+        _local_settings_layer(log=log),
     ]
 
 
 def _warn_unused_local_siblings() -> None:
     """Dynaconf used to load ``<file>.local.toml`` next to each settings file; CUGA no longer does."""
     chosen = find_local_settings()
-    for layer in _phase_two_layers()[:-1]:
+    for layer in _phase_two_layers(log=False)[:-1]:
         if not layer.path:
             continue
         stem, ext = os.path.splitext(os.fspath(layer.path))
