@@ -508,11 +508,11 @@ def set_current_llm_override(override: Optional[Dict[str, Any]]) -> None:
 def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
     """The model and disable_ssl override an agent's ``llm_config`` gives roles that build their own model.
 
-    Returns None when ``secrets.force_env`` is set or there is nothing to override.
+    Returns None when ``secrets.mode`` is ``"env"`` or there is nothing to override.
     """
     if not isinstance(llm_cfg, dict):
         return None
-    if bool(getattr(getattr(settings, "secrets", None), "force_env", False)):
+    if getattr(getattr(settings, "secrets", None), "mode", "env") == "env":
         return None
     override: Dict[str, Any] = {}
     model = str(llm_cfg.get("model") or "").strip()
@@ -550,9 +550,11 @@ _PLATFORMS_USING_LLM_MODEL_NAME = frozenset(_DEFAULT_MODEL_NAMES)
 
 
 def _configured_llm_setting(key: str) -> str:
-    """Return ``settings.llm.<key>`` as a stripped string; empty when unset."""
+    """Return ``settings.llm.<key>`` (``key`` may be dotted) as a stripped string; empty when unset."""
     try:
-        value = settings.llm.get(key)
+        value = settings.llm
+        for part in key.split("."):
+            value = value.get(part)
     except Exception:
         return ""
     return str(value).strip() if value else ""
@@ -1478,10 +1480,11 @@ class LLMManager:
                 include_extra=True,
             )
             # Supported values differ per model; RITS rejects an unsupported level with a 400.
-            configured_effort = _configured_llm_setting("reasoning_effort")
+            # RITS sends llm.thinking.effort without checking llm.thinking.enabled.
+            configured_effort = _configured_llm_setting("thinking.effort")
             if configured_effort:
                 rits_params["reasoning_effort"] = configured_effort
-                logger.info(f"Using llm.reasoning_effort from settings: {configured_effort}")
+                logger.info(f"Using llm.thinking.effort from settings: {configured_effort}")
             # Reasoning-preserving subclass, as the openai/openrouter/minimax
             # branches use: plain ChatOpenAI discards the provider's reasoning
             # field during message conversion.
@@ -1800,8 +1803,8 @@ class LLMManager:
 def create_llm_from_config(llm_cfg: dict) -> BaseChatModel:
     """Create a fresh LLM instance directly from a UI llm_cfg dict.
     No caching. Used by manage_routes after publish/draft-save.
-    When force_env is true or mode is "local", db:// and vault:// refs are ignored so env vars are used.
-    In local mode, provider/platform is taken from settings.agent.code.model (e.g. settings.groq.toml).
+    When secrets.mode is "env" or "local", db:// and vault:// refs are ignored so env vars are used.
+    In env or local mode, provider/platform is taken from settings.agent.code.model (e.g. settings.groq.toml).
 
     Raises ValueError if the LLM cannot be instantiated (e.g. API key unresolvable).
     Callers should catch this and fall back to env/TOML settings.
@@ -1825,9 +1828,7 @@ def create_llm_from_config(llm_cfg: dict) -> BaseChatModel:
 
     api_key = llm_cfg.get("api_key") or None
     _secrets = getattr(settings, "secrets", None)
-    use_env = _secrets and (
-        getattr(_secrets, "force_env", False) or getattr(_secrets, "mode", "local") == "local"
-    )
+    use_env = _secrets and getattr(_secrets, "mode", "env") in ("env", "local")
     if (
         use_env
         and api_key
@@ -1870,7 +1871,7 @@ def create_llm_from_config(llm_cfg: dict) -> BaseChatModel:
         except Exception:
             pass
 
-    # For non-local/non-force_env modes (e.g. vault), verify the API key is actually
+    # In vault mode (not env or local), verify the API key is actually
     # resolvable before attempting to instantiate. Providers like openai require a key
     # and will raise at construction time if it is missing — which would crash startup.
     if not use_env and platform in ("openai", "azure", "openrouter"):

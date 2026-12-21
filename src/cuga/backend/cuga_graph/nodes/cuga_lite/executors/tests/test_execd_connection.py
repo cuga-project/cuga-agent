@@ -10,10 +10,10 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch):
-    adv = settings.advanced_features
-    for name in ("execd_url", "execd_api_key", "sandbox_secret_dir"):
-        monkeypatch.setattr(adv, name, "", raising=False)
-    monkeypatch.setattr(adv, "sandbox_mode", "local", raising=False)
+    execd = settings.execution.execd
+    for name in ("url", "api_key", "secret_dir"):
+        monkeypatch.setattr(execd, name, "", raising=False)
+    monkeypatch.setattr(settings.execution, "sandbox", "local", raising=False)
     connection.set_runtime_config(None)
     yield
     connection.set_runtime_config(None)
@@ -26,7 +26,7 @@ def _mount_secret(monkeypatch, tmp_path, url="http://execd.ns.svc:44772", key="k
         (secret / "url").write_text(url + "\n")
     if key is not None:
         (secret / "SANDBOX_API_KEY").write_text(key)
-    monkeypatch.setattr(settings.advanced_features, "sandbox_secret_dir", str(secret), raising=False)
+    monkeypatch.setattr(settings.execution.execd, "secret_dir", str(secret), raising=False)
     return secret
 
 
@@ -36,10 +36,10 @@ def test_off_by_default():
     assert connection.resolve() is None
 
 
-def test_sandbox_mode_execd_turns_it_on_from_env(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd", raising=False)
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "http://execd:44772", raising=False)
-    monkeypatch.setattr(settings.advanced_features, "execd_api_key", "PLAINKEY", raising=False)
+def test_sandbox_execd_turns_it_on_from_env(monkeypatch):
+    monkeypatch.setattr(settings.execution, "sandbox", "execd", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "http://execd:44772", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "api_key", "PLAINKEY", raising=False)
 
     assert connection.execd_active()
     expected_key = "PLAINKEY"  # pragma: allowlist secret
@@ -49,7 +49,7 @@ def test_sandbox_mode_execd_turns_it_on_from_env(monkeypatch):
 
 
 def test_ui_cannot_switch_off_a_sandbox_the_config_requires(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "sandbox_mode", "execd", raising=False)
+    monkeypatch.setattr(settings.execution, "sandbox", "execd", raising=False)
     connection.set_runtime_config({"enabled": False})
 
     assert connection.is_enabled()
@@ -57,7 +57,7 @@ def test_ui_cannot_switch_off_a_sandbox_the_config_requires(monkeypatch):
 
 
 def test_ui_switch_uses_the_settings_url(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "http://env:1", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "http://env:1", raising=False)
     connection.set_runtime_config({"enabled": True})
     assert connection.resolve().url == "http://env:1"
     assert connection.effective_sandbox_mode("local") == "execd"
@@ -68,7 +68,7 @@ def test_ui_switch_uses_the_settings_url(monkeypatch):
 
 
 def test_url_and_key_stored_by_an_older_ui_are_ignored(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "http://env:1", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "http://env:1", raising=False)
     connection.set_runtime_config({"enabled": True, "url": "http://ui:2", "api_key_ref": "db://old"})
 
     assert connection.resolve() == connection.SandboxConnection("http://env:1", "")
@@ -83,7 +83,7 @@ def test_rows_saved_with_the_old_source_field_still_load():
 
 def test_mounted_secret_wins_over_url_and_picks_up_rotation(monkeypatch, tmp_path):
     secret = _mount_secret(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "http://env:1", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "http://env:1", raising=False)
     connection.set_runtime_config({"enabled": True})
 
     assert connection.status()["connection"] == "secret"
@@ -101,8 +101,8 @@ def test_incomplete_secret_falls_back_to_the_settings(monkeypatch, tmp_path):
     assert connection.secret_status()["has_url"] and not connection.uses_secret()
     assert connection.status()["available"] is False
 
-    monkeypatch.setattr(settings.advanced_features, "execd_url", "http://env:1", raising=False)
-    monkeypatch.setattr(settings.advanced_features, "execd_api_key", "K", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "url", "http://env:1", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "api_key", "K", raising=False)
     connection.set_runtime_config({"enabled": True})
     assert connection.status()["connection"] == "settings"
     assert connection.resolve() == connection.SandboxConnection("http://env:1", "K")
@@ -110,7 +110,7 @@ def test_incomplete_secret_falls_back_to_the_settings(monkeypatch, tmp_path):
 
 def test_secret_layout_of_the_sandbox_operator(monkeypatch, tmp_path):
     secret = tmp_path / "cuga-sandbox"
-    monkeypatch.setattr(settings.advanced_features, "sandbox_secret_dir", str(secret), raising=False)
+    monkeypatch.setattr(settings.execution.execd, "secret_dir", str(secret), raising=False)
     assert connection.status()["available"] is False
 
     secret.mkdir()
@@ -136,12 +136,12 @@ def test_no_secret_dir_by_default():
     # Nothing in this repo mounts a secret; the deployment that mounts one names its directory.
     from cuga.config import validators
 
-    default = next(v for v in validators if "advanced_features.sandbox_secret_dir" in v.names).default
+    default = next(v for v in validators if "execution.execd.secret_dir" in v.names).default
     assert default == ""
 
 
 def test_empty_secret_dir_disables_the_lookup(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "sandbox_secret_dir", "", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "secret_dir", "", raising=False)
     assert connection.secret_dir() is None
     assert connection.status()["available"] is False
 

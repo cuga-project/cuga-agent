@@ -9,9 +9,9 @@ workspace with the filesystem MCP server's allowed root so MCP serves every
 thread without a per-thread restart.
 
 Enable via settings:
-    [advanced_features]
-    sandbox_mode = "native"
-    enable_shell_tool = true
+    [execution]
+    sandbox = "native"
+    shell_backend = "sandbox"
 
 Requires macOS. Raises RuntimeError on other platforms.
 """
@@ -79,7 +79,7 @@ class NativeSandboxExecutor:
         if sys.platform != "darwin":
             raise RuntimeError(
                 f"NativeSandboxExecutor requires macOS (sandbox-exec); current platform is {sys.platform!r}. "
-                "Use sandbox_mode = 'opensandbox' or 'e2b' instead."
+                "Use execution.sandbox = 'opensandbox' or 'local' instead."
             )
 
     def _ensure_policy(self) -> None:
@@ -168,7 +168,7 @@ class NativeSandboxExecutor:
         except Exception:
             return
 
-        resolved_folder = cuga_folder or (getattr(settings.policy, "cuga_folder", None) or "").strip()
+        resolved_folder = cuga_folder or (getattr(settings.workspace, "cuga_folder", None) or "").strip()
         skill_entries = discover_skills(resolved_folder or None)
 
         copied = 0

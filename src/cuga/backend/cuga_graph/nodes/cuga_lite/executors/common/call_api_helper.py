@@ -69,7 +69,7 @@ class CallApiHelper:
 
             ToolCallTracker.enforce_call_budget()
 
-            timeout_seconds = getattr(settings.advanced_features, 'tool_call_timeout', 30)
+            timeout_seconds = getattr(settings.tool_calls, 'timeout', 30)
             start_time = time.time()
             result = None
             error_msg = None
@@ -169,7 +169,7 @@ class CallApiHelper:
         if trajectory_path:
             url_with_trajectory += f"?trajectory_path={trajectory_path}"
 
-        timeout_seconds = getattr(settings.advanced_features, 'tool_call_timeout', 30)
+        timeout_seconds = getattr(settings.tool_calls, 'timeout', 30)
 
         return f"""
 import asyncio

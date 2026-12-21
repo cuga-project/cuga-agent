@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.connection import effective_sandbox_mode
+from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import effective_sandbox
 from cuga.config import settings
 
 SANDBOX_WORKSPACE_ROOT = "/workspace"
@@ -20,10 +20,9 @@ LEGACY_SANDBOX_WORKSPACE_ROOT = "/tmp/cuga_workspace"
 _LEGACY_DISPLAY_ROOTS = {"tmp", "cuga_workspace"}  # kept for backward-compat path resolution
 
 
-def _effective_mode(default: str) -> str:
-    return effective_sandbox_mode(
-        str(getattr(settings.advanced_features, "sandbox_mode", default) or default)
-    )
+def _effective_mode() -> str:
+    """``execution.sandbox`` after the Manage UI execd toggle."""
+    return effective_sandbox(settings)
 
 
 def get_sandbox_env_description() -> str:
@@ -32,7 +31,7 @@ def get_sandbox_env_description() -> str:
     opensandbox (e2b) always runs in a Linux Docker container.
     native/local runs on the host process, so we read the real OS from Python.
     """
-    mode = _effective_mode("opensandbox")
+    mode = _effective_mode()
     if mode == "opensandbox":
         return "Linux (Ubuntu, Docker container)"
     if mode == "execd":
@@ -48,11 +47,10 @@ def get_sandbox_env_description() -> str:
 
 
 def workspace_tree_is_sandbox_backed() -> bool:
-    """True when workspace APIs should use the OpenSandbox SDK.
+    """True when workspace APIs should use a sandbox (OpenSandbox or execd).
 
-    ``opensandbox_sandbox`` alone is not enough: when ``sandbox_mode`` is
-    ``native`` or ``local``, files live on the host even if the OpenSandbox
-    flag is set for other features.
+    Follows ``execution.sandbox``: ``native``, ``local`` and ``e2b`` keep the
+    files on the host.
     """
     # Deferred: the factory pulls in every executor; prepare_node imports this module.
     from cuga.backend.cuga_graph.nodes.cuga_lite.executors.filesystem.factory import (
@@ -69,12 +67,12 @@ def workspace_tree_is_native_backed() -> bool:
     plan = ExecutionRouter.resolve(settings)
     if plan.filesystem_backend == "host" or plan.shell_backend in ("native", "local"):
         return True
-    mode = _effective_mode("opensandbox")
+    mode = _effective_mode()
     if mode in ("native", "local"):
         return True
     if workspace_tree_is_sandbox_backed():
         return False
-    return bool(getattr(settings.advanced_features, "enable_shell_tool", False))
+    return plan.shell_backend != "none"
 
 
 def _hidden_parts(parts: tuple[str, ...]) -> bool:
@@ -199,7 +197,7 @@ async def fetch_sandbox_workspace_tree(thread_id: Optional[str]) -> list[dict[st
 
 def _host_workspace_root(thread_id: Optional[str]) -> Path:
     """Return the correct host-filesystem workspace root for the active sandbox mode."""
-    mode = _effective_mode("opensandbox")
+    mode = _effective_mode()
     if mode == "local":
         from cuga.backend.cuga_graph.nodes.cuga_lite.executors.local.local_sandbox_executor import (
             local_thread_workspace_root,

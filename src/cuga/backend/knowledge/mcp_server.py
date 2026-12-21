@@ -32,11 +32,11 @@ _resolve_env = resolve_env
 
 def _default_backend_url() -> str:
     """The main server's address (``localhost`` on ``PORT``) when ``CUGA_BACKEND_URL`` is not set."""
-    from cuga.config import settings
+    from cuga.config import server_ssl_files, settings
 
     auth = settings.get("auth")
     require_https = bool(auth.get("require_https", False)) if auth else False
-    ssl_enabled = bool(os.getenv("SSL_KEYFILE", "").strip() and os.getenv("SSL_CERTFILE", "").strip())
+    ssl_enabled = server_ssl_files() is not None
     scheme = "https" if require_https or ssl_enabled else "http"
     return f"{scheme}://localhost:{os.getenv('PORT', '7860')}"
 

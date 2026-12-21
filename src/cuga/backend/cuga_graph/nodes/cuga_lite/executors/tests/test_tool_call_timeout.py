@@ -10,6 +10,8 @@ from cuga.backend.cuga_graph.state.agent_state import AgentState, VariablesManag
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors import CodeExecutor
 from cuga.backend.cuga_graph.nodes.cuga_lite.providers.registry import call_api
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def mock_state():
@@ -23,13 +25,13 @@ def mock_state():
 async def test_code_execution_timeout(mock_state, monkeypatch):
     """Test that code execution itself times out correctly.
 
-    Uses a small `advanced_features.sandbox_execution_timeout` (2s) via the
+    Uses a small `execution.sandbox_timeout` (2s) via the
     configurable setting so the test runs in ~3s rather than waiting on the
     production default. Sleeps slightly longer than that.
     """
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 2)
+    monkeypatch.setattr(settings.execution, "sandbox_timeout", 2)
 
     code = """
 import asyncio
@@ -109,8 +111,8 @@ async def test_call_api_timeout():
         mock_session_class.return_value = mock_session
 
         # Set a short timeout
-        original_timeout = getattr(settings.advanced_features, 'tool_call_timeout', 30)
-        settings.advanced_features.tool_call_timeout = 1
+        original_timeout = getattr(settings.tool_calls, 'timeout', 30)
+        settings.tool_calls.timeout = 1
 
         try:
             # This should timeout and raise TimeoutError
@@ -120,4 +122,4 @@ async def test_call_api_timeout():
             assert "timed out" in str(exc_info.value).lower()
         finally:
             # Restore original timeout
-            settings.advanced_features.tool_call_timeout = original_timeout
+            settings.tool_calls.timeout = original_timeout

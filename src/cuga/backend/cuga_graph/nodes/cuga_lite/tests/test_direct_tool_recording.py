@@ -21,7 +21,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import (
 
 def _wrap_like_prepare_node(tool_func, tool_name):
     """The exact chain prepare_node applies to a direct tool."""
-    wrapped = make_arg_warning_callable(tool_func, None, enable=True)
+    wrapped = make_arg_warning_callable(tool_func, None)
     return make_recording_awaitable(make_tool_awaitable(wrapped), tool_name, app_name="runtime_tools")
 
 

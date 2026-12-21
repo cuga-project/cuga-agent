@@ -21,6 +21,7 @@ from cryptography.fernet import Fernet
 from cuga.backend.server import config_store
 from cuga.backend.storage import get_storage, secrets_store
 from cuga.backend.storage.relational.prod import ProdRelationalStore
+from cuga.config import settings
 
 from .test_knowledge_pgvector_rollback import _dsn
 
@@ -63,7 +64,7 @@ def config_db(clean_tenant, monkeypatch):
     for module in (config_store, secrets_store):
         monkeypatch.setattr(module, "_tenant_id", lambda: clean_tenant["tenant_id"])
         monkeypatch.setattr(module, "_instance_id", lambda: clean_tenant["instance_id"])
-    monkeypatch.setenv("CUGA_SECRET_KEY", Fernet.generate_key().decode())
+    monkeypatch.setattr(settings.secrets, "db_encryption_key", Fernet.generate_key().decode())
     yield dsn
     asyncio.run(_delete_tenant_rows(dsn, clean_tenant["tenant_id"]))
 

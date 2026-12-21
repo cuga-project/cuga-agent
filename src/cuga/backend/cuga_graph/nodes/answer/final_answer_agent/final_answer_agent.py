@@ -142,8 +142,8 @@ class FinalAnswerAgent(BaseAgent):
     @staticmethod
     def create():
         dyna_model = settings.agent.final_answer.model
-        if settings.advanced_features.benchmark == "appworld":
-            if getattr(settings.advanced_features, "appworld_final_answer_plain", False):
+        if settings.evaluation.benchmark == "appworld":
+            if settings.evaluation.appworld_final_answer_plain:
                 return FinalAnswerAgent(
                     prompt_template=load_appworld_plain_final_answer_prompt(model_config=dyna_model),
                     mode="appworld_plain",

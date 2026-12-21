@@ -52,8 +52,8 @@ async def list_llm_models(
     List available models for a provider.
     Always uses draft config. Provider is determined from config.
     Supports two modes:
-    1. Vault mode (force_env=false): Uses config from saved draft config
-    2. Local mode (force_env=true): Uses environment variables
+    1. secrets.mode = local or vault: Uses config from saved draft config
+    2. secrets.mode = env: Uses environment variables
     """
     from cuga.backend.server.config_store import load_draft
     from cuga.backend.secrets import resolve_secret
@@ -64,13 +64,13 @@ async def list_llm_models(
     # Determine secrets mode
     try:
         _secrets = getattr(settings, "secrets", None)
-        force_env = bool(getattr(_secrets, "force_env", False))
+        env_only = getattr(_secrets, "mode", "env") == "env"
     except Exception:
-        force_env = False
+        env_only = False
 
     # Load draft config to get LLM settings
     llm_cfg: Optional[LLMConfig] = None
-    if not force_env:
+    if not env_only:
         try:
             if agent_id is None:
                 agent_id = "cuga-default"

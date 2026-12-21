@@ -13,5 +13,5 @@ def main():
 
 
 if __name__ == "__main__":
-    # if getattr(settings.advanced_features, "use_extension", False):
+    # if getattr(settings.browser, "use_extension", False):
     main()

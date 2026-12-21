@@ -109,11 +109,9 @@ class CugaLiteState(BaseModel):
         # above resets on any ok, so alternating revise/ok is unbounded without this.
         # Reset only in prepare_node, alongside tool_calls_used_run.
     )
-    tool_calls_used_run: int = (
-        0  # Counter of tool calls across the task (advanced_features.max_tool_calls_per_run cap)
-    )
+    tool_calls_used_run: int = 0  # Counter of tool calls across the task (tool_calls.max_per_run cap)
     # Never reset by prepare — this is what bounds a whole conversation
-    # (advanced_features.max_tool_calls_per_thread), which the per-turn counter cannot.
+    # (tool_calls.max_per_thread), which the per-turn counter cannot.
     #
     # Same key and same reducer as AgentState so the value crosses the subgraph
     # boundary: CugaLite runs as a compiled subgraph node of the parent graph and
@@ -143,7 +141,7 @@ class CugaLiteState(BaseModel):
 
 class _CugaLiteLoopAdapter(CoreGraphAdapter):
     """Lite seam: messages live on ``chat_messages``; step limit from
-    ``configurable`` override else ``settings.advanced_features``."""
+    ``configurable`` override else ``settings.cuga_lite.max_steps``."""
 
     messages_key = "chat_messages"
 
@@ -151,7 +149,7 @@ class _CugaLiteLoopAdapter(CoreGraphAdapter):
         return state.chat_messages
 
     def resolve_max_steps(self, state: CugaLiteState, override: Optional[int]) -> int:
-        return override if override is not None else settings.advanced_features.cuga_lite_max_steps
+        return override if override is not None else settings.cuga_lite.max_steps
 
 
 _LITE_LOOP_ADAPTER = _CugaLiteLoopAdapter()

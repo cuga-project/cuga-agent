@@ -77,7 +77,7 @@ def _mock_model(content: str):
 
 def _mock_settings():
     return SimpleNamespace(
-        advanced_features=SimpleNamespace(cuga_lite_max_steps=50),
+        cuga_lite=SimpleNamespace(max_steps=50),
         policy=SimpleNamespace(enabled=False),
     )
 

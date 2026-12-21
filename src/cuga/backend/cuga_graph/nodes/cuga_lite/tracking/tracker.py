@@ -117,13 +117,13 @@ def _note_tool_record(tool_name: str) -> None:
 #
 # Only the two that do NOT reset are ceilings:
 #
-#   thread  max_tool_calls_per_thread  never reset      → conversation cost ceiling
-#   run     max_tool_calls_per_run     reset each turn  → per-turn cost ceiling
-#   block   max_tool_calls_per_block   reset each block → fail-fast latency guard
+#   thread  tool_calls.max_per_thread  never reset      → conversation cost ceiling
+#   run     tool_calls.max_per_run     reset each turn  → per-turn cost ceiling
+#   block   tool_calls.max_per_block   reset each block → fail-fast latency guard
 #
 # The block budget is deliberately NOT a bound: exceeding it is recoverable, so
 # the model reflects and writes another block with a fresh block budget. Without
-# the run ceiling above it, 70 blocks (cuga_lite_max_steps) x 100 calls = 7,000
+# the run ceiling above it, 70 blocks (cuga_lite.max_steps) x 100 calls = 7,000
 # calls would still get through — which is roughly the runaway that motivated
 # this cap in the first place. It exists to break one hung loop in seconds and
 # hand control back, not to bound spend.
@@ -142,8 +142,8 @@ _block_tool_call_budget_context: contextvars.ContextVar[Optional[List[int]]] = c
     "block_tool_call_budget", default=None
 )
 
-# Per-execution override of max_tool_calls_per_block. Step discipline
-# (cuga_lite_step_discipline = "one_tool_per_step") sets it to 1 around each
+# Per-execution override of tool_calls.max_per_block. Step discipline
+# (cuga_lite.step_discipline = "one_tool_per_step") sets it to 1 around each
 # code block; None means settings.toml decides.
 _block_tool_call_cap_override_context: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
     "block_tool_call_cap_override", default=None
@@ -180,7 +180,7 @@ class ToolCallBudgetExceeded(RuntimeError):
 
 
 class BlockToolCallBudgetExceeded(ToolCallBudgetExceeded):
-    """One code block exceeded ``max_tool_calls_per_block`` — recoverable.
+    """One code block exceeded ``tool_calls.max_per_block`` — recoverable.
 
     The run budget survives, so the model is expected to reflect and retry
     with a narrower loop. This is a latency guard, not a ceiling.
@@ -190,13 +190,13 @@ class BlockToolCallBudgetExceeded(ToolCallBudgetExceeded):
 
 
 class RunToolCallBudgetExceeded(ToolCallBudgetExceeded):
-    """The turn exceeded ``max_tool_calls_per_run`` — terminal for this turn."""
+    """The turn exceeded ``tool_calls.max_per_run`` — terminal for this turn."""
 
     scope = "run"
 
 
 class ThreadToolCallBudgetExceeded(ToolCallBudgetExceeded):
-    """The conversation exceeded ``max_tool_calls_per_thread`` — terminal."""
+    """The conversation exceeded ``tool_calls.max_per_thread`` — terminal."""
 
     scope = "thread"
 
@@ -207,7 +207,7 @@ class BlockToolCallCounter:
     The executor calls :meth:`reset` at the start of every block; every tool
     invocation path (registry ``call_api``, local ``call_api`` helper,
     combined-provider tools) calls :meth:`increment` before doing any work.
-    When a block is killed at ``sandbox_execution_timeout`` the executor reads
+    When a block is killed at ``execution.sandbox_timeout`` the executor reads
     :meth:`current_count` so it can tell the agent how far the block actually
     got, instead of reporting a bare timeout.
     """
@@ -362,8 +362,8 @@ class ToolCallTracker:
         """Start counting tool calls for the current execution context.
 
         ``used`` carries the count accumulated by earlier steps of the *turn*
-        (``max_tool_calls_per_run``); ``thread_used`` the count accumulated by earlier
-        turns of the *conversation* (``max_tool_calls_per_thread``, which
+        (``tool_calls.max_per_run``); ``thread_used`` the count accumulated by earlier
+        turns of the *conversation* (``tool_calls.max_per_thread``, which
         ``prepare`` never resets).
 
         Clears any block budget left behind by a previous execution so a stale
@@ -391,7 +391,7 @@ class ToolCallTracker:
 
     @staticmethod
     def set_block_cap_override(cap: Optional[int]) -> contextvars.Token:
-        """Override ``max_tool_calls_per_block`` for the current execution context.
+        """Override ``tool_calls.max_per_block`` for the current execution context.
 
         Step discipline sets ``cap=1`` so a code block can make exactly one tool
         call. Returns the token for :meth:`reset_block_cap_override`, so a
@@ -433,9 +433,9 @@ class ToolCallTracker:
         """
         from cuga.config import settings
 
-        max_tool_calls_per_run = getattr(settings.advanced_features, "max_tool_calls_per_run", 256)
-        max_per_thread = getattr(settings.advanced_features, "max_tool_calls_per_thread", 2000)
-        if max_tool_calls_per_run and ToolCallTracker.get_run_budget_used() >= max_tool_calls_per_run:
+        max_per_run = getattr(settings.tool_calls, "max_per_run", 256)
+        max_per_thread = getattr(settings.tool_calls, "max_per_thread", 2000)
+        if max_per_run and ToolCallTracker.get_run_budget_used() >= max_per_run:
             return True
         return bool(max_per_thread) and ToolCallTracker.get_thread_budget_used() >= max_per_thread
 
@@ -464,13 +464,11 @@ class ToolCallTracker:
             return
         from cuga.config import settings
 
-        max_tool_calls_per_run = getattr(settings.advanced_features, "max_tool_calls_per_run", 256)
-        max_per_thread = getattr(settings.advanced_features, "max_tool_calls_per_thread", 2000)
+        max_per_run = getattr(settings.tool_calls, "max_per_run", 256)
+        max_per_thread = getattr(settings.tool_calls, "max_per_thread", 2000)
         cap_override = _block_tool_call_cap_override_context.get()
         max_per_block = (
-            cap_override
-            if cap_override is not None
-            else getattr(settings.advanced_features, "max_tool_calls_per_block", 100)
+            cap_override if cap_override is not None else getattr(settings.tool_calls, "max_per_block", 100)
         )
 
         thread_box = _thread_tool_call_budget_context.get()
@@ -481,13 +479,13 @@ class ToolCallTracker:
             raise ThreadToolCallBudgetExceeded(
                 f"Tool call limit reached: this conversation has already made {max_per_thread} tool calls. "
                 "Do not call any more tools — produce a final answer from the data already retrieved. "
-                "(Configurable via advanced_features.max_tool_calls_per_thread; 0 disables.)"
+                "(Configurable via tool_calls.max_per_thread; 0 disables.)"
             )
-        if max_tool_calls_per_run and box[0] >= max_tool_calls_per_run:
+        if max_per_run and box[0] >= max_per_run:
             raise RunToolCallBudgetExceeded(
-                f"Tool call limit reached: this run (one user turn) has already made {max_tool_calls_per_run} tool calls. "
+                f"Tool call limit reached: this run (one user turn) has already made {max_per_run} tool calls. "
                 "Do not call any more tools — produce a final answer from the data already retrieved. "
-                "(Configurable via advanced_features.max_tool_calls_per_run; 0 disables.)"
+                "(Configurable via tool_calls.max_per_run; 0 disables.)"
             )
         if max_per_block == 1 and block_box is not None and block_box[0] >= 1:
             # Step discipline: one verified hop per block. The executor keeps the
@@ -502,9 +500,9 @@ class ToolCallTracker:
         if max_per_block and block_box is not None and block_box[0] >= max_per_block:
             raise BlockToolCallBudgetExceeded(
                 f"Tool call limit reached for this code block: it made {max_per_block} tool calls. "
-                f"{ToolCallTracker._run_budget_remaining_hint(max_tool_calls_per_run, box[0])} "
+                f"{ToolCallTracker._run_budget_remaining_hint(max_per_run, box[0])} "
                 "Rewrite it to fetch less — batch, filter, or page fewer items — or answer from what "
-                "you already have. (Configurable via advanced_features.max_tool_calls_per_block; 0 disables.)"
+                "you already have. (Configurable via tool_calls.max_per_block; 0 disables.)"
             )
 
         box[0] += 1
@@ -514,15 +512,15 @@ class ToolCallTracker:
             block_box[0] += 1
 
     @staticmethod
-    def _run_budget_remaining_hint(max_tool_calls_per_run: int, used: int) -> str:
+    def _run_budget_remaining_hint(max_per_run: int, used: int) -> str:
         """Tell the model the block breach is recoverable, and by how much."""
-        if not max_tool_calls_per_run:
+        if not max_per_run:
             return "The run budget is not exhausted, so you can still call tools."
-        return f"The run budget still has {max(0, max_tool_calls_per_run - used)} calls left."
+        return f"The run budget still has {max(0, max_per_run - used)} calls left."
 
 
 def thread_budget_exhausted(used: int) -> bool:
-    """True when ``used`` has reached ``max_tool_calls_per_thread``.
+    """True when ``used`` has reached ``tool_calls.max_per_thread``.
 
     Read by both ``prepare`` nodes from the checkpointed
     ``tool_calls_used_thread``, so a conversation already over its ceiling opens
@@ -530,7 +528,7 @@ def thread_budget_exhausted(used: int) -> bool:
     """
     from cuga.config import settings
 
-    max_per_thread = getattr(settings.advanced_features, "max_tool_calls_per_thread", 2000)
+    max_per_thread = getattr(settings.tool_calls, "max_per_thread", 2000)
     return bool(max_per_thread) and used >= max_per_thread
 
 
@@ -541,7 +539,7 @@ def counted_tool_call(awaitable_func: Callable[..., Any]) -> Callable[..., Any]:
     sandbox invokes by name — MCP/SDK provider tools, direct LangChain tools,
     skills, filesystem/shell runtime tools, ``find_tools``, agent delegation —
     never pass through it, so without this they escape
-    ``advanced_features.max_tool_calls_per_run`` entirely.
+    ``tool_calls.max_per_run`` entirely.
 
     Applied once, in ``CodeExecutor.eval_with_tools_async``, to every coroutine
     function in the namespace handed to generated code. That is the single point

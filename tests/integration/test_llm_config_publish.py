@@ -65,8 +65,8 @@ def _make_app_state():
 
 
 def _vault_settings_stub():
-    """Return a secrets stub that looks like vault mode with force_env=False."""
-    return SimpleNamespace(mode="vault", force_env=False)
+    """Return a secrets stub that looks like vault mode."""
+    return SimpleNamespace(mode="vault")
 
 
 def _vault_settings_module_stub():
@@ -129,7 +129,7 @@ class TestPublishSetsLLMOverride:
 
     @pytest.mark.asyncio
     async def test_apply_published_config_vault_mode(self):
-        """_apply_published_config in vault mode (force_env=False) sets app_state.current_llm."""
+        """_apply_published_config in vault mode sets app_state.current_llm."""
         from cuga.backend.server.manage_routes import _apply_published_config
 
         config = {"llm": VAULT_MODE_CONFIG}

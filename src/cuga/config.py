@@ -1,3 +1,4 @@
+import functools
 import os
 
 # stdlib
@@ -20,10 +21,14 @@ from cuga.config_layers import (
     make_layered_settings,
 )
 from cuga.config_refs import (  # noqa: F401 - referenced_* are public API
+    env_reference_name,
     referenced_env_names,
     referenced_settings,
     resolve_references,
+    stop_on_removed_isolation_settings,
+    _warn_once,
     warn_removed_env_names,
+    warn_removed_settings,
 )
 
 # Default HTTP timeout for OpenAI/Azure/OpenRouter LLM clients (seconds).
@@ -158,6 +163,46 @@ def get_all_paths(config, parent_key=""):
     return paths
 
 
+def _one_of(*allowed: str, case_insensitive: bool = False, empty: bool = False):
+    """A Validator condition: a string in ``allowed``; "" too when ``empty`` (the readers treat it as unset)."""
+    choices = frozenset(a.lower() for a in allowed) if case_insensitive else frozenset(allowed)
+
+    def condition(value) -> bool:
+        if not isinstance(value, str):
+            return False
+        text = value.strip().lower() if case_insensitive else value
+        return (empty and text == "") or text in choices
+
+    return condition
+
+
+def _one_of_message(key: str, *allowed: str) -> str:
+    return f"{key} must be one of {', '.join(allowed)} but it is {{value!r}}"
+
+
+_TRACING_MODES = ("off", "openlit", "langfuse")
+_SECRETS_MODES = ("env", "local", "vault")
+_SANDBOXES = ("native", "local", "opensandbox", "e2b", "execd")
+_SHELL_BACKENDS = ("none", "sandbox", *_SANDBOXES)
+_PYTHON_BACKENDS = ("local", "e2b", "execd")
+_FILESYSTEM_BACKENDS = ("host", "sandbox_remote", "sandbox_execd", "none")
+_E2B_LIFECYCLES = ("per-session", "single", "per-call")
+# harmony_handling_enabled() reads true/false as booleans and these strings case-insensitively.
+_HARMONY_MODES = ("auto", "true", "false", "on", "off", "yes", "no", "1", "0")
+_MEMORY_SCOPES = ("conversation", "call")
+_ADVANCED_MODES = ("api", "web", "hybrid")
+
+
+def _bool_or_01(value) -> bool:
+    # Dynaconf parses a DYNACONF_ value of 1 or 0 to an int.
+    return isinstance(value, bool) or (isinstance(value, int) and value in (0, 1))
+
+
+def _harmony_mode(value) -> bool:
+    # harmony.py reads str(value), so the ints 1 and 0 work like "1" and "0".
+    return _bool_or_01(value) or _one_of(*_HARMONY_MODES, case_insensitive=True)(value)
+
+
 # Use PACKAGE_ROOT for all file paths to ensure they work regardless of where the app is started
 validators = [
     Validator("eval_config.headless", default=False),
@@ -166,13 +211,27 @@ validators = [
     Validator("features.thoughts", default=True),
     Validator("features.code_generation", default="accurate"),
     Validator("advanced_features.registry", default=True),
-    Validator("advanced_features.langfuse_tracing", default=False),
-    Validator("observability.openlit", default=False),
+    # Readers compare it exactly (settings.advanced_features.mode == "api").
+    Validator("advanced_features.mode", default="api", is_in=list(_ADVANCED_MODES)),
+    # One tracing backend at a time: off, openlit (OpenTelemetry/OTLP) or langfuse (LangChain callback).
+    Validator(
+        "observability.tracing",
+        default="off",
+        is_in=list(_TRACING_MODES),
+        messages={"operations": _one_of_message("observability.tracing", *_TRACING_MODES)},
+    ),
     Validator("observability.pricing_json", default=""),
-    Validator("observability.litellm_local_model_cost_map", default=True),
-    Validator("advanced_features.benchmark", default="default"),
+    Validator("llm.litellm_local_model_cost_map", default=True),
+    Validator(
+        "browser.start_url",
+        default="https://opensource-demo.orangehrmlive.com/web/index.php/auth/login",
+    ),
+    Validator("browser.use_vision", default=True),
+    Validator("browser.use_extension", default=False),
+    Validator("workspace.cuga_folder", default=".cuga"),
+    Validator("evaluation.benchmark", default="default"),
     Validator("execution.enforce_code_security", default=True),
-    Validator("advanced_features.appworld_final_answer_plain", default=False),
+    Validator("evaluation.appworld_final_answer_plain", default=True),
     # No is_type_of here: strict validators raise at import time for malformed
     # DYNACONF_FINAL_ANSWER__* env values (outside the ValidationError catch
     # below). The consumers guard non-str values instead (answer_function.py).
@@ -181,39 +240,71 @@ validators = [
     Validator("advanced_features.tracker_enabled", default=False),
     Validator("advanced_features.run_receipt", default=False),
     Validator("advanced_features.litellm_prompt_caching", default=False),
-    Validator("advanced_features.local_sandbox", default=True),
-    Validator("advanced_features.message_window_limit", default=20),
-    Validator("advanced_features.max_input_length", default=50000),
-    Validator("advanced_features.e2b_sandbox_mode", default="per-session"),
-    Validator("advanced_features.e2b_sandbox_idle_ttl", default=600),
-    Validator("advanced_features.e2b_sandbox_max_age", default=86400),
-    Validator("advanced_features.e2b_sandbox_ttl_buffer", default=60),
-    Validator("advanced_features.e2b_cleanup_on_create", default=True),
-    Validator("advanced_features.e2b_cleanup_frequency", default=0),
+    # Defaults match the shipped values.
+    Validator("advanced_features.message_window_limit", default=500),
+    Validator("advanced_features.max_input_length", default=20000),
     Validator("advanced_features.enable_web_search", default=False),
-    Validator("advanced_features.execution_output_max_length", default=35000),
-    Validator("advanced_features.reflection_context_fraction", default=0.70),
-    Validator("advanced_features.pre_execute_verify_context_fraction", default=0.70),
+    Validator("advanced_features.execution_output_max_length", default=70000),
     Validator("advanced_features.context_window_discovery", default=True),
-    Validator("advanced_features.enable_shell_tool", default=False),
     Validator("advanced_features.enable_filesystem_tools", default=False),
-    Validator("advanced_features.sandbox_mode", default="opensandbox"),
-    Validator("advanced_features.execd_url", default=""),
-    Validator("advanced_features.execd_api_key", default=""),
-    Validator("advanced_features.sandbox_secret_dir", default=""),
-    Validator("advanced_features.execd_verify_ssl", default=True),
-    Validator("advanced_features.execd_package_index", default=""),
-    Validator("advanced_features.sandbox_callback_url", default=""),
-    Validator("advanced_features.execd_execution_timeout", default=120, is_type_of=int, gte=0),
-    Validator("advanced_features.cuga_lite_nl_auto_continue", default=True),
-    Validator("advanced_features.cuga_lite_find_tools_compact", default=False),
-    Validator("advanced_features.strip_harmony_control_tokens", default="auto"),
-    Validator("advanced_features.cuga_lite_warn_suspect_args", default=True),
+    # Where code, shell, filesystem tools and the workspace run; defaults match the shipped values.
+    # Case-insensitive like the resolver; "" means native. A typo used to fall back to native silently.
+    Validator(
+        "execution.sandbox",
+        default="native",
+        condition=_one_of(*_SANDBOXES, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("execution.sandbox", *_SANDBOXES)},
+    ),
+    Validator("execution.sandbox_timeout", default=30, is_type_of=int, gt=0),
+    Validator("execution.execd.url", default=""),
+    Validator("execution.execd.api_key", default=""),
+    Validator("execution.execd.secret_dir", default=""),
+    Validator("execution.execd.verify_ssl", default=True),
+    Validator("execution.execd.package_index", default=""),
+    Validator("execution.execd.callback_url", default=""),
+    Validator("execution.execd.execution_timeout", default=120, is_type_of=int, gte=0),
+    Validator("execution.e2b.lifecycle", default="per-session", is_in=list(_E2B_LIFECYCLES)),
+    Validator("execution.e2b.idle_ttl", default=600),
+    Validator("execution.e2b.max_age", default=86400),
+    Validator("execution.e2b.ttl_buffer", default=60),
+    Validator("execution.opensandbox.image", default="opensandbox/code-interpreter:v1.0.2"),
+    Validator("execution.opensandbox.entrypoint", default="/opt/opensandbox/code-interpreter.sh"),
+    # cast=str: Dynaconf parses a nested "3.11" default to a float. An env value parses to a
+    # float too, and cast=str then gives "3.1" for 3.10, so quote it:
+    # DYNACONF_EXECUTION__OPENSANDBOX__PYTHON_VERSION='"3.10"'.
+    Validator("execution.opensandbox.python_version", default="3.11", cast=str),
+    Validator("execution.opensandbox.timeout_seconds", default=600),
+    Validator("cuga_lite.nl_auto_continue", default=False),
+    Validator("cuga_lite.max_steps", default=70),
+    Validator("cuga_lite.force_autonomous_mode", default=False),
+    Validator("cuga_lite.find_tools_compact", default=False),
+    # Readers use settings.tool_calls directly, so the table must exist even when a
+    # custom settings.toml has no [tool_calls]. Defaults match the shipped values.
+    Validator("tool_calls.timeout", default=30),
+    Validator("tool_calls.max_per_run", default=256),
+    Validator("tool_calls.max_per_block", default=100),
+    Validator("tool_calls.max_per_thread", default=2000),
+    Validator("tool_calls.rejected_escalate_after", default=1),
+    Validator("tool_calls.rejected_block_after", default=2),
+    Validator("tool_calls.pagination_audit", default=True),
+    # Readers use settings.reflection directly; defaults match the shipped values.
+    Validator("reflection.enabled", default=False),
+    Validator("reflection.verify", default=False),
+    Validator("reflection.verify_timeout", default=60),
+    Validator("reflection.context_fraction", default=0.70),
+    Validator("reflection.verify_context_fraction", default=0.70),
+    Validator(
+        "advanced_features.strip_harmony_control_tokens",
+        default="auto",
+        condition=_harmony_mode,
+        messages={
+            "condition": _one_of_message("advanced_features.strip_harmony_control_tokens", *_HARMONY_MODES)
+        },
+    ),
     Validator("features.chat", default=True),
     Validator("playwright_args", default=[]),
     Validator("server_ports.registry_host", default=None),
     Validator("server_ports.apis_host", default=None),
-    Validator("server_ports.demo_server_startup_max_retries", default=360),
     Validator("storage.mode", default="local"),
     Validator("storage.local_db_path", default=""),
     Validator("storage.postgres_url", default=""),
@@ -230,11 +321,14 @@ validators = [
     Validator("storage.checkpoint_prune_interval_minutes", default=60, gte=1),
     Validator("service.instance_id", default=""),
     Validator("service.tenant_id", default=""),
-    Validator("secrets.mode", default="local"),
-    Validator("secrets.force_env", default=False),
-    Validator("secrets.db_encryption_key_env", default="CUGA_SECRET_KEY"),
+    # env: env vars only (the shipped default); local: Vault, AWS, DB, then env; vault: Vault, then env.
+    Validator(
+        "secrets.mode",
+        default="env",
+        is_in=list(_SECRETS_MODES),
+        messages={"operations": _one_of_message("secrets.mode", *_SECRETS_MODES)},
+    ),
     Validator("secrets.vault_addr", default=""),
-    Validator("secrets.vault_token_env", default="VAULT_TOKEN"),
     Validator("secrets.vault_auth_method", default=""),
     Validator("secrets.vault_k8s_role", default=""),
     Validator("secrets.vault_k8s_mount_path", default="kubernetes"),
@@ -244,12 +338,14 @@ validators = [
     Validator("secrets.vault_mount", default="secret"),
     Validator("secrets.vault_kv_version", default=""),
     Validator("secrets.vault_secret_path", default=""),
-    Validator("secrets.vault_write_enabled", default=False),
     Validator("secrets.personal_keys_enabled", default=False),
     Validator("secrets.personal_keys_vault_base", default=""),
     Validator("secrets.personal_keys_cache_seconds", default=60),
     Validator("secrets.personal_keys_owner_claim", default="sub"),
     Validator("secrets.aws_region", default=""),
+    # References: resolved from the named env var at load (None when it is unset).
+    Validator("secrets.db_encryption_key", default="env://CUGA_SECRET_KEY"),
+    Validator("secrets.vault_token", default="env://VAULT_TOKEN"),
     Validator("auth.enabled", default=False),
     # Decision 1 / Option A: with auth off, same-machine callers may reach the secrets
     # and management APIs; remote callers may not. True keeps local/dev/demo installs
@@ -262,8 +358,6 @@ validators = [
     Validator("auth.session_max_age", default=3600),
     Validator("auth.jwks_cache_ttl", default=3600),
     Validator("auth.require_https", default=False),
-    Validator("auth.ssl_keyfile", default=""),
-    Validator("auth.ssl_certfile", default=""),
     Validator("auth.oidc_skip_verify", default=False),
     Validator("auth.oidc_ca_bundle", default=""),
     Validator("auth.iam_proxy_url", default=""),
@@ -275,20 +369,36 @@ validators = [
     Validator("mcp_gateway.allowed_hosts", default=[]),
     Validator("skills.enabled", default=False),
     Validator("skills.root", default="cuga", is_in=["cuga", "agents", "global_agents", "global_cuga"]),
-    # Phase 6: explicit execution axes — override advanced_features when set.
-    # None (default) means "read from advanced_features" (full backward-compat).
-    Validator("execution.python_backend", default=None),
-    Validator("execution.shell_backend", default=None),
-    Validator("execution.filesystem_backend", default=None),
-    Validator("execution.workspace_root", default=None),
+    # Explicit execution axes, read case-insensitively like the router; "" (shipped) means unset.
+    # python_backend "": local, or execd when execution.sandbox = "execd".
+    # shell_backend "none" (shipped) means no shell tools; "sandbox" follows execution.sandbox.
+    Validator(
+        "execution.python_backend",
+        default="",
+        condition=_one_of(*_PYTHON_BACKENDS, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("execution.python_backend", *_PYTHON_BACKENDS)},
+    ),
+    Validator(
+        "execution.shell_backend",
+        default="none",
+        condition=_one_of(*_SHELL_BACKENDS, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("execution.shell_backend", *_SHELL_BACKENDS)},
+    ),
+    Validator(
+        "execution.filesystem_backend",
+        default="",
+        condition=_one_of(*_FILESYSTEM_BACKENDS, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("execution.filesystem_backend", *_FILESYSTEM_BACKENDS)},
+    ),
+    Validator("execution.workspace_root", default=""),
     Validator("advanced_features.builtin_tools", default=["knowledge"]),
-    Validator("advanced_features.cuga_lite_bind_tools_tool_names", default=[]),
-    Validator("advanced_features.cuga_lite_bind_tools_max_count", default=128),
-    Validator("advanced_features.cuga_lite_bind_tools_pad_to_cap", default=False),
+    Validator("cuga_lite.bind_tools.tool_names", default=[]),
+    Validator("cuga_lite.bind_tools.max_count", default=128),
+    Validator("cuga_lite.bind_tools.pad_to_cap", default=False),
     # Native function-calling execution mode + step discipline (both default off).
-    Validator("advanced_features.cuga_lite_execution_mode", default="codeact"),
-    Validator("advanced_features.cuga_lite_step_discipline", default="off"),
-    Validator("advanced_features.cuga_lite_fc_prompt_fragments", default=[]),
+    Validator("cuga_lite.execution_mode", default="codeact"),
+    Validator("cuga_lite.step_discipline", default="off"),
+    Validator("cuga_lite.fc_prompt_fragments", default=[]),
     # Read at prepare_node without a getattr guard; without this a settings.toml
     # missing the key raises AttributeError mid-run instead of using the default.
     Validator("advanced_features.shortlisting_tool_threshold", default=35),
@@ -304,7 +414,7 @@ validators = [
     Validator("shortlister.embedding_provider", default="local"),
     Validator("shortlister.embedding_model", default="BAAI/bge-small-en-v1.5"),
     # Evolve integration
-    Validator("evolve.enabled", default=False),
+    Validator("evolve.enabled", default=True),
     Validator("evolve.url", default="http://127.0.0.1:8201/sse"),
     Validator("evolve.mode", default="auto"),
     Validator("evolve.app_name", default="evolve"),
@@ -315,13 +425,13 @@ validators = [
     Validator("connections.llm_http_timeout", default=DEFAULT_LLM_HTTP_TIMEOUT),
     Validator("llm.model_file", default=DEFAULT_MODEL_FILE),
     Validator("llm.model_name", default=""),
-    Validator("llm.reasoning_effort", default=""),
     Validator("server.host", default="127.0.0.1"),
+    Validator("server.ssl_keyfile", default="env://SSL_KEYFILE"),
+    Validator("server.ssl_certfile", default="env://SSL_CERTFILE"),
     Validator("advanced_features.use_legacy_execution", default=False),
     Validator("evolve.inherit_llm", default=True),
     Validator("events.enabled", default=False),
-    Validator("final_answer.instruction_set", default="default"),
-    Validator("final_answer.instructions_base_path", default="./configurations/instructions"),
+    Validator("final_answer.instructions_file", default=""),
     # LiteLLM retry resilience
     Validator("llm.resilience.deadline_s", default=120, gt=0),
     Validator("llm.resilience.max_backoff_s", default=30, gt=0),
@@ -337,17 +447,23 @@ validators = [
     Validator("agent_spawn.max_task_chars", default=0, is_type_of=int, gte=0),
     Validator("agent_spawn.default_mode", default="sync", is_in=["sync", "async"]),
     Validator("agent_spawn.default_share_workspace", default=False),
-    Validator(
-        "advanced_features.sandbox_execution_timeout",
-        default=30,
-        is_type_of=int,
-        gt=0,
-    ),
     Validator("supervisor.enabled", default=False),
     Validator("supervisor.delegation_execution_timeout", default=300, is_type_of=int, gt=0),
     Validator("supervisor.registry_enabled", default=False),
     Validator("supervisor.roster_path", default=""),
-    Validator("supervisor.sub_agent_memory_scope", default="conversation"),
+    # normalize_memory_scope() lowercases it; "" means conversation.
+    Validator(
+        "supervisor.sub_agent_memory_scope",
+        default="conversation",
+        condition=_one_of(*_MEMORY_SCOPES, case_insensitive=True, empty=True),
+        messages={"condition": _one_of_message("supervisor.sub_agent_memory_scope", *_MEMORY_SCOPES)},
+    ),
+    Validator(
+        "supervisor.pass_variables_a2a",
+        default=False,
+        condition=_bool_or_01,
+        messages={"condition": "supervisor.pass_variables_a2a must be true or false but it is {value!r}"},
+    ),
 ]
 
 EVAL_CONFIG_TOML_PATH = _find_config_file("eval_config.toml", "EVAL_CONFIG_TOML_PATH")
@@ -454,19 +570,53 @@ def _warn_unused_local_siblings() -> None:
             )
 
 
+def normalized_sandbox(value: object) -> str:
+    """``execution.sandbox`` as ExecutionRouter reads it: stripped, lower case, unset or ``""`` = ``"native"``."""
+    return (str(value).strip() if value is not None else "").lower() or "native"
+
+
 def _apply_sandbox_platform_fallback(obj) -> None:
-    """sandbox_mode="native" requires macOS (sandbox-exec); fall back to "local" elsewhere."""
-    advanced = obj.get("advanced_features")
-    configured = advanced.get("sandbox_mode", "opensandbox") if advanced else "opensandbox"
+    """execution.sandbox="native" requires macOS (sandbox-exec); fall back to "local" elsewhere."""
+    execution = obj.get("execution")
+    configured = normalized_sandbox(execution.get("sandbox") if execution else None)
     if configured == "native" and platform != "darwin":
         logger.info(
-            f"sandbox_mode='native' requires macOS; current platform is {platform!r}. "
-            "Falling back to sandbox_mode='local'."
+            f"execution.sandbox='native' requires macOS; current platform is {platform!r}. "
+            "Falling back to execution.sandbox='local'."
         )
-        obj.set("advanced_features.sandbox_mode", "local")
+        obj.set("execution.sandbox", "local")
 
 
-POST_LOAD_STEPS = [warn_removed_env_names, _apply_sandbox_platform_fallback, resolve_references]
+_SECRETS_MODE_SOURCES = {
+    "local": "Vault and AWS (when configured), the DB secrets store, then env vars",
+    "vault": "Vault, then env vars",
+}
+_logged_secrets_mode: list[str] = []  # the mode seen by the last load
+
+
+def _log_secrets_mode(obj) -> None:
+    """Log the mode when ``secrets.mode`` is not ``env``; a settings file or env var may set it."""
+    secrets = obj.get("secrets")
+    mode = str((secrets.get("mode") if secrets else None) or "env").strip().lower()
+    if _logged_secrets_mode[-1:] == [mode]:
+        return  # reloads log again only when the mode changes
+    _logged_secrets_mode[:] = [mode]
+    source = _SECRETS_MODE_SOURCES.get(mode)
+    if source is None:
+        return
+    logger.info(
+        f"secrets.mode = {mode!r}: secrets are resolved from {source}. Set secrets.mode = 'env' for env vars only."
+    )
+
+
+POST_LOAD_STEPS = [
+    warn_removed_env_names,
+    functools.partial(warn_removed_settings, user_layer=_is_user_layer),
+    functools.partial(stop_on_removed_isolation_settings, user_layer=_is_user_layer),
+    _apply_sandbox_platform_fallback,
+    resolve_references,
+    _log_secrets_mode,
+]
 
 settings, _phase_two_state = make_layered_settings(
     _phase_two_layers,
@@ -538,11 +688,11 @@ _validate_settings()
 
 def apply_litellm_local_model_cost_map(enabled: bool) -> None:
     """
-    Bridge Dynaconf observability.litellm_local_model_cost_map to LiteLLM's native env.
+    Bridge Dynaconf llm.litellm_local_model_cost_map to LiteLLM's native env.
 
     LiteLLM only treats LITELLM_LOCAL_MODEL_COST_MAP as local when its value.lower()
     == "true". Settings win over any pre-existing native env value.
-    Override via DYNACONF_OBSERVABILITY__LITELLM_LOCAL_MODEL_COST_MAP.
+    Override via DYNACONF_LLM__LITELLM_LOCAL_MODEL_COST_MAP.
     """
     if enabled:
         os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -553,7 +703,7 @@ def apply_litellm_local_model_cost_map(enabled: bool) -> None:
 def _apply_cost_map_setting() -> None:
     try:
         apply_litellm_local_model_cost_map(
-            bool(getattr(getattr(settings, "observability", None), "litellm_local_model_cost_map", True))
+            bool(getattr(getattr(settings, "llm", None), "litellm_local_model_cost_map", True))
         )
     except Exception:
         pass
@@ -629,16 +779,36 @@ def get_tenant_id() -> str:
 
 
 def resolved_benchmark() -> str:
-    """Benchmark profile (e.g. ``appworld``, ``default``).
+    """Benchmark profile (e.g. ``appworld``, ``default``) from ``evaluation.benchmark``.
 
-    Prefer ``DYNACONF_ADVANCED_FEATURES__BENCHMARK`` from the process environment so
-    values set in the shell or via ``os.environ`` after ``cuga.config`` is imported
-    still apply; then fall back to :attr:`settings.advanced_features.benchmark`.
+    Reads through :data:`settings`, so ``DYNACONF_EVALUATION__BENCHMARK`` and the
+    settings files apply the usual way. A missing or blank value means ``default``.
     """
-    val = os.environ.get("DYNACONF_ADVANCED_FEATURES__BENCHMARK")
-    if val is not None and str(val).strip():
-        return str(val).strip()
-    return str(getattr(getattr(settings, "advanced_features", None), "benchmark", None) or "default")
+    val = getattr(getattr(settings, "evaluation", None), "benchmark", None)
+    return str(val).strip() if val is not None and str(val).strip() else "default"
+
+
+def _server_file_setting(key: str) -> str:
+    """``server.<key>`` as a stripped path; an ``env://NAME`` value the load did not resolve is read from env."""
+    value = getattr(getattr(settings, "server", None), key, None)
+    text = str(value).strip() if value is not None else ""
+    name = env_reference_name(text) if text else None
+    return (os.environ.get(name) or "").strip() if name else text
+
+
+def server_ssl_files() -> tuple[str, str] | None:
+    """``(keyfile, certfile)`` when both ``server.ssl_keyfile`` and ``server.ssl_certfile`` are set, else ``None``.
+
+    Shipped as ``env://SSL_KEYFILE`` / ``env://SSL_CERTFILE``; when both are set the CUGA servers serve HTTPS.
+    """
+    keyfile = _server_file_setting("ssl_keyfile")
+    certfile = _server_file_setting("ssl_certfile")
+    if keyfile and certfile:
+        return keyfile, certfile
+    if keyfile or certfile:
+        missing = "server.ssl_certfile" if keyfile else "server.ssl_keyfile"
+        _warn_once(f"Only one TLS file is set; {missing} is empty, so the CUGA servers serve plain HTTP.")
+    return None
 
 
 if __name__ == "__main__":

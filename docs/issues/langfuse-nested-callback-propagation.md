@@ -1,6 +1,6 @@
 ## Problem
 
-When `advanced_features.langfuse_tracing=true`, a single `CugaAgent.invoke()` run can produce **multiple root traces** in Langfuse instead of one tree. Generations from nested LLM calls appear as siblings or separate roots, not children of the main run.
+When `observability.tracing = "langfuse"`, a single `CugaAgent.invoke()` run can produce **multiple root traces** in Langfuse instead of one tree. Generations from nested LLM calls appear as siblings or separate roots, not children of the main run.
 
 This affects **standalone cuga-agent** (server, SDK, policy output formatting) and is amplified by eval harnesses that also open an outer span (see [cuga-eval#28](https://github.com/cuga-project/cuga-eval/issues/28)).
 
@@ -64,7 +64,7 @@ Key assertions:
 
 ## Manual verification (Langfuse UI — optional but convincing)
 
-**Setup:** `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, and `DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING=true`.
+**Setup:** `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, and `DYNACONF_OBSERVABILITY__TRACING=langfuse`.
 
 **Repro (cuga-agent only, no cuga-eval):**
 

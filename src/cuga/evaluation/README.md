@@ -151,7 +151,8 @@ LANGFUSE_HOST="http://localhost:3000"
 ### Update settings
 Then in `vendor/cuga-agent/src/cuga/settings.toml` update
 ```
-langfuse_tracing = true
+[observability]
+tracing = "langfuse"
 ```
 
 

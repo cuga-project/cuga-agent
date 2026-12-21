@@ -1,7 +1,7 @@
 """Tool calls to MCP gateway instances as the signed-in user.
 
 At login CUGA keeps the user's IdP access token in an encrypted cookie (``cuga_idp``, Fernet with
-``CUGA_SECRET_KEY``, bound to the session cookie it was issued with). During a chat request a provider exchanges it
+``secrets.db_encryption_key``, bound to the session cookie it was issued with). During a chat request a provider exchanges it
 at the platform IAM for a short-lived token of one gateway instance
 (``POST {iam}/api/2.0/services/<instanceId>/token``), so the gateway sees the user and checks the
 user's own role. The IdP token never leaves this process; the registry only receives the

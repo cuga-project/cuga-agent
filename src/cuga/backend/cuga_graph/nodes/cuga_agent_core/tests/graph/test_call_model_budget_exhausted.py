@@ -2,7 +2,7 @@
 
 Without this, exhaustion is 'recoverable' in a way that helps nobody: every tool
 call raises, so the model burns one full LLM call per retry until the step limit
-trips (cuga_lite_max_steps, default 70) and the task ends with
+trips (cuga_lite.max_steps, default 70) and the task ends with
 'Maximum step limit reached' — instead of the answer it could have written from
 data it already had.
 
@@ -82,7 +82,7 @@ def _mock_model(content: str):
 
 def _mock_settings():
     return SimpleNamespace(
-        advanced_features=SimpleNamespace(cuga_lite_max_steps=50),
+        cuga_lite=SimpleNamespace(max_steps=50),
         policy=SimpleNamespace(enabled=False),
     )
 

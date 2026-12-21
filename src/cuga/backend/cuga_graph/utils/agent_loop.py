@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from enum import Enum
 
 from cuga.backend.cuga_graph.state.agent_state import AgentState
+from cuga.backend.observability import tracing_is
 from cuga.backend.observability.openlit_init import set_session_attribute
 
 
@@ -586,7 +587,7 @@ class AgentLoop:
         both_none = state is None and resume is None
 
         callbacks = [TokenUsageTracker(self.tracker)]
-        if settings.advanced_features.langfuse_tracing and self.langfuse_handler is not None:
+        if tracing_is("langfuse") and self.langfuse_handler is not None:
             callbacks.insert(0, self.langfuse_handler)
 
         config = {
@@ -685,7 +686,7 @@ class AgentLoop:
             if (
                 hasattr(state, 'cuga_lite_metadata')
                 and state.cuga_lite_metadata
-                and settings.advanced_features.benchmark != "appworld"
+                and settings.evaluation.benchmark != "appworld"
             ):
                 metadata = state.cuga_lite_metadata
                 if metadata.get('policy_blocked') or metadata.get('policy_matched'):

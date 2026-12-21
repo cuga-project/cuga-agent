@@ -339,6 +339,13 @@ def validate_and_clean_code(code: str) -> tuple[str, str | None]:
     return code, None
 
 
+def _python_runs_in_e2b() -> bool:
+    """execution.python_backend = "e2b", as resolved by ExecutionRouter."""
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionRouter
+
+    return ExecutionRouter.python_backend(settings) == "e2b"
+
+
 async def run_code(
     code: str, state: AgentState, _locals: dict[str, Any] = None
 ) -> tuple[str, dict[str, Any]]:
@@ -375,7 +382,7 @@ if __name__ == "__main__":
     )
 
     # Determine execution mode
-    is_e2b = settings.advanced_features.e2b_sandbox
+    is_e2b = _python_runs_in_e2b()
     is_local = settings.features.local_sandbox
 
     logger.debug(f"Execution mode - is_e2b: {is_e2b}, is_local: {is_local}")
@@ -434,7 +441,7 @@ if __name__ == "__main__":
             f.write(code_content_for_saving)
             logger.debug(f"Wrote python file at {file_path}")
 
-    if settings.advanced_features.e2b_sandbox:
+    if is_e2b:
         # Execute in E2B sandbox using the same wrapped code format as local/docker
         result = await execute_code_in_e2b(
             code_content=code_content,
@@ -445,7 +452,7 @@ if __name__ == "__main__":
         from cuga.backend.utils.code_generator import process_python_file
 
         result = await run_local(code_content)
-        if settings.advanced_features.benchmark == "appworld":
+        if settings.evaluation.benchmark == "appworld":
             process_python_file(file_path, tracker.task_id)
 
         if result.exit_code != 0:
@@ -474,7 +481,7 @@ if __name__ == "__main__":
         ) as session:
             result = session.run(code_content)
             logger.debug(session.config)
-            if settings.advanced_features.benchmark == "appworld":
+            if settings.evaluation.benchmark == "appworld":
                 from evaluation.code_generator import process_python_file
 
                 process_python_file(file_path, tracker.task_id)

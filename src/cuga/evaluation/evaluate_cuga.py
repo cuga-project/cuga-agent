@@ -153,7 +153,7 @@ async def run_cuga(test_file_path: str, result_file_path: str) -> (List[TestCase
                 results.append(result)
                 parsed_results = parse_test_results([task], [result])
                 save_test_results(parsed_results, result_file_path)
-                # Extract langfuse trace ID (applicable only if `langfuse_tracing=true` in settings)
+                # Extract langfuse trace ID (applicable only if `observability.tracing = "langfuse"` in settings)
                 langfuse_trace_id = agent_runner.agent_loop_obj.get_langfuse_trace_id()
                 langfuse_handler = LangfuseTraceHandler(langfuse_trace_id)
                 langfuse_data = await langfuse_handler.get_langfuse_data()

@@ -124,7 +124,7 @@ def _exercise():
             LANGFUSE_TIMEOUT="2",
             OPENAI_API_KEY="test",
             OPENAI_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1",
-            DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING="true",
+            DYNACONF_OBSERVABILITY__TRACING="langfuse",
         )
         # A failed fixture must never fall through to a real model/telemetry endpoint.
         import socket
@@ -318,7 +318,7 @@ def _exercise():
             with patch.dict(os.environ, {"LANGFUSE_SECRET_KEY": ""}):
                 assert not lf.enabled()
                 await agent.invoke("off", thread_id="no-key")
-            with patch.object(settings.advanced_features, "langfuse_tracing", False):
+            with patch.object(settings.observability, "tracing", "off"):
                 assert not lf.enabled()
                 await agent.invoke("off", thread_id="setting-off")
             lf.record_tool_call("no-parent", {}, "must-not-export")

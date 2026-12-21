@@ -14,8 +14,12 @@ SETTING_CLASSES: dict[str, tuple[str, str]] = {
     "connections.ssl_ca_bundle": (CONNECTION, "env://CUGA_SSL_CA_BUNDLE"),
     "storage.embedding.api_key": (SECRET, "env://STORAGE_EMBEDDING_API_KEY"),
     "storage.embedding.base_url": (CONNECTION, "env://STORAGE_EMBEDDING_BASE_URL"),
-    "skills.opensandbox_domain": (CONNECTION, "env://OPEN_SANDBOX_DOMAIN"),
+    "execution.opensandbox.domain": (CONNECTION, "env://OPEN_SANDBOX_DOMAIN"),
     "service_urls.cuga_url": (CONNECTION, "env://CUGA_URL"),
     "service_urls.backend_url": (CONNECTION, "env://CUGA_BACKEND_URL"),
     "service_urls.api_base": (CONNECTION, "env://CUGA_API_BASE"),
+    "server.ssl_keyfile": (CONNECTION, "env://SSL_KEYFILE"),
+    "server.ssl_certfile": (CONNECTION, "env://SSL_CERTFILE"),
+    "secrets.db_encryption_key": (SECRET, "env://CUGA_SECRET_KEY"),
+    "secrets.vault_token": (SECRET, "env://VAULT_TOKEN"),
 }

@@ -4,7 +4,7 @@ We don't run a real Langfuse server — instead we patch ``langfuse.get_client``
 to return a spy and assert on the exact ``start_observation`` call. This
 covers:
 
-  * gating on ``advanced_features.langfuse_tracing`` (no client even
+  * gating on ``observability.tracing = "langfuse"`` (no client even
     constructed when tracing is off, which avoids the "no public_key"
     warning that pollutes logs)
   * span name + shape (input/output/metadata) for skill dispatch
@@ -25,13 +25,11 @@ from cuga.backend.slash_commands import build_slash_registry, parse_and_dispatch
 pytestmark = pytest.mark.unit
 
 
-def _patch_settings(monkeypatch, *, langfuse_tracing: bool) -> None:
-    """Toggle the ``advanced_features.langfuse_tracing`` flag the dispatcher reads."""
+def _patch_settings(monkeypatch, *, tracing: str) -> None:
+    """Set the ``observability.tracing`` backend the dispatcher reads."""
     from cuga.config import settings
 
-    monkeypatch.setattr(
-        settings, "advanced_features", SimpleNamespace(langfuse_tracing=langfuse_tracing), raising=False
-    )
+    monkeypatch.setattr(settings.observability, "tracing", tracing)
 
 
 def _install_fake_langfuse(monkeypatch) -> MagicMock:
@@ -46,11 +44,12 @@ def _install_fake_langfuse(monkeypatch) -> MagicMock:
     return client
 
 
-def test_no_langfuse_call_when_tracing_disabled(monkeypatch):
-    """When ``langfuse_tracing`` is off the dispatcher must not even import the
+@pytest.mark.parametrize("tracing", ["off", "openlit"])
+def test_no_langfuse_call_when_tracing_disabled(monkeypatch, tracing):
+    """When ``observability.tracing`` is not ``langfuse`` the dispatcher must not even import the
     Langfuse client — that prevents the noisy "client initialized without
     public_key" warning in production logs."""
-    _patch_settings(monkeypatch, langfuse_tracing=False)
+    _patch_settings(monkeypatch, tracing=tracing)
     fake_client = _install_fake_langfuse(monkeypatch)
 
     skills = SkillRegistry([SkillEntry(name="deck", description="d", body="BODY", source="/p")])
@@ -61,7 +60,7 @@ def test_no_langfuse_call_when_tracing_disabled(monkeypatch):
 
 
 def test_emits_span_with_args_for_skill_dispatch(monkeypatch):
-    _patch_settings(monkeypatch, langfuse_tracing=True)
+    _patch_settings(monkeypatch, tracing="langfuse")
     fake_client = _install_fake_langfuse(monkeypatch)
 
     skills = SkillRegistry([SkillEntry(name="deck", description="d", body="BODY", source="/p")])
@@ -91,7 +90,7 @@ def test_langfuse_exception_is_swallowed(monkeypatch):
     transient network), the dispatcher should still return a normal result."""
     import sys
 
-    _patch_settings(monkeypatch, langfuse_tracing=True)
+    _patch_settings(monkeypatch, tracing="langfuse")
     fake_module = SimpleNamespace(get_client=MagicMock(side_effect=RuntimeError("boom")))
     monkeypatch.setitem(sys.modules, "langfuse", fake_module)
 

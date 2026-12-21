@@ -8,10 +8,10 @@ lives at the ``/functions/call`` choke point, which every execution path shares
 (the local ``call_api`` helper and the remote-sandbox injected helper both POST
 there), and escalates in two tiers:
 
-1. **Escalate** — once a signature has been rejected ``rejected_call_escalate_after``
+1. **Escalate** — once a signature has been rejected ``tool_calls.rejected_escalate_after``
    times, further rejections of the same signature get a prominent prefix telling
    the model this exact call already failed identically and must be changed.
-2. **Short-circuit** — once it has been rejected ``rejected_call_block_after``
+2. **Short-circuit** — once it has been rejected ``tool_calls.rejected_block_after``
    times, further identical calls are refused *without reaching the API*, with
    the stored error and an explicit directive. The refusal reuses the standard
    ``{"status": "exception", ...}`` shape, so clients handle it like any other
@@ -74,7 +74,7 @@ class RejectedCallGuard:
 
     # ── Configuration ──────────────────────────────────────────────────────
     #
-    # Thresholds are normalized, not rejected: advanced_features has no schema
+    # Thresholds are normalized, not rejected: tool_calls has no schema
     # validation layer, and a bad value must degrade safely, never block the
     # first rejection. Negative values count as disabled (0). An ordering
     # misconfiguration (escalate >= block while both enabled) silently skips
@@ -88,25 +88,25 @@ class RejectedCallGuard:
         from cuga.config import settings
 
         try:
-            value = int(getattr(settings.advanced_features, name, default))
+            value = int(getattr(settings.tool_calls, name, default))
         except (TypeError, ValueError):
-            logger.warning(f"advanced_features.{name} is not an integer; using default {default}")
+            logger.warning(f"tool_calls.{name} is not an integer; using default {default}")
             return default
         return max(0, value)
 
     @classmethod
     def _escalate_after(cls) -> int:
-        return cls._threshold("rejected_call_escalate_after", 1)
+        return cls._threshold("rejected_escalate_after", 1)
 
     @classmethod
     def _block_after(cls) -> int:
-        block_after = cls._threshold("rejected_call_block_after", 2)
-        escalate_after = cls._threshold("rejected_call_escalate_after", 1)
+        block_after = cls._threshold("rejected_block_after", 2)
+        escalate_after = cls._threshold("rejected_escalate_after", 1)
         if block_after and escalate_after and escalate_after >= block_after:
             if not RejectedCallGuard._warned_threshold_order:
                 RejectedCallGuard._warned_threshold_order = True
                 logger.warning(
-                    f"rejected_call_escalate_after ({escalate_after}) >= rejected_call_block_after "
+                    f"tool_calls.rejected_escalate_after ({escalate_after}) >= tool_calls.rejected_block_after "
                     f"({block_after}): identical calls will be refused without ever receiving the "
                     f"escalated warning. Set escalate_after < block_after."
                 )

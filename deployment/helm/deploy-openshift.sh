@@ -293,6 +293,20 @@ echo "[${STEP}/${TOTAL_STEPS}] Deploying Helm release: ${RELEASE_NAME}"
 STORAGE_MODE="${DYNACONF_STORAGE__MODE:-local}"
 [[ "$WITH_POSTGRES" == true ]] && STORAGE_MODE=prod
 
+# secrets.force_env and secrets.vault_token_env were removed (#1288); CUGA ignores them.
+SECRETS_MODE_DEFAULT=local
+if [[ -n "${DYNACONF_SECRETS__FORCE_ENV:-}" ]]; then
+  echo "WARNING: DYNACONF_SECRETS__FORCE_ENV is removed and ignored; set DYNACONF_SECRETS__MODE instead (env, local or vault)." >&2
+  FORCE_ENV_LOWER="$(printf '%s' "${DYNACONF_SECRETS__FORCE_ENV}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  if [[ ( "$FORCE_ENV_LOWER" == true || "$FORCE_ENV_LOWER" == 1 ) && -z "${DYNACONF_SECRETS__MODE:-}" ]]; then
+    echo "WARNING: DYNACONF_SECRETS__FORCE_ENV=${DYNACONF_SECRETS__FORCE_ENV}: passing DYNACONF_SECRETS__MODE=env." >&2
+    SECRETS_MODE_DEFAULT=env
+  fi
+fi
+if [[ -n "${DYNACONF_SECRETS__VAULT_TOKEN_ENV:-}" ]]; then
+  echo "WARNING: DYNACONF_SECRETS__VAULT_TOKEN_ENV is removed and ignored; set DYNACONF_SECRETS__VAULT_TOKEN=env://${DYNACONF_SECRETS__VAULT_TOKEN_ENV} instead." >&2
+fi
+
 HELM_ARGS=(
   upgrade --install "${RELEASE_NAME}" "${CHART_PATH}"
   --namespace "${NAMESPACE}"
@@ -312,12 +326,12 @@ HELM_ARGS=(
   --set "env.DYNACONF_AUTH__OIDC_CA_BUNDLE=${DYNACONF_AUTH__OIDC_CA_BUNDLE:-}"
   --set "env.DYNACONF_AUTH__ROLE_TOKEN_SOURCE=${DYNACONF_AUTH__ROLE_TOKEN_SOURCE:-auto}"
   --set "env.DYNACONF_STORAGE__MODE=${STORAGE_MODE}"
-  --set "env.DYNACONF_SECRETS__FORCE_ENV=${DYNACONF_SECRETS__FORCE_ENV:-false}"
+  --set "env.DYNACONF_SECRETS__MODE=${DYNACONF_SECRETS__MODE:-${SECRETS_MODE_DEFAULT}}"
   --set "env.DYNACONF_SECRETS__VAULT_SKIP_VERIFY=${DYNACONF_SECRETS__VAULT_SKIP_VERIFY:-false}"
   --set "env.DYNACONF_UI__HIDE_CUGA_LOGO=${DYNACONF_UI__HIDE_CUGA_LOGO:-false}"
   --set "env.DYNACONF_UI__BRAND_NAME=${DYNACONF_UI__BRAND_NAME:-}"
   --set "env.CUGA_DEMO_MODE=${CUGA_DEMO_MODE:-default}"
-  --set "env.DYNACONF_OBSERVABILITY__OPENLIT=${DYNACONF_OBSERVABILITY__OPENLIT:-false}"
+  --set "env.DYNACONF_OBSERVABILITY__TRACING=${DYNACONF_OBSERVABILITY__TRACING:-off}"
   --set "env.OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
   --set "route.enabled=true"
 )
@@ -327,7 +341,6 @@ if [[ "$WITH_VAULT" == true ]]; then
   HELM_ARGS+=(
     "--set" "env.DYNACONF_SECRETS__MODE=vault"
     "--set" "env.DYNACONF_SECRETS__VAULT_ADDR=${VAULT_ADDR:-${VAULT_INTERNAL_ADDR}}"
-    "--set" "env.DYNACONF_SECRETS__VAULT_TOKEN_ENV=VAULT_TOKEN"
   )
 fi
 
@@ -337,9 +350,6 @@ fi
 
 if [[ -n "${DYNACONF_SECRETS__VAULT_ADDR:-}" ]]; then
   HELM_ARGS+=("--set" "env.DYNACONF_SECRETS__VAULT_ADDR=${DYNACONF_SECRETS__VAULT_ADDR}")
-fi
-if [[ -n "${DYNACONF_SECRETS__VAULT_TOKEN_ENV:-}" ]]; then
-  HELM_ARGS+=("--set" "env.DYNACONF_SECRETS__VAULT_TOKEN_ENV=${DYNACONF_SECRETS__VAULT_TOKEN_ENV}")
 fi
 if [[ -n "${DYNACONF_SECRETS__VAULT_MOUNT:-}" ]]; then
   HELM_ARGS+=("--set" "env.DYNACONF_SECRETS__VAULT_MOUNT=${DYNACONF_SECRETS__VAULT_MOUNT}")
@@ -374,6 +384,14 @@ fi
 
 if [[ -n "${VAULT_TOKEN:-}" ]]; then
   HELM_ARGS+=("--set" "env.VAULT_TOKEN=_")
+fi
+# Only an env://NAME reference is forwarded: a literal token would land in the Deployment spec.
+if [[ -n "${DYNACONF_SECRETS__VAULT_TOKEN:-}" ]]; then
+  if [[ "${DYNACONF_SECRETS__VAULT_TOKEN}" == env://* ]]; then
+    HELM_ARGS+=("--set" "env.DYNACONF_SECRETS__VAULT_TOKEN=${DYNACONF_SECRETS__VAULT_TOKEN}")
+  else
+    echo "WARNING: DYNACONF_SECRETS__VAULT_TOKEN is not an env://NAME reference and is not forwarded; put the token in VAULT_TOKEN." >&2
+  fi
 fi
 
 if [[ -n "${DYNACONF_AUTH__IAM_PROXY_URL:-}" ]]; then

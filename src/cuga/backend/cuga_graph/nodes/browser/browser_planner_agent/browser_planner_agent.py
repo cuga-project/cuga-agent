@@ -130,5 +130,5 @@ class BrowserPlannerAgent(BaseAgent):
                 format_instructions=BaseAgent.get_format_instructions(parser),
             ),
             llm=llm_manager.get_model(dyna_model),
-            use_vision_effective=settings.advanced_features.use_vision and model_supports_vision(dyna_model),
+            use_vision_effective=settings.browser.use_vision and model_supports_vision(dyna_model),
         )

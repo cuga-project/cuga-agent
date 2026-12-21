@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 import re
 import threading
 from datetime import datetime
@@ -39,15 +38,14 @@ def _parse_tags(val: Any) -> dict[str, Any] | None:
 
 
 def _fernet():
-    from cuga.config import settings
+    """Fernet on ``secrets.db_encryption_key``, or None when the key is unset or not a Fernet key."""
+    from cuga.backend.secrets.keys import db_encryption_key
 
-    sec = getattr(settings, "secrets", None)
-    key_env = getattr(sec, "db_encryption_key_env", "CUGA_SECRET_KEY") if sec else "CUGA_SECRET_KEY"
-    key_b64 = os.environ.get(key_env)
+    key_b64 = db_encryption_key()
     if not key_b64:
         return None
     try:
-        return Fernet(key_b64.encode() if isinstance(key_b64, str) else key_b64)
+        return Fernet(key_b64.encode())
     except Exception:
         return None
 
@@ -108,7 +106,7 @@ async def get_secret(
     agent_id = agent_id or "*"
     fernet = _fernet()
     if not fernet:
-        logger.warning("CUGA_SECRET_KEY not set; cannot decrypt DB secrets")
+        logger.warning("secrets.db_encryption_key (CUGA_SECRET_KEY) not set; cannot decrypt DB secrets")
         return None
     store = _get_store()
     try:
@@ -211,7 +209,9 @@ async def set_secret(
     store = _get_store()
     fernet = _fernet()
     if not fernet:
-        raise RuntimeError("CUGA_SECRET_KEY must be set to use the DB secrets backend")
+        raise RuntimeError(
+            "secrets.db_encryption_key (CUGA_SECRET_KEY) must be set to use the DB secrets backend"
+        )
     encrypted = fernet.encrypt(value.encode("utf-8"))
     now = datetime.utcnow().isoformat()
     tags_json = json.dumps(tags) if tags else None

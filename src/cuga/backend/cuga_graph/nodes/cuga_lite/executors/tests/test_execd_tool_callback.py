@@ -176,7 +176,7 @@ async def test_policy_wrapper_runs_because_the_namespace_callable_is_what_is_cal
 async def test_call_budget_is_charged_in_the_block_context(cuga_server, monkeypatch):
     """Calls from the sandbox count against the block's budget, set up by the turn before the block was sent."""
     url, _ = cuga_server
-    monkeypatch.setattr(settings.advanced_features, "max_tool_calls_per_block", 2, raising=False)
+    monkeypatch.setattr(settings.tool_calls, "max_per_block", 2, raising=False)
 
     async def ping():
         return "pong"
@@ -198,7 +198,7 @@ async def test_in_kernel_tools_are_charged_against_the_budget(cuga_server, monke
     from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import execd_executor, kernel_templates
 
     url, seen = cuga_server
-    monkeypatch.setattr(settings.advanced_features, "max_tool_calls_per_block", 2, raising=False)
+    monkeypatch.setattr(settings.tool_calls, "max_per_block", 2, raising=False)
 
     ToolCallTracker.seed_call_budget(0)
     ToolCallTracker.seed_block_budget()
@@ -333,12 +333,10 @@ async def test_oversized_result_is_an_error_not_a_payload(monkeypatch):
 
 
 def test_callback_url_is_only_the_explicit_setting(monkeypatch):
-    monkeypatch.setattr(
-        settings.advanced_features, "sandbox_callback_url", "http://cuga.ns.svc:7860/", raising=False
-    )
+    monkeypatch.setattr(settings.execution.execd, "callback_url", "http://cuga.ns.svc:7860/", raising=False)
     assert tool_callback.callback_url() == "http://cuga.ns.svc:7860"
     # function_call_host names the tool registry, not this server: no fallback to it (item 26).
-    monkeypatch.setattr(settings.advanced_features, "sandbox_callback_url", "", raising=False)
+    monkeypatch.setattr(settings.execution.execd, "callback_url", "", raising=False)
     monkeypatch.setattr(settings.server_ports, "function_call_host", "http://registry:8001", raising=False)
     assert tool_callback.callback_url() == ""
 

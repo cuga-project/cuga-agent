@@ -275,6 +275,7 @@ class TestExecuteInE2BSandbox:
 class TestEvalWithToolsAsyncE2B:
     """Test suite for eval_with_tools_async with E2B integration."""
 
+    @pytest.mark.unit
     @pytest.mark.asyncio
     async def test_eval_with_e2b_enabled(self):
         """Test eval_with_tools_async routes to E2B when enabled."""
@@ -285,10 +286,9 @@ class TestEvalWithToolsAsyncE2B:
             'cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor.settings'
         ) as mock_settings:
             with patch.object(CodeExecutor, '_get_e2b_executor') as mock_get_executor:
-                mock_settings.advanced_features.e2b_sandbox = True
-                mock_settings.advanced_features.code_executor_keep_last_n = -1
+                mock_settings.execution.python_backend = "e2b"
                 mock_settings.advanced_features.execution_output_max_length = 10000
-                mock_settings.advanced_features.sandbox_execution_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
+                mock_settings.execution.sandbox_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
 
                 mock_executor = MagicMock()
                 mock_executor.execute_for_cuga_lite = AsyncMock(return_value=("42", {'result': 42}))
@@ -315,6 +315,7 @@ class TestEvalWithToolsAsyncE2B:
                 assert "## result" in output
                 assert "Value Preview: 42" in output
 
+    @pytest.mark.unit
     @pytest.mark.asyncio
     async def test_eval_with_e2b_disabled(self):
         """Test local execution when E2B is disabled."""
@@ -324,10 +325,9 @@ class TestEvalWithToolsAsyncE2B:
         with patch(
             'cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor.settings'
         ) as mock_settings:
-            mock_settings.advanced_features.e2b_sandbox = False
-            mock_settings.advanced_features.code_executor_keep_last_n = -1
+            mock_settings.execution.python_backend = "local"
             mock_settings.advanced_features.execution_output_max_length = 10000
-            mock_settings.advanced_features.sandbox_execution_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
+            mock_settings.execution.sandbox_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
             # Skills off so `_internal_re` isn't injected — keeps `context_locals`
             # empty for this test's bare `y = 20` code, letting the
             # validate_context_usage short-circuit trigger.
@@ -382,6 +382,7 @@ result = 42"""
 class TestE2BWithVariablesAndTools:
     """Test suite for E2B execution with variables and async tool functions."""
 
+    @pytest.mark.unit
     @pytest.mark.asyncio
     async def test_e2b_with_variables_and_tools(self):
         """Test that E2B execution can access variables and call async tools from _locals."""
@@ -441,10 +442,9 @@ print("Done")  # Prevent auto-print of last line
             'cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor.settings'
         ) as mock_settings:
             with patch.object(CodeExecutor, '_get_e2b_executor') as mock_get_executor:
-                mock_settings.advanced_features.e2b_sandbox = True
-                mock_settings.advanced_features.code_executor_keep_last_n = -1
+                mock_settings.execution.python_backend = "e2b"
                 mock_settings.advanced_features.execution_output_max_length = 10000
-                mock_settings.advanced_features.sandbox_execution_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
+                mock_settings.execution.sandbox_timeout = 30  # sentinel — any positive number works; value is unused since the test code runs in microseconds
 
                 # Mock E2B executor
                 mock_executor = MagicMock()

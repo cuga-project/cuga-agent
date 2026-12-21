@@ -362,7 +362,7 @@ class ApiRegistry:
 
             # Check if this is an /auth/token endpoint call and update stored token
             # Only do this when benchmark is "appworld"
-            if settings.advanced_features.benchmark == "appworld":
+            if settings.evaluation.benchmark == "appworld":
                 # Get API info to check the path
                 try:
                     apis = await self.show_apis_for_app(app_name)

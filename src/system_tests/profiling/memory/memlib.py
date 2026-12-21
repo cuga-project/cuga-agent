@@ -249,7 +249,7 @@ def capture_config() -> dict:
     - ``policy_enabled``   — ``DYNACONF_POLICY__ENABLED``
     - ``knowledge_enabled``— ``DYNACONF_KNOWLEDGE__ENABLED``
     - ``embeddings_provider`` — ``DYNACONF_KNOWLEDGE__EMBEDDINGS__PROVIDER``
-    - ``observability``    — ``DYNACONF_OBSERVABILITY__OPENLIT``
+    - ``observability``    — ``DYNACONF_OBSERVABILITY__TRACING`` is ``openlit``
     - ``python_malloc``    — ``PYTHONMALLOC``
     """
     # Derive LLM platform from the model config filename (e.g. "settings.openai.toml" → "openai")
@@ -262,7 +262,7 @@ def capture_config() -> dict:
         "policy_enabled": os.environ.get("DYNACONF_POLICY__ENABLED", "").lower() not in ("false", "0", ""),
         "knowledge_enabled": os.environ.get("DYNACONF_KNOWLEDGE__ENABLED", "").lower() in ("true", "1"),
         "embeddings_provider": os.environ.get("DYNACONF_KNOWLEDGE__EMBEDDINGS__PROVIDER", "fastembed"),
-        "observability": os.environ.get("DYNACONF_OBSERVABILITY__OPENLIT", "").lower() in ("true", "1"),
+        "observability": os.environ.get("DYNACONF_OBSERVABILITY__TRACING", "").strip().lower() == "openlit",
         "python_malloc": os.environ.get("PYTHONMALLOC", ""),
     }
 

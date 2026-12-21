@@ -1,157 +1,101 @@
+[browser]
+# Browser settings (were in [advanced_features] and [demo_mode]).
+start_url = "https://opensource-demo.orangehrmlive.com/web/index.php/auth/login"
+use_vision = true
+use_extension = false
+
 [page_understanding]
 transformer_path = "cuga.backend.browser_env.page_understanding.pu_transform.PageUnderstandingV1"
-demo_nocodeui_pu = false
 
 [evaluation]
 max_steps = 55
-
-[demo_mode]
-start_url = "https://opensource-demo.orangehrmlive.com/web/index.php/auth/login"
+# Moved here by the settings clean-up:
+benchmark = "default"
+# When benchmark is appworld: use plain `answer:` completion prompts (no JSON) for final formatting
+appworld_final_answer_plain = true
 
 [features]
 cuga_mode = "balanced"
 
 [advanced_features]
-web_arena_eval = false
-use_vision = true
 tracker_enabled = false
 use_legacy_execution = false  # Chat agent uses the legacy (regular chat) execution path
 run_receipt = false  # Attach a per-run token/cost/timing receipt to SDK InvokeResult (backend/cuga_graph/utils/run_receipt.py)
 # Enable native LiteLLM prompt caching for supported models. A compatible custom gateway
 # requires prompt_caching = true in its individual model configuration.
 litellm_prompt_caching = false  # Env: DYNACONF_ADVANCED_FEATURES__LITELLM_PROMPT_CACHING
-langfuse_tracing = false
 wxo_integration = false
-benchmark = "default"
-# When benchmark is appworld: use plain `answer:` completion prompts (no JSON) for final formatting
-appworld_final_answer_plain = true
 mode = 'api'
-use_extension = false
 shortlisting_tool_threshold = 35  # Enable find_tools if total number of tools exceeds this threshold
-cuga_lite_enable_few_shots = true  # MCP few-shots: prompt block + few-shot chat prefix (set false to disable)
 enable_todos = false  # Enable todos feature for complex multi-step task management
-reflection_enabled = false
-pre_execute_verify_enabled = false  # Independent of reflection; eval can hold VERIFY without dropping PLAN reflection
-# pre_execute_verify_timeout = 60  # Seconds for the VERIFY model call before the block runs unverified (default 60). Env: DYNACONF_ADVANCED_FEATURES__PRE_EXECUTE_VERIFY_TIMEOUT
-# Share of the model's context window that reflection / VERIFY inputs may fill (0 < x <= 1). Lower it to cut cost or latency.
-# There is no absolute prompt ceiling: lower these fractions for large-window models.
-reflection_context_fraction = 0.70  # Env: DYNACONF_ADVANCED_FEATURES__REFLECTION_CONTEXT_FRACTION
-pre_execute_verify_context_fraction = 0.70  # Env: DYNACONF_ADVANCED_FEATURES__PRE_EXECUTE_VERIFY_CONTEXT_FRACTION
 # Cache endpoint windows (OpenRouter, watsonx.ai, LiteLLM proxy, vLLM); retry failures after 30 seconds.
 # Off: use LiteLLM's bundled map and MODEL_CONTEXT_SIZES only. A model setting `context_window = N` always wins.
 # Set context_window explicitly for unknown gateway aliases or servers that do not publish their window.
 context_window_discovery = true  # Env: DYNACONF_ADVANCED_FEATURES__CONTEXT_WINDOW_DISCOVERY
 enable_filesystem_tools = false  # Enable workspace filesystem tools (read_file, write_file, etc.)
-e2b_sandbox = false           # use E2B cloud sandbox for code execution
-opensandbox_sandbox = true    # use OpenSandbox (Docker) for code execution; requires Docker + opensandbox SDK
-# Remote execd sandbox (sandbox_mode = "execd", or switched on in Manage → Code sandbox).
-# Generated Python (CugaLite and CodeAgent), shell, filesystem tools and the workspace
-# panel then run in a per-thread kernel inside the sandbox. Exception: an explicit
-# execution.python_backend wins over sandbox_mode, so python_backend = "local" keeps
-# generated Python in CUGA even with execd on; leave it unset to get sandbox isolation.
-# Do not set python_backend = "execd" on its own: with the sandbox off, Python then runs
-# in execd while files and the shell stay on the host, so code cannot see the files the
-# agent's file tools write. Turn execd on with sandbox_mode or the Manage switch instead.
-# The connection is picked automatically: the mounted secret (sandbox_secret_dir) when it carries url and api_key,
-# otherwise execd_url / execd_api_key below. Manage shows the switch only when one of them
-# is configured; it never takes a URL or key itself.
-# URL of the code-execution sandbox-api (CUGA never talks to execd directly), e.g.
-# https://sandbox-api-<tenant>.apps.<cluster>. Env: DYNACONF_ADVANCED_FEATURES__EXECD_URL,
-# or DYNACONF_ADVANCED_FEATURES__SANDBOX_URL as set by the sandbox-binding secret.
-# Required when the sandbox is on and no secret is mounted; there is no default.
-execd_url = ""
-# sandbox-api key. Empty for local dev where the sandbox is network-isolated. Plain value or a
-# secret ref (vault://, aws://, env://). Env: DYNACONF_ADVANCED_FEATURES__EXECD_API_KEY,
-# or DYNACONF_ADVANCED_FEATURES__SANDBOX_API_KEY as set by the sandbox-binding secret.
-execd_api_key = ""
-# Kubernetes secret with the sandbox connection, mounted as files. When it holds both a URL and
-# a key it is used instead of execd_url / execd_api_key. URL file:
-# url, execd_url, EXECD_URL or SANDBOX_URL; key file: api_key, apiKey,
-# execd_api_key, EXECD_API_KEY or SANDBOX_API_KEY. Re-read when the files change, so rotation needs no restart.
-# Mount it with `optional: true` so the pod starts without it; without it the sandbox is not offered.
-# Empty (default) = no secret. The deployment that mounts it sets the directory, e.g. /bindings/cuga-sandbox.
-sandbox_secret_dir = ""  # Env: DYNACONF_ADVANCED_FEATURES__SANDBOX_SECRET_DIR
-# TLS verification for execd/sandbox-api calls: true (default; system/certifi CAs), a path to a
-# CA bundle for self-signed routes, or false (insecure; dev only). Env: DYNACONF_ADVANCED_FEATURES__EXECD_VERIFY_SSL
-execd_verify_ssl = true
-# Package index for code in the execd sandbox. Empty = installs fail closed. Add its host
-# to the sandbox network policy — egress is denied by default.
-execd_package_index = ""
-# Address of this CUGA server as the execd sandbox reaches it, e.g. http://cuga.<ns>.svc:7860.
-# Every tool the agent's code calls in the sandbox is POSTed back here to {url}/sandbox/tools/call
-# and runs in CUGA (registry, MCP, SDK tools, todos, ToolGuard, call budget). Required when the
-# sandbox is on: without it no tool can be called from code. The sandbox network policy must allow egress to it.
-# Plain http:// sends block tokens, arguments and results unencrypted, and a token stays valid
-# while its block runs; use it only on a trusted network, otherwise give an https:// address.
-# Env: DYNACONF_ADVANCED_FEATURES__SANDBOX_CALLBACK_URL
-sandbox_callback_url = ""
-# Per-block wall clock in the execd sandbox, in seconds. Longer than sandbox_execution_timeout by
-# default because every tool call in the block is a round trip back to CUGA and counts against it.
-# 0 = use sandbox_execution_timeout. Env: DYNACONF_ADVANCED_FEATURES__EXECD_EXECUTION_TIMEOUT
-execd_execution_timeout = 120
-e2b_sandbox_mode = "per-session"  # E2B sandbox lifecycle: "per-session" = cache per thread_id (default), "single" = shared sandbox for all threads, "per-call" = new sandbox each call
-e2b_sandbox_idle_ttl = 600  # Idle timeout in seconds (default: 10 min) - sandbox expires after this much idle time
-e2b_sandbox_max_age = 86400  # Max age for "single" mode in seconds (24h, 0 = disabled) - prevents week-old sandboxes
-e2b_sandbox_ttl_buffer = 60  # Safety buffer in seconds before E2B timeout (default: 60s)
-e2b_cleanup_on_create = true  # Run periodic cleanup when creating new sandboxes
-e2b_cleanup_frequency = 0  # Check all sandboxes every N get_or_create calls (0 = only on create)
 message_window_limit = 500  # Maximum number of messages to keep in history (sliding window)
 max_input_length = 20000  # Maximum characters allowed in user input (prevents abuse)
-code_executor_keep_last_n = -1  # Number of variables to keep after code execution: -1 = keep all, 1 = keep last 1, 2 = keep last 2, etc.
-cuga_lite_max_steps = 70  # Maximum number of steps (call_model + sandbox cycles) before returning error
-sandbox_execution_timeout = 30  # Seconds; per-block wall clock for sandbox code execution (incl. embedded LLM calls like find_tools). Env: DYNACONF_ADVANCED_FEATURES__SANDBOX_EXECUTION_TIMEOUT
-cuga_lite_warn_suspect_args = true  # Warn (never coerce) when a CugaLite tool kwarg looks malformed for its schema: dict/list where a scalar is required (dict-as-string), or a stringized number. Diagnostic only — args forwarded unchanged. Was Change #4 coercion, now WONTFIX/detection-only (see arg_warning.py). Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_WARN_SUSPECT_ARGS
-# bind_tools: generic default is none; resolved model ``gpt-oss-20b`` uses model_runtime_profile.py
-# mode: none | find_tools | all | apps | tools | apps_and_tools  (apps_and_tools = union of app tools + listed names)
-cuga_lite_bind_tools_mode = "none"
-cuga_lite_find_tools_compact = false  # find_tools: per tool only name, description (400 chars) and parameter names. Applies only to a run whose execution mode is function_calling (the found tools are bound with their full schema there); a codeact run keeps the full result
-cuga_lite_bind_tools_apps = []  # mode=apps or apps_and_tools
-cuga_lite_bind_tools_tool_names = []  # mode=tools or apps_and_tools (StructuredTool.name)
-cuga_lite_bind_tools_include_find_tools = false  # Also bind find_tools alongside all/apps/tools/apps_and_tools
-# Cap on tools sent to LLM.bind_tools (0 disables). Over-cap triggers an LLM shortlister; failure raises.
-cuga_lite_bind_tools_max_count = 128
-# Pad shortlister output to fill the cap. Off by default for code-execution mode.
-cuga_lite_bind_tools_pad_to_cap = false
-# Execution mode: codeact (write Python, run it in the sandbox — default) | function_calling (the model
-# issues native tool_calls, the sandbox runs them and replies with ToolMessages). Alias: fc.
-# Per-invoke: config["configurable"]["cuga_lite_execution_mode"]. Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_EXECUTION_MODE
-cuga_lite_execution_mode = "codeact"
-# Step discipline, both modes: off (default) | one_tool_per_step — observe one result before the next call.
-# codeact: only the first tool call in a generated block runs (per-block cap becomes 1). function_calling: only
-# the first tool_call of a turn is attempted; the rest are answered with a "deferred" ToolMessage. Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_STEP_DISCIPLINE
-cuga_lite_step_discipline = "off"
-# Opt-in prompt fragments for function_calling mode. Known: "evidence_first" (call a tool before answering; never
-# answer from prior knowledge). Env: DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FC_PROMPT_FRAGMENTS='["evidence_first"]'
-cuga_lite_fc_prompt_fragments = []
-cuga_lite_nl_auto_continue = false  # When model returns NL with no code, LLM-classify interim vs final; if interim, simulate user "continue" and re-call model
-cuga_lite_blocked_claim_retry = true  # When an NL turn claims tools/data are unavailable but no code has executed and tools ARE bound, retry once with a corrective message instead of finalizing the false refusal (issue #610). Only active when cuga_lite_nl_auto_continue is on.
 path_segment_index = 1  # Which path segment to use for operation naming (1 = first, 2 = second, 3 = third)
-force_autonomous_mode = false
-tool_call_timeout = 30  # Timeout in seconds for tool/API calls (sandbox operations). If exceeded, raises TimeoutError
-max_tool_calls_per_run = 256  # Max tool/API calls per run — one user turn (prepare resets it), across every tool path (registry, MCP/SDK providers, plain python tools, skills, runtime fs/shell, agent delegation). 0 disables. Env: DYNACONF_ADVANCED_FEATURES__MAX_TOOL_CALLS_PER_RUN
-max_tool_calls_per_block = 100  # Max tool/API calls in ONE generated code block. Fail-fast guard, not a ceiling: breaching it is recoverable, the model reflects and retries with a fresh block budget — max_tool_calls_per_run above is what actually bounds spend. 0 disables. Env: DYNACONF_ADVANCED_FEATURES__MAX_TOOL_CALLS_PER_BLOCK
-max_tool_calls_per_thread = 2000  # Max tool/API calls per conversation, never reset. The absolute ceiling: bounds a long thread that max_tool_calls_per_run (per turn) cannot. 0 disables. Env: DYNACONF_ADVANCED_FEATURES__MAX_TOOL_CALLS_PER_THREAD
-# Rejected-call guard (#599): stops an identical API call (same endpoint + same arguments) being re-issued after the registry has definitively rejected it (4xx). Counters clear on any successful mutating call and at /api/reset (task boundary).
-rejected_call_escalate_after = 1  # After N identical rejections, further rejections of the same signature carry a prominent "[Repeated failure] ... do not re-issue unchanged" message. 0 disables escalation. Env: DYNACONF_ADVANCED_FEATURES__REJECTED_CALL_ESCALATE_AFTER
-rejected_call_block_after = 2  # After N identical rejections, further identical calls are refused WITHOUT reaching the API, returning the stored error plus an explicit directive. 0 disables short-circuiting. Env: DYNACONF_ADVANCED_FEATURES__REJECTED_CALL_BLOCK_AFTER
-# Pagination audit (#750): after each code block, a list call that returned exactly page_limit items (a full page) without the next page being requested is flagged in the execution output — models otherwise read a full page as the last page. Deterministic and advisory; the tool result itself is untouched.
-pagination_audit_enabled = true  # Env: DYNACONF_ADVANCED_FEATURES__PAGINATION_AUDIT_ENABLED
 # Strip harmony protocol control tokens (<|channel|>, <|return|>, …) from the final answer.
 # "auto" = only when the final-answer model is a gpt-oss/harmony model (other providers untouched);
 # true/false force it on/off. Env: DYNACONF_ADVANCED_FEATURES__STRIP_HARMONY_CONTROL_TOKENS
 strip_harmony_control_tokens = "auto"
 execution_output_max_length = 70000  # Maximum characters to show in execution output (prevents token overflow)
 variables_summary_max_length = 12000  # Maximum characters for the "Available Variables" prompt addendum (prevents unbounded growth as sandbox variables accumulate)
-# OpenSandbox shell tools (run_command, write_file, …) and matching prompt guidance. Opt-in: set true when using OpenSandbox shell tools.
-enable_shell_tool = false
-# Sandbox backend for shell tool execution. Options:
-#   "opensandbox" — Docker-based OpenSandbox (default; requires Docker + opensandbox_sandbox = true)
-#   "native"      — macOS sandbox-exec (no Docker; macOS only; auto-falls back to "local" on Windows/Linux)
-#   "e2b"         — E2B cloud sandbox (requires e2b_sandbox = true)
-#   "local"       — no sandbox (runs directly on host; always pairs with run_command tool approval)
-#   "execd"       — remote execd sandbox for code, shell, filesystem tools and workspace (see execd_url /
-#                   sandbox_secret_dir above). Set by the deployment, it cannot be switched off in the UI.
-sandbox_mode = "native"
+
+[cuga_lite]
+# The CugaLite agent loop (was advanced_features.cuga_lite_*).
+few_shots = true  # MCP few-shots: prompt block + few-shot chat prefix (set false to disable)
+max_steps = 70  # Maximum number of steps (call_model + sandbox cycles) before returning error
+find_tools_compact = false  # find_tools: per tool only name, description (400 chars) and parameter names. Applies only to a run whose execution mode is function_calling (the found tools are bound with their full schema there); a codeact run keeps the full result
+# Execution mode: codeact (write Python, run it in the sandbox — default) | function_calling (the model
+# issues native tool_calls, the sandbox runs them and replies with ToolMessages). Alias: fc.
+# Per-invoke: config["configurable"]["cuga_lite_execution_mode"]. Env: DYNACONF_CUGA_LITE__EXECUTION_MODE
+execution_mode = "codeact"
+# Step discipline, both modes: off (default) | one_tool_per_step — observe one result before the next call.
+# codeact: only the first tool call in a generated block runs (per-block cap becomes 1). function_calling: only
+# the first tool_call of a turn is attempted; the rest are answered with a "deferred" ToolMessage. Env: DYNACONF_CUGA_LITE__STEP_DISCIPLINE
+step_discipline = "off"
+# Opt-in prompt fragments for function_calling mode. Known: "evidence_first" (call a tool before answering; never
+# answer from prior knowledge). Env: DYNACONF_CUGA_LITE__FC_PROMPT_FRAGMENTS='["evidence_first"]'
+fc_prompt_fragments = []
+nl_auto_continue = false  # When model returns NL with no code, LLM-classify interim vs final; if interim, simulate user "continue" and re-call model
+force_autonomous_mode = false
+
+[cuga_lite.bind_tools]
+# Which tools are bound to the model with bind_tools.
+# bind_tools: generic default is none; resolved model ``gpt-oss-20b`` uses model_runtime_profile.py
+# mode: none | find_tools | all | apps | tools | apps_and_tools  (apps_and_tools = union of app tools + listed names)
+mode = "none"
+apps = []  # mode=apps or apps_and_tools
+tool_names = []  # mode=tools or apps_and_tools (StructuredTool.name)
+include_find_tools = false  # Also bind find_tools alongside all/apps/tools/apps_and_tools
+# Cap on tools sent to LLM.bind_tools (0 disables). Over-cap triggers an LLM shortlister; failure raises.
+max_count = 128
+# Pad shortlister output to fill the cap. Off by default for code-execution mode.
+pad_to_cap = false
+
+[tool_calls]
+# Budgets and guards for every tool call (registry, MCP, SDK tools, shell).
+timeout = 30  # Timeout in seconds for tool/API calls (sandbox operations). If exceeded, raises TimeoutError
+max_per_run = 256  # Max tool/API calls per run — one user turn (prepare resets it), across every tool path (registry, MCP/SDK providers, plain python tools, skills, runtime fs/shell, agent delegation). 0 disables. Env: DYNACONF_TOOL_CALLS__MAX_PER_RUN
+max_per_block = 100  # Max tool/API calls in ONE generated code block. Fail-fast guard, not a ceiling: breaching it is recoverable, the model reflects and retries with a fresh block budget — max_per_run above is what actually bounds spend. 0 disables. Env: DYNACONF_TOOL_CALLS__MAX_PER_BLOCK
+max_per_thread = 2000  # Max tool/API calls per conversation, never reset. The absolute ceiling: bounds a long thread that max_per_run (per turn) cannot. 0 disables. Env: DYNACONF_TOOL_CALLS__MAX_PER_THREAD
+# Rejected-call guard (#599): stops an identical API call (same endpoint + same arguments) being re-issued after the registry has definitively rejected it (4xx). Counters clear on any successful mutating call and at /api/reset (task boundary).
+rejected_escalate_after = 1  # After N identical rejections, further rejections of the same signature carry a prominent "[Repeated failure] ... do not re-issue unchanged" message. 0 disables escalation. Env: DYNACONF_TOOL_CALLS__REJECTED_ESCALATE_AFTER
+rejected_block_after = 2  # After N identical rejections, further identical calls are refused WITHOUT reaching the API, returning the stored error plus an explicit directive. 0 disables short-circuiting. Env: DYNACONF_TOOL_CALLS__REJECTED_BLOCK_AFTER
+# Pagination audit (#750): after each code block, a list call that returned exactly page_limit items (a full page) without the next page being requested is flagged in the execution output — models otherwise read a full page as the last page. Deterministic and advisory; the tool result itself is untouched.
+pagination_audit = true  # Env: DYNACONF_TOOL_CALLS__PAGINATION_AUDIT
+
+[reflection]
+# Model calls that check the agent's own work. Reflection and VERIFY are separate switches.
+enabled = false
+verify = false  # Independent of reflection; eval can hold VERIFY without dropping PLAN reflection
+verify_timeout = 60  # Seconds for the VERIFY model call before the block runs unverified. Was read but only listed in a comment; now declared. Env: DYNACONF_REFLECTION__VERIFY_TIMEOUT
+# Share of the model's context window that reflection / VERIFY inputs may fill (0 < x <= 1). Lower it to cut cost or latency.
+# There is no absolute prompt ceiling: lower these fractions for large-window models.
+context_fraction = 0.70  # Env: DYNACONF_REFLECTION__CONTEXT_FRACTION
+verify_context_fraction = 0.70  # Env: DYNACONF_REFLECTION__VERIFY_CONTEXT_FRACTION
 
 [execution]
 # Enforce the security checks on model-generated Python (true) or relax them (false).
@@ -160,10 +104,85 @@ sandbox_mode = "native"
 # globals without os/sys/subprocess, and the "code must use a tool or variable" check.
 # When false, all of these are off: generated code gets real builtins, os and sys.
 # The syntax check and code wrapping run either way. This is separate from
-# advanced_features.sandbox_mode (where code runs), and neither changes the other.
+# execution.sandbox (where code runs), and neither changes the other.
 # Skills and benchmark profiles do not turn it off; to reproduce relaxed benchmark runs
 # (for example AppWorld), set it to false (DYNACONF_EXECUTION__ENFORCE_CODE_SECURITY=false).
 enforce_code_security = true
+# Moved here by the settings clean-up:
+python_backend = ""  # "" = local, or execd when execution.sandbox = "execd" | local | e2b | execd
+filesystem_backend = ""  # "" = follow shell_backend | host | sandbox_remote | sandbox_execd | none
+workspace_root = ""  # "" = default workspace folder
+# Shell tools (run_command, ...). Replaces advanced_features.enable_shell_tool.
+shell_backend = "none"  # none | sandbox (follow execution.sandbox) | local | native | opensandbox | e2b | execd
+# Where code, shell, filesystem tools and the workspace run. Backend settings: [execution.execd], [execution.e2b], [execution.opensandbox].
+# Replaces advanced_features.sandbox_mode, e2b_sandbox and opensandbox_sandbox.
+sandbox = "native"  # native | local | opensandbox | e2b | execd
+sandbox_timeout = 30  # Seconds; per-block wall clock for sandbox code execution (incl. embedded LLM calls like find_tools). Env: DYNACONF_EXECUTION__SANDBOX_TIMEOUT
+
+[execution.execd]
+# Remote execd sandbox (execution.sandbox = "execd", or switched on in Manage → Code sandbox).
+# Generated Python (CugaLite and CodeAgent), shell, filesystem tools and the workspace
+# panel then run in a per-thread kernel inside the sandbox. Exception: an explicit
+# execution.python_backend wins over execution.sandbox, so python_backend = "local" keeps
+# generated Python in CUGA even with execd on; leave it unset to get sandbox isolation.
+# Do not set python_backend = "execd" on its own: with the sandbox off, Python then runs
+# in execd while files and the shell stay on the host, so code cannot see the files the
+# agent's file tools write. Turn execd on with execution.sandbox or the Manage switch instead.
+# The connection is picked automatically: the mounted secret (secret_dir) when it carries url and api_key,
+# otherwise url / api_key below. Manage shows the switch only when one of them
+# is configured; it never takes a URL or key itself.
+# URL of the code-execution sandbox-api (CUGA never talks to execd directly), e.g.
+# https://sandbox-api-<tenant>.apps.<cluster>. Env: DYNACONF_EXECUTION__EXECD__URL,
+# or DYNACONF_ADVANCED_FEATURES__SANDBOX_URL as set by the sandbox-binding secret.
+# Required when the sandbox is on and no secret is mounted; there is no default.
+url = ""
+# sandbox-api key. Empty for local dev where the sandbox is network-isolated. Plain value or a
+# secret ref (vault://, aws://, env://). Env: DYNACONF_EXECUTION__EXECD__API_KEY,
+# or DYNACONF_ADVANCED_FEATURES__SANDBOX_API_KEY as set by the sandbox-binding secret.
+api_key = ""
+# Kubernetes secret with the sandbox connection, mounted as files. When it holds both a URL and
+# a key it is used instead of url / api_key. URL file:
+# url, execd_url, EXECD_URL or SANDBOX_URL; key file: api_key, apiKey,
+# execd_api_key, EXECD_API_KEY or SANDBOX_API_KEY. Re-read when the files change, so rotation needs no restart.
+# Mount it with `optional: true` so the pod starts without it; without it the sandbox is not offered.
+# Empty (default) = no secret. The deployment that mounts it sets the directory, e.g. /bindings/cuga-sandbox.
+secret_dir = ""  # Env: DYNACONF_EXECUTION__EXECD__SECRET_DIR
+# TLS verification for execd/sandbox-api calls: true (default; system/certifi CAs), a path to a
+# CA bundle for self-signed routes, or false (insecure; dev only). Env: DYNACONF_EXECUTION__EXECD__VERIFY_SSL
+verify_ssl = true
+# Package index for code in the execd sandbox. Empty = installs fail closed. Add its host
+# to the sandbox network policy — egress is denied by default.
+package_index = ""
+# Address of this CUGA server as the execd sandbox reaches it, e.g. http://cuga.<ns>.svc:7860.
+# Every tool the agent's code calls in the sandbox is POSTed back here to {url}/sandbox/tools/call
+# and runs in CUGA (registry, MCP, SDK tools, todos, ToolGuard, call budget). Required when the
+# sandbox is on: without it no tool can be called from code. The sandbox network policy must allow egress to it.
+# Plain http:// sends block tokens, arguments and results unencrypted, and a token stays valid
+# while its block runs; use it only on a trusted network, otherwise give an https:// address.
+# Env: DYNACONF_EXECUTION__EXECD__CALLBACK_URL
+callback_url = ""
+# Per-block wall clock in the execd sandbox, in seconds. Longer than execution.sandbox_timeout by
+# default because every tool call in the block is a round trip back to CUGA and counts against it.
+# 0 = use execution.sandbox_timeout. Env: DYNACONF_EXECUTION__EXECD__EXECUTION_TIMEOUT
+execution_timeout = 120
+
+[execution.e2b]
+lifecycle = "per-session"  # E2B sandbox lifecycle: "per-session" = cache per thread_id (default), "single" = shared sandbox for all threads, "per-call" = new sandbox each call
+idle_ttl = 600  # Idle timeout in seconds (default: 10 min) - sandbox expires after this much idle time
+max_age = 86400  # Max age for "single" mode in seconds (24h, 0 = disabled) - prevents week-old sandboxes
+ttl_buffer = 60  # Safety buffer in seconds before E2B timeout (default: 60s)
+
+[execution.opensandbox]
+# Docker image for sandboxed execution (execution.sandbox = "opensandbox").
+image = "opensandbox/code-interpreter:v1.0.2"
+# Entrypoint script inside the code-interpreter image.
+entrypoint = "/opt/opensandbox/code-interpreter.sh"
+# Python version injected via env into the code-interpreter image.
+python_version = "3.11"
+# OpenSandbox server address; None (env var unset) means localhost:8080.
+domain = "env://OPEN_SANDBOX_DOMAIN"
+# Sandbox lifetime in seconds.
+timeout_seconds = 600
 
 [shortlister]
 # How CugaLite shrinks a large tool set before the model sees it.
@@ -217,27 +236,11 @@ enabled = false
 #   global_cuga   — ~/.config/cuga/skills/
 root = "cuga"
 
-# Docker image for sandboxed execution (advanced_features.opensandbox_sandbox = true).
-opensandbox_image = "opensandbox/code-interpreter:v1.0.2"
-
-# Entrypoint script inside the code-interpreter image.
-opensandbox_entrypoint = "/opt/opensandbox/code-interpreter.sh"
-
-# Python version injected via env into the code-interpreter image.
-opensandbox_python_version = "3.11"
-
-# OpenSandbox server address; None (env var unset) means localhost:8080.
-opensandbox_domain = "env://OPEN_SANDBOX_DOMAIN"
-
-# Sandbox lifetime in seconds.
-opensandbox_timeout_seconds = 600
-
 [supervisor]
 enabled = false  # Enable CugaSupervisor for multi-agent coordination
-delegation_execution_timeout = 300  # Seconds for a supervisor code block including complete child runs; child code blocks keep sandbox_execution_timeout
+delegation_execution_timeout = 300  # Seconds for a supervisor code block including complete child runs; child code blocks keep execution.sandbox_timeout
 config_path = "src/cuga/backend/tools_env/registry/config/supervisor_demo_crm.yaml"  # Path to supervisor YAML config (e.g., "config/supervisor_demo_crm.yaml"). If empty, uses default supervisor setup
 roster_path = ""  # Events roster YAML: seeded into the agent store and served by /run (events.enabled). Not config_path. Env: DYNACONF_SUPERVISOR__ROSTER_PATH
-agent_approval = true  # Require user approval before executing any sub-agent (human-in-the-loop)
 pass_variables_a2a = false  # When true, A2A delegate tool accepts variables and sends them in request metadata (A2A protocol extension)
 # Internal sub-agent MemorySaver scope. "conversation" reuses one child checkpoint
 # per parent conversation. "call" starts a fresh checkpoint on every delegation.
@@ -283,10 +286,13 @@ api_key = "env://STORAGE_EMBEDDING_API_KEY"  # Optional: API key for the embeddi
 [final_answer]
 # How the final answer is produced. Composer model: [agent.final_answer.model]; composer on/off: features.final_answer.
 instructions = ""  # Guidance for the LLM composer (fills the {{ instructions }} slot; lite mode uses special_instructions instead). Env: DYNACONF_FINAL_ANSWER__INSTRUCTIONS
-# Answer instruction set: <instructions_base_path>/<instruction_set>/answer.md (paths relative to the cuga package).
-instruction_set = "default"
-instructions_base_path = "./configurations/instructions"
+# Replaces instruction_set + instructions_base_path.
+instructions_file = ""  # Path to an answer.md with answer instructions; empty = none
 function = ""      # Dotted path to a pure (str) -> str applied to the delivered answer (idempotent recommended). SECURITY: the target is imported AND CALLED with the answer — point only at trusted code. Env: DYNACONF_FINAL_ANSWER__FUNCTION
+
+[workspace]
+# The .cuga folder shared by policies, skills and the demo setup.
+cuga_folder = ".cuga"  # Path to .cuga folder for policy files. Env: DYNACONF_WORKSPACE__CUGA_FOLDER
 
 [policy]
 enabled = true  # Enable policy system (intent guards, playbooks, tool guides, tool approvals)
@@ -294,7 +300,6 @@ collection_name = "cuga_policies"  # Collection name for storing policies
 policy_db_path = ""  # Optional: path for policy DB; when empty, uses storage.local_db_path (cuga.db)
 playbook_refine = false  # Enable playbook refinement based on user progress (requires LLM)
 filesystem_sync = true  # Enable filesystem sync (.cuga folder) for policies
-cuga_folder = ".cuga"  # Path to .cuga folder for policy files. Env: DYNACONF_POLICY__CUGA_FOLDER
 auto_load_policies = true  # Automatically load policies from .cuga folder on startup
 
 [service]
@@ -302,11 +307,9 @@ instance_id = ""  # Override with DYNACONF_SERVICE__INSTANCE_ID env var (e.g. K8
 tenant_id = ""  # Override with DYNACONF_SERVICE__TENANT_ID env var (multi-tenant SaaS)
 
 [secrets]
-mode = "local"  # "local" | "vault"
-force_env = true  # if true, always resolve from os.environ (ignores UI overrides and Vault)
-db_encryption_key_env = "CUGA_SECRET_KEY"
+# Replaces mode + force_env. force_env = true is now mode = "env".
+mode = "env"  # env (env vars only) | local (Vault, AWS, DB, then env) | vault (Vault, then env)
 vault_addr = ""
-vault_token_env = "VAULT_TOKEN"
 vault_auth_method = ""  # "" | token | kubernetes (env: DYNACONF_SECRETS__VAULT_AUTH_METHOD)
 vault_k8s_role = ""
 vault_k8s_mount_path = "kubernetes"
@@ -316,12 +319,14 @@ vault_skip_verify = false  # dev only; env VAULT_SKIP_VERIFY=true
 vault_mount = "secret"
 vault_kv_version = ""  # "1" or "2"; empty = KV v2 (use "1" only for KV v1 mounts)
 vault_secret_path = ""  # Base path for secrets (env: DYNACONF_SECRETS__VAULT_SECRET_PATH)
-vault_write_enabled = false
 personal_keys_enabled = false  # users save personal API keys in Vault; needs mode = "vault"
 personal_keys_vault_base = ""  # overrides <cluster>/<tenant> (vault_secret_path without its last segment)
 personal_keys_cache_seconds = 60  # how long the agent process caches a key value
 personal_keys_owner_claim = "sub"  # token claim that identifies the key owner
 aws_region = ""
+# Moved here by the settings clean-up:
+db_encryption_key = "env://CUGA_SECRET_KEY"  # Fernet key for the DB secrets store
+vault_token = "env://VAULT_TOKEN"
 
 [auth]
 enabled = false
@@ -332,8 +337,6 @@ session_cookie_name = "cuga_session"
 session_max_age = 3600
 jwks_cache_ttl = 3600
 require_https = false
-ssl_keyfile = ""
-ssl_certfile = ""
 iam_proxy_url = ""
 iam_proxy_skip_verify = false
 iam_proxy_ca_bundle = ""  # PEM bundle path for IAM proxy TLS (independent of oidc_ca_bundle)
@@ -351,6 +354,9 @@ allowed_hosts = []
 
 [server]
 host = "127.0.0.1"  # Address CUGA's servers bind to; 0.0.0.0 allows external connections. Env: DYNACONF_SERVER__HOST
+# Moved here by the settings clean-up:
+ssl_keyfile = "env://SSL_KEYFILE"  # TLS key for the CUGA servers; the path lives in env
+ssl_certfile = "env://SSL_CERTFILE"  # TLS certificate for the CUGA servers; the path lives in env
 
 [service_urls]
 # How one part of CUGA finds another. The addresses live in env; None when unset.
@@ -370,8 +376,6 @@ registry = 8001
 # registry_host = "http://localhost:8001"  # Optional: Full registry URL. Falls back to "http://localhost:{registry}"
 function_call_host = ""  # Optional: URL for E2B to call functions. Falls back to registry_host, then "http://localhost:8001"
 demo = 7860  # CUGA's main server
-# CLI `cuga start` waits for the demo Uvicorn process: max ≈ this × 0.5s between polls (default 360 → ~3 min).
-demo_server_startup_max_retries = 420
 apis_url = 9000
 # apis_host = "http://localhost:9000"  # Optional: Full AppWorld APIs URL. Falls back to "http://localhost:{apis_url}"
 crm_api = 8007
@@ -380,8 +384,6 @@ environment_url = 8000
 filesystem_mcp = 8112
 docs_mcp = 8113
 digital_sales_api = 8000
-mcp_server = 8000
-graph_visualization = 8080
 orchestrate_url = 4321
 trm_url = 8080
 oak_health_api = 8090  # cuga-oak-health OpenAPI (demo_health)
@@ -412,7 +414,10 @@ llm_http_timeout = 61  # Seconds; OpenAI/Azure/OpenRouter/LiteLLM (see DEFAULT_L
 # Model choice. Put a personal choice in settings.local.toml.
 model_file = "settings.openai.toml"  # Model file under configurations/models/. Env: DYNACONF_LLM__MODEL_FILE
 model_name = ""  # Model name for every agent role; empty = the model file's. Env: DYNACONF_LLM__MODEL_NAME
-reasoning_effort = ""  # Reasoning effort (RITS); empty = not sent. Env: DYNACONF_LLM__REASONING_EFFORT
+# Moved here by the settings clean-up:
+# Prefer LiteLLM bundled model cost map (avoids raw.githubusercontent.com fetch).
+# Env: DYNACONF_LLM__LITELLM_LOCAL_MODEL_COST_MAP
+litellm_local_model_cost_map = true
 
 [llm.resilience]
 # Retry policy for LiteLLM calls (sync invoke and async ainvoke). The first attempt always gets the
@@ -428,7 +433,8 @@ base_backoff_s = 2  # Initial exponential backoff base (seconds) before jitter. 
 # default, or the model's own timeout) and llm.resilience.deadline_s, which caps every retry, or
 # long answers fail with a timeout. Temperature is not sent while thinking is on.
 enabled = false    # Set true to send reasoning_effort or thinking. Env: DYNACONF_LLM__THINKING__ENABLED
-effort = ""        # Reasoning effort level (e.g. "low", "medium", "high"); sent as reasoning_effort when set. Env: DYNACONF_LLM__THINKING__EFFORT
+# RITS sends effort even when enabled is false.
+effort = ""  # low | medium | high; sent as reasoning_effort (LiteLLM and RITS). Env: DYNACONF_LLM__THINKING__EFFORT
 budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10000); sent as thinking={"type": "enabled", "budget_tokens": N} when > 0. Env: DYNACONF_LLM__THINKING__BUDGET_TOKENS
 
 [llm.request_params]
@@ -439,13 +445,11 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 # "my-gateway-alias" = ["temperature", "top_p"]
 
 [observability]
-openlit = false  # Enable OpenLit LLM observability via OpenTelemetry (OTLP). Requires: pip install cuga[observability]
+# One tracing backend at a time. Replaces observability.openlit and advanced_features.langfuse_tracing.
+tracing = "off"  # off | openlit (OpenTelemetry/OTLP; needs pip install cuga[observability]) | langfuse (LangChain callback)
 # Local OpenLit pricing.json path (airgapped). Empty = bundled asset under observability/assets/.
 # Env: DYNACONF_OBSERVABILITY__PRICING_JSON
 pricing_json = ""
-# Prefer LiteLLM bundled model cost map (avoids raw.githubusercontent.com fetch).
-# Env: DYNACONF_OBSERVABILITY__LITELLM_LOCAL_MODEL_COST_MAP
-litellm_local_model_cost_map = true
 # Configure the OTLP endpoint via: OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 # See deployment/docker-compose/openlit/ for a local testing stack (OTel Collector + Tempo + Prometheus + Grafana)
 
@@ -464,9 +468,10 @@ inherit_llm = true           # Evolve uses CUGA's configured LLM unless EVOLVE_*
 enabled = false                                              # Master toggle. When false, the A2A router is not mounted and the package is never imported.
 agent_name = "cuga"                                          # The name advertised in the AgentCard.
 agent_description = "CUGA agent exposed over A2A."           # Free-text description for the AgentCard.
-agent_version = "0.0.0"                                      # Version string for the AgentCard.
+agent_version = "0.0.0"                                      # Version string for the AgentCard. "0.0.0" (placeholder) or "" = the installed cuga package version.
 agent_url = "http://localhost:8000"                          # Public URL clients should hit. Override per-deployment.
-auth_required = false                                        # When true, the AgentCard advertises a bearer security scheme.
+# When true, the AgentCard only advertises a bearer security scheme, so A2A clients send a bearer token.
+# CUGA does not check that token itself: set true only when a gateway in front of CUGA checks it.
+auth_required = false
 skill_ids = ["delegate_task"]                                # Skill IDs surfaced in the AgentCard.
 supervisor_config_path = ""                                  # YAML config for the CugaSupervisor that handles A2A inbound. When empty, a placeholder runner is used.
-auto_approve = false                                         # Simple-runner only: when true, human-in-the-loop interrupts are auto-confirmed and the graph resumes; when false, the interrupt is surfaced to the caller as an input_required event.

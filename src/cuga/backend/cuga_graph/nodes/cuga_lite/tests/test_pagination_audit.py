@@ -624,12 +624,12 @@ async def test_registry_tool_passes_schema_defaults_to_the_record():
 def test_pagination_audit_setting_defaults_on(monkeypatch):
     from cuga.backend.cuga_graph.nodes.cuga_lite.adapter import sandbox_node
 
-    monkeypatch.setattr(sandbox_node, "settings", SimpleNamespace(advanced_features=SimpleNamespace()))
+    monkeypatch.setattr(sandbox_node, "settings", SimpleNamespace(tool_calls=SimpleNamespace()))
     assert sandbox_node._pagination_audit_enabled() is True
     monkeypatch.setattr(
         sandbox_node,
         "settings",
-        SimpleNamespace(advanced_features=SimpleNamespace(pagination_audit_enabled=False)),
+        SimpleNamespace(tool_calls=SimpleNamespace(pagination_audit=False)),
     )
     assert sandbox_node._pagination_audit_enabled() is False
 
@@ -693,9 +693,9 @@ async def _run_sandbox_block(audit_enabled: bool, configurable: dict | None = No
     with (
         patch(target + "CodeExecutor.eval_with_tools_async", new=AsyncMock(side_effect=fake_eval)),
         patch(target + "settings.policy.enabled", new=False),
-        patch(target + "settings.advanced_features.reflection_enabled", new=False),
-        patch(target + "settings.advanced_features.pre_execute_verify_enabled", new=False),
-        patch(target + "settings.advanced_features.pagination_audit_enabled", new=audit_enabled, create=True),
+        patch(target + "settings.reflection.enabled", new=False),
+        patch(target + "settings.reflection.verify", new=False),
+        patch(target + "settings.tool_calls.pagination_audit", new=audit_enabled, create=True),
     ):
         node = create_sandbox_node(adapter, base_thread_id="base", base_apps_list=[])
         # No track_tool_calls in configurable: the production default.

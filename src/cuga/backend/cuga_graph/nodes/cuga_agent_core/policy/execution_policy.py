@@ -1,20 +1,33 @@
 """Three-backend execution routing.
 
-``ExecutionRouter.resolve`` turns the current (legacy) ``advanced_features``
-settings into an explicit :class:`ExecutionPlan` with three independent
-axes: ``python_backend``, ``shell_backend`` and ``filesystem_backend``.
+``ExecutionRouter.resolve`` turns the ``[execution]`` settings (plus the
+per-agent ``advanced_features`` tool switches) into an explicit
+:class:`ExecutionPlan` with three independent axes: ``python_backend``,
+``shell_backend`` and ``filesystem_backend``.
 
-This is intentionally *behavior-preserving*: ``python_backend`` reproduces
-exactly the implicit decision today in
-``CodeExecutor.eval_with_tools_async`` ("e2b" iff
-``advanced_features.e2b_sandbox``, else "local"). The shell/filesystem axes
-merely describe existing flag behavior; no graph consumes the plan yet.
+It is the only place that decides these backends: the code executor, the
+runtime tool injection (``runtime_tools.resolve_runtime_backends``) and the
+prompt/log notes all read the plan.
+
+- ``execution.sandbox`` (native | local | opensandbox | e2b | execd) picks where
+  shell tools, filesystem tools and the workspace run. The Manage UI execd
+  toggle overrides it (``effective_sandbox_mode``).
+- ``execution.python_backend`` (local | e2b | execd) picks where generated
+  Python runs. ``""`` means unset: Python follows execd when the sandbox is
+  execd and runs locally otherwise.
+- ``execution.shell_backend`` (none | sandbox | local | native | opensandbox |
+  e2b | execd) turns shell tools on and picks where they run; ``sandbox``
+  follows ``execution.sandbox``.
+- ``execution.filesystem_backend`` picks where filesystem tools run once they
+  are on (``"none"`` turns them off); ``execution.workspace_root``: ``""`` means
+  unset.
 """
 
 from __future__ import annotations
 
 from typing import Any, List, Literal, Optional
 
+from loguru import logger
 from pydantic import BaseModel, Field
 
 PythonBackend = Literal["local", "e2b", "execd"]
@@ -59,8 +72,57 @@ def split_execution_note(plan: "ExecutionPlan") -> str:
     )
 
 
+def _explicit(exec_cfg: Any, name: str) -> Optional[str]:
+    """An ``[execution]`` value, or None when unset (missing, None or "")."""
+    value = getattr(exec_cfg, name, None)
+    if value is None:
+        return None
+    value = str(value).strip()
+    return value or None
+
+
+def _explicit_choice(exec_cfg: Any, name: str) -> Optional[str]:
+    """An ``[execution]`` backend name in lower case (the validators accept any case), or None when unset."""
+    value = _explicit(exec_cfg, name)
+    return value.lower() if value is not None else None
+
+
+_warned: set[str] = set()
+
+
+def _warn_once(message: str) -> None:
+    if message not in _warned:
+        _warned.add(message)
+        logger.warning(message)
+
+
+def configured_sandbox(settings: Any) -> str:
+    """``execution.sandbox`` as configured, before the Manage UI execd toggle."""
+    return _explicit_choice(getattr(settings, "execution", None), "sandbox") or "native"
+
+
+def effective_sandbox(settings: Any) -> str:
+    """``execution.sandbox`` after the Manage UI execd toggle (which forces execd)."""
+    # Local import avoids a circular import with code_executor.
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.connection import effective_sandbox_mode
+
+    return effective_sandbox_mode(configured_sandbox(settings))
+
+
 class ExecutionRouter:
     """Resolves settings (+ optional explicit overrides) into an ExecutionPlan."""
+
+    @staticmethod
+    def python_backend(settings: Any) -> PythonBackend:
+        """Where generated Python runs, from settings alone (``resolve(...).python_backend`` without ``mode``).
+
+        An explicit ``execution.python_backend`` wins; else execd (chosen with
+        ``execution.sandbox`` or the Manage UI toggle); else local.
+        """
+        explicit = _explicit_choice(getattr(settings, "execution", None), "python_backend")
+        if explicit is not None:
+            return explicit  # type: ignore[return-value]
+        return "execd" if effective_sandbox(settings) == "execd" else "local"
 
     @staticmethod
     def resolve(
@@ -68,31 +130,35 @@ class ExecutionRouter:
         *,
         mode: Optional[PythonBackend] = None,
         workspace_root: Optional[str] = None,
+        enable_filesystem_tools: Optional[bool] = None,
+        enable_shell_tool: Optional[bool] = None,
     ) -> ExecutionPlan:
-        adv = settings.advanced_features
+        """Resolve the plan.
+
+        Args:
+            settings: The settings object (``execution`` and ``advanced_features``).
+            mode: Force the Python backend (logged as a fallback when it differs).
+            workspace_root: Workspace root override; else ``execution.workspace_root``.
+            enable_filesystem_tools: Per-run override of
+                ``advanced_features.enable_filesystem_tools`` (the agent's stored flag).
+            enable_shell_tool: The agent's stored ``advanced_features.enable_shell_tool``.
+                True turns shell tools on (``execution.shell_backend = "sandbox"`` unless
+                an explicit backend is set); False turns them off; None follows
+                ``execution.shell_backend``.
+        """
+        adv = getattr(settings, "advanced_features", None)
         exec_cfg = getattr(settings, "execution", None)
         fallbacks: List[str] = []
 
-        # Phase 6: explicit execution.* settings take priority over advanced_features.
-        # None means "not set" — fall through to the legacy flag logic below.
-        explicit_python: Optional[PythonBackend] = getattr(exec_cfg, "python_backend", None)
-        explicit_shell: Optional[ShellBackend] = getattr(exec_cfg, "shell_backend", None)
-        explicit_fs: Optional[FilesystemBackend] = getattr(exec_cfg, "filesystem_backend", None)
-        explicit_root: Optional[str] = getattr(exec_cfg, "workspace_root", None)
+        explicit_shell = _explicit_choice(exec_cfg, "shell_backend")
+        explicit_fs = _explicit_choice(exec_cfg, "filesystem_backend")
+        explicit_root = _explicit(exec_cfg, "workspace_root")
+
+        sandbox = effective_sandbox(settings)
+        sandbox_is_execd = sandbox == "execd"
 
         # ── python_backend ──────────────────────────────────────────────────
-        e2b = bool(getattr(adv, "e2b_sandbox", False))
-        # Local import avoids a circular import with code_executor.
-        from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd.connection import effective_sandbox_mode
-
-        # execd is chosen via sandbox_mode, but it decides where Python runs.
-        _mode_is_execd = effective_sandbox_mode(str(getattr(adv, "sandbox_mode", "") or "")) == "execd"
-        if explicit_python is not None:
-            settings_choice: PythonBackend = explicit_python
-        elif _mode_is_execd:
-            settings_choice = "execd"
-        else:
-            settings_choice = "e2b" if e2b else "local"
+        settings_choice = ExecutionRouter.python_backend(settings)
         if mode is not None:
             python_backend: PythonBackend = mode
             if mode != settings_choice:
@@ -103,46 +169,49 @@ class ExecutionRouter:
         else:
             python_backend = settings_choice
 
-        # ── legacy deprecation: warn when execution.* overrides disagree with advanced_features ──
-        if explicit_python is not None and e2b and explicit_python != "e2b":
-            fallbacks.append(
-                "advanced_features.e2b_sandbox=True is deprecated when execution.python_backend "
-                f"is set; e2b_sandbox is ignored (execution.python_backend='{explicit_python}' wins). "
-                "Remove advanced_features.e2b_sandbox from your settings."
-            )
-
         # ── shell_backend ───────────────────────────────────────────────────
-        _legacy_shell_on = bool(getattr(adv, "enable_shell_tool", False))
-        if explicit_shell is not None:
-            shell_backend: ShellBackend = explicit_shell
-            if _legacy_shell_on:
-                fallbacks.append(
-                    "advanced_features.enable_shell_tool=True is deprecated when execution.shell_backend "
-                    f"is set; enable_shell_tool is ignored (execution.shell_backend='{explicit_shell}' wins). "
-                    "Remove advanced_features.enable_shell_tool from your settings."
-                )
-        elif _legacy_shell_on:
-            sandbox_mode = effective_sandbox_mode(str(getattr(adv, "sandbox_mode", "native") or "native"))
-            shell_backend = (
-                sandbox_mode
-                if sandbox_mode in ("local", "native", "opensandbox", "e2b", "execd")
-                else "native"
+        # execution.shell_backend turns shell tools on and picks where they run
+        # ("sandbox" = follow execution.sandbox). The agent's stored flag only
+        # turns them on (meaning "sandbox") or off; it never picks where.
+        shell_choice = explicit_shell or "none"
+        if enable_shell_tool is False:
+            shell_choice = "none"
+        elif enable_shell_tool is True and shell_choice == "none":
+            shell_choice = "sandbox"
+        shell_follows_sandbox = shell_choice == "sandbox"
+        if shell_follows_sandbox:
+            shell_choice = (
+                sandbox if sandbox in ("local", "native", "opensandbox", "e2b", "execd") else "native"
             )
-        else:
+        shell_backend: ShellBackend = shell_choice  # type: ignore[assignment]
+        if shell_backend == "e2b":
+            # There is no E2B shell executor; shell tools stay off rather than
+            # silently running somewhere else. Name the setting that chose e2b.
+            chosen_by = "execution.sandbox" if shell_follows_sandbox else "execution.shell_backend"
+            note = f"shell tools are off: there is no E2B shell backend ({chosen_by} = 'e2b')"
+            fallbacks.append(note)
+            _warn_once(f"{note}. Set execution.shell_backend to another backend to get shell tools.")
             shell_backend = "none"
 
         # ── filesystem_backend ──────────────────────────────────────────────
-        if explicit_fs is not None:
-            filesystem_backend: FilesystemBackend = explicit_fs
-        elif bool(getattr(adv, "enable_filesystem_tools", False)):
-            if _mode_is_execd:
-                # Mirrors resolve_runtime_backends: under execd the files live
-                # wherever the Python runs, whether or not the shell tool is on.
-                filesystem_backend = "sandbox_execd"
-            else:
-                filesystem_backend = "sandbox_remote" if shell_backend == "opensandbox" else "host"
+        # The agent's flag (else advanced_features.enable_filesystem_tools) turns
+        # filesystem tools on; execution.filesystem_backend only picks where
+        # they run, and "none" turns them off.
+        fs_on = (
+            enable_filesystem_tools
+            if enable_filesystem_tools is not None
+            else bool(getattr(adv, "enable_filesystem_tools", False))
+        )
+        if not fs_on:
+            filesystem_backend: FilesystemBackend = "none"
+        elif explicit_fs is not None:
+            filesystem_backend = explicit_fs  # type: ignore[assignment]
+        elif sandbox_is_execd:
+            # Under execd the files live wherever the Python runs, whether or
+            # not the shell tool is on.
+            filesystem_backend = "sandbox_execd"
         else:
-            filesystem_backend = "none"
+            filesystem_backend = "sandbox_remote" if shell_backend == "opensandbox" else "host"
 
         requested_backend = mode if mode is not None else python_backend
 

@@ -3,7 +3,7 @@
 rejects multimodal content (e.g. WatsonX via openai-compatible).
 
 The browser planner's prompt is built via ``load_prompt_with_image``. With
-``advanced_features.use_vision = true`` (the default), the human message
+``browser.use_vision = true`` (the default), the human message
 becomes a list-typed multimodal block ``[image_url, text]`` regardless of
 whether the underlying model accepts multimodal content. These tests
 exercise the per-model ``enable_vision`` gate that controls that.
@@ -18,6 +18,8 @@ import pytest
 
 from cuga.backend.llm.utils.helpers import load_prompt_with_image, model_supports_vision
 from cuga.config import settings
+
+pytestmark = pytest.mark.unit
 
 
 PROMPT_DIR = os.path.abspath(
@@ -52,12 +54,12 @@ FORMAT_VARS = dict(
 
 @pytest.fixture
 def vision_setting_on():
-    prev = settings.advanced_features.use_vision
-    settings.advanced_features.use_vision = True
+    prev = settings.browser.use_vision
+    settings.browser.use_vision = True
     try:
         yield
     finally:
-        settings.advanced_features.use_vision = prev
+        settings.browser.use_vision = prev
 
 
 def _format(prompt_template):
@@ -134,7 +136,7 @@ def test_user_prompt_renders_when_task_analyzer_output_is_none(vision_setting_on
 
 
 def test_human_message_is_string_when_global_vision_disabled(monkeypatch):
-    monkeypatch.setattr(settings.advanced_features, "use_vision", False)
+    monkeypatch.setattr(settings.browser, "use_vision", False)
     model_config = SimpleNamespace(enable_vision=True, enable_format=False)
     pt = load_prompt_with_image(
         os.path.join(PROMPT_DIR, "system.jinja2"),

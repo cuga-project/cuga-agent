@@ -362,7 +362,7 @@ async def test_e2b_python_backend_still_runs_a_native_call_locally(monkeypatch):
     from cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor import CodeExecutor
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.advanced_features, "e2b_sandbox", True, raising=False)
+    monkeypatch.setattr(settings.execution, "python_backend", "e2b", raising=False)
 
     def forbidden():
         raise AssertionError("a function-calling block reached the E2B executor")

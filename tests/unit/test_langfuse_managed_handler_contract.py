@@ -102,7 +102,7 @@ async def test_managed_handler_does_not_enable_tools_without_keys(monkeypatch, e
 
     _, managed = handlers
     factory = exporter
-    monkeypatch.setattr(settings.advanced_features, "langfuse_tracing", True)
+    monkeypatch.setattr(settings.observability, "tracing", "langfuse")
     monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
     monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
     monkeypatch.setattr(langfuse_sdk, "enabled", _real_enabled)

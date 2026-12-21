@@ -104,9 +104,9 @@ def _reset():
 def _caps(monkeypatch, *, block=0, run=0, thread=0):
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.advanced_features, "max_tool_calls_per_block", block, raising=False)
-    monkeypatch.setattr(settings.advanced_features, "max_tool_calls_per_run", run, raising=False)
-    monkeypatch.setattr(settings.advanced_features, "max_tool_calls_per_thread", thread, raising=False)
+    monkeypatch.setattr(settings.tool_calls, "max_per_block", block, raising=False)
+    monkeypatch.setattr(settings.tool_calls, "max_per_run", run, raising=False)
+    monkeypatch.setattr(settings.tool_calls, "max_per_thread", thread, raising=False)
 
 
 async def _run_batch(
@@ -211,7 +211,7 @@ async def test_unparsable_json_arguments_are_an_error_reply():
 async def test_block_timeout_keeps_finished_results_and_answers_the_rest(monkeypatch):
     from cuga.config import settings
 
-    monkeypatch.setattr(settings.advanced_features, "sandbox_execution_timeout", 0.3, raising=False)
+    monkeypatch.setattr(settings.execution, "sandbox_timeout", 0.3, raising=False)
     replies, kept, _ = await _run_batch(
         _tools(add, slow),
         [

@@ -195,7 +195,7 @@ async def conversation_server(checkpoints, monkeypatch):
     monkeypatch.setattr(main, "_dispatch_slash_for_stream", AsyncMock(return_value=None))
     monkeypatch.setattr(main.settings.evolve, "enabled", False)
     monkeypatch.setattr(main.settings.advanced_features, "mode", "api")
-    monkeypatch.setattr(main.settings.advanced_features, "langfuse_tracing", False)
+    monkeypatch.setattr(main.settings.observability, "tracing", "off")
 
     await server.start()
     try:

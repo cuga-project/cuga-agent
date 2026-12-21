@@ -18,6 +18,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+pytestmark = pytest.mark.unit
+
 
 def _build_mock_adapter(stale_ref: list[dict]) -> MagicMock:
     adapter = MagicMock()
@@ -157,7 +159,7 @@ async def test_continuing_conversation_preserves_ref_and_omits_task_todos_in_upd
     ids=["first-turn", "follow-up-turn"],
 )
 async def test_tool_call_budget_resets_every_turn(chat_messages):
-    """advanced_features.max_tool_calls_per_run is a per-RUN budget (one user turn), so prepare — which
+    """tool_calls.max_per_run is a per-RUN budget (one user turn), so prepare — which
     runs once per graph invocation (START -> prepare) — must zero the counter on
     every turn, not only on a fresh conversation.
 

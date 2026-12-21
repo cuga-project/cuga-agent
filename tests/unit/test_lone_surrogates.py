@@ -127,7 +127,7 @@ def _graph_run(monkeypatch):
     from cuga.config import settings
 
     monkeypatch.setattr(settings.policy, "enabled", False, raising=False)
-    monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False, raising=False)
+    monkeypatch.setattr(settings.cuga_lite, "nl_auto_continue", False, raising=False)
     yield
     tracker_module._tool_call_budget_context.set(None)
     tracker_module._thread_tool_call_budget_context.set(None)

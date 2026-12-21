@@ -293,10 +293,8 @@ def merge_feature_flags_defaults(config: dict[str, Any]) -> None:
             ff["reflection"] = _bool(stored_adv["reflection"])
         elif "reflection_enabled" in stored_adv:
             ff["reflection"] = _bool(stored_adv["reflection_enabled"])
-        elif af:
-            ff["reflection"] = getattr(af, "reflection_enabled", False)
         else:
-            ff["reflection"] = False
+            ff["reflection"] = getattr(getattr(settings, "reflection", None), "enabled", False)
     if "enable_filesystem_tools" not in ff:
         if "enable_filesystem_tools" in stored_adv:
             ff["enable_filesystem_tools"] = _bool(stored_adv["enable_filesystem_tools"])
@@ -319,10 +317,8 @@ def merge_feature_flags_defaults(config: dict[str, Any]) -> None:
         elif "cuga_lite_max_steps" in stored_adv:
             v = stored_adv["cuga_lite_max_steps"]
             ff["max_steps"] = int(v) if v is not None else 70
-        elif af:
-            ff["max_steps"] = getattr(af, "cuga_lite_max_steps", 70)
         else:
-            ff["max_steps"] = 70
+            ff["max_steps"] = getattr(getattr(settings, "cuga_lite", None), "max_steps", 70)
     if "builtin_tools" not in ff:
         if "builtin_tools" in stored_adv:
             bt = stored_adv["builtin_tools"]

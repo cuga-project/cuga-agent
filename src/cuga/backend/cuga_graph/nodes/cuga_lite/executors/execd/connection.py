@@ -1,16 +1,16 @@
 """Whether the execd sandbox is on, where it is and how to authenticate to it.
 
-The sandbox is on when ``advanced_features.sandbox_mode = "execd"`` or when it is
+The sandbox is on when ``execution.sandbox = "execd"`` or when it is
 switched on in the Manage UI. The UI cannot switch off a sandbox the deployment
 config requires.
 
 The connection follows from what is configured, not from a separate choice:
 
-* a Kubernetes secret mounted as files in ``advanced_features.sandbox_secret_dir``
+* a Kubernetes secret mounted as files in ``execution.execd.secret_dir``
   (``url`` and ``api_key``) is used whenever it carries both;
-* otherwise the URL and API key come from ``execd_url`` / ``execd_api_key`` in
-  ``settings.toml`` or the environment (local development, or ``sandbox_mode =
-  "execd"`` without a secret).
+* otherwise the URL and API key come from ``execution.execd.url`` /
+  ``execution.execd.api_key`` in ``settings.toml`` or the environment (local
+  development, or ``execution.sandbox = "execd"`` without a secret).
 
 The UI can switch the sandbox on only when one of those is there; it never takes
 a URL or key itself. Its on/off choice is stored in the DB and loaded with
@@ -58,6 +58,12 @@ def _adv(name: str, default: Any = None) -> Any:
     return getattr(settings.advanced_features, name, default)
 
 
+def _execd(name: str, default: Any = None) -> Any:
+    """A key of ``[execution.execd]``."""
+    execution = getattr(settings, "execution", None)
+    return getattr(getattr(execution, "execd", None), name, default)
+
+
 def env_defaults() -> dict[str, Any]:
     """URL and key as given by settings.toml / env.
 
@@ -65,8 +71,8 @@ def env_defaults() -> dict[str, Any]:
     sets when injected with ``envFrom`` (``DYNACONF_ADVANCED_FEATURES__SANDBOX_*``).
     """
     return {
-        "url": str(_adv("execd_url", "") or _adv("sandbox_url", "") or ""),
-        "api_key_ref": str(_adv("execd_api_key", "") or _adv("sandbox_api_key", "") or ""),
+        "url": str(_execd("url", "") or _adv("sandbox_url", "") or ""),
+        "api_key_ref": str(_execd("api_key", "") or _adv("sandbox_api_key", "") or ""),
     }
 
 
@@ -88,8 +94,11 @@ def get_runtime_config() -> Optional[dict[str, Any]]:
 
 
 def required_by_config() -> bool:
-    """The deployment asks for execd with ``sandbox_mode = "execd"``; the UI cannot turn it off."""
-    return str(_adv("sandbox_mode", "") or "").strip().lower() == "execd"
+    """The deployment asks for execd with ``execution.sandbox = "execd"``; the UI cannot turn it off."""
+    # Local import: execution_policy reaches this module lazily, keep it that way round too.
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import configured_sandbox
+
+    return configured_sandbox(settings) == "execd"
 
 
 def is_enabled() -> bool:
@@ -104,16 +113,16 @@ def available() -> bool:
 
 
 def effective_sandbox_mode(configured: str) -> str:
-    """``advanced_features.sandbox_mode`` as the rest of CUGA should see it.
+    """``execution.sandbox`` as the rest of CUGA should see it.
 
     Turning the execd sandbox on in the UI moves shell, filesystem tools and the
-    workspace API there too, whatever ``sandbox_mode`` says.
+    workspace API there too, whatever ``execution.sandbox`` says.
     """
     return "execd" if is_enabled() else configured
 
 
 def execd_active() -> bool:
-    """True when generated code should run in execd: UI toggle on, or ``sandbox_mode = "execd"``."""
+    """True when generated code should run in execd: UI toggle on, or ``execution.sandbox = "execd"``."""
     return is_enabled()
 
 
@@ -127,7 +136,7 @@ def refresh() -> None:
 
 def secret_dir() -> Optional[Path]:
     """Directory holding the mounted sandbox secret, if the deployment configured one."""
-    explicit = str(_adv("sandbox_secret_dir", "") or "").strip()
+    explicit = str(_execd("secret_dir", "") or "").strip()
     return Path(explicit) if explicit else None
 
 
@@ -138,7 +147,7 @@ def secret_status() -> dict[str, Any]:
         info["found"] = directory.is_dir()
         info["has_url"] = _find_file(directory, URL_FILES) is not None
         info["has_api_key"] = _find_file(directory, API_KEY_FILES) is not None
-    # Used only when the secret carries both; otherwise execd_url / execd_api_key apply.
+    # Used only when the secret carries both; otherwise execution.execd.url / api_key apply.
     info["available"] = bool(info.get("found") and info.get("has_url") and info.get("has_api_key"))
     return info
 
@@ -159,9 +168,7 @@ def _read_cluster() -> SandboxConnection:
     global _cluster_cache
     directory = secret_dir()
     if directory is None:
-        raise RuntimeError(
-            "No sandbox secret is configured; set DYNACONF_ADVANCED_FEATURES__SANDBOX_SECRET_DIR"
-        )
+        raise RuntimeError("No sandbox secret is configured; set DYNACONF_EXECUTION__EXECD__SECRET_DIR")
     url_file = _find_file(directory, URL_FILES)
     key_file = _find_file(directory, API_KEY_FILES)
     if url_file is None and key_file is None:
@@ -243,7 +250,7 @@ def problem() -> Optional[str]:
 
     if not tool_callback.callback_url():
         # Every tool the code calls comes back to CUGA at this address.
-        return "advanced_features.sandbox_callback_url is not set, so code in the sandbox cannot call tools"
+        return "execution.execd.callback_url is not set, so code in the sandbox cannot call tools"
     return None
 
 

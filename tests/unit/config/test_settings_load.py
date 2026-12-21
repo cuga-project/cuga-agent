@@ -56,7 +56,7 @@ def test_parse_reference_and_looks_like_secret():
     refs |= {"db://k": ("db", "k"), "vault://c/o#k": ("vault", "c/o#k"), "aws://c/o": ("aws", "c/o")}
     refs |= dict.fromkeys(["https://env://HOST", "env://not a name", "env://", "OPENAI_API_KEY", 5])
     assert {value: config_refs.parse_reference(value) for value in refs} == refs
-    plain = {"auth.role_token_source": "auto", "secrets.vault_token_env": "VAULT_TOKEN"}
+    plain = {"auth.role_token_source": "auto", "secrets.vault_auth_method": "token"}
     plain |= {"x.api_key": "env://X", "x.name": "BAAI/bge-s", "x.url": "https://e.com/" + "long/path/" * 6}
     assert not [key for key, value in plain.items() if config_refs.looks_like_secret(key, value)]
     assert config_refs.looks_like_secret("x.password", "hunter2")
@@ -103,8 +103,15 @@ def test_shipped_references_are_classified():
     [
         (None, {"DYNACONF_LLM__MODEL_FILE": "settings.missing.toml"}, FileNotFoundError, "llm.model_file"),
         ("[llm\nmodel_file = 1\n", {}, ValueError, "Invalid TOML settings.local.toml"),
+        # A removed sandbox key that asked for isolation stops the load: ignored, code would run on the host.
+        (
+            '[advanced_features]\nsandbox_mode = "opensandbox"\n',
+            {"DYNACONF_ADVANCED_FEATURES__E2B_SANDBOX": "true"},
+            config_refs.RemovedIsolationSettingError,
+            'sandbox_mode execution.sandbox = "opensandbox" e2b_sandbox execution.python_backend = "e2b"',
+        ),
     ],
-    ids=["missing-model-file", "toml-syntax-error"],
+    ids=["missing-model-file", "toml-syntax-error", "removed-isolation-setting"],
 )
 def test_load_errors(cfg, local, env, error, words):
     with pytest.raises(error) as excinfo:
@@ -150,16 +157,17 @@ def test_a_secret_from_dynaconf_env_is_allowed(cfg, logged):
 
 
 _LOCAL = """
-[advanced_features]
-cuga_lite_max_steps = 40
-execd_api_key = "plain-key-value"
+[cuga_lite]
+max_steps = 40
+[execution.execd]
+api_key = "plain-key-value"
 [ui]
 brand_name = "sk-abcdefghijklmnopqrstuvwx"
 [a2a]
 agent_url = "https://env://HOST/v1"
 agent_description = "Xk9fQ2mZ7pL4rT8vW1nB6cY3hJ5sD0gA"
-[skills]
-opensandbox_domain = "env://MY_SANDBOX"
+[execution.opensandbox]
+domain = "env://MY_SANDBOX"
 [service_urls]
 backend_url = "db://cuga-url"
 cuga_url = "localhost:9999"
@@ -198,9 +206,9 @@ def test_references_classes_and_defaults_on_a_clean_load(cfg, logged):
     assert s.service_urls.cuga_url == "localhost:9999"
     assert any("service_urls.cuga_url" in m and "CUGA_URL" in m for m in logged)
     flagged = " ".join(m for m in logged if "looks like a secret" in m)
-    for key in ("advanced_features.execd_api_key", "ui.brand_name", "a2a.agent_description"):
+    for key in ("execution.execd.api_key", "ui.brand_name", "a2a.agent_description"):
         assert key in flagged
-    assert "cuga_lite_max_steps" not in flagged
+    assert "cuga_lite.max_steps" not in flagged
     # A fresh single-key get keeps the resolved secret and does not flag it.
     assert s.get("storage", fresh=True).embedding.api_key == s.storage.embedding.api_key == secret
     # Defaults are unchanged.
@@ -208,7 +216,7 @@ def test_references_classes_and_defaults_on_a_clean_load(cfg, logged):
     switches = [s.advanced_features.use_legacy_execution, s.evolve.inherit_llm, s.events.enabled]
     assert switches == [False, True, False]
     assert (s.storage.embedding.provider, s.storage.embedding.model) == ("local", "BAAI/bge-small-en-v1.5")
-    assert s.policy.cuga_folder == ".cuga"
+    assert s.workspace.cuga_folder == ".cuga"
     knowledge = KnowledgeConfig.from_settings(s)
     assert (knowledge.max_ingest_workers, knowledge.mcp_transport, knowledge.mcp_port) == (4, "http", 8113)
 
@@ -220,15 +228,15 @@ def test_local_file_merges_over_every_shipped_layer(cfg):
         '[features]\ncuga_mode = "fast"\ncode_generation = "from-local"\n'
         "[agent.planner.model]\ntemperature = 0.77\n"
         '[knowledge]\ncitation_check = "from-local"\n'
-        '[advanced_features]\ncuga_lite_max_steps = 40\n[auth]\nmanage_roles = ["Only"]\n'
+        '[cuga_lite]\nmax_steps = 40\n[auth]\nmanage_roles = ["Only"]\n'
         '[server_ports]\ndemo = 2222\n[storage.embedding]\napi_key = ""\n',
     )
     cfg.load(CUGA_LOCAL_SETTINGS=str(local))
     s, names = config.settings, [layer.name for layer in config.settings_layers()]
     assert names[-1] == "local" and {"model", "mode", "knowledge"} <= set(names)
-    assert (s.server_ports.demo, s.advanced_features.cuga_lite_max_steps) == (2222, 40)
+    assert (s.server_ports.demo, s.cuga_lite.max_steps) == (2222, 40)
     assert list(s.auth.manage_roles) == ["Only"]
-    assert "sandbox_mode" in s.advanced_features and "enabled" in s.knowledge
+    assert "sandbox" in s.execution and "enabled" in s.knowledge
     assert s.agent.planner.model.temperature == 0.77 and s.agent.planner.model.platform
     assert s.features.code_generation == s.knowledge.citation_check == "from-local"
     assert s.storage.embedding.api_key == ""  # empty: not a literal secret
@@ -255,17 +263,17 @@ def test_cwd_settings_toml_warns_and_replaces_the_packaged_file(cfg, logged):
 
 
 def test_native_sandbox_falls_back_off_macos_without_writing_env(cfg):
-    env = "DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE"
+    env = "DYNACONF_EXECUTION__SANDBOX"
     cfg.mp.setattr(config, "platform", "linux")
-    cfg.load('[advanced_features]\nsandbox_mode = "native"\n')
-    assert config.settings.advanced_features.sandbox_mode == "local" and env not in os.environ
+    cfg.load('[execution]\nsandbox = "native"\n')
+    assert config.settings.execution.sandbox == "local" and env not in os.environ
     for value, expected in (("opensandbox", "opensandbox"), ("native", "local")):
         cfg.mp.setenv(env, value)
         config.settings.reload()
-        assert config.settings.advanced_features.sandbox_mode == expected and os.environ[env] == value
+        assert config.settings.execution.sandbox == expected and os.environ[env] == value
     cfg.mp.setattr(config, "platform", "darwin")
     config.settings.reload()
-    assert config.settings.advanced_features.sandbox_mode == "native"
+    assert config.settings.execution.sandbox == "native"
 
 
 def test_model_validators_are_registered_once_across_reloads(cfg):
@@ -309,6 +317,81 @@ def test_removed_env_names_warn_once_and_change_nothing(cfg, logged):
     assert config.settings.as_dict() == before and config.default_llm != GROQ
 
 
+OLD_KEY = "removed_t01.old_knob"
+SHIPPED_KEY = "server_ports.demo"  # in the packaged settings.toml
+
+
+def _removed_warnings(logged: list[str]) -> list[str]:
+    return [m for m in logged if " was removed; use " in m]
+
+
+OLD_TABLE = "[removed_t01]\nold_knob = true\n"
+
+
+@pytest.mark.parametrize(
+    ("local", "env", "user_toml"),
+    [
+        (OLD_TABLE, {}, None),
+        (None, {"DYNACONF_REMOVED_T01__OLD_KNOB": "true"}, None),
+        (None, {}, OLD_TABLE),  # a user settings.toml (SETTINGS_TOML_PATH) in place of the packaged one
+    ],
+    ids=["local", "env", "user-settings-toml"],
+)
+def test_removed_settings_warn_once_and_change_nothing(cfg, logged, local, env, user_toml):
+    cfg.mp.setattr(config_removed, "REMOVED_SETTINGS", {OLD_KEY: "new.knob instead"})
+    custom = _write(cfg.work / "custom-settings.toml", PACKAGED.read_text())
+    if user_toml is not None:
+        cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(custom))
+    cfg.load()
+    before = config.settings.as_dict()
+    if user_toml is not None:
+        custom.write_text(PACKAGED.read_text() + "\n" + user_toml)
+    cfg.load(local, **env)
+    config.reload_settings()
+    hits = _removed_warnings(logged)
+    assert len(hits) == 1 and f"{OLD_KEY} was removed; use new.knob instead." in hits[0]
+    after = {k: v for k, v in config.settings.as_dict().items() if k.lower() != "removed_t01"}
+    assert after == before  # nothing else changed
+
+
+def _shipped_tomls() -> list[Path]:
+    root = Path(config.PACKAGE_ROOT)
+    return [root / "settings.toml", *sorted((root / "configurations").rglob("*.toml"))]
+
+
+def _dotted_keys(data: dict, prefix: str = "") -> set[str]:
+    keys: set[str] = set()
+    for k, v in data.items():
+        path = f"{prefix}.{k}" if prefix else str(k).lower()
+        keys.add(path)
+        if isinstance(v, dict):
+            keys |= _dotted_keys(v, path)
+    return keys
+
+
+def _shipped_removed_keys() -> list[str]:
+    return [
+        f"{path}: {key}"
+        for path in _shipped_tomls()
+        for key in sorted(_dotted_keys(tomllib.loads(path.read_text())))
+        if key in config_removed.REMOVED_SETTINGS
+    ]
+
+
+def test_no_shipped_toml_uses_a_removed_setting(monkeypatch):
+    paths = {path.relative_to(config.PACKAGE_ROOT).as_posix() for path in _shipped_tomls()}
+    assert {"settings.toml", "configurations/models/settings.openai.toml"} <= paths
+    assert "configurations/modes/fast.toml" in paths
+    assert _shipped_removed_keys() == []
+    # The guard catches a row that names a shipped key: in settings.toml, a model profile, a mode overlay.
+    shipped = {SHIPPED_KEY, "agent.planner.model", "features.code_generation"}
+    monkeypatch.setattr(config_removed, "REMOVED_SETTINGS", dict.fromkeys(shipped, "x"))
+    found = _shipped_removed_keys()
+    assert any(f.startswith(str(PACKAGED)) and f.endswith(SHIPPED_KEY) for f in found)
+    assert any("settings.openai.toml: agent.planner.model" in f for f in found)
+    assert any("fast.toml: features.code_generation" in f for f in found)
+
+
 @pytest.mark.parametrize(
     ("env", "expected"),
     [
@@ -324,13 +407,13 @@ def test_tls_settings_from_a_real_load(cfg, env, expected):
     assert LLMManager()._get_ssl_verify({}) == context_window._ssl_verify() == expected
 
 
-def test_packaged_answer_instructions_load_by_default(cfg, logged):
+def test_no_answer_instructions_by_default(cfg, logged):
     cfg.load()
+    assert config.settings.final_answer.instructions_file == ""
     manager = InstructionsManager()
     cfg.mp.setattr(manager, "_in_memory_cache", {})
-    packaged = Path(config.PACKAGE_ROOT, "configurations", "instructions", "default", "answer.md")
-    assert manager.get_instructions("FinalAnswerAgent") == packaged.read_text().strip()
-    assert packaged.is_file() and not [m for m in logged if "not found" in m]
+    assert manager.get_instructions("FinalAnswerAgent") == ""
+    assert not [m for m in logged if "not found" in m]
 
 
 def test_unused_local_siblings_warn(cfg, logged, tmp_path):
@@ -345,3 +428,65 @@ def test_unused_local_siblings_warn(cfg, logged, tmp_path):
     assert not [m for m in infos if "Loaded local settings" in m]  # logged once, by the load itself
     assert [m for m in logged if "no longer loaded" in m and str(sibling) in m]
     assert not [m for m in logged if "settings.local.toml is no longer loaded" in m]
+
+
+def _validator(key: str):
+    return next(v for v in config.validators if key in v.names)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "advanced_features.message_window_limit",
+        "advanced_features.max_input_length",
+        "advanced_features.execution_output_max_length",
+        "advanced_features.mode",
+        "evolve.enabled",
+        "secrets.mode",
+        "execution.sandbox",
+        "execution.shell_backend",
+        "execution.e2b.lifecycle",
+        "supervisor.sub_agent_memory_scope",
+        "cuga_lite.nl_auto_continue",
+        "cuga_lite.max_steps",
+        "cuga_lite.force_autonomous_mode",
+        "evaluation.appworld_final_answer_plain",
+    ],
+)
+def test_code_default_matches_the_shipped_value(key):
+    shipped = tomllib.loads(PACKAGED.read_text())
+    for part in key.split("."):
+        shipped = shipped[part]
+    assert _validator(key).default == shipped
+
+
+@pytest.mark.parametrize(
+    ("key", "good", "bad"),
+    [
+        ("execution.sandbox", "Native", "natve"),
+        ("execution.shell_backend", "sandbox", "shell"),
+        ("advanced_features.mode", "hybrid", "browser"),
+        ("execution.e2b.lifecycle", "per-call", "per_session"),
+        ("supervisor.sub_agent_memory_scope", "call", "thread"),
+        ("execution.python_backend", "E2B", "docker"),
+        ("execution.filesystem_backend", "Sandbox_Execd", "remote"),
+        ("advanced_features.strip_harmony_control_tokens", "Auto", "maybe"),
+        ("advanced_features.strip_harmony_control_tokens", 1, 2),
+        # Dynaconf parses a DYNACONF_ value of 1 or 0 to an int.
+        ("supervisor.pass_variables_a2a", True, "true"),
+        ("supervisor.pass_variables_a2a", 1, 2),
+        ("supervisor.pass_variables_a2a", 0, "yes"),
+    ],
+)
+def test_enum_validator(key, good, bad):
+    from dynaconf import Dynaconf
+    from dynaconf.validator import ValidationError
+
+    for value, valid in ((good, True), (bad, False)):
+        settings = Dynaconf()
+        settings.set(key, value)
+        if valid:
+            _validator(key).validate(settings)
+        else:
+            with pytest.raises(ValidationError, match=key.replace(".", r"\.")):
+                _validator(key).validate(settings)

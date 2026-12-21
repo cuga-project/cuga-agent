@@ -9,4 +9,3 @@ Then configure CUGA to use it by setting in openshift.env:
   VAULT_TOKEN=<root-or-app-token>
   DYNACONF_SECRETS__MODE=vault
   DYNACONF_SECRETS__VAULT_ADDR=http://vault.{{ .Release.Namespace }}.svc.cluster.local:8200
-  DYNACONF_SECRETS__VAULT_TOKEN_ENV=VAULT_TOKEN

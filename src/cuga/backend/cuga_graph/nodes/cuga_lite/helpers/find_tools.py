@@ -55,14 +55,14 @@ def _ensure_web_app(apps: List[Any], all_apps: List[Any]) -> List[Any]:
 def find_tools_compact_enabled(execution_mode: Optional[str]) -> bool:
     """Whether this run's find_tools returns the compact result.
 
-    True only when ``advanced_features.cuga_lite_find_tools_compact`` is on and the run's resolved execution mode is
+    True only when ``cuga_lite.find_tools_compact`` is on and the run's resolved execution mode is
     function calling. There the found tools are bound to the model with their full schema, so the result can leave
     the schemas out. In CodeAct nothing is bound and the model writes code from this text alone, so the result stays
     full whatever the setting says.
     """
-    features = getattr(settings, "advanced_features", None)
+    cuga_lite = getattr(settings, "cuga_lite", None)
     return (
-        bool(getattr(features, "cuga_lite_find_tools_compact", False))
+        bool(getattr(cuga_lite, "find_tools_compact", False))
         and execution_mode == EXECUTION_MODE_FUNCTION_CALLING
     )
 

@@ -90,13 +90,13 @@ def has_blocks() -> bool:
 
 
 def callback_url() -> str:
-    """Base URL the sandbox uses to reach this server: ``advanced_features.sandbox_callback_url``.
+    """Base URL the sandbox uses to reach this server: ``execution.execd.callback_url``.
 
     No fallback. ``server_ports.function_call_host`` names the tool registry
     (port 8001), not this server, so a callback sent there never reaches the
     route that answers it. Empty when not configured.
     """
-    return str(getattr(settings.advanced_features, "sandbox_callback_url", "") or "").strip().rstrip("/")
+    return str(getattr(settings.execution.execd, "callback_url", "") or "").strip().rstrip("/")
 
 
 def _sign(block_id: str) -> str:
