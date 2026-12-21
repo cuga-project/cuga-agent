@@ -15,6 +15,7 @@ cuga_mode = "balanced"
 web_arena_eval = false
 use_vision = true
 tracker_enabled = false
+use_legacy_execution = false  # Chat agent uses the legacy (regular chat) execution path
 run_receipt = false  # Attach a per-run token/cost/timing receipt to SDK InvokeResult (backend/cuga_graph/utils/run_receipt.py)
 # Enable native LiteLLM prompt caching for supported models. A compatible custom gateway
 # requires prompt_caching = true in its individual model configuration.
@@ -225,8 +226,8 @@ opensandbox_entrypoint = "/opt/opensandbox/code-interpreter.sh"
 # Python version injected via env into the code-interpreter image.
 opensandbox_python_version = "3.11"
 
-# OpenSandbox server address. Override with OPEN_SANDBOX_DOMAIN env var.
-opensandbox_domain = "localhost:8080"
+# OpenSandbox server address; None (env var unset) means localhost:8080.
+opensandbox_domain = "env://OPEN_SANDBOX_DOMAIN"
 
 # Sandbox lifetime in seconds.
 opensandbox_timeout_seconds = 600
@@ -235,6 +236,7 @@ opensandbox_timeout_seconds = 600
 enabled = false  # Enable CugaSupervisor for multi-agent coordination
 delegation_execution_timeout = 300  # Seconds for a supervisor code block including complete child runs; child code blocks keep sandbox_execution_timeout
 config_path = "src/cuga/backend/tools_env/registry/config/supervisor_demo_crm.yaml"  # Path to supervisor YAML config (e.g., "config/supervisor_demo_crm.yaml"). If empty, uses default supervisor setup
+roster_path = ""  # Events roster YAML: seeded into the agent store and served by /run (events.enabled). Not config_path. Env: DYNACONF_SUPERVISOR__ROSTER_PATH
 agent_approval = true  # Require user approval before executing any sub-agent (human-in-the-loop)
 pass_variables_a2a = false  # When true, A2A delegate tool accepts variables and sends them in request metadata (A2A protocol extension)
 # Internal sub-agent MemorySaver scope. "conversation" reuses one child checkpoint
@@ -272,15 +274,18 @@ thread_lease_ttl_seconds = 60
 thread_lease_renew_seconds = 20
 
 [storage.embedding]
-provider = "local"  # "openai", "local", or "auto" (tries OpenAI, falls back to local)
-model = "BAAI/bge-small-en-v1.5"  # Model name (default for local provider)
+provider = "local"  # "openai", "local", or "auto" (tries OpenAI, falls back to local). Env: DYNACONF_STORAGE__EMBEDDING__PROVIDER
+model = "BAAI/bge-small-en-v1.5"  # Model name (default for local provider). Env: DYNACONF_STORAGE__EMBEDDING__MODEL
 dim = 384  # Embedding dimension (1536 for OpenAI, 384 for BAAI/bge-small-en-v1.5)
-base_url = ""  # Optional: custom endpoint for OpenAI-compatible embeddings (e.g. hosted service)
-api_key = ""  # Optional: API key for embedding endpoint; falls back to OPENAI_API_KEY
+base_url = "env://STORAGE_EMBEDDING_BASE_URL"  # Optional: custom endpoint for OpenAI-compatible embeddings (e.g. hosted service)
+api_key = "env://STORAGE_EMBEDDING_API_KEY"  # Optional: API key for the embedding endpoint; falls back to OPENAI_API_KEY. Must stay a reference
 
 [final_answer]
 # How the final answer is produced. Composer model: [agent.final_answer.model]; composer on/off: features.final_answer.
 instructions = ""  # Guidance for the LLM composer (fills the {{ instructions }} slot; lite mode uses special_instructions instead). Env: DYNACONF_FINAL_ANSWER__INSTRUCTIONS
+# Answer instruction set: <instructions_base_path>/<instruction_set>/answer.md (paths relative to the cuga package).
+instruction_set = "default"
+instructions_base_path = "./configurations/instructions"
 function = ""      # Dotted path to a pure (str) -> str applied to the delivered answer (idempotent recommended). SECURITY: the target is imported AND CALLED with the answer — point only at trusted code. Env: DYNACONF_FINAL_ANSWER__FUNCTION
 
 [policy]
@@ -289,7 +294,7 @@ collection_name = "cuga_policies"  # Collection name for storing policies
 policy_db_path = ""  # Optional: path for policy DB; when empty, uses storage.local_db_path (cuga.db)
 playbook_refine = false  # Enable playbook refinement based on user progress (requires LLM)
 filesystem_sync = true  # Enable filesystem sync (.cuga folder) for policies
-cuga_folder = ".cuga"  # Path to .cuga folder for policy files
+cuga_folder = ".cuga"  # Path to .cuga folder for policy files. Env: DYNACONF_POLICY__CUGA_FOLDER
 auto_load_policies = true  # Automatically load policies from .cuga folder on startup
 
 [service]
@@ -344,6 +349,18 @@ ca_bundle = ""  # PEM bundle path for the gateway route CA; empty: auth.iam_prox
 # Empty allows no gateway. Env: DYNACONF_MCP_GATEWAY__ALLOWED_HOSTS='["gw.example.com"]' (or comma-separated).
 allowed_hosts = []
 
+[server]
+host = "127.0.0.1"  # Address CUGA's servers bind to; 0.0.0.0 allows external connections. Env: DYNACONF_SERVER__HOST
+
+[service_urls]
+# How one part of CUGA finds another. The addresses live in env; None when unset.
+cuga_url = "env://CUGA_URL"  # CUGA server as the events service reaches it
+backend_url = "env://CUGA_BACKEND_URL"  # CUGA backend as the knowledge MCP server reaches it
+api_base = "env://CUGA_API_BASE"  # CUGA server API as the `cuga knowledge` CLI reaches it
+
+[events]
+enabled = false  # Take part in eventing with a separate events service. Env: DYNACONF_EVENTS__ENABLED
+
 [ui]
 hide_cuga_logo = false  # Set to true to hide the CUGA logo in the header
 brand_name = "CUGA Agent"  # App name shown in the header
@@ -352,7 +369,7 @@ brand_name = "CUGA Agent"  # App name shown in the header
 registry = 8001
 # registry_host = "http://localhost:8001"  # Optional: Full registry URL. Falls back to "http://localhost:{registry}"
 function_call_host = ""  # Optional: URL for E2B to call functions. Falls back to registry_host, then "http://localhost:8001"
-demo = 7860
+demo = 7860  # CUGA's main server
 # CLI `cuga start` waits for the demo Uvicorn process: max ≈ this × 0.5s between polls (default 360 → ~3 min).
 demo_server_startup_max_retries = 420
 apis_url = 9000
@@ -386,14 +403,21 @@ trigger_fraction = 0.70  # Trigger at 70% of context window (lowered from 0.75: 
 # custom_summary_prompt = "Provide a concise summary of the conversation: {messages}"
 
 [connections]
-inference_ca_cert = ""  # Path to a CA certificate for LLM inference HTTP clients (e.g. "vault-root-ca.crt"). Applied to OpenAI and LiteLLM. Env: CUGA_INFERENCE_CA_CERT
-inference_disable_ssl = false  # Disable SSL verification for all inference connections (overrides inference_ca_cert). Env: CUGA_DISABLE_SSL
-llm_http_timeout = 61  # Seconds; OpenAI/Azure/OpenRouter/LiteLLM (see DEFAULT_LLM_HTTP_TIMEOUT in config.py). Env: CUGA_LLM_HTTP_TIMEOUT or LLM_HTTP_TIMEOUT
+# Per-machine proxy and certificate options; the values live in env.
+disable_ssl = "env://CUGA_DISABLE_SSL"  # "true" disables SSL verification for LLM inference connections (overrides ssl_ca_bundle)
+ssl_ca_bundle = "env://CUGA_SSL_CA_BUNDLE"  # Path to a CA bundle for LLM inference HTTP clients (OpenAI and LiteLLM)
+llm_http_timeout = 61  # Seconds; OpenAI/Azure/OpenRouter/LiteLLM (see DEFAULT_LLM_HTTP_TIMEOUT in config.py). Env: DYNACONF_CONNECTIONS__LLM_HTTP_TIMEOUT
+
+[llm]
+# Model choice. Put a personal choice in settings.local.toml.
+model_file = "settings.openai.toml"  # Model file under configurations/models/. Env: DYNACONF_LLM__MODEL_FILE
+model_name = ""  # Model name for every agent role; empty = the model file's. Env: DYNACONF_LLM__MODEL_NAME
+reasoning_effort = ""  # Reasoning effort (RITS); empty = not sent. Env: DYNACONF_LLM__REASONING_EFFORT
 
 [llm.resilience]
 # Retry policy for LiteLLM calls (sync invoke and async ainvoke). The first attempt always gets the
-# resolved HTTP timeout (the model's timeout, CUGA_LLM_HTTP_TIMEOUT / LLM_HTTP_TIMEOUT, or
-# connections.llm_http_timeout); deadline_s limits the retries after it.
+# resolved HTTP timeout (the model's timeout, else connections.llm_http_timeout, else the
+# built-in default); deadline_s limits the retries after it.
 deadline_s = 120    # Seconds: no retry starts after this, and each retry's timeout is cut to the time left. Env: DYNACONF_LLM__RESILIENCE__DEADLINE_S
 max_backoff_s = 30  # Maximum wait (seconds) before a single retry attempt. Env: DYNACONF_LLM__RESILIENCE__MAX_BACKOFF_S
 base_backoff_s = 2  # Initial exponential backoff base (seconds) before jitter. Env: DYNACONF_LLM__RESILIENCE__BASE_BACKOFF_S
@@ -434,6 +458,7 @@ save_on_success = true       # Save trajectory on successful task completion
 save_on_failure = true       # Save trajectory on failed task completion
 async_save = true            # Fire-and-forget trajectory saving (non-blocking)
 timeout = 30.0               # Timeout in seconds for Evolve MCP calls
+inherit_llm = true           # Evolve uses CUGA's configured LLM unless EVOLVE_* model overrides are set
 
 [a2a]
 enabled = false                                              # Master toggle. When false, the A2A router is not mounted and the package is never imported.

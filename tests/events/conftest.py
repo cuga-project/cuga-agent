@@ -93,3 +93,11 @@ def closed_gates(monkeypatch):
     """
     monkeypatch.delenv("EVENTS_ALLOW_UNAUTHENTICATED", raising=False)
     return monkeypatch
+
+
+@pytest.fixture
+def events_switch(monkeypatch):
+    """Set ``settings.events.enabled`` (the master switch) for ONE test; restored afterwards."""
+    from cuga.config import settings
+
+    return lambda value: monkeypatch.setitem(settings.events, "enabled", value)

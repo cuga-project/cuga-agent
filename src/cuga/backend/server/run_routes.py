@@ -64,9 +64,9 @@ def run_api_enabled() -> bool:
     secret, so with nothing configured every call 401s — mounting them then only advertises an
     endpoint nobody can use. Vanilla CUGA therefore gets a 404 and no extra surface.
 
-    Requires ``CUGA_EVENTS_ENABLED`` — the master switch — AND one of:
+    Requires ``events.enabled`` — the master switch — AND one of:
       * ``CUGA_RUN_TOKEN`` / ``GATEWAY_TOKEN`` — a deployment that means to use the machine seam
-      * ``CUGA_SUPERVISOR_ROSTER``            — this server is a preloaded supervisor
+      * ``supervisor.roster_path``             — this server is a preloaded supervisor
       * ``CUGA_RUN_ALLOW_UNAUTHENTICATED``    — the explicit development opt-out
 
     The switch is checked FIRST and on purpose. These used to be sufficient on their own, so a
@@ -109,7 +109,7 @@ _RUN_ERROR_NAMES = {"Error", "error", "Stopped"}
 
 
 # ── CUGA preloaded as a supervisor ─────────────────────────────────────────────────────────────
-# CUGA_SUPERVISOR_ROSTER=<path to supervisor_agents.yaml> starts this server AS the supervisor:
+# supervisor.roster_path=<path to supervisor_agents.yaml> starts this server AS the supervisor:
 # /run builds a CugaSupervisor from the roster once and every call routes through it, so the
 # sub-agents are a CUGA-side concern — which is where they belong.
 #
@@ -214,7 +214,9 @@ async def close_cached_supervisors() -> None:
 
 
 def _supervisor_roster_path() -> str:
-    return (os.environ.get("CUGA_SUPERVISOR_ROSTER", "") or "").split(" #", 1)[0].strip()
+    from cuga.supervisor_utils.roster_seed import roster_path
+
+    return roster_path()
 
 
 async def _roster_details(sub_refs: List[str]) -> Dict[str, Dict[str, Any]]:

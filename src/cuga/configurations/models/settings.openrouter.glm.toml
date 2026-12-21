@@ -11,7 +11,7 @@
 # GLM-5.3-flash reasons by default (700-2000 reasoning tokens observed), so no
 # reasoning_effort is set. OpenRouter reports per-request cost in usage.cost.
 #
-# Use with:  AGENT_SETTING_CONFIG="settings.openrouter.glm.toml"
+# Use with:  DYNACONF_LLM__MODEL_FILE="settings.openrouter.glm.toml"
 #            OPENAI_BASE_URL=https://openrouter.ai/api/v1 and an sk-or-v1 key.
 
 [agent.planner.model]

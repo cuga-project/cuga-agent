@@ -93,7 +93,7 @@ async def test_chat_agent_reuses_live_session_and_cleans_up(monkeypatch):
         """Greet a user."""
         return f"hello {name}"
 
-    monkeypatch.setenv("USE_LEGACY_EXECUTION", "false")
+    monkeypatch.setitem(settings.advanced_features, "use_legacy_execution", False)
     monkeypatch.setattr(
         "cuga.backend.cuga_graph.nodes.chat.chat_agent.chat_agent.check_sse_availability",
         AsyncMock(return_value=True),
@@ -240,7 +240,7 @@ async def test_chat_setup_cancellation_closes_owned_adapter(monkeypatch):
         started.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setenv("USE_LEGACY_EXECUTION", "false")
+    monkeypatch.setitem(settings.advanced_features, "use_legacy_execution", False)
     monkeypatch.setattr(
         "cuga.backend.cuga_graph.nodes.chat.chat_agent.chat_agent.check_sse_availability",
         AsyncMock(return_value=True),

@@ -282,7 +282,7 @@ async def test_a_new_kernel_gets_the_skill_folders_in_one_command(sandbox, monke
     (skill / "scripts" / "convert.py").write_text("print('converted')")
     (skill / "scripts" / "cache.pyc").write_bytes(b"\x00")
     monkeypatch.setattr(settings.skills, "enabled", True, raising=False)
-    monkeypatch.setenv("CUGA_FOLDER", str(tmp_path))
+    monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path), raising=False)
 
     await ExecdExecutor._run_remote("print(1)", "thread-a")
     await ExecdExecutor._run_remote("print(2)", "thread-a")  # existing kernel: no second copy

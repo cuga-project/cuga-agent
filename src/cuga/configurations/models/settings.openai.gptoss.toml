@@ -13,9 +13,9 @@
 #
 # Budgets match settings.openai.toml (16000 / 400), the Gemini reference.
 #
-# Use with:  AGENT_SETTING_CONFIG="settings.openai.gptoss.toml"
+# Use with:  DYNACONF_LLM__MODEL_FILE="settings.openai.gptoss.toml"
 #            OPENAI_BASE_URL=https://ete-litellm.bx.cloud9.ibm.com
-#            MODEL_NAME=aws/gpt-oss-120b
+#            DYNACONF_LLM__MODEL_NAME=aws/gpt-oss-120b
 
 [agent.planner.model]
 platform = "openai"

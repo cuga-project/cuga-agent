@@ -75,7 +75,7 @@ pytest tests/system/test_manager_api_integration.py --cov=src/cuga/backend/serve
 The tests automatically:
 
 1. **Clean up database files** - Removes all `.db` files from `DBS_DIR` before starting
-2. **Start the manager** - Launches `cuga start manager` with `CUGA_MANAGER_MODE=true`
+2. **Start the manager** - Launches `cuga start manager` with `CUGA_INTERNAL_MANAGER_MODE=true`
 3. **Wait for readiness** - Polls the health endpoint until the server is ready
 4. **Run tests** - Executes all test cases in sequence
 5. **Cleanup** - Stops the manager process after all tests complete

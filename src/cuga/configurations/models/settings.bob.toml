@@ -1,5 +1,5 @@
 # IBM Bob inference (OpenAI-compatible): https://api.us-east.bob.ibm.com/inference/v1
-# Set OPENAI_BASE_URL to that URL, MODEL_NAME to a Bob model (e.g. "premium", "fast"),
+# Set OPENAI_BASE_URL to that URL, DYNACONF_LLM__MODEL_NAME to a Bob model (e.g. "premium", "fast"),
 # and OPENAI_API_KEY to the full header value "Apikey <bob api key>".
 # Bob rejects "Bearer" auth and the default OpenAI SDK User-Agent, so both headers are set here.
 # Do not set LLM_AUTH_HEADER: it takes precedence and forces "Bearer".

@@ -91,14 +91,14 @@ experiment:
       iterations: 3
       output: "experiments/fast_{{timestamp}}.json"
       env:
-        MODEL_NAME: "Azure/gpt-4o"  # Set environment variable
+        DYNACONF_LLM__MODEL_NAME: "Azure/gpt-4o"  # Set environment variable
     
     - name: "balanced_mode"
       test_id: "settings.openai.toml:balanced:test_get_top_account_by_revenue_stream"
       iterations: 3
       output: "experiments/balanced_{{timestamp}}.json"
       env:
-        MODEL_NAME: null  # Unset environment variable
+        DYNACONF_LLM__MODEL_NAME: null  # Unset environment variable
   
   comparison:
     generate_html: true

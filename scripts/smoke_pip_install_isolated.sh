@@ -3,7 +3,7 @@
 # This approximates PyPI / uvx resolution — [tool.uv] overrides in the repo are NOT applied.
 #
 # For "cuga start demo_crm" smoke, set the same env as CI (see .github/workflows/smoke-pip-install.yml),
-# at minimum: GROQ_API_KEY. Optional: MODEL_NAME, AGENT_SETTING_CONFIG, OPENAI_API_KEY, OPENAI_BASE_URL.
+# at minimum: GROQ_API_KEY. Optional: DYNACONF_LLM__MODEL_NAME, DYNACONF_LLM__MODEL_FILE, OPENAI_API_KEY, OPENAI_BASE_URL.
 # Success: GET OPENAPI_URL (default http://localhost:7860/openapi.json) returns HTTP 200.
 set -euo pipefail
 

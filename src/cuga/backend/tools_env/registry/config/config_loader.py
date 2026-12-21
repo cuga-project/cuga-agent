@@ -2,6 +2,7 @@ from typing import Dict, Optional, List, Any
 from pydantic import BaseModel
 from loguru import logger
 from cuga.backend.utils.consts import ServiceType
+from cuga.backend.tools_env.registry.config.references import resolve_references
 from cuga.backend.utils.file_utils import read_yaml_file
 
 
@@ -109,6 +110,10 @@ def load_service_configs(yaml_path: str) -> Dict[str, ServiceConfig]:
 
     try:
         data = read_yaml_file(yaml_path)
+        # Parsed first, then references resolved one value at a time (never on the text).
+        data, references = resolve_references(data)
+        if references:
+            logger.debug(f"MCP servers file '{yaml_path}' references: {', '.join(references)}")
         services = {}
 
         if isinstance(data, dict):

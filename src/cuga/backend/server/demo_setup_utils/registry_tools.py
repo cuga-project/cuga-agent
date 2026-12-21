@@ -8,7 +8,9 @@ def custom_registry_tools() -> list[dict] | None:
     if not path or path.lower() == "none":
         # A roster supplies its own specialists. Do not add the unrelated
         # Digital Sales demo just because no custom registry file was supplied.
-        return [] if os.environ.get("CUGA_SUPERVISOR_ROSTER", "").strip() else None
+        from cuga.supervisor_utils.roster_seed import roster_path
+
+        return [] if roster_path() else None
     from cuga.backend.tools_env.registry.config.config_loader import load_service_configs
 
     services = load_service_configs(path)

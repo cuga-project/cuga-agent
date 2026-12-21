@@ -1,6 +1,6 @@
 # Local Ollama (OpenAI-compatible endpoint). Uses the "openai" client pointed at Ollama.
-# Enable with: AGENT_SETTING_CONFIG=settings.ollama.toml and OPENAI_API_KEY=ollama (dummy, ignored by Ollama).  # pragma: allowlist secret
-# Override the model with MODEL_NAME or the base URL with OPENAI_BASE_URL if needed.
+# Enable with: DYNACONF_LLM__MODEL_FILE=settings.ollama.toml and OPENAI_API_KEY=ollama (dummy, ignored by Ollama).  # pragma: allowlist secret
+# Override the model with DYNACONF_LLM__MODEL_NAME or the base URL with OPENAI_BASE_URL if needed.
 # timeout is raised to 300s because a local model can exceed the 61s default on long outputs.
 # enable_vision = false because gpt-oss:20b is text-only; this keeps the browser planner
 # from building a multimodal prompt (which would 400 / require an image). Point this profile

@@ -1,4 +1,6 @@
 .env
+# Personal settings layered on top of settings.toml (see settings.local.example.toml)
+settings.local.toml
 docs/*.md
 .omc/
 .omx/

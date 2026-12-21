@@ -35,6 +35,7 @@ from .skills_artifact import (
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.unit
 class TestSkillDiscovery:
     def test_skill_discovered_from_cuga_skills_directory(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -98,6 +99,7 @@ class TestSkillDiscovery:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.unit
 class TestSkillRegistry:
     def _make_registry(self, name: str, body: str, requirements: tuple = ()) -> SkillRegistry:
         entry = SkillEntry(
@@ -195,6 +197,7 @@ class TestSkillRegistry:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.unit
 class TestSkillToolsAndBlock:
     def test_create_skill_tools_returns_load_skill_tool(self) -> None:
         registry = SkillRegistry([SINGLE_SKILL])
@@ -225,12 +228,13 @@ class TestSkillToolsAndBlock:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.e2e
 class TestSkillsCugaLiteIntegration:
     """Runs the full compiled CugaLiteGraph with a mock LLM and asserts on LLM inputs.
 
     Required monkeypatches in every test:
       - settings.skills.enabled = True
-      - CUGA_FOLDER env var = str(tmp_path / ".cuga")
+      - settings.policy.cuga_folder = str(tmp_path / ".cuga")
       - settings.advanced_features.enable_shell_tool = True
           (skills block cleared at prompt_utils.py:539-541 when False)
       - settings.advanced_features.cuga_lite_nl_auto_continue = False
@@ -253,7 +257,7 @@ class TestSkillsCugaLiteIntegration:
         write_skill(tmp_path, SUMMARIZE_REPORT.name, SUMMARIZE_REPORT.description, SUMMARIZE_REPORT.body)
 
         monkeypatch.setattr(settings.skills, "enabled", True)
-        monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+        monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
         monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
         monkeypatch.setattr(settings.policy, "enabled", False)
         monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
@@ -297,7 +301,7 @@ class TestSkillsCugaLiteIntegration:
         write_skill(tmp_path, DATA_EXTRACTOR.name, DATA_EXTRACTOR.description, DATA_EXTRACTOR.body)
 
         monkeypatch.setattr(settings.skills, "enabled", True)
-        monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+        monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
         monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
         monkeypatch.setattr(settings.policy, "enabled", False)
         monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
@@ -338,7 +342,7 @@ class TestSkillsCugaLiteIntegration:
         monkeypatch.chdir(tmp_path)
 
         monkeypatch.setattr(settings.skills, "enabled", True)
-        monkeypatch.setenv("CUGA_FOLDER", str(tmp_path / ".cuga"))
+        monkeypatch.setattr(settings.policy, "cuga_folder", str(tmp_path / ".cuga"))
         monkeypatch.setattr(settings.advanced_features, "cuga_lite_nl_auto_continue", False)
         monkeypatch.setattr(settings.policy, "enabled", False)
         monkeypatch.setattr(settings.advanced_features, "enable_shell_tool", True)
@@ -370,6 +374,7 @@ class TestSkillsCugaLiteIntegration:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.e2e
 class TestSkillsBlockedPaths:
     @pytest.mark.skip(reason="Blocked on #199 - use_sub_agents skill execution path not yet wired")
     @pytest.mark.asyncio

@@ -13,6 +13,9 @@ import os
 
 import pytest
 
+# Before cuga.config is imported: a developer's settings.local.toml must not change the tests.
+os.environ["CUGA_LOCAL_SETTINGS"] = "none"
+
 
 @pytest.fixture(autouse=True)
 def _isolate_local_storage_db(tmp_path, monkeypatch):

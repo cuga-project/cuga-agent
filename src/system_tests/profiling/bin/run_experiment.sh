@@ -137,12 +137,12 @@ for run in runs:
             else:
                 print(f\"  {key}: {value}\")
         
-        # Validate MODEL_NAME if it's being configured
-        if 'MODEL_NAME' in env_vars:
-            if env_vars['MODEL_NAME'] is not None:
-                print(f\"  ✓ MODEL_NAME will be exported: {env_vars['MODEL_NAME']}\")
+        # Validate DYNACONF_LLM__MODEL_NAME if it's being configured
+        if 'DYNACONF_LLM__MODEL_NAME' in env_vars:
+            if env_vars['DYNACONF_LLM__MODEL_NAME'] is not None:
+                print(f\"  ✓ DYNACONF_LLM__MODEL_NAME will be exported: {env_vars['DYNACONF_LLM__MODEL_NAME']}\")
             else:
-                print(f\"  ✓ MODEL_NAME will be unset (using default from config)\")
+                print(f\"  ✓ DYNACONF_LLM__MODEL_NAME will be unset (using default from config)\")
     
     print(f\"{'='*60}\\n\")
     
@@ -161,11 +161,11 @@ for run in runs:
             # Set the variable
             env[key] = str(value)
     
-    # Debug: Show MODEL_NAME in environment
-    if 'MODEL_NAME' in env:
-        print(f\"[DEBUG] MODEL_NAME in subprocess environment: {env['MODEL_NAME']}\")
+    # Debug: Show DYNACONF_LLM__MODEL_NAME in environment
+    if 'DYNACONF_LLM__MODEL_NAME' in env:
+        print(f\"[DEBUG] DYNACONF_LLM__MODEL_NAME in subprocess environment: {env['DYNACONF_LLM__MODEL_NAME']}\")
     else:
-        print(f\"[DEBUG] MODEL_NAME not in subprocess environment\")
+        print(f\"[DEBUG] DYNACONF_LLM__MODEL_NAME not in subprocess environment\")
     
     # Build the command - make sure script is executable
     script_path = os.path.join(script_dir, 'run_profiling.sh')
@@ -180,7 +180,7 @@ for run in runs:
     
     print(f\"[DEBUG] Running command: {' '.join(cmd)}\")
     print(f\"[DEBUG] Working directory: {project_root}\")
-    print(f\"[DEBUG] MODEL_NAME in env dict: {'MODEL_NAME' in env}\")
+    print(f\"[DEBUG] DYNACONF_LLM__MODEL_NAME in env dict: {'DYNACONF_LLM__MODEL_NAME' in env}\")
     
     result = subprocess.run(cmd, cwd=project_root, env=env, shell=False)
     

@@ -1,8 +1,8 @@
 services:
   - crm:
-      url: http://localhost:${DYNACONF_SERVER_PORTS__CRM_API}/openapi.json
+      url: env://E2E_CRM_API_OPENAPI_URL
       description: CRM API provides sales professionals with a unified interface to access territory accounts, retrieve client information from TPP, manage job roles, and synchronize contacts between Zoominfo and Salesloft—streamlining the process of managing customer relationships and sales data across multiple platforms.
 mcpServers:
   filesystem:
-    url: http://localhost:${DYNACONF_SERVER_PORTS__FILESYSTEM_MCP}/sse
+    url: env://E2E_FILESYSTEM_MCP_URL
     description: Standard file system operations for workspace management

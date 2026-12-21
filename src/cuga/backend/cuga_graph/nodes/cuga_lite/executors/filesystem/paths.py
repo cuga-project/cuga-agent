@@ -38,7 +38,8 @@ _SHARED_SEED_FILES = frozenset(
 _SHARED_SEED_DIRS = frozenset({"test_workspace"})
 # Legacy roots older prompts/tools may still emit; mapped onto the workspace.
 _LEGACY_ROOTS = ("/tmp", "/private/tmp")
-_SEED_ENV = "CUGA_THREAD_WORKSPACE_SEED"
+# Set by ``cuga start demo_crm`` for its server; CI sets it too.
+_SEED_ENV = "CUGA_INTERNAL_THREAD_WORKSPACE_SEED"
 _seeded_threads: set[tuple[str, str]] = set()
 
 

@@ -4,7 +4,7 @@
 #
 #   cuga-core     CUGA itself. Serves /stream, /run and the UI. It hosts NO events layer — no
 #                 triggers, no scheduler, no channel loops, and deliberately no channel secrets.
-#                 It does set CUGA_EVENTS_ENABLED, which is a different question: not "host the
+#                 It does set events.enabled, which is a different question: not "host the
 #                 events layer" but "take part in eventing", i.e. expose /run to the service that
 #                 does. Without it there is no /run and no roster.
 #   cuga-events   the eventing service. Owns triggers, the native scheduler, channels, the
@@ -60,9 +60,11 @@ echo "== preflight: $ENV_CE_FILE =="
 has_env_key() { grep -qE "^$1=." "$ENV_CE_FILE"; }
 _fatal=0
 # Fatal — each of these produces a deployment that comes up and does not work.
-for _k in GATEWAY_TOKEN AGENT_SETTING_CONFIG; do
+for _k in GATEWAY_TOKEN; do
   has_env_key "$_k" || { echo "  ✗ $_k missing — required"; _fatal=1; }
 done
+has_env_key DYNACONF_LLM__MODEL_FILE || {
+  echo "  ✗ DYNACONF_LLM__MODEL_FILE missing — required"; _fatal=1; }
 case "$(grep -E '^EVENTS_DB=' "$ENV_CE_FILE" | tail -1)" in
   *verify-full*)
     # verify-full means libpq MUST have the CA. Not having it is not a downgrade to a weaker
@@ -159,7 +161,7 @@ core_args=(
   # part in eventing at all?", and for cuga-core in the split the answer is yes: it is the worker
   # the events service calls. /run additionally requires a credential — GATEWAY_TOKEN, which
   # rides in via the secret — so both must be present before the endpoint exists.
-  --env "CUGA_EVENTS_ENABLED=true"
+  --env "DYNACONF_EVENTS__ENABLED=true"
   # Routed through the image entrypoint, which installs the managed database CA before the
   # process starts. `--command` REPLACES the image ENTRYPOINT (Knative semantics), so naming
   # `uv` directly here silently skipped it and the config store could not verify TLS.
@@ -173,10 +175,10 @@ core_args=(
 # The events layer never selects a sub-agent; it always targets the one agent, "cuga", and the
 # supervisor routes internally. One agent or twenty-seven — the events side is unchanged.
 if [[ "$CE_EVENTS_SUPERVISOR" == "1" ]]; then
-  # CUGA_SUPERVISOR_ROSTER makes THIS server run as the supervisor: /run builds a CugaSupervisor
+  # supervisor.roster_path makes THIS server run as the supervisor: /run builds a CugaSupervisor
   # from the roster and routes internally. EVENTS_SUPERVISOR would be inert here — that flag is
   # read by the events layer's runtime, which this app deliberately does not have.
-  core_args+=( --env "CUGA_SUPERVISOR_ROSTER=$CE_ROSTER" )
+  core_args+=( --env "DYNACONF_SUPERVISOR__ROSTER_PATH=$CE_ROSTER" )
   # The roster is IMPORTED into the agent config store at startup (supervisor_utils/roster_seed)
   # and /run reads the store, so the Manage UI and /run cannot disagree about what is loaded.
   # The registry flag makes those seeded agents visible and editable there; without it
@@ -339,7 +341,7 @@ echo "== post-deploy checks =="
 _gw=$(grep -E '^GATEWAY_TOKEN=' "${SCRIPT_DIR}/.env.ce" 2>/dev/null | cut -d= -f2- | cut -d' ' -f1)
 
 # 1. The roster. /run/agents is the authority (the roster belongs to whoever EXECUTES). One agent
-#    means CUGA_SUPERVISOR_ROSTER never reached cuga-core and every fire runs the bare default.
+#    means DYNACONF_SUPERVISOR__ROSTER_PATH never reached cuga-core and every fire runs the bare default.
 _n=$(curl -s -m 90 -H "X-Gateway-Token: ${_gw}" "$CORE_URL/run/agents" 2>/dev/null \
      | python3 -c 'import sys,json;print(len((json.load(sys.stdin) or {}).get("agents",[])))' 2>/dev/null || echo 0)
 if [[ "${_n:-0}" -gt 1 ]]; then
