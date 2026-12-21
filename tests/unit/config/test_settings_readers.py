@@ -67,6 +67,9 @@ def llm(monkeypatch):
     set_current_llm_override(None)
     put(monkeypatch, llm={"model_name": "", "reasoning_effort": ""}, connections={"disable_ssl": None})
     put(monkeypatch, secrets={"force_env": False, "mode": "local"})
+    # The main loop's platform comes from the model file in local mode; pin it to ROLE's platform
+    # so the tests don't depend on DYNACONF_LLM__MODEL_FILE (CI loads settings.watsonx.toml).
+    monkeypatch.setitem(settings.agent.code.model, "platform", ROLE["platform"])
     monkeypatch.delenv("OPENAI_SSL_VERIFY", raising=False)
     yield mgr
     mgr._models.clear()
@@ -285,6 +288,9 @@ async def test_session_model_endpoint_sets_the_setting_not_env(llm, cfg):
 
 
 async def test_graph_roles_get_the_agents_model_and_the_outer_override_is_restored(created, monkeypatch):
+    # The graph roles come from the loaded model file; the main loop runs on the same platform.
+    platform = settings.agent.planner.model.platform
+    monkeypatch.setitem(settings.agent.code.model, "platform", platform)
     CugaEntryGraph(None, supervisor_enabled=False)
     assert created and "published-model" not in {c["model"] for c in created}
     created.clear()
@@ -299,7 +305,7 @@ async def test_graph_roles_get_the_agents_model_and_the_outer_override_is_restor
     graph = CugaEntryGraph(None, llm_config={"model": "draft-model"}, supervisor_enabled=False)
     set_current_llm_override(outer := {"model": "outer-run-model"})
     await graph.build_graph()
-    assert seen == [{"model": "draft-model", "provider": "openai"}] and get_current_llm_override() is outer
+    assert seen == [{"model": "draft-model", "provider": platform}] and get_current_llm_override() is outer
 
 
 def test_cuga_folder_reaches_the_skill_registry_and_the_executor(monkeypatch):
