@@ -284,7 +284,8 @@ env-check: ## Check .env has the required keys (offline, no network)
 	src=$$($$py scripts/check_model_file.py "$$(get DYNACONF_LLM__MODEL_FILE)" "$$(get CUGA_LOCAL_SETTINGS)"); rc=$$?; \
 	if [ -z "$$py" ]; then echo "  ? model file — not checked (no Python found)"; \
 	elif [ $$rc -eq 0 ]; then echo "  ✓ $$src"; \
-	elif [ $$rc -eq 2 ]; then echo "  ? model file — not checked ($$src)"; \
+	elif [ $$rc -eq 2 ]; then echo "  ✗ model file — $$src"; miss=1; \
+	elif [ $$rc -eq 3 ]; then echo "  ? model file — not checked ($$src)"; \
 	else echo "  ✗ DYNACONF_LLM__MODEL_FILE — missing/empty (or model_file in [llm] of the local or working-folder settings file)"; miss=1; fi; \
 	echo "optional:"; \
 	for k in $(OPTIONAL); do v=$$(get $$k); \

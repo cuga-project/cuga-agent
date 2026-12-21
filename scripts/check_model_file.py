@@ -11,7 +11,10 @@ no file, else ``settings.local.toml`` in the current folder), else in the workin
 file (``SETTINGS_TOML_PATH``, else ``settings.toml`` in the current folder). The packaged
 settings.toml is not checked. Table and key names are case-insensitive.
 
-Exit 0 and print the source when a model file is set, 1 when it is not, 2 when it cannot be checked.
+The first layer that has the key decides, so an empty value in the local file hides the one below.
+
+Exit 0 and print the source when a model file is set, 1 when it is not (or is set to an empty value),
+2 when a settings file cannot be read, 3 when this Python cannot parse TOML (nothing checked).
 """
 
 from __future__ import annotations
@@ -28,7 +31,9 @@ def _lower(data: object) -> dict:
 
 
 def _local_settings(dotenv_value: str) -> Path | None:
-    explicit = (os.environ.get("CUGA_LOCAL_SETTINGS") or dotenv_value).strip()
+    # An exported value wins even when empty: the loader reads .env without overriding the environment.
+    process_value = os.environ.get("CUGA_LOCAL_SETTINGS")
+    explicit = (process_value if process_value is not None else dotenv_value).strip()
     if explicit.lower() == "none":
         return None
     path = Path(explicit).expanduser() if explicit else Path("settings.local.toml")
@@ -43,22 +48,29 @@ def _working_settings() -> Path | None:
     return path if path.is_file() else None
 
 
-def _model_file_in(path: Path) -> int:
-    """0 when ``path`` sets ``[llm] model_file``, 1 when it does not, 2 when it cannot be read."""
+def _model_file_in(path: Path) -> int | None:
+    """Exit code for the ``[llm] model_file`` of ``path``, or ``None`` when the file does not set the key.
+
+    0: set. 1: set to an empty value, which replaces the layers below. 2: the file cannot be read
+    (startup would fail on it too). 3: this Python cannot parse TOML, so nothing was checked.
+    """
     try:
         import tomllib
     except ModuleNotFoundError:
         print(f"cannot read {path}: needs Python 3.11+")
-        return 2
+        return 3
     try:
         with open(path, "rb") as fh:
             llm = _lower(_lower(tomllib.load(fh)).get("llm"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         print(f"cannot read {path}: {exc}")
         return 2
-    if str(llm.get("model_file") or "").strip():
+    if "model_file" not in llm:
+        return None
+    if str(llm["model_file"] or "").strip():
         print(f"llm.model_file ({path})")
         return 0
+    print(f"llm.model_file is empty in {path}")
     return 1
 
 
@@ -73,7 +85,7 @@ def main(argv: list[str]) -> int:
     for path in (_local_settings(argv[1] if len(argv) > 1 else ""), _working_settings()):
         if path is not None:
             code = _model_file_in(path)
-            if code != 1:
+            if code is not None:
                 return code
     return 1
 

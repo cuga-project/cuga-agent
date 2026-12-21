@@ -75,3 +75,37 @@ def test_working_folder_settings_toml_counts_below_the_local_file(work, monkeypa
     elsewhere.write_text("[llm]\nmodel_file = ''\n")
     monkeypatch.setenv("SETTINGS_TOML_PATH", str(elsewhere))
     assert check.main([]) == 1
+
+
+def test_an_exported_empty_selector_wins_over_dotenv(work, monkeypatch):
+    (work / "custom.toml").write_text("[llm]\nmodel_file = 'x'\n")
+    monkeypatch.setenv("CUGA_LOCAL_SETTINGS", "")
+    assert check.main(["", "custom.toml"]) == 1  # the loader uses ./settings.local.toml, which is absent
+    (work / "settings.local.toml").write_text("[llm]\nmodel_file = 'y'\n")
+    assert check.main(["", "custom.toml"]) == 0
+
+
+def test_an_unreadable_working_settings_file_fails(work, capsys):
+    (work / "settings.toml").write_text("[llm\n")
+    assert check.main([]) == 2 and "cannot read" in capsys.readouterr().out
+
+
+def test_a_blank_local_model_file_hides_the_working_folder_value(work, capsys):
+    (work / "settings.toml").write_text("[llm]\nmodel_file = 'settings.groq.toml'\n")
+    (work / "settings.local.toml").write_text("[llm]\nmodel_file = ''\n")
+    assert check.main([]) == 1 and "empty in settings.local.toml" in capsys.readouterr().out
+
+
+def test_without_tomllib_nothing_is_checked(work, monkeypatch):
+    import builtins
+
+    (work / "settings.local.toml").write_text("[llm]\nmodel_file = 'x'\n")
+    real_import = builtins.__import__
+
+    def no_tomllib(name, *args, **kwargs):
+        if name == "tomllib":
+            raise ModuleNotFoundError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_tomllib)
+    assert check.main([]) == 3
