@@ -120,7 +120,9 @@ class OpenSandboxExecutor(RemoteExecutor):
     def _get_connection_config(self):
         from opensandbox.config import ConnectionConfig  # type: ignore[import]
 
-        domain = getattr(_cfg(), "opensandbox_domain", None) or "localhost:8080"
+        from cuga.backend.secrets import resolve_store_reference  # db://, vault://, aws:// resolve at use
+
+        domain = resolve_store_reference(getattr(_cfg(), "opensandbox_domain", None)) or "localhost:8080"
         return ConnectionConfig(domain=domain)
 
     async def _get_or_create_interpreter(self, thread_id: Optional[str] = None) -> Any:

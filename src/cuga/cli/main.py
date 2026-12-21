@@ -193,7 +193,10 @@ def _export_bind_host(host: str) -> None:
 
 def _opensandbox_host_port() -> Tuple[str, int]:
     # Align with OpenSandboxExecutor._get_connection_config.
-    raw = (str(settings.get("skills.opensandbox_domain") or "")).strip() or "localhost:8080"
+    from cuga.backend.secrets import resolve_store_reference  # db://, vault://, aws:// resolve at use
+
+    domain = resolve_store_reference(settings.get("skills.opensandbox_domain"))
+    raw = (str(domain or "")).strip() or "localhost:8080"
     if ":" in raw:
         host, port_s = raw.rsplit(":", 1)
         try:

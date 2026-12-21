@@ -90,6 +90,7 @@ def test_who_set_a_key():
             True,
         ),  # parent table
         (shipped, {"DYNACONF_KNOWLEDGE__ENGINE": '@json {"other": 1}'}, [], False),  # parent without the key
+        (shipped, {"DYNACONF_KNOWLEDGE__ENGINE": "@merge {max_ingest_workers=1}"}, [], True),  # @merge token
     ]
     user = lambda layer: layer.name in ("local", "custom")  # noqa: E731
     for layers, env, live, by_op in rows:

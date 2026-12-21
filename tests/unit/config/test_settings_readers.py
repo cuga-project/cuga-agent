@@ -130,9 +130,19 @@ def test_reasoning_effort_reaches_the_rits_client(llm, monkeypatch, effort):
         ({"ssl_ca_bundle": "/m.pem"}, None, "/c.pem", None, "/m.pem"),
         ({"ssl_ca_bundle": "  "}, None, "/c.pem", None, "/c.pem"),
         ({}, None, "/c.pem", "false", False),
+        ({}, None, "vault://cuga/ca#path", None, "/stored-ca.pem"),  # store references resolve at use
+        ({}, "db://tls-off", "/c.pem", None, False),
+        ({"ssl_ca_bundle": "aws://cuga/ca"}, None, "/c.pem", None, "/stored-model-ca.pem"),
+        ({}, None, "vault://missing", None, True),
     ],
 )
 def test_tls_verify_order(monkeypatch, model_settings, disable, bundle, openai_verify, expected):
+    stored = {
+        "vault://cuga/ca#path": "/stored-ca.pem",
+        "db://tls-off": "true",
+        "aws://cuga/ca": "/stored-model-ca.pem",
+    }
+    monkeypatch.setattr("cuga.backend.secrets.secret_resolver.resolve_secret", stored.get)
     monkeypatch.setenv("OPENAI_SSL_VERIFY", openai_verify or "true")
     connections = NS(disable_ssl=disable, ssl_ca_bundle=bundle)
     assert context_window.resolve_ssl_verify(model_settings, connections) == expected
@@ -330,6 +340,20 @@ def test_cli_hands_host_to_children_and_reads_the_sandbox_domain(cfg, monkeypatc
     assert cli._opensandbox_host_port() == ("localhost", 8080)
     put(monkeypatch, skills={"opensandbox_domain": "sandbox.example:9000"})
     assert cli._opensandbox_host_port() == ("sandbox.example", 9000)
+    stored = {"db://sandbox-address": "stored.example:9100"}
+    monkeypatch.setattr("cuga.backend.secrets.secret_resolver.resolve_secret", stored.get)
+    put(monkeypatch, skills={"opensandbox_domain": "db://sandbox-address"})
+    assert cli._opensandbox_host_port() == ("stored.example", 9100)
+    put(monkeypatch, skills={"opensandbox_domain": "db://missing"})
+    assert cli._opensandbox_host_port() == ("localhost", 8080)
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.opensandbox import opensandbox_executor as sandbox
+
+    # Stub the SDK module: other tests replace it with a mock, and it is an optional extra.
+    monkeypatch.setitem(
+        sys.modules, "opensandbox.config", NS(ConnectionConfig=lambda domain: NS(domain=domain))
+    )
+    monkeypatch.setattr(sandbox, "_cfg", lambda: NS(opensandbox_domain="db://sandbox-address"))
+    assert sandbox.OpenSandboxExecutor._get_connection_config(None).domain == "stored.example:9100"
 
 
 @pytest.mark.parametrize(

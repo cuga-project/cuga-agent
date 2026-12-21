@@ -134,6 +134,7 @@ def _env_sets(key: str, environ: Mapping[str, str]) -> bool:
             parsed = parse_conf_data(raw, tomlfy=True)
         except Exception:
             continue
+        parsed = getattr(parsed, "value", parsed)  # an @merge token carries its table in .value
         if isinstance(parsed, Mapping) and _lookup(parsed, ".".join(parts[depth:])) is not _MISSING:
             return True
     return False

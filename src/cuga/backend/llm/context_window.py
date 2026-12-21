@@ -310,15 +310,18 @@ def resolve_ssl_verify(model_settings: Optional[Mapping], connections: Any) -> A
     4. ``connections.ssl_ca_bundle`` → path
     5. True
     """
+    from cuga.backend.secrets import resolve_store_reference  # db://, vault://, aws:// resolve at use
+
     model_settings = model_settings or {}
     # A working-folder settings.toml replaces the packaged one and may omit these keys.
-    disable_ssl = getattr(connections, "disable_ssl", None)
-    ca_bundle = getattr(connections, "ssl_ca_bundle", None)
-    if _is_set(model_settings.get("disable_ssl")) or _is_set(disable_ssl):
+    disable_ssl = resolve_store_reference(getattr(connections, "disable_ssl", None))
+    ca_bundle = resolve_store_reference(getattr(connections, "ssl_ca_bundle", None))
+    if _is_set(resolve_store_reference(model_settings.get("disable_ssl"))) or _is_set(disable_ssl):
         return False
     if os.environ.get("OPENAI_SSL_VERIFY", "true").lower() in ("false", "0", "no"):
         return False
-    return _bundle(model_settings.get("ssl_ca_bundle")) or _bundle(ca_bundle) or True
+    model_bundle = resolve_store_reference(model_settings.get("ssl_ca_bundle"))
+    return _bundle(model_bundle) or _bundle(ca_bundle) or True
 
 
 def _ssl_verify() -> Any:
