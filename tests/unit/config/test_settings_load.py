@@ -11,7 +11,7 @@ import pytest
 from loguru import logger
 
 import cuga.config as config
-from cuga import config_classes, config_refs, config_removed
+from cuga import config_classes, config_layers, config_refs, config_removed
 from cuga.backend.knowledge.config import KnowledgeConfig
 from cuga.backend.llm import context_window
 from cuga.backend.llm.models import LLMManager
@@ -258,6 +258,19 @@ def test_local_file_merges_over_every_shipped_layer(cfg):
     assert s.server_ports.demo == 2223 and s.server_ports.registry
 
 
+def test_nested_tables_and_keys_merge_without_regard_to_case(cfg):
+    local = _write(
+        cfg.work.parent / "upper.toml",
+        '[storage.EMBEDDING]\nPROVIDER = "openai"\nmodel = "custom"\n[ADVANCED_FEATURES]\nCUGA_LITE_MAX_STEPS = 41\n',
+    )
+    cfg.load(CUGA_LOCAL_SETTINGS=str(local))
+    s = config.settings
+    assert (s.storage.embedding.provider, s.storage.embedding.model) == ("openai", "custom")
+    assert s.advanced_features.cuga_lite_max_steps == 41
+    merged = config_layers.deep_merge({"t": {"a": 1}}, {"T": {"A": 2, "b": 3}, "x": {"k": 1, "K": 2}})
+    assert merged == {"t": {"a": 2, "b": 3}, "x": {"k": 1, "K": 2}}  # same-file keys stay apart
+
+
 def test_cwd_settings_toml_is_merged_over_the_packaged_file(cfg, logged):
     assert config._resolve_settings_toml_path() == str(PACKAGED)
     assert not any("on top of the packaged" in m for m in logged)
@@ -371,9 +384,8 @@ def test_removed_env_names_warn_once_and_change_nothing(cfg, logged):
 
 
 def test_secret_looking_values_in_a_working_folder_settings_toml_warn(cfg, logged):
-    cwd_file = _write(
-        cfg.work / "settings.toml", '[advanced_features]\nexecd_api_key = "plain-key-value"\n'
-    )  # pragma: allowlist secret
+    text = '[advanced_features]\nexecd_api_key = "plain-key-value"\n'  # pragma: allowlist secret
+    cwd_file = _write(cfg.work / "settings.toml", text)
     cfg.mp.setattr(config, "SETTINGS_TOML_PATH", str(cwd_file))
     cfg.load()
     assert any("advanced_features.execd_api_key" in m and "looks like a secret" in m for m in logged)

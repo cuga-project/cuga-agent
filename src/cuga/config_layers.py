@@ -60,14 +60,21 @@ class LayerState:
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    """Return ``base`` with ``override`` merged in: dicts recursively, other values replaced."""
+    """Return ``base`` with ``override`` merged in: dicts recursively, other values replaced.
+
+    A key matches a ``base`` key that differs only in case and keeps the ``base`` spelling, so
+    ``[storage.EMBEDDING]`` overrides the packaged ``[storage.embedding]`` (Dynaconf reads keys
+    without regard to case). Keys within ``override`` itself are not merged with each other.
+    """
     result = copy.deepcopy(base)
+    base_keys = {str(k).lower(): k for k in base}
     for key, value in override.items():
-        current = result.get(key)
+        target = base_keys.get(str(key).lower(), key)
+        current = result.get(target)
         if isinstance(current, dict) and isinstance(value, dict):
-            result[key] = deep_merge(current, value)
+            result[target] = deep_merge(current, value)
         else:
-            result[key] = copy.deepcopy(value)
+            result[target] = copy.deepcopy(value)
     return result
 
 

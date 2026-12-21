@@ -32,11 +32,6 @@ RELEASE_NAME="cuga"
 
 cd "$PROJECT_ROOT"
 
-echo "==> Cleaning up..."
-helm uninstall "$RELEASE_NAME" 2>/dev/null || true
-kubectl delete secret "$SECRET_NAME" 2>/dev/null || true
-kubectl delete pvc "${RELEASE_NAME}-dbs" 2>/dev/null || true
-
 echo "==> Loading .env from $ENV_FILE..."
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "Error: .env not found. Create deployment/.env or .env with GROQ_API_KEY or OPENAI_API_KEY"
@@ -74,6 +69,12 @@ if command -v kind &>/dev/null && kubectl config current-context 2>/dev/null | g
   echo "==> Loading image into kind..."
   kind load docker-image cuga-agent:latest
 fi
+
+# Only after the checks and the image build: a rejected .env or a failed build leaves the running release intact.
+echo "==> Cleaning up..."
+helm uninstall "$RELEASE_NAME" 2>/dev/null || true
+kubectl delete secret "$SECRET_NAME" 2>/dev/null || true
+kubectl delete pvc "${RELEASE_NAME}-dbs" 2>/dev/null || true
 
 echo "==> Creating secret..."
 SECRET_ARGS=()

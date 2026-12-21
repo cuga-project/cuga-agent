@@ -1,5 +1,6 @@
 """MCP servers files: parsed first, then references resolved value by value."""
 
+import asyncio
 import copy
 import os
 
@@ -124,6 +125,31 @@ def test_yaml_aliases_resolve_from_the_original_value_and_self_references_load(t
     assert references.referenced_names(yaml.safe_load(path.read_text())) == ["env://MCP_T_OUTER"]
 
 
+def test_nested_aliases_are_walked_once(logged, monkeypatch):
+    # Each level lists the previous one twice: walking every alias visits 2**40 leaves.
+    level: list = ["leaf"]
+    for _ in range(40):
+        level = [level, level]
+    calls = []
+    real_walk = references._Walker.walk
+    monkeypatch.setattr(references._Walker, "walk", lambda self, *a: calls.append(1) or real_walk(self, *a))
+    data = {"mcpServers": {"tool": {"url": "env://MCP_T_VAL", "x-meta": level, "args": [level]}}}
+    assert references.referenced_names(data) == ["env://MCP_T_VAL"]
+    resolved, _ = references.resolve_references(data)
+    assert resolved["mcpServers"]["tool"]["url"] == V
+    assert len(calls) < 1000
+
+
+def test_an_aliased_legacy_slot_is_handled_once(tmp_path, logged):
+    path = tmp_path / "mcp_servers.yaml"
+    path.write_text(
+        "services:\n  - &slot {crm: {url: env://MCP_T_UNSET}}\n  - *slot\n  - {ok: {url: env://MCP_T_VAL}}\n"
+    )
+    tools = load_service_configs(str(path))
+    assert "crm" not in tools and tools["ok"].url == V
+    assert sum("Skipping MCP server 'crm'" in m for m in logged) == 1
+
+
 def test_referenced_names_lists_references_without_resolving(logged):
     data = yaml.safe_load(
         "mcpServers:\n  a:\n    url: http://localhost:${PORT_A}/sse\n    auth: {type: bearer, value: db://a-key}\n"
@@ -152,7 +178,8 @@ def test_credentials_keep_their_reference_until_used(tmp_path, monkeypatch, logg
     from cuga.backend.tools_env.registry.mcp_manager.mcp_manager import MCPManager
 
     monkeypatch.undo()  # the fixture's resolve_secret guard; this test resolves on purpose
-    monkeypatch.setenv("T_TOKEN", "ABC123DEF456")  # looks like an env var name once resolved
+    # The token looks like an env var name once resolved.
+    monkeypatch.setenv("T_TOKEN", "ABC123DEF456")  # pragma: allowlist secret
     path = tmp_path / "mcp_servers.yaml"
     path.write_text(
         "mcpServers:\n  crm:\n    url: http://h/sse\n    auth: {type: bearer, value: env://T_TOKEN}\n"
@@ -164,4 +191,17 @@ def test_credentials_keep_their_reference_until_used(tmp_path, monkeypatch, logg
     headers: dict = {}
     apply_authentication(auth, headers, {})
     assert headers == {"Authorization": "Bearer ABC123DEF456"}  # pragma: allowlist secret
-    assert MCPManager._trm_headers(auth) == {"bearer": "ABC123DEF456"}  # pragma: allowlist secret
+    expected = {"bearer": "ABC123DEF456"}  # pragma: allowlist secret
+    assert asyncio.run(MCPManager._trm_headers(auth)) == expected
+
+
+def test_trm_sends_a_literal_credential_as_written(monkeypatch):
+    from cuga.backend.tools_env.registry.config.config_loader import Auth
+    from cuga.backend.tools_env.registry.mcp_manager.mcp_manager import MCPManager
+
+    monkeypatch.delenv("LITERALKEY123", raising=False)
+    monkeypatch.setattr("cuga.backend.secrets.resolve_secret", lambda ref: pytest.fail("resolved a literal"))
+    auth = Auth(type="X-API-Key", value="LITERALKEY123")
+    expected = {"X-API-Key": "LITERALKEY123"}  # pragma: allowlist secret
+    assert asyncio.run(MCPManager._trm_headers(auth)) == expected
+    assert asyncio.run(MCPManager._trm_headers(Auth(type="X-API-Key", value=""))) == {}

@@ -48,6 +48,18 @@ def _is_allowed_field(path: FieldPath) -> bool:
     return _resolves_at_load(path) or _resolves_at_use(path)
 
 
+_FIELD_ROOTS = ("url", "readiness_url", "cwd", "gateway", "args", "auth", *_ENV_FIELD_KEYS)
+
+
+def _is_inert(path: FieldPath) -> bool:
+    """True when no field at or below ``path`` resolves (every allowed field is at most two deep)."""
+    if not path:
+        return False
+    if len(path) == 1:
+        return path[0] not in _FIELD_ROOTS
+    return len(path) > 2 or not _is_allowed_field(path)
+
+
 def _must_resolve(path: FieldPath) -> bool:
     """Fields whose unresolved reference skips the server entry (the text would be sent as is)."""
     return path == ("url",) or _resolves_at_use(path)
@@ -110,6 +122,8 @@ class _Walker:
         self.references: List[str] = []
         self.problems: List[str] = []  # unresolved references that skip the current entry
         self._active: set[int] = set()
+        # Copies of containers under paths where nothing resolves, keyed by the input container.
+        self._inert_done: dict[int, Any] = {}
 
     def _record(self, ref: str) -> None:
         if ref not in self.references:
@@ -123,13 +137,24 @@ class _Walker:
         if isinstance(node, (dict, list)):
             if id(node) in self._active:
                 return node
+            inert = _is_inert(path)
+            if inert and id(node) in self._inert_done:
+                # Nothing under this path resolves, so an aliased subtree gives the same copy each
+                # time; walking it again would double the work at every level of nested aliases.
+                return self._inert_done[id(node)]
             self._active.add(id(node))
             try:
                 if isinstance(node, dict):
-                    return {key: self.walk(server, value, path + (key,)) for key, value in node.items()}
-                return [self.walk(server, item, path + (index,)) for index, item in enumerate(node)]
+                    result: Any = {
+                        key: self.walk(server, value, path + (key,)) for key, value in node.items()
+                    }
+                else:
+                    result = [self.walk(server, item, path + (index,)) for index, item in enumerate(node)]
             finally:
                 self._active.discard(id(node))
+            if inert:
+                self._inert_done[id(node)] = result
+            return result
         if isinstance(node, str):
             return self._value(server, node, path)
         return node
@@ -210,7 +235,12 @@ def resolve_references(data: Any) -> Tuple[Any, List[str]]:
     removed, with an error naming the field.
     """
     walker = _Walker(resolve=True)
+    seen: set[Tuple[int, Any]] = set()
     for server, container, key in list(_entry_slots(data)):
+        # A YAML alias can list the same container twice; its entry is handled (or removed) once.
+        if (id(container), key) in seen:
+            continue
+        seen.add((id(container), key))
         walker.problems = []
         resolved = walker.walk(server, container[key], ())
         if walker.problems:

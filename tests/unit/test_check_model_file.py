@@ -20,6 +20,7 @@ def work(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("DYNACONF_LLM__MODEL_FILE", raising=False)
     monkeypatch.delenv("CUGA_LOCAL_SETTINGS", raising=False)
+    monkeypatch.delenv("SETTINGS_TOML_PATH", raising=False)
     return tmp_path
 
 
@@ -51,4 +52,26 @@ def test_env_and_dotenv_win_and_cuga_local_settings_is_honored(work, monkeypatch
     assert check.main([]) == 0 and str(other) in capsys.readouterr().out
     (work / "settings.local.toml").write_text("[llm]\nmodel_file = 'x'\n")
     monkeypatch.setenv("CUGA_LOCAL_SETTINGS", "none")
+    assert check.main([]) == 1
+
+
+def test_dotenv_local_settings_selector_is_honored_and_process_env_wins(work, monkeypatch):
+    custom = work / "custom.toml"
+    custom.write_text("[llm]\nmodel_file = 'x'\n")
+    assert check.main(["", str(custom)]) == 0
+    assert check.main(["", "none"]) == 1
+    monkeypatch.setenv("CUGA_LOCAL_SETTINGS", "none")
+    assert check.main(["", str(custom)]) == 1
+
+
+def test_working_folder_settings_toml_counts_below_the_local_file(work, monkeypatch, capsys):
+    (work / "settings.toml").write_text("[llm]\nmodel_file = 'settings.groq.toml'\n")
+    assert check.main([]) == 0 and "settings.toml" in capsys.readouterr().out
+    (work / "settings.local.toml").write_text("[llm]\nmodel_file = 'settings.openai.toml'\n")
+    assert check.main([]) == 0 and "settings.local.toml" in capsys.readouterr().out
+    (work / "settings.local.toml").write_text("[other]\nx = 1\n")
+    assert check.main([]) == 0 and "(settings.toml)" in capsys.readouterr().out
+    elsewhere = work / "elsewhere.toml"
+    elsewhere.write_text("[llm]\nmodel_file = ''\n")
+    monkeypatch.setenv("SETTINGS_TOML_PATH", str(elsewhere))
     assert check.main([]) == 1
