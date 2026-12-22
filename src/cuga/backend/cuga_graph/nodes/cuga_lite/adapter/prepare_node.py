@@ -32,6 +32,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.find_tools import (
     _web_search_enabled,
     create_find_tools_tool,
     find_tools_compact_enabled,
+    names_list_enabled,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.knowledge import (
     _get_knowledge_tool_scope_context,
@@ -265,6 +266,10 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 initial_user_message=_first_user_message_text(state.chat_messages),
                 # compact only for a function-calling run: there the found tools are bound with their schema
                 compact=find_tools_compact_enabled(_execution_mode),
+                # the names list only in function calling: there only found tools are bound
+                names_list=names_list_enabled(_execution_mode),
+                # only tools the sandbox can run (knowledge tools out of scope are removed below)
+                is_executable=lambda name: name in adapter._tools_context,
             )
             tools_for_prompt = [find_tool]
             # Add find_tools to tools context for sandbox execution
@@ -793,6 +798,14 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             lc_bind_tools_meta["_lc_bind_tools_executable_names"] = [
                 n for n in dict.fromkeys(_candidates) if n and n in adapter._tools_context
             ]
+            # Tool -> app from the provider's own grouping, for dynamic binding by app
+            # (tool names from SDK/LangChain providers carry no ``app__`` prefix).
+            lc_bind_tools_meta["_lc_bind_tools_app_of"] = {
+                getattr(t, "name", None): app
+                for app, app_tools in app_to_tools_map.items()
+                for t in (app_tools or [])
+                if getattr(t, "name", None)
+            }
 
         # Use tools_for_execution, not tools_for_prompt: when find_tools shortlisting
         # is active (the common case once an app has more than a handful of tools),
