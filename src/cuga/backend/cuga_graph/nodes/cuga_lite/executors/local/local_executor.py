@@ -3,11 +3,13 @@ import ast
 import contextlib
 import difflib
 import io
+import sys
 import re
 import traceback
 from typing import Any, Optional
 
-from ..base_executor import BaseExecutor, CodeExecutionTimeout
+from ..base_executor import BaseExecutor, BlockPause, CodeExecutionTimeout
+from ..common.pause_gate import PauseGate, guard_namespace, has_pause_tool
 from ..common.restricted_environment import RestrictedEnvironment
 from ..common.security import CodeSyntaxError, SecurityValidator
 from ..common.benchmark_mode import is_relaxed_execution, warn_if_relaxed
@@ -73,6 +75,7 @@ class LocalExecutor(BaseExecutor):
         """
         self._timeout = timeout
         stdout_buf = io.StringIO()
+        gate = None
         try:
             with contextlib.redirect_stdout(stdout_buf):
                 warn_if_relaxed()
@@ -87,6 +90,29 @@ class LocalExecutor(BaseExecutor):
                     safe_locals = context_locals
                 else:
                     safe_locals = SecurityValidator.filter_safe_locals(context_locals)
+
+                saved_locals = {}
+                saved_output = ""
+                paused_frame = None
+                paused_line = None
+                if has_pause_tool(safe_locals):
+
+                    def capture_pause():
+                        nonlocal saved_locals, saved_output, paused_frame, paused_line
+                        frame = sys._getframe(1)
+                        while frame is not None and frame.f_code.co_name != "_async_main":
+                            frame = frame.f_back
+                        # A concurrent call can run in its own task. In that case
+                        # the parent code frame is suspended at the await.
+                        if frame is None:
+                            frame = self._frame_from_coro(task.get_coro(), "_async_main")
+                        if frame is not None:
+                            saved_locals = dict(frame.f_locals)
+                            paused_frame, paused_line = frame, frame.f_lineno
+                        saved_output = stdout_buf.getvalue()
+
+                    gate = PauseGate(capture_pause)
+                    safe_locals = guard_namespace(safe_locals, gate)
 
                 restricted_globals = RestrictedEnvironment.create_restricted_globals(
                     safe_builtins, safe_locals
@@ -117,12 +143,42 @@ class LocalExecutor(BaseExecutor):
                         return _BlockSystemExit(e, LocalExecutor._locals_from_frame(e, "_async_main"))
 
                 task = asyncio.create_task(_run_block())
+                pause_waiter = asyncio.create_task(gate.ready.wait()) if gate else None
                 try:
-                    done, _pending = await asyncio.wait({task}, timeout=timeout)
+                    watched = {task, pause_waiter} if pause_waiter else {task}
+                    done, _pending = await asyncio.wait(
+                        watched, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if gate and gate.pause is not None:
+                        # The block stopped at the pause when the pause ended its code, or when its
+                        # code still waits where it was at the pause. Otherwise the code caught the
+                        # pause and ran on, and may have changed the saved variables in place.
+                        if paused_frame is None:
+                            stopped = False  # no variables were saved
+                        elif task.done():
+                            stopped = not task.cancelled() and isinstance(task.exception(), BlockPause)
+                        else:
+                            stopped = paused_frame.f_lineno == paused_line
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                        context_locals.update(
+                            {k: v for k, v in saved_locals.items() if not k.startswith("__")}
+                        )
+                        gate.pause.output = saved_output
+                        gate.pause.code, gate.pause.line = wrapped_code, paused_line
+                        if not stopped:
+                            gate.pause.locals_recovered = False
+                        raise gate.pause.with_traceback(None)
                 except asyncio.CancelledError:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                     raise
+                finally:
+                    if gate:
+                        gate.stop()
+                    if pause_waiter:
+                        pause_waiter.cancel()
+                        await asyncio.gather(pause_waiter, return_exceptions=True)
                 if not done:
                     recovered = self._locals_from_coro(task.get_coro(), "_async_main")
                     task.cancel()
@@ -186,6 +242,13 @@ class LocalExecutor(BaseExecutor):
             )
             captured = stdout_buf.getvalue()
             return f"{note}{captured}" if captured.strip() else f"{note}(no output printed)"
+        except BlockPause as pause:
+            # A tool paused the run: keep what the block computed and printed before the call
+            # (same as a timeout / exit()), so nothing before it has to run again.
+            if gate is None:
+                context_locals.update(self._locals_from_frame(pause, "_async_main"))
+                pause.output = stdout_buf.getvalue()
+            raise
         except Exception as e:
             # Preserve prints from earlier successful lines so the agent still
             # sees discovery output (e.g. find_tools) when a later line raises.
@@ -232,17 +295,25 @@ class LocalExecutor(BaseExecutor):
         afterwards the frame is cleared and recovery returns nothing. Walks
         ``cr_await`` so a thin wrapper around ``_async_main`` still works.
         """
+        frame = LocalExecutor._frame_from_coro(coro, func_name)
+        if frame is None:
+            return {}
+        return {k: v for k, v in frame.f_locals.items() if not k.startswith("__")}
+
+    @staticmethod
+    def _frame_from_coro(coro: Any, func_name: str) -> Any:
+        """The still-suspended frame of ``func_name`` in a coroutine chain, or None (see ``_locals_from_coro``)."""
         seen: set[int] = set()
         while coro is not None and id(coro) not in seen:
             seen.add(id(coro))
             frame = getattr(coro, "cr_frame", None)
             while frame is not None:
                 if frame.f_code.co_name == func_name:
-                    return {k: v for k, v in frame.f_locals.items() if not k.startswith("__")}
+                    return frame
                 frame = frame.f_back
             nxt = getattr(coro, "cr_await", None)
             coro = nxt if asyncio.iscoroutine(nxt) else None
-        return {}
+        return None
 
     def format_error(
         self,

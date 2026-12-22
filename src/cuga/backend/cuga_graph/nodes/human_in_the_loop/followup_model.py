@@ -17,6 +17,7 @@ class ActionType(str, Enum):
     SELECT = "select"
     TEXT_INPUT = "text_input"
     CONFIRMATION = "confirmation"
+    USER_INTERACTION = "user_interaction"  # handled by the host application; see user_interaction.py
 
 
 class SelectOption(BaseModel):

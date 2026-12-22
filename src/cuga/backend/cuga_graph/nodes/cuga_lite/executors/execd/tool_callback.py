@@ -43,6 +43,8 @@ from loguru import logger
 
 from cuga.config import settings
 
+from ..common.pause_gate import BlockStopping, PauseGate, can_pause
+
 _signing_key = secrets.token_bytes(32)
 
 # Results larger than this are refused with a clear error rather than shipped;
@@ -65,6 +67,8 @@ class _Block:
     # block is in another process, so it is kept and re-raised once the block
     # ends — see ``raise_pending_signal``.
     signal: Optional[BaseException] = None
+    # Set when the block can call a pause-capable tool: such a call runs alone (see PauseGate).
+    gate: Optional[PauseGate] = None
 
 
 class BlockHandle:
@@ -131,8 +135,10 @@ async def registered_block(
     the caller is cancelled in a way that skips ``finally``.
     """
     block_id = uuid.uuid4().hex
+    callables = flatten_callables(namespace)
     block = _Block(
-        callables=flatten_callables(namespace),
+        callables=callables,
+        gate=PauseGate() if any(can_pause(fn) for fn in callables.values()) else None,
         thread_id=thread_id,
         expires=time.monotonic() + timeout + 60.0,
         context=contextvars.copy_context(),
@@ -142,6 +148,8 @@ async def registered_block(
         yield BlockHandle(block_id, _sign(block_id), block)
     finally:
         _blocks.pop(block_id, None)
+        if block.gate is not None:
+            block.gate.stop()
 
 
 class CallRefused(Exception):
@@ -238,6 +246,27 @@ async def handle_call(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             "error": {"type": "TypeError", "message": "args must be a list, kwargs an object"},
         }
 
+    if block.gate is None:
+        return await _run_tool_call(block, name, fn, args, kwargs)
+    try:
+        async with block.gate.turn(alone=can_pause(fn)):
+            # A caller that waited must recheck liveness and the signal before
+            # dispatching its tool.
+            _block_for(body.get("block"), body.get("token"))
+            try:
+                return await _run_tool_call(block, name, fn, args, kwargs)
+            finally:
+                if block.signal is not None:
+                    block.gate.stop()
+    except BlockStopping:
+        return 409, {"ok": False, "error": {"type": "CallRefused", "message": "the code block is stopping"}}
+    except CallRefused as exc:
+        return exc.status, {"ok": False, "error": {"type": "CallRefused", "message": str(exc)}}
+
+
+async def _run_tool_call(
+    block: _Block, name: str, fn: Any, args: list, kwargs: dict
+) -> tuple[int, dict[str, Any]]:
     async def _invoke() -> Any:
         result = fn(*args, **kwargs)
         while inspect.isawaitable(result):
