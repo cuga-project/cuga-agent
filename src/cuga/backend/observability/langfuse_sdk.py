@@ -7,8 +7,17 @@ Langfuse trace:
 - a root ``agent`` observation ``cuga.invoke`` / ``cuga.stream`` with the user message as input and the answer as output;
 - the LLM calls as ``generation`` observations (the LangChain ``CallbackHandler`` added to the run's callbacks, which the
   nested calls already share through ``langfuse_tracing``);
-- one ``tool`` observation per tool call (``record_tool_call``, called where ``ToolCallTracker`` records a call), with
-  arguments, result, app, duration and error.
+- one ``tool`` observation per tool call, with arguments, result, app, duration and error. A call that CUGA wraps
+  (a direct tool, a tool with lifecycle hooks) opens it before the call and its ``before_tool_call`` hooks
+  (``tool_observation``) and keeps it current until the call and its ``after_tool_call`` hooks end;
+  ``record_tool_call`` (called where ``ToolCallTracker`` records a call) then fills it in. Any other call is recorded
+  by ``record_tool_call`` when it ends;
+- one ``span`` observation per lifecycle hook call (``hook.before_tool_call (MyHooks)``, ...), with the hook's arguments as
+  input and its decision as output. It is current while the hook runs, so what the hook records (events, model
+  calls, ``observation(...)`` steps, tool calls) is nested under it.
+
+Tool and hook observations are children of the graph step that ran them (the ``sandbox`` chain), when the run uses
+the SDK's handler or ``create_sdk_tool_handler()``; else of the current observation.
 
 The trace gets ``session_id`` = the thread id, and the user id, tags and metadata that the caller passes under
 ``config["configurable"]["langfuse"]`` (``{"user_id", "session_id", "tags", "metadata", "trace_name"}``).
@@ -24,9 +33,9 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from contextlib import ExitStack, asynccontextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
-from typing import Any, AsyncIterator, Dict, Optional
+from typing import Any, AsyncIterator, Dict, Iterator, Optional
 
 from loguru import logger
 
@@ -348,20 +357,72 @@ async def _run_trace(
         # Short-lived applications explicitly call flush() after their runs close.
 
 
+MAX_RUN_SPANS = 4096  # runs that never report their end (a cancelled step) are dropped oldest first
+
+
 def _handler_class(base: type) -> type:
     """The LangChain handler without its tool runs: ``record_tool_call`` records every tool call once, for every tool
-    provider (registry, MCP, direct LangChain tools), with the app and the duration."""
+    provider (registry, MCP, direct LangChain tools), with the app and the duration.
+
+    It also remembers the span of each running chain by LangChain run id (``_cuga_run_spans``), so a tool or hook
+    observation can be made a child of the step that runs it. LangChain calls a handler in a task of its own, so
+    the span that the handler makes current is not current in the code of the step."""
 
     class CugaLangfuseHandler(base):  # type: ignore[misc,valid-type]
         _cuga_skips_tool_observations = True
 
-        def on_tool_start(self, *args: Any, **kwargs: Any) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._cuga_run_spans: Dict[Any, Any] = {}
+
+        def _cuga_remember(self, run_id: Any, span: Any) -> None:
+            if run_id is None or span is None:
+                return
+            self._cuga_run_spans[run_id] = span
+            while len(self._cuga_run_spans) > MAX_RUN_SPANS:
+                self._cuga_run_spans.pop(next(iter(self._cuga_run_spans)))
+
+        # The chain methods forward every argument unchanged, so the base handler behaves as without this class.
+        def on_chain_start(self, *args: Any, **kwargs: Any) -> Any:
+            from opentelemetry.trace import get_current_span
+
+            before = get_current_span()
+            result = super().on_chain_start(*args, **kwargs)
+            try:
+                span = get_current_span()  # the base handler made the chain's span current in this call
+                if span is not before and span.get_span_context().is_valid:
+                    self._cuga_remember(kwargs.get("run_id"), span)
+            except Exception as e:
+                logger.debug(f"Langfuse: chain span not remembered: {e}")
+            return result
+
+        def on_chain_end(self, *args: Any, **kwargs: Any) -> Any:
+            self._cuga_run_spans.pop(kwargs.get("run_id"), None)
+            return super().on_chain_end(*args, **kwargs)
+
+        def on_chain_error(self, *args: Any, **kwargs: Any) -> Any:
+            self._cuga_run_spans.pop(kwargs.get("run_id"), None)
+            return super().on_chain_error(*args, **kwargs)
+
+        def on_tool_start(
+            self,
+            serialized: Any = None,
+            input_str: Any = None,
+            *,
+            run_id: Any = None,
+            parent_run_id: Any = None,
+            **kwargs: Any,
+        ) -> None:
+            # No observation for the LangChain tool run; code inside it still finds the step that runs it.
+            self._cuga_remember(run_id, self._cuga_run_spans.get(parent_run_id))
             return None
 
-        def on_tool_end(self, *args: Any, **kwargs: Any) -> None:
+        def on_tool_end(self, output: Any = None, *, run_id: Any = None, **kwargs: Any) -> None:
+            self._cuga_run_spans.pop(run_id, None)
             return None
 
-        def on_tool_error(self, *args: Any, **kwargs: Any) -> None:
+        def on_tool_error(self, error: Any = None, *, run_id: Any = None, **kwargs: Any) -> None:
+            self._cuga_run_spans.pop(run_id, None)
             return None
 
     return CugaLangfuseHandler
@@ -411,6 +472,305 @@ def final_answer(state: Any) -> Any:
 _PAUSED_STATUS = "paused: the tool started a user interaction; its result comes when the host resumes"
 
 
+class Observation:
+    """An open observation; without a trace (tracing off, no run) every method does nothing."""
+
+    def __init__(
+        self, obs: Any = None, stack: Optional[ExitStack] = None, kind: str = "step", name: str = ""
+    ):
+        self._obs = obs
+        self._stack = stack
+        self.kind = kind  # "tool": record_tool_call fills it in; "hook" and "step" are filled by their owner
+        self.name = name
+        self.recorded = False  # a tool observation that record_tool_call filled in
+        # A tool observation: whether a record_tool_call for this tool name from inside the call is this call's own
+        # record (a tool that records itself) and fills it in. False while only the owner's record may: a record
+        # from inside is then another call of a tool with the same name.
+        self.accepts_record = True
+        self.claimed = False  # an inner wrapper of the same call already took this observation
+        self.failed = False
+        self._closed = False
+
+    def __bool__(self) -> bool:
+        return self._obs is not None
+
+    def update(
+        self,
+        *,
+        input: Any = _UNSET,
+        output: Any = _UNSET,
+        metadata: Optional[Dict[str, Any]] = None,
+        error: Optional[str] = None,
+        status_message: Optional[str] = None,
+    ) -> None:
+        """``status_message`` without ``error``: a status that is not an error (a paused call)."""
+        if self._obs is None or self._closed:
+            return
+        try:
+            fields: Dict[str, Any] = {}
+            if input is not _UNSET:
+                fields["input"] = _cut(input)
+            if output is not _UNSET:
+                fields["output"] = _cut(output)
+            if metadata is not None:
+                fields["metadata"] = _cut(metadata)
+            if error is not None:
+                fields.update(level="ERROR", status_message=_cut(error))
+                self.failed = True
+            elif status_message is not None:
+                fields["status_message"] = _cut(status_message)
+            if fields:
+                self._obs.update(**fields)
+        except Exception as e:
+            logger.debug(f"Langfuse: observation {self.name} not updated: {e}")
+
+    def _close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._stack is not None:
+                self._stack.close()
+        except Exception as e:
+            logger.debug(f"Langfuse: observation {self.name} not ended: {e}")
+
+
+_open: ContextVar[Optional[Observation]] = ContextVar("cuga_open_observation", default=None)
+
+
+def _run_handlers() -> tuple:
+    """The Langfuse handlers of the LangChain run that this code is part of, and the id of that run."""
+    from langchain_core.runnables.config import ensure_config
+
+    from cuga.backend.cuga_graph.utils.langfuse_tracing import collect_langfuse_callbacks_from_config
+
+    callbacks = ensure_config().get("callbacks")
+    return collect_langfuse_callbacks_from_config({"callbacks": callbacks}), getattr(
+        callbacks, "parent_run_id", None
+    )
+
+
+def _step_span() -> Any:
+    """The span of the graph step that runs this code, when a CUGA handler traces the run; else ``None``."""
+    try:
+        handlers, run_id = _run_handlers()
+        for handler in handlers if run_id is not None else []:
+            span = (getattr(handler, "_cuga_run_spans", None) or {}).get(run_id)
+            if span is not None and span.is_recording():
+                return span
+    except Exception as e:
+        logger.debug(f"Langfuse: step span not found: {e}")
+    return None
+
+
+def _stock_handler_in_run() -> bool:
+    """A caller's stock Langfuse handler is on this run: it writes the tool observations of LangChain tools."""
+    try:
+        return any(not getattr(h, "_cuga_skips_tool_observations", False) for h in _run_handlers()[0])
+    except Exception:
+        return False
+
+
+def _parent(stack: ExitStack) -> Any:
+    """Decide the parent of a new observation. Returns ``(found, trace_context)``.
+
+    The trace is the one of the current observation, else the caller's trace id, as before. Inside an observation
+    that CUGA opened (a tool, a hook) the parent is that observation. Else it is the graph step when the step is in
+    that trace; the step is made current on ``stack`` for as long as the new observation is open. A handler that
+    writes its chains to another trace does not move tool observations there."""
+    from opentelemetry.trace import get_current_span, use_span
+
+    from cuga.backend.cuga_graph.utils.langfuse_tracing import _langfuse_trace_id
+
+    has_current = _has_current_span()
+    tid = None if has_current else _langfuse_trace_id.get()
+    if not has_current and not tid:
+        return False, None
+    if _open.get() is None:
+        step = _step_span()
+        if step is not None:
+            trace_id = get_current_span().get_span_context().trace_id if has_current else int(str(tid), 16)
+            if step.get_span_context().trace_id == trace_id:
+                stack.enter_context(
+                    use_span(step, end_on_exit=False, record_exception=False, set_status_on_exception=False)
+                )
+                return True, None
+    return True, (None if has_current else {"trace_id": tid})
+
+
+def _start(name: str, as_type: str, kind: str, input: Any, metadata: Optional[Dict[str, Any]]) -> Observation:
+    if not enabled():
+        return Observation(name=name)
+    stack = ExitStack()
+    try:
+        client = _client()
+        found, trace_context = _parent(stack)
+        if not found:
+            stack.close()
+            return Observation(name=name)  # no trace to attach to: outside a traced run
+        obs = stack.enter_context(
+            client.start_as_current_observation(
+                trace_context=trace_context,
+                name=name,
+                as_type=as_type,
+                input=_cut(input),
+                metadata=_cut(metadata) if metadata is not None else None,
+            )
+        )
+        return Observation(obs, stack, kind=kind, name=name)
+    except Exception as e:
+        try:
+            stack.close()
+        except Exception as cleanup_error:
+            logger.debug(f"Langfuse: failed observation startup cleanup: {cleanup_error}")
+        logger.debug(f"Langfuse: observation {name} not started: {e}")
+        return Observation(name=name)
+
+
+def _is_pause(exc: BaseException) -> bool:
+    """A tool paused the run for a user interaction (``BlockPause``): the call has not finished, it did not fail."""
+    # Lazy import: the executors package imports the tracker, which imports this module.
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.base_executor import BlockPause
+
+    return isinstance(exc, BlockPause)
+
+
+@contextmanager
+def _opened(observation: Observation) -> Iterator[Observation]:
+    token = _open.set(observation) if observation else None
+    try:
+        yield observation
+    except asyncio.CancelledError:
+        if not observation.failed:
+            observation.update(error="cancelled")
+        raise
+    except BaseException as e:
+        if not observation.failed and not _is_pause(e):
+            observation.update(error=f"{type(e).__name__}: {e}")
+        raise
+    finally:
+        if token is not None:
+            _open.reset(token)
+        observation._close()
+
+
+@contextmanager
+def observation(
+    name: str,
+    *,
+    as_type: str = "span",
+    input: Any = None,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Iterator[Observation]:
+    """Open an observation that is current inside the ``with`` block, so what the block records is nested under it.
+
+    For a step of your own in the trace, for example a check that a lifecycle hook makes without a model
+    (``as_type="tool"`` for a tool that the hook calls, ``"span"`` for other work)::
+
+        with observation("lookup_account", as_type="tool", input={"id": account_id}) as obs:
+            account = lookup(account_id)
+            obs.update(output=account)
+
+    An exception that leaves the block marks the observation as an error. Does nothing when tracing is off or no
+    traced run is active. Use it in one task: do not ``yield`` to a caller inside the block.
+    """
+    with _opened(_start(name, as_type, "step", input, metadata)) as opened:
+        yield opened
+
+
+@contextmanager
+def hook_observation(hook_name: str, hook: Any, input: Any) -> Iterator[Observation]:
+    """The observation of one lifecycle hook call: ``hook.<hook_name> (<hook class>)``. The caller sets the output
+    (the hook's decision) or the error."""
+    owner = type(hook).__name__
+    started = _start(
+        f"hook.{hook_name} ({owner})", "span", "hook", input, {"hook": hook_name, "hook_class": owner}
+    )
+    with _opened(started) as opened:
+        yield opened
+
+
+@contextmanager
+def tool_observation(
+    tool_name: str,
+    arguments: Any,
+    *,
+    app_name: Optional[str] = None,
+    accepts_record: bool = True,
+    same_call: bool = False,
+) -> Iterator[Observation]:
+    """Open the ``tool`` observation of a call before the call and its hooks run, and close it after them.
+
+    ``record_tool_call`` for the same tool inside the block fills this observation in and makes no second one. The
+    block may set the output itself when nothing recorded the call (a call that a hook blocked has none).
+
+    Observations are matched to calls by ownership, not by name alone:
+
+    - ``accepts_record=False``: the tool inside does not record itself, so a ``record_tool_call`` with this name from
+      inside the call is another call (a tool that calls a tool of the same name) and gets an observation of its
+      own. The owner sets ``accepts_record`` to true before it records the call itself.
+    - ``same_call=True``: the caller is a wrapper around the same call as the wrapper outside it (lifecycle hooks
+      inside the recorder of a direct tool) and takes the observation that is already open. Only the first such
+      wrapper does; a later one is a new call.
+
+    With a caller's stock Langfuse handler on the run nothing is opened: that handler owns the tool observations,
+    and ``record_tool_call`` covers the calls it does not see.
+    """
+    current = _open.get()
+    if (
+        same_call
+        and current is not None
+        and current.kind == "tool"
+        and current.name == tool_name
+        and not current.recorded
+        and not current.claimed
+    ):
+        current.claimed = True
+        yield current
+        return
+    if not enabled() or _stock_handler_in_run():
+        yield Observation(name=tool_name)
+        return
+    started = _start(tool_name, "tool", "tool", arguments, {"app": app_name})
+    started.accepts_record = accepts_record
+    with _opened(started) as opened:
+        yield opened
+
+
+def traced_tool(awaitable_func: Any, tool_name: str, param_names: Optional[list] = None) -> Any:
+    """Wrap an awaitable tool that nothing records (``find_tools``) so each call is one ``tool`` observation.
+    Only the trace changes: the call is not added to the tracked tool calls.
+
+    When no observation could be opened before the call (a caller's stock Langfuse handler is on the run, and it
+    does not see this call either), the call is recorded when it ends, with its result, error or cancellation."""
+    import functools
+
+    @functools.wraps(awaitable_func)
+    async def _traced(*args: Any, **kwargs: Any) -> Any:
+        if not enabled():
+            return await awaitable_func(*args, **kwargs)
+        arguments = {**dict(zip(param_names or [], args)), **kwargs}
+        started, result, error = time.time(), None, None
+        with tool_observation(tool_name, arguments, accepts_record=False) as opened:
+            try:
+                result = await awaitable_func(*args, **kwargs)
+            except asyncio.CancelledError:
+                error = "cancelled"
+                raise
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}"
+                raise
+            finally:
+                if not opened:
+                    record_tool_call(
+                        tool_name, arguments, result, duration_ms=(time.time() - started) * 1000, error=error
+                    )
+            opened.update(output=result)
+            return result
+
+    return _traced
+
+
 def record_tool_call(
     tool_name: str,
     arguments: Any,
@@ -422,7 +782,8 @@ def record_tool_call(
     langchain_tool: bool = False,
     paused: bool = False,
 ) -> None:
-    """One ``tool`` observation for a finished tool call, timed from ``duration_ms`` back to now.
+    """Record a finished tool call: fill in the observation that ``tool_observation`` opened for it, or else make
+    one ``tool`` observation now, timed from ``duration_ms`` back to now.
 
     ``langchain_tool`` means a caller-provided Langfuse handler received this tool's
     callbacks. That handler owns the observation; the SDK's silent handler does not.
@@ -430,27 +791,41 @@ def record_tool_call(
     """
     if not enabled() or langchain_tool:
         return
+    metadata = {
+        "app": app_name,
+        "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
+        **({"paused": True} if paused else {}),
+    }
+    current = _open.get()
+    if (
+        current is not None
+        and current.kind == "tool"
+        and current.name == tool_name
+        and not current.recorded
+        and current.accepts_record
+    ):
+        current.update(
+            input=arguments,
+            output=result,
+            metadata=metadata,
+            error=error,
+            status_message=_PAUSED_STATUS if paused and error is None else None,
+        )
+        current.recorded = True
+        return
+    stack = ExitStack()
     try:
         client = _client()
-        trace_context = None
-        if not _has_current_span():
-            from cuga.backend.cuga_graph.utils.langfuse_tracing import _langfuse_trace_id
-
-            tid = _langfuse_trace_id.get()
-            if not tid:
-                return  # no trace to attach to: a tool call outside a traced run
-            trace_context = {"trace_id": tid}
+        found, trace_context = _parent(stack)
+        if not found:
+            return  # no trace to attach to: a tool call outside a traced run
         obs = client.start_observation(
             trace_context=trace_context,
             name=tool_name,
             as_type="tool",
             input=_cut(arguments),
             output=_cut(result),
-            metadata={
-                "app": app_name,
-                "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
-                **({"paused": True} if paused else {}),
-            },
+            metadata=metadata,
             level="ERROR" if error is not None else None,
             status_message=_cut(error) if error is not None else (_PAUSED_STATUS if paused else None),
         )
@@ -458,6 +833,11 @@ def record_tool_call(
         obs.end()
     except Exception as e:
         logger.debug(f"Langfuse: tool call {tool_name} not recorded: {e}")
+    finally:
+        try:
+            stack.close()
+        except Exception as e:
+            logger.debug(f"Langfuse: tool call {tool_name} cleanup failed: {e}")
 
 
 def record_event(
