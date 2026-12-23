@@ -144,7 +144,8 @@ tracing = "otel"                 # off (default) | otel; #1291 adds openlit | la
 service_name = "cuga"            # resource service.name; wins over OTEL_SERVICE_NAME;
                                  # only when CUGA creates the provider
 metrics = true                   # gen_ai.* and mcp.* metrics
-capture_message_content = false  # prompts, outputs, tool args/results, exception text
+capture_message_content = false  # prompts, outputs, tool args/results, exception text; when on, library
+                                 # spans can also hold credentials from request headers
 max_content_length = 0           # 0 = unlimited (default); 1-255 raised to 256 with a warning;
                                  # negative or not an integer = unlimited, with a warning
 ```
@@ -214,6 +215,7 @@ that was rejected. These are the points to challenge in the review.
 | Reuse a tracer or meter provider that the host app already set; otherwise create one and make it global | CUGA's spans join the host app's trace. FastMCP's own MCP spans and context propagation need the global provider | A private provider that is never global |
 | Content capture off by default; errors record only the exception type. CUGA's own provider applies this to all spans at export, also those of libraries | Prompts, tool data and exception messages can hold personal data. The GenAI conventions make content opt-in. Libraries record exception messages and can write content onto any active span | Recording messages and stack traces by default; filtering only CUGA's own spans |
 | CUGA's own provider exports every span that reaches it, also those of other tracing products (Langfuse, LangSmith, LiteLLM) | Losing the data of a host app is worse than a duplicate span, and the instrumentation scope shows which library wrote a span | Dropping the spans of other tracing products to avoid duplicates |
+| CUGA keeps credentials off its own spans only; with content capture on, it does not mask them in library spans | The library or the caller owns that data | Masking tokens in library spans, which cannot be complete |
 | `max_content_length` is unlimited by default; a limit below 256 is raised to 256 | The product manager: "the default should be unlimited". OpenLit uses the same convention (0 = unlimited), and the OTel SDK attribute limit is unlimited by default | A fixed default limit; rejecting bad values instead of falling back |
 | Content is controlled only by the CUGA setting | One control per behavior, so it cannot be configured in two places | Also honoring the standard variable (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` in v0.1.0) |
 | Only `http/protobuf` export | No new dependency; CUGA does not support gRPC today, so the instrumentation does not either | Adding the gRPC exporter and `grpcio` |
@@ -439,10 +441,15 @@ CUGA's provider is global, so spans of libraries in the process go through it to
 tracing products (Langfuse, LangSmith, LiteLLM). CUGA's own provider exports all of them and drops none.
 What it does with private text depends on content capture:
 
-- Off: it removes prompts, answers, tool data and exception text (messages, stack traces, status
-  descriptions) from all spans and their events. It knows the attribute names that CUGA and these products
-  use. Names, model, tokens, timings and error type stay.
-- On: everything passes, up to `max_content_length`.
+- Off: it removes prompts, answers, tool data, request headers and exception text (messages, stack traces,
+  status descriptions) from all spans and their events. It knows the attribute names that CUGA and these
+  products use. Span names, thread IDs, model, token counts, timings and error type stay. The caller can
+  choose some span names and thread IDs, so they should not hold private text.
+- On: everything passes, up to `max_content_length`. Library spans are sent as the library wrote them, and
+  CUGA does not search them for credentials.
+
+CUGA is responsible for its own spans: it never writes credentials (tokens, API keys, auth headers) on them,
+also with content capture on.
 
 A provider that CUGA reuses, from the host app or from a library that started first, is not filtered: its
 owner controls the export.
@@ -598,6 +605,7 @@ Where the design now differs from the #1189 text (the issue description is updat
 | Context is lost across sync tools, async generators and detached spawned agents | Explicit context passing; span links for detached spawns; covered by phase gates |
 | FastMCP emits its own spans, outside CUGA's control | Accept them, nest them under CUGA's spans, and filter their content at export |
 | LiteLLM (its OpenTelemetry callback) and LangSmith (its OTel mode) write their own spans once someone turns them on, and then include content by default. Their switches (`litellm.turn_off_message_logging` or `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`; `LANGSMITH_HIDE_INPUTS` and `LANGSMITH_HIDE_OUTPUTS`) do not cover error text | The filter at export works independently of these switches. CUGA does not change the libraries' settings |
+| With content capture on, a library span can hold a credential that a caller passes in the headers of a model call (LiteLLM and LangSmith record request headers) | Accepted: capture is off by default, and the settings text warns about it |
 | FastMCP, the MCP SDK and the A2A SDK record error text without any opt-in. It can quote the input, for example in a validation error | The same filter at export |
 | The same model call can appear twice, once from CUGA and once from such a library | Accepted; the instrumentation scope tells them apart |
 | A library that CUGA does not know can still send content under its own attribute names | The filter covers the known attribute names and is extended when a new one is found |
