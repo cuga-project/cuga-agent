@@ -203,7 +203,7 @@ def test_content_that_litellm_writes_on_the_active_span_is_removed(run_python, o
     run_python(
         RECEIVER
         + """
-import asyncio, time
+import asyncio, os, time
 import litellm
 from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
 
@@ -264,6 +264,11 @@ for mode in ("sync", "async"):
     assert success["gen_ai.request.model"].string_value == "gpt-4o"
     assert success["gen_ai.usage.input_tokens"].int_value and success["gen_ai.usage.output_tokens"].int_value
     assert failure["error.type"].string_value == "InternalServerError"
+
+# Known limit: under a renamed scope, litellm's own span is sent. The mocked answer leaves it without
+# content; a real call would put the raw request and response there (llm.<provider>.*).
+renamed = os.environ["OTEL_TRACER_NAME"] != "litellm"
+assert ("raw_gen_ai_request" in {s.name for spans in scopes().values() for s in spans}) == renamed
 """,
         {**otel_on, "OTEL_TRACER_NAME": tracer_name},
     )
@@ -276,6 +281,8 @@ CONTENT = [
     "gen_ai.tool.definitions",
     "gen_ai.tool.call.arguments",
     "gen_ai.tool.call.result",
+    "gen_ai.retrieval.query.text",
+    "gen_ai.retrieval.documents",
     "gen_ai.prompt",
     "gen_ai.prompt.0.content",
     "gen_ai.prompt.variables",
@@ -286,6 +293,8 @@ CONTENT = [
     "exception.message",
     "exception.stacktrace",
     "hidden_params",
+    "llm.user",
+    "metadata",
     "metadata.mcp_tool_call_metadata",
     "llm.request.functions.0.parameters",
     "llm.input_messages.0.message.content",
@@ -293,6 +302,11 @@ CONTENT = [
     "llm.tools.0.tool.json_schema",
     "llm.invocation_parameters",
     "llm.invocation_parameters.tools.0.description",
+    "image.url.0",
+    "audio.url.0",
+    "audio.transcript.0",
+    "embedding.text.0",
+    "embedding.vector.0",
     "llm.prompts",
     "llm.completions",
     "input.value",

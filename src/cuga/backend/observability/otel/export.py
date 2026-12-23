@@ -29,11 +29,16 @@ _CONTENT = frozenset(
         "gen_ai.tool.definitions",
         "gen_ai.tool.call.arguments",
         "gen_ai.tool.call.result",
+        "gen_ai.retrieval.query.text",
+        "gen_ai.retrieval.documents",
         "gen_ai.prompt",
         "gen_ai.completion",
         # litellm: includes the response headers of the model provider
         "hidden_params",
+        # litellm: the caller's user identifier
+        "llm.user",
         # litellm's callbacks for Arize, Langtrace and Weave
+        "metadata",
         "input.value",
         "output.value",
         "llm.prompts",
@@ -47,14 +52,20 @@ _CONTENT_PREFIXES = (
     "gen_ai.completion.",
     "llm.request.functions.",  # litellm: tool definitions
     "metadata.",  # litellm: MCP tool arguments and results, vector store queries, prompt variables, user data
-    "llm.input_messages.",  # litellm's Arize callback, this and the next three
+    "llm.input_messages.",  # litellm's Arize callback, this and all below
     "llm.output_messages.",
     "llm.tools.",
     "llm.invocation_parameters.",
+    "image.url.",  # can hold the image itself, as base64; the same for audio
+    "audio.url.",
+    "audio.transcript.",
+    "embedding.text.",
+    "embedding.vector.",
 )
 # These match a prefix above, but they name a prompt template and hold no text.
 _NOT_CONTENT = frozenset({"gen_ai.prompt.name", "gen_ai.prompt.version"})
 # Instrumentation scopes of the other tracing products. LangSmith also uses its module names.
+# Known limit: OTEL_TRACER_NAME renames litellm's scope, so its own spans are then exported, with content.
 _TRACING_PRODUCTS = frozenset({"langfuse-sdk", "langsmith", "litellm"})
 _TRACING_PRODUCT_PREFIX = "langsmith."
 
