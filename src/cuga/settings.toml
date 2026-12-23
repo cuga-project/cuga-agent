@@ -419,6 +419,7 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 [observability]
 # Experimental: native OpenTelemetry. "off" (default) or "otel" (requires: pip install cuga[otel]).
 # CUGA records no spans or metrics of its own yet; spans of libraries such as FastMCP are exported.
+# Spans of other tracing products (Langfuse, LangSmith, litellm) are not exported by native OTel.
 # "otel" cannot be combined with openlit (below) or advanced_features.langfuse_tracing: startup stops.
 # A change needs a restart. Where data goes: the standard OTEL_EXPORTER_OTLP_* variables (http/protobuf only).
 tracing = "off"  # Env: DYNACONF_OBSERVABILITY__TRACING

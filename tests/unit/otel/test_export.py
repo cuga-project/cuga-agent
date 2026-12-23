@@ -138,6 +138,94 @@ assert not any(b"SECRET" in body for body in received["/v1/traces"])
     )
 
 
+LITELLM = """
+import litellm
+from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
+
+litellm.callbacks = [OpenTelemetry(config=OpenTelemetryConfig(exporter="in_memory"))]
+litellm.completion(
+    model="gpt-4o", messages=[{"role": "user", "content": "SECRET-PROMPT"}], mock_response="SECRET-ANSWER"
+)
+"""
+LANGSMITH = """
+from langsmith import Client, traceable
+from langsmith.run_helpers import tracing_context
+
+@traceable(run_type="llm")
+def ask(prompt):
+    return "SECRET-ANSWER"
+
+client = Client(api_url="http://127.0.0.1:9", api_key="test", tracing_mode="otel")
+with tracing_context(enabled=True, client=client):
+    ask("SECRET-PROMPT")
+client.flush()
+"""
+
+
+@pytest.mark.parametrize(
+    ("product", "scope", "env"),
+    [
+        (LANGSMITH, "langsmith", {}),
+        (LITELLM, "litellm", {}),
+        (LITELLM, "renamed", {"OTEL_TRACER_NAME": "renamed"}),
+    ],
+    ids=["langsmith", "litellm", "litellm renamed"],
+)
+def test_spans_of_other_tracing_products_are_not_sent(run_python, otel_on, product, scope, env):
+    run_python(
+        RECEIVER
+        + """
+import time
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+others = InMemorySpanExporter()
+provider.add_span_processor(SimpleSpanProcessor(others))
+"""
+        + product
+        + f"""
+def recorded():
+    return [s for s in others.get_finished_spans() if s.instrumentation_scope.name == {scope!r}]
+
+deadline = time.monotonic() + 20  # both products write their spans in a background thread
+while not recorded() and time.monotonic() < deadline:
+    time.sleep(0.05)
+facade.get_tracer().start_span("probe").end()
+provider.force_flush()
+
+# The product really wrote the prompt to CUGA's provider.
+assert any("SECRET-PROMPT" in str(dict(s.attributes)) for s in recorded()), others.get_finished_spans()
+assert set(scopes()) == {{"cuga"}}, scopes()
+assert not any(b"SECRET" in body for body in received["/v1/traces"])
+""",
+        {**otel_on, **env},
+    )
+
+
+def test_langfuse_data_on_other_spans_is_removed(run_python, otel_on):
+    run_python(
+        RECEIVER
+        + """
+from langfuse import Langfuse, propagate_attributes
+langfuse = Langfuse(public_key="pk-lf-test", secret_key="sk-lf-test", base_url=URL)
+library = trace.get_tracer("a-library")
+with propagate_attributes(
+    trace_name="SECRET-NAME", user_id="SECRET-USER", session_id="SECRET-SESSION", metadata={"k": "SECRET-META"}
+):
+    marked = library.start_span("marked", attributes={"kept": 1})
+    assert marked.attributes["user.id"] == "SECRET-USER" and "langfuse.trace.name" in marked.attributes
+    marked.end()
+library.start_span("from the host", attributes={"user.id": "u1", "session.id": "s1"}).end()
+provider.force_flush()
+
+sent = {s.name: {a.key for a in s.attributes} for s in scopes()["a-library"]}
+assert sent == {"marked": {"kept"}, "from the host": {"user.id", "session.id"}}, sent
+assert not any(b"SECRET" in body for body in received["/v1/traces"])
+""",
+        otel_on,
+    )
+
+
 def test_nested_exceptions_leave_only_their_type(run_python, otel_on):
     # The stack trace of a group, a cause or a note repeats the text of every nested exception.
     run_python(

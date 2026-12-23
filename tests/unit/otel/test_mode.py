@@ -163,7 +163,7 @@ assert start() == (True, False)
     )
     (line,) = _reports(result)
     assert "WARNING" in line and f"{switch} = true" in line
-    assert ("Langfuse now traces too" in line) == ("langfuse" in switch)
+    assert ("Langfuse then also traces, if its keys are set" in line) == ("langfuse" in switch)
 
 
 @pytest.mark.parametrize("switch", ["observability.openlit", "advanced_features.langfuse_tracing"])
