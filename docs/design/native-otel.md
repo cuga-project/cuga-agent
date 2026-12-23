@@ -39,13 +39,15 @@ install extra; no new public API parameter; delivery in phases, each a reviewabl
 
 ## How it fits together
 
-One user turn, including its resumes, is one trace, unless the caller supplies a parent. The turns of a
-conversation share one `gen_ai.conversation.id`. The phase that adds each span is on the right. Phase 1
-adds no spans: it is the plumbing (settings, providers, OTLP/HTTP export) that every later span uses.
+One user turn is one trace. If the caller supplies a parent, the turn joins the caller's trace. A resume
+after a user interaction continues the trace of the paused run (exceptions in "Tools paused for a user
+interaction"); for a tool-approval resume, the Phase 4 plan decides. The turns of a conversation share one
+`gen_ai.conversation.id`. The phase that adds each span is on the right. Phase 1 adds no spans: it is the
+plumbing (settings, providers, OTLP/HTTP export) that every later span uses.
 
 ```text
 HTTP SERVER  POST /stream  (reads an incoming traceparent)              Phase 4
-└── invoke_agent CugaAgent  (gen_ai.conversation.id on every span)      Phase 4
+└── invoke_agent CugaAgent  (conversation ID; CUGA spans below too)     Phase 4
     ├── cuga.node {name}  (one per LangGraph node)                      Phase 3
     │   ├── chat {model}  (model, tokens, finish reasons)               Phase 3
     │   ├── execute_tool {tool}  (one per call through the wrapper)     Phase 2
@@ -104,10 +106,10 @@ Langfuse keys, and `OTEL_SERVICE_NAME` from `.env`. The resource attributes chan
 | `[advanced_features] run_receipt` | `false` | Attaches a per-run token, cost and timing receipt to the SDK result | Unchanged |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | unset | Langfuse credentials | Behavior changed: today the E2B sandbox module (imported by the code sandbox) creates a Langfuse client and traces E2B calls whenever the keys exist, even with `langfuse_tracing = false`. #1291 does not change this. Proposed: only when `tracing = "langfuse"` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Where OpenLit sends data | Unchanged; native OTel reads it too |
-| `OTEL_SERVICE_NAME` | CUGA sets `cuga` when the process has none | Service name on OpenLit data. CUGA sets its default when `openlit_init` is imported, before `.env` loads, so a value in a `.env` that CUGA finds by search is ignored. It is written to the process environment, so any provider built later uses it, including the host app's. A file named by `ENV_FILE` is loaded with override and does apply | Behavior changed: a `.env` value is honored too; the default stays `cuga`. In native mode the new `service_name` setting wins |
+| `OTEL_SERVICE_NAME` | CUGA sets `cuga` when the process has none | Service name on OpenLit data. CUGA sets its default when `openlit_init` is imported, before `.env` loads, so a value in a `.env` that CUGA finds by search is ignored. It is written to the process environment, so any provider built later uses it, including the host app's. A file named by `ENV_FILE` is loaded with override and does apply | Behavior changed: a `.env` value is honored too; the default stays `cuga`. In native mode the new `service_name` setting wins, if CUGA creates the provider |
 | `OTEL_RESOURCE_ATTRIBUTES` | CUGA adds `agent.id=CugaAgent` and `service.version` at import; with OpenLit on, also `tenant.id` and `service.instance.id`, each only when set in `[service]` | Resource attributes on OpenLit data. They are written to the process environment, so any provider built later gets them, including the host app's | Behavior changed for apps that embed CUGA: in native mode CUGA no longer adds these. Unchanged in default and OpenLit modes |
 | `EVOLVE_OTEL_ENABLED` | on | Read by the Evolve library, not by CUGA: Evolve's own telemetry export | Unchanged |
-| `[observability.otel] service_name` | `"cuga"` | — | New: service name on native OTel data |
+| `[observability.otel] service_name` | `"cuga"` | — | New: service name on native OTel data. Applies only when CUGA creates the provider; a reused host provider keeps its own service name |
 | `[observability.otel] metrics` | `true` | — | New: record GenAI and MCP metrics |
 | `[observability.otel] capture_message_content` | `false` | — | New: record prompts, outputs, tool arguments and results, exception messages |
 | `[observability.otel] max_content_length` | `0` (unlimited) | — | New: cut each recorded value to this length |
@@ -125,7 +127,8 @@ tracing = "otel"                 # off (default) | openlit | langfuse | otel
                                  # DYNACONF_OBSERVABILITY__TRACING
 
 [observability.otel]
-service_name = "cuga"            # resource service.name; wins over OTEL_SERVICE_NAME
+service_name = "cuga"            # resource service.name; wins over OTEL_SERVICE_NAME;
+                                 # only when CUGA creates the provider
 metrics = true                   # gen_ai.* and mcp.* metrics
 capture_message_content = false  # prompts, outputs, tool args/results, exception text
 max_content_length = 0           # 0 = unlimited (default); 1-255 raised to 256 with a warning;
@@ -146,16 +149,17 @@ Standard OpenTelemetry variables are read where CUGA has no setting of its own:
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Sampling, applied by the OTel SDK when CUGA creates the provider |
 | `OTEL_SDK_DISABLED` | Turns native OTel off |
 | `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes |
-| `OTEL_SERVICE_NAME` | Native mode: the `service_name` setting wins. Default and OpenLit modes: sets the service name; `cuga` when unset |
+| `OTEL_SERVICE_NAME` | Native mode: the `service_name` setting wins, if CUGA creates the provider. Default and OpenLit modes: sets the service name; `cuga` when unset |
 
 One tracing backend at a time. The single setting makes a conflict impossible, so native OTel needs no
 conflict check of its own. Phase 1 adds `otel` to the allowed values. What remains:
 
-- Unknown value: #1291 stops startup, when `cuga.config` is imported. After a settings reload it is only
-  logged, and tracing is off. The old names are ignored with a warning.
+- Unknown value: #1291 stops startup, when `cuga.config` is imported. After a settings reload it
+  only logs the value and reads it as `off`. The old names are ignored with a warning.
 - E2B: its Langfuse client ignores the setting, also in #1291. Phase 1 fixes that (see the table).
-- Settings reload: OpenLit cannot be turned off again in a running process. The backend that started
-  first stays; a change to or from `otel` logs a warning and needs a restart.
+- Settings reload: #1291 has no rule for a backend that is already running. OpenLit, for example, cannot
+  be turned off again in a running process. Phase 1 adds the rule: the backend that started first stays,
+  no second one starts, and any change of `tracing` logs a warning that a restart is needed.
 - A Langfuse client that the host application creates itself is not checked.
 
 Python API: no change. Internally, `init_otel()` sets up the providers. It runs in each process that
@@ -191,10 +195,10 @@ that was rejected. These are the points to challenge in the review.
 | Content is controlled only by the CUGA setting | One control per behavior, so it cannot be configured in two places | Also honoring the standard variable (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` in v0.1.0) |
 | Only `http/protobuf` export | No new dependency; CUGA does not support gRPC today, so the instrumentation does not either | Adding the gRPC exporter and `grpcio` |
 | Exactly one `execute_tool` span per tool call that passes the shared tool wrapper; tools may add child spans | MCP, OpenAPI, LangChain, Python, filesystem and shell tools get the same span without per-tool work. Some paths do not pass the wrapper (see "Tool wrapper coverage") | LangChain `on_tool_start` spans, which miss CodeAct tools and duplicate others. Exception: the registry also emits its own span; a duplicate in local mode is accepted |
-| A tool result of the form `{"error": ...}` marks the span ERROR, `error.type = tool_error`. A text result of `spawn_agent` or `get_agent_result` that starts with `[SpawnError]` (`tool_error`) or `[SpawnTimeout]` (`timeout`) also marks that call's `execute_tool` span as ERROR (Phase 4). A `create_agent` or `invoke_agent` span that fails is marked ERROR itself. In an async spawn, the `execute_tool spawn_agent` span has already ended and stays without error | Tools in CUGA often report failure in their result instead of raising | Treating only raised exceptions as errors |
+| A tool result of the form `{"error": ...}` marks the span ERROR, `error.type = tool_error`. A text result of `spawn_agent` or `get_agent_result` that starts with `[SpawnError]` (`tool_error`) or `[SpawnTimeout]` (`timeout`), or a `get_agent_result` text that starts with `Unknown future_id` (`tool_error`), also marks that call's `execute_tool` span as ERROR (Phase 4). A `create_agent` or `invoke_agent` span that fails is marked ERROR itself. In an async spawn, the `execute_tool spawn_agent` span has already ended and stays without error | Tools in CUGA often report failure in their result instead of raising | Treating only raised exceptions as errors |
 | Each call of a lifecycle hook gets its own `cuga.hook` span, never merged into the tool span. The returned value is recorded as content | Hooks must be visible separately from the tool, with what they returned | Hook data as attributes or events on the `execute_tool` span |
 | `find_tools` gets one span, `execute_tool find_tools`, which also carries the result count | It is a tool call like any other; a second span would repeat it | A separate span for tool selection |
-| A resumed run continues the trace of the paused run. CUGA saves the trace context in the checkpoint | A resume belongs to the same user turn, and the caller sends nothing extra | Giving the caller a span ID to send back: a new public field that callers can forget, and it helps in no case, because without the checkpoint the resume itself fails |
+| A run resumed after a user interaction continues the trace of the paused run. CUGA saves the trace context in the checkpoint | A resume belongs to the same user turn, and the caller sends nothing extra | Giving the caller a span ID to send back: a new public field that callers can forget, and it helps in no case, because without the checkpoint the resume itself fails |
 | The root span is HTTP SERVER with `invoke_agent` under it for HTTP entry points, and `invoke_agent` for SDK runs and ACP over stdio; sub-agents keep the parent's `gen_ai.conversation.id`, their own thread goes in `cuga.thread.id` | One conversation stays one searchable ID across agents | A new conversation ID per sub-agent |
 | A2A and ACP use the standard client `invoke_agent` span and W3C trace context; ACP propagates through both the child's environment and the prompt `_meta` | Standard conventions only, no custom A2A attributes. The A2A conventions in v0.1.0 are open question 4 | A `cuga.a2a.*` attribute set |
 | `cuga.agent.version` (CUGA's own version) only on the `invoke_agent` span of the top-level CUGA agent run, also when another process calls CUGA over A2A or ACP; delegated and spawned sub-agents carry no version. `gen_ai.agent.version` only on the CLIENT `invoke_agent` span, when the remote agent's version is known | v0.1.0 removed `gen_ai.agent.version` from the internal span ([#322](https://github.com/open-telemetry/semantic-conventions-genai/pull/322)) | `gen_ai.agent.version` on internal spans; a version on every sub-agent |
@@ -242,9 +246,6 @@ one needs a decision when CUGA moves the pin. The last row is an open issue, not
 | `+.breaking.2` (breaking) | Tool definitions (`gen_ai.tool.definitions`) fall under the shared content-capture configuration | `capture_message_content` scope |
 | Issue [#33](https://github.com/open-telemetry/semantic-conventions-genai/issues/33) (open) | Spans for evaluation results in addition to events. v0.1.0 has only the event, no evaluation span | `cuga.guard` spans of grading steps |
 
-Fragments 745 and 779 change only the buckets of the `invoke_agent` duration metrics, which are not
-emitted (see below).
-
 Also watched:
 
 - [semantic-conventions-genai#427](https://github.com/open-telemetry/semantic-conventions-genai/pull/427)
@@ -255,14 +256,14 @@ Also watched:
 ## Telemetry: spans and metrics
 
 Spans use the GenAI conventions where they exist and a small `cuga.*` set where they do not
-(nodes, guards, hooks, sandbox). Every span carries `gen_ai.conversation.id`; where the spec does not list it
-for a span (for example `retrieval`), adding it is CUGA's choice.
+(nodes, guards, hooks, sandbox). Every span that CUGA creates, except HTTP SERVER, carries
+`gen_ai.conversation.id`; where the spec does not list it for a span (for example `retrieval`), adding it
+is CUGA's choice.
 
 Every tool, node, hook and agent span is opened before the work starts and is the current OpenTelemetry
 span while it runs. Node spans wrap the node function; they are not created from LangChain callbacks,
 whose context is not visible in the node's code. A `chat` span takes the current OpenTelemetry span as
-parent, not the LangChain parent run, so a model call inside a tool nests under it. #1290 fixed this
-same nesting problem in the Langfuse tracing.
+parent, not the LangChain parent run, so a model call inside a tool nests under it.
 
 | Span | Kind | Covers | Main attributes | Phase |
 |---|---|---|---|---|
@@ -415,6 +416,8 @@ A tool that pauses the run for a user interaction (#1256) is not an error:
 - Its one `execute_tool` span ends at the pause with unset status and `cuga.tool.paused = true`,
   `cuga.interaction.id` and `cuga.interaction.kind`; no result is recorded. Today the ID is created
   only after the tool call has ended, so Phase 2 has to create it before the span ends.
+- In a delegated or spawned agent, which cannot pause, the interaction is refused after the tool has run;
+  the Phase 2 plan decides how its span shows this.
 - The pause is raised as an internal exception (`BlockPause`). It gives no `exception` event and no
   exception log record.
 - The wait has no span, because it can last for hours and outlive the process.
@@ -430,7 +433,9 @@ How the trace continues (Phase 4):
   `interaction_action` in `user_interaction.py`).
 - On resume, after `check_resume`, CUGA reads the context and opens the resumed `invoke_agent` span as a
   child of the original one. In `stream()` that check runs inside the traced call today, so Phase 4 moves
-  it before the span opens.
+  it before the span opens, together with the resume claim that stops two resumes from running at once.
+- The context includes the sampling flag, so with the default parent-based sampler the resumed part is
+  sampled exactly when the paused part was.
 - If the saved context is missing (paused by an older version or with native OTel off), the resume starts
   its own trace. The conversation ID and the interaction ID still connect the two.
 - If the host has its own active span at resume, the resumed span keeps the original trace and carries a
@@ -439,12 +444,6 @@ How the trace continues (Phase 4):
   schema rule in AGENTS.md: a `Data migration` section and a test with an old checkpoint.
 - The Phase 4 plan checks whether the same mechanism fits a tool-approval resume (`action_response`), so
   that both kinds of pause behave alike. Over HTTP, that resume also has its own SERVER span.
-
-Phase 4 also updates the guidance for people and coding agents that build on CUGA: keep the `thread_id`
-and the interaction ID, use a persistent checkpointer, and resume with the same agent state; the trace
-then continues by itself. It goes in `docs/examples/user_interaction/README.md` and in follow-up pull
-requests to [cuga-harness-kit](https://github.com/cuga-project/cuga-harness-kit) (skills `build-agent`
-and `build-tool`, which do not describe user interactions today) and [docs](https://github.com/cuga-project/docs).
 
 ## Dependencies
 
@@ -482,14 +481,29 @@ included (AGENTS.md), so one author cannot have all 8 phases open at once.
 
 | Phase | Scope | Size (non-test lines) | Gate before merge |
 |---|---|---|---|
-| 1 | Foundation (needs #1291): the `otel` value and `[observability.otel]`, provider setup, content policy, name constants with the pinned version, facade, reload rule, E2B Langfuse fix, `cuga[otel]` extra, collector CI job, AGENTS.md notes | ~600 (code, settings, docs, CI job) | Nothing exported by default; `tracing = "otel"` starts only native OTel, and an unknown value stops startup; a reload does not start a second backend; a span and a metric reach a real collector; no content or exception message leaks with capture off; the E2B Langfuse change and the service-name change are tested |
+| 1 | Foundation (needs #1291): the `otel` value and `[observability.otel]`, provider setup, content policy, name constants with the pinned version, facade, rule for a settings reload, E2B Langfuse fix, `cuga[otel]` extra, collector CI job, AGENTS.md notes | ~600 (code, settings, docs, CI job) | Nothing exported by default; `tracing = "otel"` starts only native OTel, and an unknown value stops startup; after a reload that changes `tracing`, the first backend stays, no second one starts and a warning is logged; a span and a metric reach a real collector; no content or exception message leaks with capture off; the E2B Langfuse change and the service-name change are tested |
 | 2 | Tools: `execute_tool` span in the existing tool wrapper, sandbox span, in-kernel tool callback, tool exception log record | ~260 | Exactly one span per call for each tool source that passes the wrapper; the five other paths are covered or listed as known limits; a refused call gives no span; a tool call inside a tool nests under it; raising and `{"error"}` tools give ERROR; a paused tool gives one span without ERROR; `find_tools` gives one span with its result count; no content unless capture on |
 | 3 | Model calls and graph nodes, token metrics | ~300 | `chat` spans with tokens, one test per usage style (cache separate from input, cache included, normalized by LangChain); tool and `chat` spans nest under their node span, and a `chat` span inside a tool nests under the tool; the bound tool count follows dynamic binding |
-| 4 | Agents and entry points: SERVER root, `invoke_agent`, `create_agent` for ad-hoc agents, conversation ID, delegation and spawn nesting, `plan`, human-in-the-loop, trace context saved at a pause, guidance for resumes, evaluation script setup | ~260 | One trace per user turn and one conversation ID across the turns of a scripted conversation; one top-level `invoke_agent` span with lifecycle hooks and with a stream closed early; a resume after a paused tool, also after a restart, continues the same trace with the interaction ID and status and no second `execute_tool` span; a resume from an old checkpoint starts its own trace; async context kept; a successful spawn, sync or async, gives one `create_agent` and one `invoke_agent` span in the turn's trace; agents defined up front give no `create_agent`; a failed or timed-out spawn gives ERROR on the tool call that returns the failure |
+| 4 | Agents and entry points: SERVER root, `invoke_agent`, `create_agent` for ad-hoc agents, conversation ID, delegation and spawn nesting, `plan`, human-in-the-loop, trace context saved at a pause, evaluation script setup | ~260 | See "Phase 4 gate" below |
 | 5 | Guards, evaluation results of grading steps (span attributes and log record), and lifecycle hooks | ~200 | Guard spans with outcome; one span per implemented hook call, under the right parent; no hook input or returned value with capture off; a failing hook gives an ERROR hook span and the run goes on; a blocked tool call shows the block on both spans; evaluation results visible on the span without OTel logging; each node classified as guard or grading step |
 | 6 | Outbound and inbound A2A and ACP, propagation, ACP stdio setup | ~220 | The trace ID survives a hop |
 | 7 | Registry and MCP client and server spans, MCP metrics | ~220 | Agent, registry and MCP server spans in one trace |
 | 8 | Knowledge retrieval and embeddings, Evolve memory spans (CLIENT), docs | ~220 | Retrieval and memory spans |
+
+Phase 4 gate:
+
+- One trace per user turn without a pause, and one conversation ID across the turns of a scripted
+  conversation.
+- One top-level `invoke_agent` span with lifecycle hooks and with a stream closed early.
+- A resume after a paused tool, also after a restart, continues the same trace with the interaction ID
+  and status and no second `execute_tool` span.
+- A resume from an old checkpoint starts its own trace.
+- Async context kept.
+- A successful spawn, sync or async, gives one `create_agent` and one `invoke_agent` span in the turn's
+  trace.
+- Agents defined up front give no `create_agent`.
+- A failed or timed-out spawn, or an unknown `future_id`, gives ERROR on the tool call that returns the
+  failure.
 
 Sizes were estimated before the 2026-12-20 decisions; Phases 2, 4 and 5 may grow a little.
 
@@ -507,14 +521,13 @@ and a comment from roy-tong (2026-12-13):
 
 Where the design now differs from the #1189 text (the issue description is updated after the review):
 
-- Switch: `[observability] tracing = "otel"` (after #1291) instead of `[observability.otel] enabled`. The
-  conflict error with OpenLit and Langfuse is no longer needed.
+- Switch: `[observability] tracing = "otel"` (after #1291) instead of `[observability.otel] enabled`.
 - Pin: GenAI v0.1.0 instead of core v1.45.0.
 - Content length: the issue says each value is truncated to `max_content_length`. The decision is
   unlimited by default (`0`), with a 256-character minimum when a limit is set.
 - Protocol: export is `http/protobuf` only. Other protocols log a warning.
 - Service name: `OTEL_SERVICE_NAME` is honored in default and OpenLit modes; in native mode the
-  CUGA setting wins.
+  CUGA setting wins, if CUGA creates the provider.
 - Registry tool spans: the issue assumes one span per tool call. For registry tools in local mode,
   a duplicate `execute_tool` span is accepted.
 - Metric names: the issue lists `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`.
