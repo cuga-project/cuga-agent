@@ -434,6 +434,8 @@ CONTENT = [
     "gen_ai.tool.call.result",
     "gen_ai.retrieval.query.text",
     "gen_ai.retrieval.documents",
+    "gen_ai.memory.query.text",
+    "gen_ai.memory.records",
     "gen_ai.prompt",
     "gen_ai.prompt.0.content",
     "gen_ai.prompt.variables",

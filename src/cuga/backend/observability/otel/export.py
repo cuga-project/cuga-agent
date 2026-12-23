@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any, Sequence
 
+from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.content import ContentPolicy, truncate
 
 # Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
@@ -28,15 +29,18 @@ _CONTENT = frozenset(
         "exception.stacktrace",
         "error.message",
         "error.stack_trace",
-        # GenAI conventions, current and older names
-        "gen_ai.input.messages",
-        "gen_ai.output.messages",
-        "gen_ai.system_instructions",
-        "gen_ai.tool.definitions",
-        "gen_ai.tool.call.arguments",
-        "gen_ai.tool.call.result",
-        "gen_ai.retrieval.query.text",
-        "gen_ai.retrieval.documents",
+        # GenAI conventions
+        semconv.GEN_AI_INPUT_MESSAGES,
+        semconv.GEN_AI_OUTPUT_MESSAGES,
+        semconv.GEN_AI_SYSTEM_INSTRUCTIONS,
+        semconv.GEN_AI_TOOL_DEFINITIONS,
+        semconv.GEN_AI_TOOL_CALL_ARGUMENTS,
+        semconv.GEN_AI_TOOL_CALL_RESULT,
+        semconv.GEN_AI_RETRIEVAL_QUERY_TEXT,
+        semconv.GEN_AI_RETRIEVAL_DOCUMENTS,
+        semconv.GEN_AI_MEMORY_QUERY_TEXT,
+        semconv.GEN_AI_MEMORY_RECORDS,
+        # Older GenAI names
         "gen_ai.prompt",
         "gen_ai.completion",
         # LangSmith
@@ -69,7 +73,7 @@ _CONTENT_PREFIXES = (
     "embedding.vector.",
 )
 # These match a prefix above, but they name a prompt template and hold no text.
-_NOT_CONTENT = frozenset({"gen_ai.prompt.name", "gen_ai.prompt.version"})
+_NOT_CONTENT = frozenset({semconv.GEN_AI_PROMPT_NAME, semconv.GEN_AI_PROMPT_VERSION})
 
 # Namespaces of other tracing products. Their keys are open-ended: litellm writes every field of the raw
 # request and response as llm.<provider>.<field>, headers included. So only the names below pass.
