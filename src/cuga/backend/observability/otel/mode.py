@@ -92,7 +92,10 @@ def report_tracing_change(settings: Any, *, running: bool) -> bool:
         _reported.add(state)
         stays = f"Tracing stays {_startup_tracing!r}, the value at startup."
         if OLD_SWITCHES["langfuse"] in switches:
-            stays = "Native OTel stays on, and Langfuse then also traces, if its keys are set."
+            stays = (
+                "Native OTel stays on, and Langfuse then also traces, if its keys are set. Its spans are "
+                "then in the native export too, without prompts and answers."
+            )
         if switches and not running:
             logger.error(f"Native OTel does not start. {_conflict_message(switches)}")
         elif unknown := _unknown_value_message(tracing):

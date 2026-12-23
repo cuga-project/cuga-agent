@@ -113,97 +113,186 @@ assert len(sent.links) == 1 and sent.parent_span_id and sent.end_time_unix_nano
     )
 
 
-def test_langfuse_spans_go_to_langfuse_only(run_python, otel_on):
-    # A reload can turn on the old Langfuse switch next to native OTel (accepted, with a warning).
-    run_python(
-        RECEIVER
-        + """
-from cuga.config import settings
-settings.set("advanced_features.langfuse_tracing", True)
-assert init_otel() is True
+# The real libraries, with a model server that answers with real content. Each one records a parent and a
+# child span through CUGA's provider.
+MODEL_SERVER = """
+import json, time
 
-from langfuse import Langfuse
-langfuse = Langfuse(public_key="pk-lf-test", secret_key="sk-lf-test", base_url=URL)
-with langfuse.start_as_current_observation(name="turn", input="SECRET-PROMPT", output="SECRET-ANSWER"):
-    facade.get_tracer().start_span("probe").end()
-langfuse.flush()
-provider.force_flush()
+class Model(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        answer = {
+            "id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "gpt-4o",
+            "choices": [
+                {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "SECRET-ANSWER"}}
+            ],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+        }
+        status = 200
+        if "fail" in self.path:
+            status, answer = 400, {"error": {"message": "SECRET-ERROR", "type": "invalid_request_error"}}
+        body = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("X-Provider", "SECRET-HEADER")
+        self.end_headers()
+        self.wfile.write(body)
 
-(langfuse_path,) = [path for path in received if "langfuse" in path or "/api/public/otel" in path]
-assert any(b"SECRET-PROMPT" in body for body in received[langfuse_path])
-assert set(scopes()) == {"cuga"}, scopes()
-assert not any(b"SECRET" in body for body in received["/v1/traces"])
-""",
-        otel_on,
-    )
+    def log_message(self, *args):
+        pass
 
-
+model_server = HTTPServer(("127.0.0.1", 0), Model)
+threading.Thread(target=model_server.serve_forever, daemon=True).start()
+MODEL_URL = f"http://127.0.0.1:{model_server.server_port}/v1"
+MESSAGES = [{"role": "user", "content": "SECRET-PROMPT"}]
+HEADERS = {"Authorization": "Bearer SECRET-TOKEN"}
+"""
 LITELLM = """
 import litellm
 from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
 
 litellm.callbacks = [OpenTelemetry(config=OpenTelemetryConfig(exporter="in_memory"))]
-litellm.completion(
-    model="gpt-4o", messages=[{"role": "user", "content": "SECRET-PROMPT"}], mock_response="SECRET-ANSWER"
-)
+for url in (MODEL_URL, MODEL_URL + "/fail"):
+    try:
+        litellm.completion(
+            model="openai/gpt-4o", messages=MESSAGES, api_base=url, api_key="SECRET-KEY",
+            extra_headers=HEADERS, user="SECRET-USER", metadata={"note": "SECRET-NOTE"},
+        )
+    except litellm.BadRequestError:
+        assert "fail" in url
 """
 LANGSMITH = """
+import openai
 from langsmith import Client, traceable
 from langsmith.run_helpers import tracing_context
+from langsmith.wrappers import wrap_openai
 
-@traceable(run_type="llm")
-def ask(prompt):
+@traceable(run_type="chain", tags=["SECRET-TAG"], metadata={"note": "SECRET-NOTE"})
+def turn(question):
+    for url in (MODEL_URL, MODEL_URL + "/fail"):
+        model = wrap_openai(openai.OpenAI(base_url=url, api_key="SECRET-KEY", max_retries=0))
+        try:
+            model.chat.completions.create(
+                model="gpt-4o", messages=MESSAGES, stop=["SECRET-STOP"], extra_headers=HEADERS,
+                extra_body={"note": "SECRET-BODY"}, extra_query={"note": "SECRET-QUERY"},
+            )
+        except openai.BadRequestError:
+            assert "fail" in url
     return "SECRET-ANSWER"
 
-client = Client(api_url="http://127.0.0.1:9", api_key="test", tracing_mode="otel")
+client = Client(api_url="http://127.0.0.1:9", api_key="SECRET-KEY", tracing_mode="otel")
 with tracing_context(enabled=True, client=client):
-    ask("SECRET-PROMPT")
+    turn("SECRET-QUESTION")
 client.flush()
 """
+# A reload can turn on the old Langfuse switch next to native OTel (accepted, with a warning).
+LANGFUSE = """
+from cuga.config import settings
+settings.set("advanced_features.langfuse_tracing", True)
+assert init_otel() is True
+
+from langfuse import Langfuse, propagate_attributes
+langfuse = Langfuse(public_key="pk-lf-test", secret_key="SECRET-KEY", base_url=URL)
+with propagate_attributes(user_id="SECRET-USER", session_id="SECRET-SESSION", tags=["SECRET-TAG"]):
+    with langfuse.start_as_current_observation(name="turn", input="SECRET-QUESTION", metadata={"a": "SECRET-NOTE"}):
+        try:
+            with langfuse.start_as_current_observation(
+                as_type="generation", name="answer", model="gpt-4o", input=MESSAGES, output="SECRET-ANSWER",
+                model_parameters={"stop": "SECRET-STOP"}, usage_details={"input": 3, "output": 4},
+                status_message="SECRET-STATUS",
+            ):
+                raise ValueError("SECRET-ERROR")
+        except ValueError:
+            pass
+langfuse.flush()
+"""
+TOKENS = {"gen_ai.usage.input_tokens": 3, "gen_ai.usage.output_tokens": 4}
 
 
 @pytest.mark.parametrize(
-    ("product", "scope"), [(LANGSMITH, "langsmith"), (LITELLM, "litellm")], ids=["langsmith", "litellm"]
-)
-def test_spans_of_other_tracing_products_are_not_sent(run_python, otel_on, product, scope):
+    ("product", "env", "scope", "parent", "child", "span_with_tokens", "expected"),
+    [
+        pytest.param(
+            LITELLM, {}, "litellm", "litellm_request", "raw_gen_ai_request", "litellm_request",
+            {"gen_ai.request.model": "gpt-4o", "gen_ai.response.model": "gpt-4o", **TOKENS},
+            id="litellm",
+        ),
+        pytest.param(
+            LITELLM, {"OTEL_TRACER_NAME": "renamed"}, "renamed", "litellm_request", "raw_gen_ai_request",
+            "litellm_request", {"gen_ai.request.model": "gpt-4o", **TOKENS},
+            id="litellm renamed",
+        ),
+        pytest.param(
+            LANGSMITH, {}, "langsmith", "turn", "ChatOpenAI", "ChatOpenAI",
+            {"gen_ai.request.model": "gpt-4o", "gen_ai.response.model": "gpt-4o", **TOKENS},
+            id="langsmith",
+        ),
+        pytest.param(
+            LANGFUSE, {}, "langfuse-sdk", "turn", "answer", "answer",
+            {
+                "langfuse.observation.model.name": "gpt-4o",
+                "langfuse.observation.usage_details": '{"input": 3, "output": 4}',
+            },
+            id="langfuse",
+        ),
+    ],
+)  # fmt: skip
+def test_spans_of_other_tracing_products_arrive_without_content(
+    run_python, otel_on, product, env, scope, parent, child, span_with_tokens, expected
+):
     run_python(
         RECEIVER
+        + MODEL_SERVER
         + """
-import time
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-others = InMemorySpanExporter()
-provider.add_span_processor(SimpleSpanProcessor(others))
+originals = InMemorySpanExporter()
+provider.add_span_processor(SimpleSpanProcessor(originals))
 """
         + product
         + f"""
+scope, parent, child, with_tokens, expected = {(scope, parent, child, span_with_tokens, expected)!r}
+"""
+        + """
 def recorded():
-    return [s for s in others.get_finished_spans() if s.instrumentation_scope.name == {scope!r}]
+    return [s for s in originals.get_finished_spans() if s.instrumentation_scope.name == scope]
 
-deadline = time.monotonic() + 20  # both products write their spans in a background thread
-while not recorded() and time.monotonic() < deadline:
+deadline = time.monotonic() + 20  # litellm and LangSmith write their spans in a background thread
+while not (
+    {parent, child} <= {s.name for s in recorded()} and any(s.status.status_code.name == "ERROR" for s in recorded())
+) and time.monotonic() < deadline:
     time.sleep(0.05)
-facade.get_tracer().start_span("probe").end()
 provider.force_flush()
 
-# The product really wrote the prompt to CUGA's provider.
-assert any("SECRET-PROMPT" in str(dict(s.attributes)) for s in recorded()), others.get_finished_spans()
-assert set(scopes()) == {{"cuga"}}, scopes()
-assert not any(b"SECRET" in body for body in received["/v1/traces"])
+# The product really wrote private text on both spans.
+for name in (parent, child):
+    assert any("SECRET" in s.to_json() for s in recorded() if s.name == name), (name, recorded())
+
+spans = scopes()[scope]
+leaks = {(s.name, a.key) for s in spans for a in s.attributes if "SECRET" in str(a.value)}
+assert not leaks, leaks
+assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
+assert len(spans) == len(recorded())  # none is lost
+parents = {s.span_id for s in spans if s.name == parent}
+assert any(s.parent_span_id in parents for s in spans if s.name == child)
+sent = [
+    {a.key: a.value.int_value or a.value.string_value for a in s.attributes} for s in spans if s.name == with_tokens
+]
+assert any(expected.items() <= attributes.items() for attributes in sent), sent
 """,
-        otel_on,
+        {**otel_on, **env},
     )
 
 
 @pytest.mark.parametrize("tracer_name", ["litellm", "cuga"])
 def test_content_that_litellm_writes_on_the_active_span_is_removed(run_python, otel_on, tracer_name):
     # By default litellm creates no span inside an active one: it writes on that span instead.
-    # OTEL_TRACER_NAME renames litellm's scope; with "cuga", CUGA's own spans must still be sent.
+    # OTEL_TRACER_NAME renames litellm's scope, also to CUGA's.
     run_python(
         RECEIVER
         + """
-import asyncio, os, time
+import asyncio, time
 import litellm
 from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
 
@@ -264,11 +353,6 @@ for mode in ("sync", "async"):
     assert success["gen_ai.request.model"].string_value == "gpt-4o"
     assert success["gen_ai.usage.input_tokens"].int_value and success["gen_ai.usage.output_tokens"].int_value
     assert failure["error.type"].string_value == "InternalServerError"
-
-# Known limit: under a renamed scope, litellm's own span is sent. The mocked answer leaves it without
-# content; a real call would put the raw request and response there (llm.<provider>.*).
-renamed = os.environ["OTEL_TRACER_NAME"] != "litellm"
-assert ("raw_gen_ai_request" in {s.name for spans in scopes().values() for s in spans}) == renamed
 """,
         {**otel_on, "OTEL_TRACER_NAME": tracer_name},
     )
@@ -312,6 +396,21 @@ CONTENT = [
     "input.value",
     "output.value",
     "weave.output",
+    "exception",
+    "guardrail_response",
+    "gen_ai.request.extra_body",
+    "gen_ai.request.extra_query",
+    "gen_ai.serialized.doc",
+    "gen_ai.serialized.signature",
+    "langfuse.observation.input",
+    "langfuse.trace.metadata.note",
+    "langsmith.metadata.responses",
+    "langsmith.request.headers",
+    "langsmith.span.tags",
+    "llm.openai.messages",
+    "llm.openai.extra_headers",
+    "llm.any_new_provider.stringified_raw_response",
+    "llm.a_new_name",
 ]
 NAMES_AND_COUNTS = [
     "gen_ai.prompt.name",
@@ -332,6 +431,11 @@ NAMES_AND_COUNTS = [
     "exception.type",
     "mcp.method.name",
     "cuga.find_tools.result_count",
+    "langfuse.observation.usage_details",
+    "langsmith.span.kind",
+    "llm.request.type",
+    "llm.is_streaming",
+    "llm.token_count.prompt",
 ]
 
 
@@ -359,14 +463,6 @@ def test_content_attributes_are_removed_and_names_and_counts_stay():
     (span,) = _export(record)
     assert set(span.attributes) == set(NAMES_AND_COUNTS)
     assert set(span.events[0].attributes) == set(NAMES_AND_COUNTS)
-
-
-def test_every_langsmith_scope_is_skipped_but_not_a_similar_name():
-    def record(provider):
-        for scope in ("langsmith", "langsmith.client", "langsmith.integrations.otel", "langsmithy", "cuga"):
-            provider.get_tracer(scope).start_span("probe").end()
-
-    assert {s.instrumentation_scope.name for s in _export(record)} == {"langsmithy", "cuga"}
 
 
 def test_langfuse_data_on_other_spans_is_removed(run_python, otel_on):

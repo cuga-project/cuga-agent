@@ -1,23 +1,21 @@
 """What may leave the process through the span exporter that CUGA creates.
 
-CUGA's tracer provider is global, so spans of other libraries (for example FastMCP) go through it
-too. Those libraries record exception messages, and litellm writes prompts and answers onto the span
-that is active, whoever created it. The filter works at export, on copies: other span processors
-still see the original spans.
-
-Other tracing products can use the global provider as well. Their spans would record the same work
-twice and belong to their own servers, so they are not exported here. Langfuse also copies trace data
-onto the spans of other libraries; that is removed.
+CUGA's tracer provider is global, so spans of other libraries go through it too: FastMCP, litellm, and
+the tracing products LangSmith and Langfuse when they use the global provider. Every span is exported,
+but without private text: prompts, answers, tool data, exception text and user data. litellm and
+Langfuse also write such text onto spans of others. The filter works at export, on copies: other span
+processors still see the original spans.
 """
 
 from __future__ import annotations
 
 from typing import Any, Sequence
 
-# Attributes that hold prompts, answers, tool data or exception text, on spans and on span events.
+# Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
 _CONTENT = frozenset(
     {
         # Exceptions: record_exception(), litellm
+        "exception",
         "exception.message",
         "exception.stacktrace",
         "error.message",
@@ -33,30 +31,26 @@ _CONTENT = frozenset(
         "gen_ai.retrieval.documents",
         "gen_ai.prompt",
         "gen_ai.completion",
-        # litellm: includes the response headers of the model provider
+        # LangSmith
+        "gen_ai.request.extra_body",
+        "gen_ai.request.extra_query",
+        "gen_ai.serialized.doc",
+        "gen_ai.serialized.signature",
+        # litellm; hidden_params includes the response headers of the model provider
+        "guardrail_response",
         "hidden_params",
-        # litellm: the caller's user identifier
-        "llm.user",
-        # litellm's callbacks for Arize, Langtrace and Weave
+        # litellm's callbacks for Arize and Weave
         "metadata",
         "input.value",
         "output.value",
-        "llm.prompts",
-        "llm.completions",
-        "llm.invocation_parameters",
         "weave.output",
     }
 )
 _CONTENT_PREFIXES = (
     "gen_ai.prompt.",  # older names, one attribute per message; also prompt variables
     "gen_ai.completion.",
-    "llm.request.functions.",  # litellm: tool definitions
     "metadata.",  # litellm: MCP tool arguments and results, vector store queries, prompt variables, user data
-    "llm.input_messages.",  # litellm's Arize callback, this and all below
-    "llm.output_messages.",
-    "llm.tools.",
-    "llm.invocation_parameters.",
-    "image.url.",  # can hold the image itself, as base64; the same for audio
+    "image.url.",  # litellm's Arize callback, this and all below; can hold the image itself, as base64
     "audio.url.",
     "audio.transcript.",
     "embedding.text.",
@@ -64,10 +58,57 @@ _CONTENT_PREFIXES = (
 )
 # These match a prefix above, but they name a prompt template and hold no text.
 _NOT_CONTENT = frozenset({"gen_ai.prompt.name", "gen_ai.prompt.version"})
-# Instrumentation scopes of the other tracing products. LangSmith also uses its module names.
-# Known limit: OTEL_TRACER_NAME renames litellm's scope, so its own spans are then exported, with content.
-_TRACING_PRODUCTS = frozenset({"langfuse-sdk", "langsmith", "litellm"})
-_TRACING_PRODUCT_PREFIX = "langsmith."
+
+# Namespaces of other tracing products. Their keys are open-ended: litellm writes every field of the raw
+# request and response as llm.<provider>.<field>, headers included. So only the names below pass.
+_PRODUCT_NAMESPACES = ("langfuse.", "langsmith.", "llm.")
+_PRODUCT_SAFE = frozenset(
+    {
+        "langfuse.environment",
+        "langfuse.internal.as_root",
+        "langfuse.observation.completion_start_time",
+        "langfuse.observation.cost_details",
+        "langfuse.observation.level",
+        "langfuse.observation.model.name",
+        "langfuse.observation.prompt.name",
+        "langfuse.observation.prompt.version",
+        "langfuse.observation.type",
+        "langfuse.observation.usage_details",
+        "langfuse.release",
+        "langfuse.version",
+        "langsmith.request.streaming",
+        "langsmith.span.kind",
+        "langsmith.trace.name",
+        "langsmith.trace.session_id",
+        "langsmith.trace.session_name",
+        "llm.cost.total",
+        "llm.frequency_penalty",
+        "llm.is_streaming",
+        "llm.max_tokens",
+        "llm.model",
+        "llm.model_name",
+        "llm.presence_penalty",
+        "llm.provider",
+        "llm.request.max_tokens",
+        "llm.request.repetition_penalty",
+        "llm.request.temperature",
+        "llm.request.top_p",
+        "llm.request.type",
+        "llm.response.cost",
+        "llm.response.finish_reason",
+        "llm.response.id",
+        "llm.response.model",
+        "llm.response.stop_reason",
+        "llm.stream",
+        "llm.system",
+        "llm.temperature",
+        "llm.top_k",
+        "llm.top_p",
+        "llm.usage.token_type",
+        "llm.usage.total_tokens",
+    }
+)
+_PRODUCT_SAFE_PREFIXES = ("llm.token_count.", "llm.token.counts.")
 
 
 class _View:
@@ -81,29 +122,23 @@ class _View:
 
 
 def _is_content(key: str) -> bool:
+    if key.startswith(_PRODUCT_NAMESPACES):
+        return key not in _PRODUCT_SAFE and not key.startswith(_PRODUCT_SAFE_PREFIXES)
     return key in _CONTENT or (key.startswith(_CONTENT_PREFIXES) and key not in _NOT_CONTENT)
 
 
 def _without_content(attributes: Any) -> dict[str, Any]:
-    return {k: v for k, v in (attributes or {}).items() if not _is_content(k)}
-
-
-def _from_tracing_product(span: Any) -> bool:
-    scope = getattr(span.instrumentation_scope, "name", None) or ""
-    return scope in _TRACING_PRODUCTS or scope.startswith(_TRACING_PRODUCT_PREFIX)
-
-
-def _without_langfuse(attributes: dict[str, Any]) -> dict[str, Any]:
-    kept = {k: v for k, v in attributes.items() if not k.startswith("langfuse.")}
-    if len(kept) < len(attributes):
-        # Langfuse copies these two along. Without a langfuse.* attribute, the host may have set them.
+    attributes = attributes or {}
+    kept = {k: v for k, v in attributes.items() if not _is_content(k)}
+    if any(k.startswith("langfuse.") for k in attributes):
+        # Langfuse writes these two next to its own. Without a langfuse.* attribute, the host may have set them.
         kept.pop("user.id", None)
         kept.pop("session.id", None)
     return kept
 
 
 def _filtered(span: Any) -> Any:
-    """Drop content, the status description (exception text) and what Langfuse added.
+    """Drop content and the status description (exception text).
 
     Names, token counts, the exception type and the status code stay.
     """
@@ -111,7 +146,7 @@ def _filtered(span: Any) -> Any:
 
     return _View(
         span,
-        attributes=_without_langfuse(_without_content(span.attributes)),
+        attributes=_without_content(span.attributes),
         events=[_View(event, attributes=_without_content(event.attributes)) for event in span.events],
         status=Status(span.status.status_code),
     )
@@ -124,12 +159,7 @@ class SafeSpanExporter:
         self._exporter = exporter
 
     def export(self, spans: Sequence[Any]) -> Any:
-        from opentelemetry.sdk.trace.export import SpanExportResult
-
-        kept = [span for span in spans if not _from_tracing_product(span)]
-        if not kept:
-            return SpanExportResult.SUCCESS
-        return self._exporter.export([_filtered(span) for span in kept])
+        return self._exporter.export([_filtered(span) for span in spans])
 
     def shutdown(self) -> None:
         self._exporter.shutdown()
