@@ -386,6 +386,7 @@ markers = [
     "stability: LLM-backed e2e stability suite (src/system_tests/e2e)",
     "windows_smoke: Windows CI smoke subset of stability tests",
     "manual: requires manually started services; excluded from default collection",
+    "otel_collector: native OTel against a real OpenTelemetry Collector in Docker",
 ]
 
 [tool.ruff]

@@ -1,0 +1,121 @@
+"""Native OTel against a real OpenTelemetry Collector: what CUGA processes send, and what they do not."""
+
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from . import conftest
+
+pytestmark = [pytest.mark.e2e, pytest.mark.otel_collector]
+
+ENTRY_POINTS = [("sdk.py", "SDK READY"), ("server.py", "SERVER READY")]
+
+
+def _otel_on(collector, service_name: str) -> dict[str, str]:
+    return {
+        **collector.env(),
+        "DYNACONF_OBSERVABILITY__TRACING": "otel",
+        "DYNACONF_OBSERVABILITY__OTEL__SERVICE_NAME": service_name,
+    }
+
+
+def test_the_collector_refuses_requests_without_the_token(collector):
+    # So data that arrives also shows that OTEL_EXPORTER_OTLP_HEADERS is used.
+    assert collector.post_without_token() == 401
+
+
+@pytest.mark.parametrize(("script", "ready"), ENTRY_POINTS)
+def test_nothing_arrives_with_tracing_off(collector, run_cuga, script, ready):
+    # The endpoint and the token are set: whatever CUGA sent would arrive.
+    before = collector.count()
+    assert ready in run_cuga(script, env=collector.env()).stdout
+    collector.settle()
+    assert collector.count() == before
+
+
+@pytest.mark.parametrize(("script", "ready"), ENTRY_POINTS)
+def test_a_span_and_a_metric_arrive_with_otel(collector, run_cuga, service_name, script, ready):
+    assert ready in run_cuga(script, env=_otel_on(collector, service_name)).stdout
+    span = collector.wait_for(lambda: collector.spans(service_name).get("e2e.probe"))
+    assert span and span["resource"]["service.name"] == {"stringValue": service_name}
+    assert collector.wait_for(
+        lambda: any("e2e.probe.count" in r for r in collector.requests("metrics", service_name))
+    )
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"DYNACONF_OBSERVABILITY__TRACING": "jaeger"}, "observability.tracing = 'jaeger'"),
+        ({"DYNACONF_OBSERVABILITY__OPENLIT": "true"}, "Turn off observability.openlit"),
+        (
+            {"DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING": "true"},
+            "Turn off advanced_features.langfuse_tracing",
+        ),
+    ],
+    ids=["wrong value", "openlit", "langfuse"],
+)
+def test_wrong_settings_stop_the_server_startup(collector, run_cuga, service_name, env, message):
+    command = ("-m", "uvicorn", "cuga.backend.server.main:app", "--host", "127.0.0.1", "--port", "0")
+    result = run_cuga(*command, env={**_otel_on(collector, service_name), **env}, exit_code=1)
+    assert "ObservabilityConfigError: " in result.stderr and message in result.stderr
+    collector.settle()
+    assert not collector.requests("traces", service_name)
+
+
+# case -> the span that must arrive without the content, and whether the content arrives with capture on
+LEAKS = {
+    "manual": ("manual", True),
+    "mcp": ("tools/call fail", True),
+    "litellm": ("active", True),
+    "langsmith": ("e2e.probe", False),
+    "langfuse_after_reload": ("library", False),
+}
+
+
+@pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])
+@pytest.mark.parametrize("case", LEAKS)
+def test_content_arrives_only_with_capture_on(collector, run_cuga, service_name, case, capture):
+    span_name, is_content = LEAKS[case]
+    env = {
+        **_otel_on(collector, service_name),
+        "LANGFUSE_PUBLIC_KEY": "pk-lf-test",
+        "LANGFUSE_SECRET_KEY": "sk-lf-test",  # pragma: allowlist secret
+        "LANGFUSE_BASE_URL": "http://127.0.0.1:9",
+    }
+    if capture:
+        env["DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT"] = "true"
+    assert "LEAKED INTO THE ORIGINAL SPANS" in run_cuga("leaks.py", case, env=env).stdout
+
+    assert collector.wait_for(lambda: {span_name, "e2e.probe"} <= set(collector.spans(service_name)))
+    collector.settle()
+    received = "".join(
+        r for signal in ("traces", "metrics", "logs") for r in collector.requests(signal, service_name)
+    )
+    assert ("SECRET" in received) == (capture and is_content), received
+    assert "SECRET-USER" not in received
+    scopes = {span["scope"] for span in collector.spans(service_name).values()}
+    assert not scopes & {"langsmith", "langfuse-sdk", "litellm"}, scopes
+    if case == "manual":
+        span = json.dumps(collector.spans(service_name)["manual"])
+        assert '"exception.type"' in span and '"code": 2' in span
+        assert ("Traceback" in span) == ("SECRET-VALUE" in span) == capture
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "OTEL_SERVICE_NAME",
+        "LANGFUSE_HOST",
+        "DYNACONF_OBSERVABILITY__OPENLIT",
+        "OPENAI_API_KEY",
+        "SETTINGS_TOML_PATH",
+    ],
+)
+def test_cuga_processes_do_not_inherit_the_shell(monkeypatch, tmp_path, name):
+    monkeypatch.setenv(name, "from-the-shell")
+    assert conftest.child_env(tmp_path).get(name) != "from-the-shell"
+    assert conftest.child_env(tmp_path)["ENV_FILE"] == os.devnull
