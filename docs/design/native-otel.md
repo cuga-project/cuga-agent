@@ -1,6 +1,6 @@
 # Native OpenTelemetry for CUGA — Design
 
-Status: proposal for team review (2026-12-20, updated 2026-12-23). Nothing in this document is implemented yet.
+Status: proposal for team review (2026-12-20, updated 2026-12-23). Nothing in this document is merged yet.
 Issue: [#1189](https://github.com/cuga-project/cuga-agent/issues/1189), epic [#1188](https://github.com/cuga-project/cuga-agent/issues/1188)
 Labels on #1189: `design-impact: high`, `design-review: needed`, areas configuration, dependencies,
 llm-integrations, observability, tools-integrations
@@ -134,8 +134,11 @@ names every conflict and the override that fixes it:
   uvicorn runs the lifespan, so the process exits with code 1. Inside the lifespan it would be
   uvicorn's own code, 3. The check reads only settings, imports no OTel SDK, and never calls
   `sys.exit`, because the SDK also imports this module. The registry gets the same check in Phase 7.
-- With `--workers` or `--reload`, only the child process exits. `cuga start` reports the failure only
-  when its wait for the server times out.
+- An SDK-only host is not affected: `CugaAgent` and `CugaSupervisor` runs raise the same conflict
+  earlier, in their own check.
+- With `--workers` or `--reload`, only the child process exits and the parent keeps running; with
+  `--workers`, uvicorn restarts the child again and again. `cuga start` reports the failure only when
+  its wait for the server times out.
 - `cuga-acp` logs only the exception type today, so Phase 6 adds an explicit, safe conflict message.
 
 Python API: no change. Internally, `init_otel()` sets up the providers. It runs in each process that
@@ -268,6 +271,7 @@ Metrics (when `metrics = true`), all with the buckets the pinned spec defines:
 Not emitted: `create_agent` (the spec means remote agent services; an agent entry is an `invoke_agent`
 span), `invoke_workflow` (the spec says not to report a runner internal to an agent), and the metrics
 `gen_ai.invoke_agent.duration`, `gen_ai.client.invoke_agent.duration` and `gen_ai.retrieval.duration`.
+Any other v0.1.0 metric that is not in the table is also not planned.
 
 The events concierge (a routing-decision span, meta-tools through the tool wrapper, and
 event-triggered runs as roots) is agreed in principle; its phase is not set yet.
