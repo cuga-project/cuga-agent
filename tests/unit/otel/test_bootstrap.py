@@ -125,6 +125,8 @@ assert len(reader.get_metrics_data().resource_metrics) == 1
     assert "ignores OTEL_EXPORTER" not in result.stderr
     for kind in ("tracer", "meter"):
         assert f"uses the {kind} provider that the host application or a library set" in result.stderr
+    (warning,) = [line for line in result.stderr.splitlines() if "uses the tracer provider" in line]
+    assert "WARNING" in warning and "does not filter it: its spans can carry private text" in warning
 
 
 def test_missing_meter_provider_is_created_next_to_the_hosts_tracer_provider(run_python, otel_on):

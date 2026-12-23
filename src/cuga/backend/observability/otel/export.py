@@ -9,12 +9,14 @@ processors still see the original spans.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Sequence
 
 # Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
 _CONTENT = frozenset(
     {
         # Exceptions: record_exception(), litellm
+        "error",
         "exception",
         "exception.message",
         "exception.stacktrace",
@@ -44,6 +46,10 @@ _CONTENT = frozenset(
         "input.value",
         "output.value",
         "weave.output",
+        # The same callbacks: the session ID (litellm uses it as trace ID too) and a name, both from the caller
+        "litellm.trace_id",
+        "wandb.display_name",
+        "wandb.thread_id",
     }
 )
 _CONTENT_PREFIXES = (
@@ -69,14 +75,19 @@ _PRODUCT_SAFE = frozenset(
         "langfuse.observation.completion_start_time",
         "langfuse.observation.cost_details",
         "langfuse.observation.level",
+        "langfuse.observation.metadata.langgraph_node",
+        "langfuse.observation.metadata.thread_id",
         "langfuse.observation.model.name",
         "langfuse.observation.prompt.name",
         "langfuse.observation.prompt.version",
         "langfuse.observation.type",
         "langfuse.observation.usage_details",
         "langfuse.release",
+        "langfuse.trace.metadata.langgraph_node",
+        "langfuse.trace.metadata.thread_id",
         "langfuse.version",
-        "langsmith.request.streaming",
+        "langsmith.metadata.langgraph_node",
+        "langsmith.metadata.thread_id",
         "langsmith.span.kind",
         "langsmith.trace.name",
         "langsmith.trace.session_id",
@@ -98,7 +109,6 @@ _PRODUCT_SAFE = frozenset(
         "llm.response.finish_reason",
         "llm.response.id",
         "llm.response.model",
-        "llm.response.stop_reason",
         "llm.stream",
         "llm.system",
         "llm.temperature",
@@ -109,6 +119,12 @@ _PRODUCT_SAFE = frozenset(
     }
 )
 _PRODUCT_SAFE_PREFIXES = ("llm.token_count.", "llm.token.counts.")
+# Names of offered and called tools, from litellm and its Arize and Weave callbacks. They match the rules above.
+_TOOL_NAME = re.compile(
+    r"llm\.(request\.functions|tools)\.\d+\.name"
+    r"|gen_ai\.completion\.\d+\.function_call\.name"
+    r"|llm\.output_messages\.\d+\.message\.tool_calls\.\d+\.tool_call\.function\.name"
+)
 
 
 class _View:
@@ -122,6 +138,8 @@ class _View:
 
 
 def _is_content(key: str) -> bool:
+    if _TOOL_NAME.fullmatch(key):
+        return False
     if key.startswith(_PRODUCT_NAMESPACES):
         return key not in _PRODUCT_SAFE and not key.startswith(_PRODUCT_SAFE_PREFIXES)
     return key in _CONTENT or (key.startswith(_CONTENT_PREFIXES) and key not in _NOT_CONTENT)
@@ -130,8 +148,8 @@ def _is_content(key: str) -> bool:
 def _without_content(attributes: Any) -> dict[str, Any]:
     attributes = attributes or {}
     kept = {k: v for k, v in attributes.items() if not _is_content(k)}
-    if any(k.startswith("langfuse.") for k in attributes):
-        # Langfuse writes these two next to its own. Without a langfuse.* attribute, the host may have set them.
+    if any(k.startswith(_PRODUCT_NAMESPACES) for k in attributes):
+        # Langfuse and litellm write these two next to their own. On other spans, the host may have set them.
         kept.pop("user.id", None)
         kept.pop("session.id", None)
     return kept

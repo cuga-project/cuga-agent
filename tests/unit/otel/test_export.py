@@ -285,42 +285,96 @@ assert any(expected.items() <= attributes.items() for attributes in sent), sent
     )
 
 
-@pytest.mark.parametrize("tracer_name", ["litellm", "cuga"])
-def test_content_that_litellm_writes_on_the_active_span_is_removed(run_python, otel_on, tracer_name):
+OTEL_CALLBACK = "OpenTelemetry(config=config)"
+LANGTRACE_CALLBACK = 'OpenTelemetry(config=config, callback_name="langtrace")'
+ARIZE_CALLBACK = 'ArizeLogger(config=config, callback_name="arize")'
+
+
+@pytest.mark.parametrize(
+    ("callback", "tracer_name", "last_written", "secrets", "kept"),
+    [
+        pytest.param(
+            OTEL_CALLBACK, tracer_name, "gen_ai.completion.0.function_call.arguments", ["SECRET-TOOL"],
+            {
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.input_tokens": 10,
+                "gen_ai.usage.output_tokens": 20,
+                "llm.request.functions.0.name": "lookup",
+                "gen_ai.completion.0.function_call.name": "lookup",
+            },
+            id=tracer_name,
+        )
+        for tracer_name in ("litellm", "cuga")
+    ]
+    + [
+        pytest.param(
+            LANGTRACE_CALLBACK, "litellm", "llm.usage.total_tokens", ["SECRET-STOP"],
+            {
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.prompt_tokens": 10,
+                "gen_ai.usage.completion_tokens": 20,
+            },
+            id="langtrace callback",
+        ),
+        pytest.param(
+            ARIZE_CALLBACK, "litellm", "llm.response.cost", ["SECRET-TOOL", "SECRET-STOP", "SECRET-SESSION"],
+            {
+                "llm.model_name": "gpt-4o",
+                "llm.token_count.prompt": 10,
+                "llm.token_count.completion": 20,
+                "llm.tools.0.name": "lookup",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": "lookup",
+            },
+            id="arize callback",
+        ),
+    ],
+)  # fmt: skip
+def test_content_that_litellm_writes_on_the_active_span_is_removed(
+    run_python, otel_on, callback, tracer_name, last_written, secrets, kept
+):
     # By default litellm creates no span inside an active one: it writes on that span instead.
     # OTEL_TRACER_NAME renames litellm's scope, also to CUGA's.
     run_python(
         RECEIVER
+        + f"""
+last_written = {{"success": {last_written!r}, "failure": "error.stack_trace"}}
+secrets, kept = {["SECRET-PROMPT", "SECRET-USER", *secrets]!r}, {kept!r}
+"""
         + """
 import asyncio, time
 import litellm
 from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
 
-litellm.callbacks = [OpenTelemetry(config=OpenTelemetryConfig(exporter="in_memory"))]
+from litellm.integrations.arize.arize import ArizeLogger
+
+config = OpenTelemetryConfig(exporter="in_memory")
+litellm.callbacks = [CALLBACK]
 function = {"name": "lookup", "description": "SECRET-TOOL", "parameters": {"type": "object", "properties": {}}}
 call = {"id": "1", "type": "function", "function": {"name": "lookup", "arguments": '{"a": "SECRET-ARGUMENT"}'}}
 request = {
     "model": "gpt-4o",
     "messages": [{"role": "system", "content": "SECRET-SYSTEM"}, {"role": "user", "content": "SECRET-PROMPT"}],
     "tools": [{"type": "function", "function": function}],
+    "user": "SECRET-USER",
+    "stop": ["SECRET-STOP"],
 }
+METADATA = {"session_id": "SECRET-SESSION"}  # litellm changes the dictionary: each call needs its own
 answers = {
     "success": {"mock_response": "SECRET-ANSWER", "mock_tool_calls": [call]},
     "failure": {"mock_response": Exception("SECRET-ERROR")},
 }
-last_written = {"success": "gen_ai.completion.0.function_call.arguments", "failure": "error.stack_trace"}
 
 def written(span, outcome):
     return last_written[outcome] in span.attributes
 
 def check_written(span, outcome):
-    text = str(dict(span.attributes))
-    assert written(span, outcome) and "SECRET-PROMPT" in text and "SECRET-TOOL" in text, text
+    text = str([dict(span.attributes)] + [dict(event.attributes) for event in span.events])
+    assert written(span, outcome) and all(secret in text for secret in secrets), text
 
 for outcome, answer in answers.items():
     with facade.get_tracer().start_as_current_span("sync " + outcome) as span:
         try:
-            litellm.completion(**request, **answer)
+            litellm.completion(**request, **answer, metadata=dict(METADATA))
         except Exception:
             assert outcome == "failure"
         deadline = time.monotonic() + 20  # litellm writes in the background
@@ -332,7 +386,7 @@ async def main():
     for outcome, answer in answers.items():
         with facade.get_tracer().start_as_current_span("async " + outcome) as span:
             try:
-                await litellm.acompletion(**request, **answer)
+                await litellm.acompletion(**request, **answer, metadata=dict(METADATA))
             except Exception:
                 assert outcome == "failure"
             deadline = time.monotonic() + 20
@@ -346,14 +400,15 @@ provider.force_flush()
 leaks = {(s.name, a.key) for s in scopes()["cuga"] for a in s.attributes if "SECRET" in str(a.value)}
 assert not leaks, leaks
 assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
-sent = {s.name: {a.key: a.value for a in s.attributes} for s in scopes()["cuga"]}
+sent = {
+    s.name: {a.key: a.value.int_value or a.value.string_value for a in s.attributes} for s in scopes()["cuga"]
+}
 assert set(sent) >= {f"{mode} {outcome}" for mode in ("sync", "async") for outcome in answers}, set(sent)
 for mode in ("sync", "async"):
     success, failure = sent[mode + " success"], sent[mode + " failure"]
-    assert success["gen_ai.request.model"].string_value == "gpt-4o"
-    assert success["gen_ai.usage.input_tokens"].int_value and success["gen_ai.usage.output_tokens"].int_value
-    assert failure["error.type"].string_value == "InternalServerError"
-""",
+    assert kept.items() <= success.items(), success
+    assert failure["error.type"] == "InternalServerError"
+""".replace("CALLBACK", callback),
         {**otel_on, "OTEL_TRACER_NAME": tracer_name},
     )
 
@@ -372,6 +427,8 @@ CONTENT = [
     "gen_ai.prompt.variables",
     "gen_ai.completion",
     "gen_ai.completion.0.content",
+    "gen_ai.completion.0.function_call.arguments",
+    "error",
     "error.message",
     "error.stack_trace",
     "exception.message",
@@ -380,7 +437,16 @@ CONTENT = [
     "llm.user",
     "metadata",
     "metadata.mcp_tool_call_metadata",
+    "llm.request.functions.0.description",
     "llm.request.functions.0.parameters",
+    "llm.response.stop_reason",
+    "llm.tools.0.description",
+    "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments",
+    "user.id",  # these two only next to an attribute of a tracing product
+    "session.id",
+    "litellm.trace_id",
+    "wandb.display_name",
+    "wandb.thread_id",
     "llm.input_messages.0.message.content",
     "llm.output_messages.0.message.content",
     "llm.tools.0.tool.json_schema",
@@ -405,7 +471,9 @@ CONTENT = [
     "langfuse.observation.input",
     "langfuse.trace.metadata.note",
     "langsmith.metadata.responses",
+    "langsmith.metadata.thread_id.note",
     "langsmith.request.headers",
+    "langsmith.request.streaming",
     "langsmith.span.tags",
     "llm.openai.messages",
     "llm.openai.extra_headers",
@@ -432,7 +500,17 @@ NAMES_AND_COUNTS = [
     "mcp.method.name",
     "cuga.find_tools.result_count",
     "langfuse.observation.usage_details",
+    "langfuse.observation.metadata.langgraph_node",
+    "langfuse.observation.metadata.thread_id",
+    "langfuse.trace.metadata.langgraph_node",
+    "langfuse.trace.metadata.thread_id",
+    "langsmith.metadata.langgraph_node",
+    "langsmith.metadata.thread_id",
     "langsmith.span.kind",
+    "gen_ai.completion.0.function_call.name",
+    "llm.request.functions.12.name",
+    "llm.tools.0.name",
+    "llm.output_messages.0.message.tool_calls.1.tool_call.function.name",
     "llm.request.type",
     "llm.is_streaming",
     "llm.token_count.prompt",
@@ -465,7 +543,7 @@ def test_content_attributes_are_removed_and_names_and_counts_stay():
     assert set(span.events[0].attributes) == set(NAMES_AND_COUNTS)
 
 
-def test_langfuse_data_on_other_spans_is_removed(run_python, otel_on):
+def test_private_langfuse_data_on_other_spans_is_removed(run_python, otel_on):
     run_python(
         RECEIVER
         + """
