@@ -163,15 +163,9 @@ client.flush()
 
 
 @pytest.mark.parametrize(
-    ("product", "scope", "env"),
-    [
-        (LANGSMITH, "langsmith", {}),
-        (LITELLM, "litellm", {}),
-        (LITELLM, "renamed", {"OTEL_TRACER_NAME": "renamed"}),
-    ],
-    ids=["langsmith", "litellm", "litellm renamed"],
+    ("product", "scope"), [(LANGSMITH, "langsmith"), (LITELLM, "litellm")], ids=["langsmith", "litellm"]
 )
-def test_spans_of_other_tracing_products_are_not_sent(run_python, otel_on, product, scope, env):
+def test_spans_of_other_tracing_products_are_not_sent(run_python, otel_on, product, scope):
     run_python(
         RECEIVER
         + """
@@ -198,8 +192,167 @@ assert any("SECRET-PROMPT" in str(dict(s.attributes)) for s in recorded()), othe
 assert set(scopes()) == {{"cuga"}}, scopes()
 assert not any(b"SECRET" in body for body in received["/v1/traces"])
 """,
-        {**otel_on, **env},
+        otel_on,
     )
+
+
+@pytest.mark.parametrize("tracer_name", ["litellm", "cuga"])
+def test_content_that_litellm_writes_on_the_active_span_is_removed(run_python, otel_on, tracer_name):
+    # By default litellm creates no span inside an active one: it writes on that span instead.
+    # OTEL_TRACER_NAME renames litellm's scope; with "cuga", CUGA's own spans must still be sent.
+    run_python(
+        RECEIVER
+        + """
+import asyncio, time
+import litellm
+from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
+
+litellm.callbacks = [OpenTelemetry(config=OpenTelemetryConfig(exporter="in_memory"))]
+function = {"name": "lookup", "description": "SECRET-TOOL", "parameters": {"type": "object", "properties": {}}}
+call = {"id": "1", "type": "function", "function": {"name": "lookup", "arguments": '{"a": "SECRET-ARGUMENT"}'}}
+request = {
+    "model": "gpt-4o",
+    "messages": [{"role": "system", "content": "SECRET-SYSTEM"}, {"role": "user", "content": "SECRET-PROMPT"}],
+    "tools": [{"type": "function", "function": function}],
+}
+answers = {
+    "success": {"mock_response": "SECRET-ANSWER", "mock_tool_calls": [call]},
+    "failure": {"mock_response": Exception("SECRET-ERROR")},
+}
+last_written = {"success": "gen_ai.completion.0.function_call.arguments", "failure": "error.stack_trace"}
+
+def written(span, outcome):
+    return last_written[outcome] in span.attributes
+
+def check_written(span, outcome):
+    text = str(dict(span.attributes))
+    assert written(span, outcome) and "SECRET-PROMPT" in text and "SECRET-TOOL" in text, text
+
+for outcome, answer in answers.items():
+    with facade.get_tracer().start_as_current_span("sync " + outcome) as span:
+        try:
+            litellm.completion(**request, **answer)
+        except Exception:
+            assert outcome == "failure"
+        deadline = time.monotonic() + 20  # litellm writes in the background
+        while not written(span, outcome) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check_written(span, outcome)
+
+async def main():
+    for outcome, answer in answers.items():
+        with facade.get_tracer().start_as_current_span("async " + outcome) as span:
+            try:
+                await litellm.acompletion(**request, **answer)
+            except Exception:
+                assert outcome == "failure"
+            deadline = time.monotonic() + 20
+            while not written(span, outcome) and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+            check_written(span, outcome)
+
+asyncio.run(main())
+provider.force_flush()
+
+leaks = {(s.name, a.key) for s in scopes()["cuga"] for a in s.attributes if "SECRET" in str(a.value)}
+assert not leaks, leaks
+assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
+sent = {s.name: {a.key: a.value for a in s.attributes} for s in scopes()["cuga"]}
+assert set(sent) >= {f"{mode} {outcome}" for mode in ("sync", "async") for outcome in answers}, set(sent)
+for mode in ("sync", "async"):
+    success, failure = sent[mode + " success"], sent[mode + " failure"]
+    assert success["gen_ai.request.model"].string_value == "gpt-4o"
+    assert success["gen_ai.usage.input_tokens"].int_value and success["gen_ai.usage.output_tokens"].int_value
+    assert failure["error.type"].string_value == "InternalServerError"
+""",
+        {**otel_on, "OTEL_TRACER_NAME": tracer_name},
+    )
+
+
+CONTENT = [
+    "gen_ai.input.messages",
+    "gen_ai.output.messages",
+    "gen_ai.system_instructions",
+    "gen_ai.tool.definitions",
+    "gen_ai.tool.call.arguments",
+    "gen_ai.tool.call.result",
+    "gen_ai.prompt",
+    "gen_ai.prompt.0.content",
+    "gen_ai.prompt.variables",
+    "gen_ai.completion",
+    "gen_ai.completion.0.content",
+    "error.message",
+    "error.stack_trace",
+    "exception.message",
+    "exception.stacktrace",
+    "hidden_params",
+    "metadata.mcp_tool_call_metadata",
+    "llm.request.functions.0.parameters",
+    "llm.input_messages.0.message.content",
+    "llm.output_messages.0.message.content",
+    "llm.tools.0.tool.json_schema",
+    "llm.invocation_parameters",
+    "llm.invocation_parameters.tools.0.description",
+    "llm.prompts",
+    "llm.completions",
+    "input.value",
+    "output.value",
+    "weave.output",
+]
+NAMES_AND_COUNTS = [
+    "gen_ai.prompt.name",
+    "gen_ai.prompt.version",
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens",
+    "gen_ai.usage.cache_read.input_tokens",
+    "gen_ai.usage.completion_tokens",
+    "gen_ai.request.model",
+    "gen_ai.response.model",
+    "gen_ai.response.finish_reasons",
+    "gen_ai.conversation.id",
+    "gen_ai.tool.name",
+    "gen_ai.tool.type",
+    "gen_ai.tool.call.id",
+    "gen_ai.output.type",
+    "error.type",
+    "exception.type",
+    "mcp.method.name",
+    "cuga.find_tools.result_count",
+]
+
+
+def _export(record):
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from cuga.backend.observability.otel.export import SafeSpanExporter
+
+    sent, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(SafeSpanExporter(sent)))
+    record(provider)
+    return sent.get_finished_spans()
+
+
+def test_content_attributes_are_removed_and_names_and_counts_stay():
+    attributes = dict.fromkeys(CONTENT + NAMES_AND_COUNTS, "x")
+
+    def record(provider):
+        span = provider.get_tracer("a-library").start_span("probe", attributes=attributes)
+        span.add_event("event", attributes)
+        span.end()
+
+    (span,) = _export(record)
+    assert set(span.attributes) == set(NAMES_AND_COUNTS)
+    assert set(span.events[0].attributes) == set(NAMES_AND_COUNTS)
+
+
+def test_every_langsmith_scope_is_skipped_but_not_a_similar_name():
+    def record(provider):
+        for scope in ("langsmith", "langsmith.client", "langsmith.integrations.otel", "langsmithy", "cuga"):
+            provider.get_tracer(scope).start_span("probe").end()
+
+    assert {s.instrumentation_scope.name for s in _export(record)} == {"langsmithy", "cuga"}
 
 
 def test_langfuse_data_on_other_spans_is_removed(run_python, otel_on):
