@@ -29,6 +29,9 @@ _SCRUBBED_NAMES = (
     "ENV_FILE",
     "ENV_FILE_PATH",
     "PYTHON_DOTENV_DISABLED",
+    # loguru colors its output with one of these (CI: on GitHub), and the tests read the text.
+    "CI",
+    "PYCHARM_HOSTED",
 )
 
 
