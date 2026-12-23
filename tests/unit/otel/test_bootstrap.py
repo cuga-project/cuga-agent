@@ -55,6 +55,44 @@ assert facade.get_meter() is not None
     )
 
 
+def test_concurrent_first_calls_create_one_provider_of_each_kind(run_python, otel_on):
+    run_python(
+        IMPORTS
+        + """
+import threading
+import time
+
+created = []
+
+def count(cls):
+    original = cls.__init__
+    def __init__(self, *args, **kwargs):
+        created.append(cls.__name__)
+        time.sleep(0.05)  # widen the window for a second creator
+        original(self, *args, **kwargs)
+    cls.__init__ = __init__
+
+count(TracerProvider)
+count(MeterProvider)
+barrier, results = threading.Barrier(16), []
+
+def first_call():
+    barrier.wait()
+    active = init_otel()
+    results.append((active, facade.get_tracer() is not None, facade.get_meter() is not None))
+
+threads = [threading.Thread(target=first_call) for _ in range(16)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+assert results == [(True, True, True)] * 16, results
+assert sorted(created) == ["MeterProvider", "TracerProvider"], created
+""",
+        otel_on,
+    )
+
+
 def test_host_providers_are_used_unchanged(run_python, otel_on):
     result = run_python(
         IMPORTS

@@ -41,3 +41,25 @@ def test_otel_modules_load_no_opentelemetry_while_off(run_python):
         assert not loaded, loaded
         """
     )
+
+
+def test_importing_the_server_sets_no_provider_before_init_otel(run_python, otel_on):
+    # init_otel() would take a provider that an import set for the host application's, and native data
+    # would go to that library's exporter. Langfuse (keys are set here) and Evolve can both set one.
+    run_python(
+        """
+        import cuga.backend.evolve.integration
+        import cuga.backend.server.main
+        import cuga.backend.server.memory_routes
+        from opentelemetry import metrics, trace
+
+        assert type(trace.get_tracer_provider()).__name__ == "ProxyTracerProvider"
+        assert type(metrics.get_meter_provider()).__name__ == "_ProxyMeterProvider"
+        """,
+        {
+            **otel_on,
+            "LANGFUSE_PUBLIC_KEY": "pk-lf-test",
+            "LANGFUSE_SECRET_KEY": "sk-lf-test",  # pragma: allowlist secret
+            "LANGFUSE_HOST": "http://127.0.0.1:9",
+        },
+    )
