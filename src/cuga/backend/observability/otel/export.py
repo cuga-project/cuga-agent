@@ -1,16 +1,22 @@
 """What may leave the process through the span exporter that CUGA creates.
 
 CUGA's tracer provider is global, so spans of other libraries go through it too: FastMCP, litellm, and
-the tracing products LangSmith and Langfuse when they use the global provider. Every span is exported,
-but without private text: prompts, answers, tool data, exception text and user data. litellm and
-Langfuse also write such text onto spans of others. The filter works at export, on copies: other span
-processors still see the original spans.
+the tracing products LangSmith and Langfuse when they use the global provider. Every span is exported.
+Private text (prompts, answers, tool data, exception text and user data) is exported only with
+``capture_message_content``, cut to ``max_content_length``. litellm and Langfuse also write such text onto
+spans of others. The filter works at export, on copies: other span processors still see the original
+spans.
+
+CUGA is responsible for its own spans only: with ``capture_message_content``, spans of libraries leave
+as the library wrote them, apart from the cut.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any, Sequence
+
+from cuga.backend.observability.otel.content import ContentPolicy, truncate
 
 # Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
 _CONTENT = frozenset(
@@ -146,40 +152,52 @@ def _is_content(key: str) -> bool:
     return key in _CONTENT or (key.startswith(_CONTENT_PREFIXES) and key not in _NOT_CONTENT)
 
 
-def _without_content(attributes: Any) -> dict[str, Any]:
+def _cut(value: Any, max_length: int) -> Any:
+    if isinstance(value, str):
+        return truncate(value, max_length)
+    if isinstance(value, (list, tuple)):
+        return [_cut(item, max_length) for item in value]
+    return value
+
+
+def _exportable(attributes: Any, policy: ContentPolicy) -> dict[str, Any]:
     attributes = attributes or {}
-    kept = {k: v for k, v in attributes.items() if not _is_content(k)}
-    if any(k.startswith(_PRODUCT_NAMESPACES) for k in attributes):
-        # Langfuse and litellm write these two next to their own. A host's own value on such a span is removed
-        # too, because the writer cannot be told apart. On other spans, both stay.
-        kept.pop("user.id", None)
-        kept.pop("session.id", None)
-    return kept
+    content = {key for key in attributes if _is_content(key)}
+    if any(key.startswith(_PRODUCT_NAMESPACES) for key in attributes):
+        # Langfuse and litellm write these two next to their own. A host's own value on such a span counts as
+        # content too, because the writer cannot be told apart. On other spans, both always stay.
+        content |= {"user.id", "session.id"}
+    if policy.capture:
+        return {k: _cut(v, policy.max_length) if k in content else v for k, v in attributes.items()}
+    return {k: v for k, v in attributes.items() if k not in content}
 
 
-def _filtered(span: Any) -> Any:
-    """Drop content and the status description (exception text).
+def _filtered(span: Any, policy: ContentPolicy) -> Any:
+    """Apply the content policy to the attributes, the events and the status description (exception text).
 
-    Names, token counts, the exception type and the status code stay.
+    Names, token counts, the exception type and the status code always stay.
     """
     from opentelemetry.trace import Status
 
+    code, description = span.status.status_code, span.status.description
+    keep_description = policy.capture and description
     return _View(
         span,
-        attributes=_without_content(span.attributes),
-        events=[_View(event, attributes=_without_content(event.attributes)) for event in span.events],
-        status=Status(span.status.status_code),
+        attributes=_exportable(span.attributes, policy),
+        events=[_View(event, attributes=_exportable(event.attributes, policy)) for event in span.events],
+        status=Status(code, truncate(description, policy.max_length) if keep_description else None),
     )
 
 
 class SafeSpanExporter:
     """Filters spans, then passes them to ``exporter``."""
 
-    def __init__(self, exporter: Any) -> None:
+    def __init__(self, exporter: Any, policy: ContentPolicy = ContentPolicy()) -> None:
         self._exporter = exporter
+        self._policy = policy
 
     def export(self, spans: Sequence[Any]) -> Any:
-        return self._exporter.export([_filtered(span) for span in spans])
+        return self._exporter.export([_filtered(span, self._policy) for span in spans])
 
     def shutdown(self) -> None:
         self._exporter.shutdown()

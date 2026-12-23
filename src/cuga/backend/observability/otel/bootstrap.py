@@ -11,6 +11,7 @@ from typing import Any
 
 from loguru import logger
 
+from cuga.backend.observability.otel.content import content_policy
 from cuga.backend.observability.otel.export import SafeSpanExporter
 from cuga.backend.observability.otel.mode import read_setting, report_tracing_change, startup_tracing
 
@@ -93,7 +94,7 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
         if _is_unset(trace.get_tracer_provider()):
             _warn_unsupported_protocol("TRACES")
             tracer_provider = TracerProvider(resource=_resource(settings))
-            exporter = SafeSpanExporter(OTLPSpanExporter())
+            exporter = SafeSpanExporter(OTLPSpanExporter(), content_policy(settings))
             tracer_provider.add_span_processor(BatchSpanProcessor(exporter))
         else:
             # Whoever set this provider controls its export: SafeSpanExporter does not apply, and
