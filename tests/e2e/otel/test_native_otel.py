@@ -66,20 +66,21 @@ def test_wrong_settings_stop_the_server_startup(collector, run_cuga, service_nam
     assert not collector.requests("traces", service_name)
 
 
-# case -> the span that must arrive without the content, and whether the content arrives with capture on
+# case -> the scope and name of each span that holds the content: it must always arrive, with the content only
+# when capture is on
 LEAKS = {
-    "manual": ("manual", True),
-    "mcp": ("tools/call fail", True),
-    "litellm": ("active", True),
-    "langsmith": ("e2e.probe", False),
-    "langfuse_after_reload": ("library", False),
+    "manual": {("cuga", "manual")},
+    "mcp": {("fastmcp", "tools/call fail")},
+    "litellm_active_span": {("cuga", "active")},
+    "litellm_own_span": {("litellm", "litellm_request")},
+    "langsmith": {("langsmith", "ask")},
+    "langfuse_after_reload": {("langfuse-sdk", "turn"), ("a-library", "library")},
 }
 
 
 @pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])
 @pytest.mark.parametrize("case", LEAKS)
 def test_content_arrives_only_with_capture_on(collector, run_cuga, service_name, case, capture):
-    span_name, is_content = LEAKS[case]
     env = {
         **_otel_on(collector, service_name),
         "LANGFUSE_PUBLIC_KEY": "pk-lf-test",
@@ -90,15 +91,19 @@ def test_content_arrives_only_with_capture_on(collector, run_cuga, service_name,
         env["DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT"] = "true"
     assert "LEAKED INTO THE ORIGINAL SPANS" in run_cuga("leaks.py", case, env=env).stdout
 
-    assert collector.wait_for(lambda: {span_name, "e2e.probe"} <= set(collector.spans(service_name)))
+    def arrived() -> set[tuple[str, str]]:
+        return {(span["scope"], name) for name, span in collector.spans(service_name).items()}
+
+    assert collector.wait_for(lambda: LEAKS[case] | {("cuga.e2e", "e2e.probe")} <= arrived()), arrived()
     collector.settle()
     received = "".join(
         r for signal in ("traces", "metrics", "logs") for r in collector.requests(signal, service_name)
     )
-    assert ("SECRET" in received) == (capture and is_content), received
-    assert "SECRET-USER" not in received
-    scopes = {span["scope"] for span in collector.spans(service_name).values()}
-    assert not scopes & {"langsmith", "langfuse-sdk", "litellm"}, scopes
+    if capture:
+        for _, name in LEAKS[case]:
+            assert "SECRET" in json.dumps(collector.spans(service_name)[name]), (name, received)
+    else:
+        assert "SECRET" not in received, received
     if case == "manual":
         span = json.dumps(collector.spans(service_name)["manual"])
         assert '"exception.type"' in span and '"code": 2' in span

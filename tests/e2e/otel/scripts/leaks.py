@@ -52,21 +52,30 @@ def mcp() -> None:
         raise AssertionError("the tool did not fail")
 
 
-def litellm() -> None:
+def _ask_litellm() -> None:
     import litellm
     from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
 
     litellm.callbacks = [OpenTelemetry(config=OpenTelemetryConfig(exporter="in_memory"))]
+    litellm.completion(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "SECRET-PROMPT"}],
+        mock_response="SECRET-ANSWER",
+        user="SECRET-USER",
+    )
+
+
+def litellm_active_span() -> None:
+    # Inside an active span, litellm creates no span: it writes on that one.
     with facade.get_tracer().start_as_current_span("active") as span:
-        litellm.completion(
-            model="gpt-4o",
-            messages=[{"role": "user", "content": "SECRET-PROMPT"}],
-            mock_response="SECRET-ANSWER",
-            user="SECRET-USER",
-        )
+        _ask_litellm()
         deadline = time.monotonic() + 20  # litellm writes in the background
         while "gen_ai.output.messages" not in span.attributes and time.monotonic() < deadline:
             time.sleep(0.05)
+
+
+def litellm_own_span() -> None:
+    _ask_litellm()
 
 
 def langsmith() -> None:

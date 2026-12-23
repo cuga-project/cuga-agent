@@ -1,6 +1,8 @@
 """What instrumented code uses to record native OTel data. Imports only the standard library.
 
 Every function returns False or None while native OTel is off, which is the default.
+
+Never record credentials (API keys, tokens, auth headers) on a CUGA span or metric: no filter removes them.
 """
 
 from __future__ import annotations
