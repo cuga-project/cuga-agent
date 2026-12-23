@@ -50,8 +50,11 @@ HTTP SERVER  POST /stream  (reads an incoming traceparent)              Phase 4
     │   ├── chat {model}  (model, tokens, finish reasons)               Phase 3
     │   ├── execute_tool {tool}  (one per tool call, any source)        Phase 2
     │   │   └── tools/call {tool}  (MCP, registry process, FastMCP)     Phase 7
+    │   ├── execute_tool spawn_agent  (sync spawn of an ad-hoc agent)   Phase 2
+    │   │   ├── create_agent  (builds the agent; it has no name)        Phase 4
+    │   │   └── invoke_agent  (runs it, same conv. id)                  Phase 4
     │   └── cuga.guard {kind}  (check, or grading step + evaluation)    Phase 5
-    ├── invoke_agent {sub-agent}  (delegated or spawned, same conv. id) Phase 4
+    ├── invoke_agent {sub-agent}  (delegated, same conv. id)            Phase 4
     └── invoke_agent  CLIENT  (A2A or ACP hop, sends traceparent)       Phase 6
 ```
 
@@ -66,6 +69,14 @@ The example starts at the HTTP server. The root depends on the entry point:
 Each CUGA agent run is signalled by one `invoke_agent` INTERNAL span: the top-level CugaAgent, a
 delegated sub-agent, and a spawned agent. A call to a remote agent (A2A, ACP) is an `invoke_agent`
 CLIENT span.
+
+When CUGA itself decides to create an ad-hoc agent (the `spawn_agent` tool), a `create_agent` span
+covers building it, before the `invoke_agent` span of its run. Agents that the developer or the
+configuration defines up front, and remote agents, get no `create_agent` span. In a sync spawn both
+spans are children of the `execute_tool spawn_agent` span. In an async spawn the tool returns at once
+and a background task builds and runs the agent. Both spans then stay in the same trace, as children
+of the `invoke_agent` span of the agent that called the tool, and carry a span link to the
+`execute_tool spawn_agent` span. They can end after their parent span.
 
 ## Observability settings: today and proposed
 
@@ -174,10 +185,11 @@ that was rejected. These are the points to challenge in the review.
 | Content is controlled only by the CUGA setting | One control per behavior, so it cannot be configured in two places | Also honoring the standard variable (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` in v0.1.0) |
 | Only `http/protobuf` export | No new dependency; CUGA does not support gRPC today, so the instrumentation does not either | Adding the gRPC exporter and `grpcio` |
 | Exactly one `execute_tool` span per tool call, from one global wrapper; tools may add child spans | Every tool source (MCP, OpenAPI, LangChain, Python, filesystem, shell) gets the same span without per-tool work | LangChain `on_tool_start` spans, which miss CodeAct tools and duplicate others. Exception: the registry also emits its own span; a duplicate in local mode is accepted |
-| A tool result of the form `{"error": ...}` marks the span ERROR, `error.type = tool_error` | Tools in CUGA often report failure in their result instead of raising | Treating only raised exceptions as errors |
+| A tool result of the form `{"error": ...}` marks the span ERROR, `error.type = tool_error`. A text result of `spawn_agent` or `get_agent_result` that starts with `[SpawnError]` (`tool_error`) or `[SpawnTimeout]` (`timeout`) also marks that call's `execute_tool` span as ERROR (Phase 4). A `create_agent` or `invoke_agent` span that fails is marked ERROR itself. In an async spawn, the `execute_tool spawn_agent` span has already ended and stays without error | Tools in CUGA often report failure in their result instead of raising | Treating only raised exceptions as errors |
 | The root span is HTTP SERVER with `invoke_agent` under it for HTTP entry points, and `invoke_agent` for SDK runs and ACP over stdio; sub-agents keep the parent's `gen_ai.conversation.id`, their own thread goes in `cuga.thread.id` | One conversation stays one searchable ID across agents | A new conversation ID per sub-agent |
 | A2A and ACP use the standard client `invoke_agent` span and W3C trace context; ACP propagates through both the child's environment and the prompt `_meta` | Standard conventions only, no custom A2A attributes. The A2A conventions in v0.1.0 are open question 4 | A `cuga.a2a.*` attribute set |
-| `gen_ai.agent.version` only on the CLIENT `invoke_agent` span, when the remote agent's version is known; every INTERNAL `invoke_agent` span carries `cuga.agent.version`, CUGA's own version | v0.1.0 removed `gen_ai.agent.version` from the internal span ([#322](https://github.com/open-telemetry/semantic-conventions-genai/pull/322)) | `gen_ai.agent.version` on internal spans |
+| `cuga.agent.version` (CUGA's own version) only on the `invoke_agent` span of the top-level CUGA agent run, also when another process calls CUGA over A2A or ACP; delegated and spawned sub-agents carry no version. `gen_ai.agent.version` only on the CLIENT `invoke_agent` span, when the remote agent's version is known | v0.1.0 removed `gen_ai.agent.version` from the internal span ([#322](https://github.com/open-telemetry/semantic-conventions-genai/pull/322)) | `gen_ai.agent.version` on internal spans; a version on every sub-agent |
+| `create_agent` is emitted when CUGA creates an ad-hoc agent, as an INTERNAL span with `gen_ai.provider.name = cuga`, a documented custom value | The trace shows when CUGA itself decided to create an agent. INTERNAL, because CUGA creates the agent in its own process. This departs from v0.1.0, which says the kind SHOULD be CLIENT and the span is usually for remote agent services | Not emitting it; CLIENT kind |
 | Evaluation results are always on the span, and also a log record | They must be visible in the span view, not only in logs | Only the standard log record |
 | Names an application invents use the `cuga.` prefix (`cuga.node`, `cuga.guard`, `cuga.find_tools`) | OpenTelemetry reserves `gen_ai.*` for the spec and asks that application names carry the application's own prefix, so they never collide with a later standard name | Inventing a `gen_ai.guard` name, which the spec may later define differently |
 | Span and attribute names are CUGA's own string constants in one module, pinned to one GenAI release | Every GenAI name in the `opentelemetry-semantic-conventions` package is still Development and lives only in the private `_incubating` module, which can rename or remove names in any release. The package also trails the spec. Own constants add no dependency, make a rename a one-line change, and let tests check every name against the pin | Importing names from `opentelemetry.semconv._incubating` |
@@ -204,9 +216,9 @@ alone (the pin in the #1189 text) is no longer a clear reference.
 Changes already queued on the GenAI repository `main` (fragments in
 [`changelog.d`](https://github.com/open-telemetry/semantic-conventions-genai/tree/main/changelog.d)),
 not in v0.1.0. The table is a selection as of 2026-12-23: the changes that affect this design. Each
-one needs a decision when CUGA moves the pin.
+one needs a decision when CUGA moves the pin. The last row is an open issue, not a queued change.
 
-| Fragment | Change | Affects in CUGA |
+| Fragment or issue | Change | Affects in CUGA |
 |---|---|---|
 | 676 (breaking) | `gen_ai.tool.call.result` becomes an object with `value` and `parts` | Tool result capture on `execute_tool` |
 | 776 (breaking) | The inference span must be CLIENT; INTERNAL is no longer allowed | `chat` spans (already planned as CLIENT) |
@@ -219,6 +231,7 @@ one needs a decision when CUGA moves the pin.
 | `+remove-internal-agent-request-params` (breaking) | Model request parameters are removed from the internal `invoke_agent` span; `gen_ai.request.model` stays | `invoke_agent` spans: do not add these attributes |
 | 771 (breaking) | Omit properties with no value instead of setting them to null | Content capture serialization |
 | `+.breaking.2` (breaking) | Tool definitions (`gen_ai.tool.definitions`) fall under the shared content-capture configuration | `capture_message_content` scope |
+| Issue [#33](https://github.com/open-telemetry/semantic-conventions-genai/issues/33) (open) | Spans for evaluation results in addition to events. v0.1.0 has only the event, no evaluation span | `cuga.guard` spans of grading steps |
 
 Fragments 745 and 779 change only the buckets of the `invoke_agent` duration metrics, which are not
 emitted (see below).
@@ -243,7 +256,8 @@ for a span (for example `retrieval`), adding it is CUGA's choice.
 | `chat {model}` | CLIENT | Every model call, through a global LangChain hook | Provider, request and response model, finish reasons, input, output, cache-read, cache-write and reasoning tokens; `gen_ai.prompt.name` for named templates | 3 |
 | `cuga.node {name}` | INTERNAL | LangGraph nodes | Node name | 3 |
 | HTTP SERVER | SERVER | `POST /stream`, `/run` and inbound A2A | Method and route only | 4 |
-| `invoke_agent {name}` | INTERNAL | Every CUGA agent run: CugaAgent, supervisor, delegated and spawned sub-agents | `gen_ai.agent.name` ("CugaAgent" or the roster key), `cuga.agent.version`, `cuga.thread.id` | 4 |
+| `invoke_agent {name}` | INTERNAL | Every CUGA agent run: CugaAgent, supervisor, delegated and spawned sub-agents | `gen_ai.agent.name` ("CugaAgent" or the roster key; left out for a spawned agent, whose span is plain `invoke_agent`), `cuga.thread.id`; `cuga.agent.version` on the top-level run only | 4 |
+| `create_agent` | INTERNAL | Building an ad-hoc agent for `spawn_agent` | `gen_ai.operation.name`, `gen_ai.provider.name` (`cuga`), `gen_ai.request.model` if available; instructions only with capture on. No `gen_ai.agent.name`: `spawn_agent` gives the agent no name today, and v0.1.0 says to leave it out then. If a real name is available later, it is added to both spans and their names | 4 |
 | `plan {agent}` | INTERNAL | The browser planner node only | Agent name | 4 |
 | `cuga.guard {kind}` | INTERNAL | Blocking or allowing checks, and grading steps (see below) | Checks: kind, outcome, policy ID and name, and the #427-style fields below; reasoning only with capture on. Grading steps: kind and `gen_ai.evaluation.*` | 5 |
 | `cuga.find_tools` | INTERNAL | Tool selection | Result count | 5 |
@@ -268,10 +282,10 @@ Metrics (when `metrics = true`), all with the buckets the pinned spec defines:
 | `gen_ai.execute_tool.duration` | Tool calls |
 | `mcp.client.operation.duration`, `mcp.client.session.duration` | MCP calls in the registry |
 
-Not emitted: `create_agent` (the spec means remote agent services; an agent entry is an `invoke_agent`
-span), `invoke_workflow` (the spec says not to report a runner internal to an agent), and the metrics
-`gen_ai.invoke_agent.duration`, `gen_ai.client.invoke_agent.duration` and `gen_ai.retrieval.duration`.
-Any other v0.1.0 metric that is not in the table is also not planned.
+Not emitted: `invoke_workflow` (the spec says not to report a runner internal to an agent), and the
+metrics `gen_ai.invoke_agent.duration`, `gen_ai.client.invoke_agent.duration` and
+`gen_ai.retrieval.duration`. Any other v0.1.0 metric that is not in the table is also not
+planned.
 
 The events concierge (a routing-decision span, meta-tools through the tool wrapper, and
 event-triggered runs as roots) is agreed in principle; its phase is not set yet.
@@ -374,13 +388,13 @@ included (AGENTS.md), so one author cannot have all 8 phases open at once.
 | 1 | Foundation: settings, mode and conflict error, provider setup, content policy, name constants with the pinned version, facade, OpenLit gate, E2B Langfuse fix, `cuga[otel]` extra, collector CI job, AGENTS.md notes | ~600 (code, settings, docs, CI job) | Nothing exported by default; conflicts fail startup; a span and a metric reach a real collector; no content or exception message leaks with capture off; the E2B Langfuse change and the service-name change are tested |
 | 2 | Tools: `execute_tool` wrapper at the single tool choke point, sandbox span, in-kernel tool callback, tool exception log record | ~260 | Exactly one span per tool for each tool source; raising and `{"error"}` tools give ERROR; no content unless capture on |
 | 3 | Model calls and graph nodes, token metrics | ~300 | `chat` spans with tokens; node spans |
-| 4 | Agents and entry points: SERVER root, `invoke_agent`, conversation ID, delegation and spawn nesting, `plan`, human-in-the-loop, evaluation script setup | ~260 | One trace for a scripted conversation; async context kept |
+| 4 | Agents and entry points: SERVER root, `invoke_agent`, `create_agent` for ad-hoc agents, conversation ID, delegation and spawn nesting, `plan`, human-in-the-loop, evaluation script setup | ~260 | One trace for a scripted conversation; async context kept; a successful spawn, sync or async, gives one `create_agent` and one `invoke_agent` span in the conversation's trace; agents defined up front give no `create_agent`; a failed or timed-out spawn gives ERROR on the tool call that returns the failure |
 | 5 | Guards, evaluation results of grading steps (span attributes and log record), and `find_tools` | ~200 | Guard spans with outcome; evaluation results visible on the span without OTel logging; each node classified as guard or grading step |
 | 6 | Outbound and inbound A2A and ACP, propagation, ACP stdio setup | ~220 | The trace ID survives a hop |
 | 7 | Registry and MCP client and server spans, MCP metrics | ~220 | Agent, registry and MCP server spans in one trace |
 | 8 | Knowledge retrieval and embeddings, Evolve memory spans (CLIENT), docs | ~220 | Retrieval and memory spans |
 
-Sizes were estimated before the 2026-12-20 decisions; Phases 2 and 5 may grow a little.
+Sizes were estimated before the 2026-12-20 decisions; Phases 2, 4 and 5 may grow a little.
 
 ## Feedback on #1189 and changes since the issue
 
@@ -407,8 +421,8 @@ Where the design now differs from the #1189 text (the issue description is updat
   v0.1.0 removed the first and no longer uses the second for model and embedding calls. See the
   metrics table for the new names.
 - New since the issue: evaluation results of grading steps (`gen_ai.evaluation.*` span attributes and
-  the `gen_ai.evaluation.result` log record), and the `gen_ai.execute_tool.exception` log record for
-  tool exceptions.
+  the `gen_ai.evaluation.result` log record), the `gen_ai.execute_tool.exception` log record for tool
+  exceptions, and the `create_agent` span for ad-hoc agents (the issue lists only `invoke_agent`).
 
 ## Risks
 
@@ -430,7 +444,8 @@ Where the design now differs from the #1189 text (the issue description is updat
    coexistence needed later? Note that since #1131 and #1290, the SDK's Langfuse tracing records
    root, tool and hook observations, so Langfuse users get more from it than when this was decided.
 2. Should a spawned or delegated agent be marked with a `cuga.agent.origin` attribute (main,
-   delegated, spawned, remote)? Proposed, not confirmed.
+   delegated, spawned, remote)? Proposed, not confirmed. `create_agent` already identifies spawned
+   agents, so the attribute would mainly mark delegated ones.
 3. Is the duplicate `execute_tool` span for registry tools in local mode acceptable?
 4. Should Phase 6 use the [A2A conventions](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/a2a.md)
    of v0.1.0? They define `a2a.client` and `a2a.server` spans, named after the A2A method, and `a2a.*`
