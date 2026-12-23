@@ -31,6 +31,11 @@ def read_setting(settings: Any, path: str, default: Any = None) -> Any:
     return default if settings is None else settings
 
 
+def _tracing(settings: Any) -> Any:
+    value = read_setting(settings, "observability.tracing", "off")
+    return "off" if value == "" else value  # an empty variable, for example ${X:-} in a compose file
+
+
 def _env_name(path: str) -> str:
     return "DYNACONF_" + path.upper().replace(".", "__")
 
@@ -60,7 +65,7 @@ def _conflict_message(switches: list[str]) -> str:
 def record_startup_tracing(settings: Any) -> None:
     """Check the tracing settings and keep the value for this process. Called by ``cuga.config``."""
     global _startup_tracing
-    tracing = read_setting(settings, "observability.tracing", "off")
+    tracing = _tracing(settings)
     message = _unknown_value_message(tracing)
     if message is None and tracing == "otel" and (switches := _old_switches_on(settings)):
         message = _conflict_message(switches)
@@ -78,21 +83,25 @@ def report_tracing_change(settings: Any, *, running: bool) -> bool:
 
     Returns True when an old switch now conflicts with native OTel.
     """
-    tracing = read_setting(settings, "observability.tracing", "off")
+    tracing = _tracing(settings)
     switches = _old_switches_on(settings) if _startup_tracing == "otel" else []
     if tracing == _startup_tracing and not switches:
         return False
     state = f"{tracing!r} {switches}"
     if state not in _reported:
         _reported.add(state)
+        stays = f"Tracing stays {_startup_tracing!r}, the value at startup."
+        if OLD_SWITCHES["langfuse"] in switches:
+            stays = "Native OTel stays on, and Langfuse now traces too."
         if switches and not running:
             logger.error(f"Native OTel does not start. {_conflict_message(switches)}")
         elif unknown := _unknown_value_message(tracing):
-            logger.error(f"{unknown} Tracing stays {_startup_tracing!r}, the value at startup.")
+            logger.error(f"{unknown} {stays}")
         else:
             changed = ", ".join([f"observability.tracing = {tracing!r}", *(f"{s} = true" for s in switches)])
             logger.warning(
-                f"Tracing settings changed after startup ({changed}). Tracing stays "
-                f"{_startup_tracing!r}, the value at startup; restart the process to apply the change."
+                f"Tracing settings changed after startup ({changed}). {stays} To change the backend, set it "
+                f"in settings.toml or in the environment ({_env_name('observability.tracing')}) before CUGA "
+                "is imported, and restart the process."
             )
     return bool(switches)

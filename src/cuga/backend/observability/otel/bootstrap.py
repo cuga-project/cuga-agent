@@ -11,6 +11,7 @@ from typing import Any
 
 from loguru import logger
 
+from cuga.backend.observability.otel.export import SafeSpanExporter
 from cuga.backend.observability.otel.mode import read_setting, report_tracing_change, startup_tracing
 
 INSTALL_HINT = (
@@ -86,24 +87,42 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
     except ImportError as e:
         raise ImportError(INSTALL_HINT) from e
 
-    tracer_provider = meter_provider = None
-    if _is_unset(trace.get_tracer_provider()):
-        _warn_unsupported_protocol("TRACES")
-        tracer_provider = TracerProvider(resource=_resource(settings))
-        tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
-    if with_metrics and _is_unset(metrics.get_meter_provider()):
-        _warn_unsupported_protocol("METRICS")
-        reader = PeriodicExportingMetricReader(OTLPMetricExporter())
-        meter_provider = MeterProvider(resource=_resource(settings), metric_readers=[reader])
+    tracer_provider = meter_provider = metric_exporter = None
+    reused = []
+    try:
+        if _is_unset(trace.get_tracer_provider()):
+            _warn_unsupported_protocol("TRACES")
+            tracer_provider = TracerProvider(resource=_resource(settings))
+            exporter = SafeSpanExporter(OTLPSpanExporter())
+            tracer_provider.add_span_processor(BatchSpanProcessor(exporter))
+        else:
+            # Whoever set this provider controls its export: SafeSpanExporter does not apply, and
+            # spans of other libraries already go there without CUGA.
+            reused.append("tracer")
+        if with_metrics and _is_unset(metrics.get_meter_provider()):
+            _warn_unsupported_protocol("METRICS")
+            metric_exporter = OTLPMetricExporter()
+            reader = PeriodicExportingMetricReader(metric_exporter)
+            meter_provider = MeterProvider(resource=_resource(settings), metric_readers=[reader])
+        elif with_metrics:
+            reused.append("meter")
+    except Exception as e:
+        for built in (tracer_provider, metric_exporter):
+            if built:
+                built.shutdown()
+        raise RuntimeError(f"CUGA could not set up native OTel (observability.tracing = 'otel'): {e}") from e
 
     # Set them only after both exist: after a failure above, a retry must not take CUGA's own
     # provider for the host's.
     if tracer_provider:
         trace.set_tracer_provider(tracer_provider)
-    else:
-        logger.info("Native OTel uses the tracer provider that the host application set.")
     if meter_provider:
         metrics.set_meter_provider(meter_provider)
+    for kind in reused:
+        logger.info(
+            f"Native OTel uses the {kind} provider that the host application or a library set. CUGA "
+            "adds no exporter to it, so OTEL_EXPORTER_OTLP_* variables have no effect on it."
+        )
 
 
 def init_otel() -> bool:

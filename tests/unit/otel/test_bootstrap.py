@@ -31,7 +31,7 @@ def test_creates_global_providers_once(run_python, otel_on):
 assert init_otel() is True
 tracer_provider, meter_provider = trace.get_tracer_provider(), metrics.get_meter_provider()
 assert isinstance(tracer_provider, TracerProvider) and isinstance(meter_provider, MeterProvider)
-assert exporters(tracer_provider) == ["OTLPSpanExporter"]
+assert exporters(tracer_provider) == ["SafeSpanExporter"]
 for resource in (tracer_provider.resource, meter_provider._sdk_config.resource):
     assert resource.attributes["service.name"] == "cuga"
     assert resource.attributes["service.version"]
@@ -41,7 +41,7 @@ for resource in (tracer_provider.resource, meter_provider._sdk_config.resource):
 
 assert init_otel() is True
 assert trace.get_tracer_provider() is tracer_provider
-assert exporters(tracer_provider) == ["OTLPSpanExporter"]
+assert exporters(tracer_provider) == ["SafeSpanExporter"]
 with facade.get_tracer().start_as_current_span("probe") as span:
     assert span.is_recording()
 assert facade.get_meter() is not None
@@ -123,6 +123,8 @@ assert len(reader.get_metrics_data().resource_metrics) == 1
         {**otel_on, "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"},
     )
     assert "ignores OTEL_EXPORTER" not in result.stderr
+    for kind in ("tracer", "meter"):
+        assert f"uses the {kind} provider that the host application or a library set" in result.stderr
 
 
 def test_missing_meter_provider_is_created_next_to_the_hosts_tracer_provider(run_python, otel_on):
@@ -188,7 +190,7 @@ assert unset() and not facade.is_enabled()
 
 del sys.modules[name]
 assert init_otel() is True
-assert exporters(trace.get_tracer_provider()) == ["OTLPSpanExporter"]
+assert exporters(trace.get_tracer_provider()) == ["SafeSpanExporter"]
 """,
         otel_on,
     )
@@ -212,3 +214,26 @@ def test_other_protocols_log_a_warning(run_python, otel_on, protocol_env, expect
     assert len(lines) == len(expected), result.stderr
     for line, text in zip(lines, expected):
         assert "WARNING" in line and text in line
+
+
+def test_failed_metrics_setup_shuts_down_traces_and_names_cuga(run_python, otel_on):
+    run_python(
+        IMPORTS
+        + """
+import os, threading
+
+before = threading.active_count()
+try:
+    init_otel()
+except RuntimeError as e:
+    assert "CUGA could not set up native OTel" in str(e), e
+else:
+    raise AssertionError("no error")
+assert unset() and not facade.is_enabled()
+assert threading.active_count() == before, threading.enumerate()
+
+del os.environ["OTEL_METRIC_EXPORT_INTERVAL"]
+assert init_otel() is True
+""",
+        {**otel_on, "OTEL_METRIC_EXPORT_INTERVAL": "0"},
+    )

@@ -92,6 +92,7 @@ def test_invalid_settings_stop_the_import(run_python, env, expected, entry):
         ({LANGFUSE: "true"}, (False, False)),
         ({OPENLIT: "true", LANGFUSE: "true"}, (False, True)),
         ({TRACING: "otel"}, (True, False)),
+        ({TRACING: ""}, (False, False)),
     ],
 )
 def test_valid_settings_start_one_backend(run_python, otel_on, env, expected):
@@ -131,6 +132,8 @@ assert [start() for _ in range(3)] == [expected] * 3
     )
     (line,) = _reports(result)
     assert level in line and repr(value) in line and f"Tracing stays {startup!r}" in line
+    if level == "WARNING":
+        assert f"({TRACING}) before CUGA is imported" in line
 
 
 def test_reload_logs_every_new_value(run_python, otel_on):
@@ -160,6 +163,7 @@ assert start() == (True, False)
     )
     (line,) = _reports(result)
     assert "WARNING" in line and f"{switch} = true" in line
+    assert ("Langfuse now traces too" in line) == ("langfuse" in switch)
 
 
 @pytest.mark.parametrize("switch", ["observability.openlit", "advanced_features.langfuse_tracing"])
