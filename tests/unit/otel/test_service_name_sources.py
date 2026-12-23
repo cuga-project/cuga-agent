@@ -56,6 +56,13 @@ def test_default_and_openlit_modes(run_python, tmp_path, mode, source, expected)
     assert attributes["agent.id"] == "CugaAgent" and attributes["service.version"]
 
 
+def test_default_mode_keeps_resource_attributes_from_dotenv(run_python, tmp_path):
+    (tmp_path / ".env").write_text("OTEL_RESOURCE_ATTRIBUTES=team=from-dotenv\n")
+    values = json.loads(_line(run_python(REPORT, search_dotenv=True), "ENV "))
+    attributes = dict(pair.split("=", 1) for pair in values["OTEL_RESOURCE_ATTRIBUTES"].split(","))
+    assert attributes["team"] == "from-dotenv" and attributes["agent.id"] == "CugaAgent"
+
+
 @pytest.mark.parametrize("in_shell", [True, False])
 def test_native_mode_uses_the_setting(run_python, otel_on, tmp_path, in_shell):
     (tmp_path / ".env").write_text("OTEL_SERVICE_NAME=from-dotenv\n")
