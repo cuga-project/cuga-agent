@@ -60,7 +60,7 @@ def test_a_span_and_a_metric_arrive_with_otel(collector, run_cuga, service_name,
 )
 def test_wrong_settings_stop_the_server_startup(collector, run_cuga, service_name, env, message):
     command = ("-m", "uvicorn", "cuga.backend.server.main:app", "--host", "127.0.0.1", "--port", "0")
-    result = run_cuga(*command, env={**_otel_on(collector, service_name), **env}, exit_code=1)
+    result = run_cuga(*command, env={**_otel_on(collector, service_name), **env}, exit_code=1, timeout=60)
     assert "ObservabilityConfigError: " in result.stderr and message in result.stderr
     collector.settle()
     assert not collector.requests("traces", service_name)

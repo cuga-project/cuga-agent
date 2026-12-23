@@ -451,7 +451,9 @@ metrics = true  # Set up metrics export
 # the headers of a model call (seen with litellm's extra_headers).
 # Env: DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT
 capture_message_content = false
-# Longest exported text, in characters, for each content attribute. 0 = unlimited; 1-255 are raised to 256.
+# Longest exported text, in characters. 0 = unlimited; 1-255 are raised to 256. The limit applies to each text
+# value, also to each one inside a list or a message, not to their total. A JSON string that was cut is no longer
+# valid JSON.
 max_content_length = 0  # Env: DYNACONF_OBSERVABILITY__OTEL__MAX_CONTENT_LENGTH
 
 [evolve]

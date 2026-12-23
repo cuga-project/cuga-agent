@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from .collector import CollectorUnavailable, OtelCollector, ensure_available
+from .collector import CollectorUnavailable, OtelCollector
 
 SCRIPTS_DIR = Path(__file__).resolve().parent / "scripts"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -48,19 +48,16 @@ def _repo_state() -> dict[str, float]:
 
 @pytest.fixture(scope="session")
 def collector(tmp_path_factory):
-    """One collector for the session. In CI it must start; locally the tests are skipped without Docker."""
-    try:
-        ensure_available()
-    except CollectorUnavailable as e:
-        if os.environ.get("CI", "").lower() in ("1", "true"):
-            pytest.fail(f"CI is set, so the collector is required: {e}", pytrace=False)
-        pytest.skip(f"No OpenTelemetry Collector: {e}")
+    """One collector for the session. In CI it must start; elsewhere the tests are skipped without it."""
     collector = OtelCollector(tmp_path_factory.mktemp("collector"))
     try:
         collector.start()
-        yield collector
-    finally:
-        collector.stop()
+    except CollectorUnavailable as e:
+        if os.environ.get("CI", "").lower() in ("1", "true", "yes"):
+            pytest.fail(f"CI is set, so the collector is required: {e}", pytrace=False)
+        pytest.skip(f"No OpenTelemetry Collector: {e}")
+    yield collector
+    collector.stop()
 
 
 @pytest.fixture
@@ -73,17 +70,23 @@ def service_name() -> str:
 def run_cuga(tmp_path):
     """Run ``scripts/<name> <args>``, or a ``python -m`` command, in the directory of the test."""
 
-    def _run(*args: str, env: dict[str, str], exit_code: int = 0) -> subprocess.CompletedProcess:
+    # A server start took up to 87 s, offline and with an empty embedding cache.
+    def _run(
+        *args: str, env: dict[str, str], exit_code: int = 0, timeout: float = 150
+    ) -> subprocess.CompletedProcess:
         script = [str(SCRIPTS_DIR / args[0])] if args[0].endswith(".py") else [args[0]]
         before = _repo_state()
-        result = subprocess.run(
-            [sys.executable, *script, *args[1:]],
-            cwd=tmp_path,
-            env={**child_env(tmp_path), **env},
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
+        try:
+            result = subprocess.run(
+                [sys.executable, *script, *args[1:]],
+                cwd=tmp_path,
+                env={**child_env(tmp_path), **env},
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as e:
+            pytest.fail(f"{args} still runs after {timeout} s:\n{(e.stderr or b'').decode()[-8000:]}")
         output = f"stdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-8000:]}"
         assert result.returncode == exit_code, f"exit code {result.returncode}\n{output}"
         assert _repo_state() == before, "the process wrote to .cuga/ of the repository"

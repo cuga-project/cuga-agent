@@ -436,6 +436,7 @@ CONTENT = [
     "gen_ai.retrieval.documents",
     "gen_ai.memory.query.text",
     "gen_ai.memory.records",
+    "gen_ai.evaluation.explanation",
     "gen_ai.prompt",
     "gen_ai.prompt.0.content",
     "gen_ai.prompt.variables",
@@ -588,6 +589,53 @@ def test_captured_content_is_cut_and_names_are_not(max_length, exported):
         assert len(event.attributes["exception.stacktrace"]) == len(span.status.description) == max_length
     else:
         assert long in event.attributes["exception.stacktrace"] and long in span.status.description
+
+
+def test_nested_content_is_cut_and_keeps_its_form(run_python, otel_on):
+    # OTel before 1.45 drops such attributes when they are set, so this gives the filter a finished span.
+    run_python(
+        RECEIVER
+        + """
+from types import SimpleNamespace
+from cuga.backend.observability.otel.content import ContentPolicy
+from cuga.backend.observability.otel.export import SafeSpanExporter
+from opentelemetry.trace import Status
+
+long = "x" * 6000
+value = {"a": long, "n": 7, "none": None, "parts": ({"text": long, "ok": True}, [long, 1.5]), "raw": b"y" * 6000}
+event = SimpleNamespace(name="event", attributes={"gen_ai.tool.call.result": value})
+span = SimpleNamespace(
+    attributes={"gen_ai.tool.call.arguments": value}, events=[event], status=Status(), instrumentation_scope=None
+)
+
+def export(max_length):
+    sent = []
+    SafeSpanExporter(SimpleNamespace(export=sent.extend), ContentPolicy(capture=True, max_length=max_length)).export([span])
+    return sent[0].attributes["gen_ai.tool.call.arguments"], sent[0].events[0].attributes["gen_ai.tool.call.result"]
+
+for limit in (256, 5000):
+    text = "x" * (limit - 14) + "...[truncated]"
+    cut = {"a": text, "n": 7, "none": None, "parts": [{"text": text, "ok": True}, [text, 1.5]], "raw": b"y" * limit}
+    assert export(limit) == (cut, cut)
+assert export(0) == (value, value)
+
+# Where the SDK accepts such a value, it also leaves the process cut.
+probe = facade.get_tracer().start_span("probe", attributes={"gen_ai.tool.call.arguments": {"a": long}})
+accepted = "gen_ai.tool.call.arguments" in probe.attributes
+probe.end()
+provider.force_flush()
+(sent,) = scopes()["cuga"]
+values = [a.value.kvlist_value.values[0].value.string_value for a in sent.attributes]
+assert [len(v) for v in values] == ([256] if accepted else [])
+from importlib.metadata import version
+assert accepted or version("opentelemetry-sdk") < "1.45"
+""",
+        {
+            **otel_on,
+            "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": "true",
+            "DYNACONF_OBSERVABILITY__OTEL__MAX_CONTENT_LENGTH": "256",
+        },
+    )
 
 
 def test_captured_attributes_of_other_products_are_cut_too():

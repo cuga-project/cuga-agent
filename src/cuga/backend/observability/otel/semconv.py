@@ -20,6 +20,7 @@ GEN_AI_RETRIEVAL_QUERY_TEXT = "gen_ai.retrieval.query.text"
 GEN_AI_RETRIEVAL_DOCUMENTS = "gen_ai.retrieval.documents"
 GEN_AI_MEMORY_QUERY_TEXT = "gen_ai.memory.query.text"
 GEN_AI_MEMORY_RECORDS = "gen_ai.memory.records"
+GEN_AI_EVALUATION_EXPLANATION = "gen_ai.evaluation.explanation"
 
 # Prompt templates
 GEN_AI_PROMPT_NAME = "gen_ai.prompt.name"

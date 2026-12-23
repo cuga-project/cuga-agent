@@ -14,7 +14,8 @@ as the library wrote them, apart from the cut.
 from __future__ import annotations
 
 import re
-from typing import Any, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.content import ContentPolicy, truncate
@@ -40,6 +41,8 @@ _CONTENT = frozenset(
         semconv.GEN_AI_RETRIEVAL_DOCUMENTS,
         semconv.GEN_AI_MEMORY_QUERY_TEXT,
         semconv.GEN_AI_MEMORY_RECORDS,
+        # The release does not mark this one as sensitive, but it is free text about the answer.
+        semconv.GEN_AI_EVALUATION_EXPLANATION,
         # Older GenAI names
         "gen_ai.prompt",
         "gen_ai.completion",
@@ -157,9 +160,16 @@ def _is_content(key: str) -> bool:
 
 
 def _cut(value: Any, max_length: int) -> Any:
+    """Cut every text in the value. Messages and tool data can be nested lists and mappings; they keep their form."""
+    if not max_length:
+        return value
     if isinstance(value, str):
         return truncate(value, max_length)
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, bytes):
+        return value[:max_length]  # no marker: it would change the data
+    if isinstance(value, Mapping):
+        return {key: _cut(item, max_length) for key, item in value.items()}
+    if isinstance(value, Sequence):
         return [_cut(item, max_length) for item in value]
     return value
 

@@ -16,31 +16,29 @@ from typing import Any, Callable
 CONFIG_FILE = Path(__file__).resolve().parent / "collector-config.yaml"
 IMAGE = os.environ.get(
     "CUGA_E2E_OTEL_COLLECTOR_IMAGE",
-    "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.159.0",
+    "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.159.0"
+    "@sha256:1f2c54a30e713fac6b3ae77a1ec84010c2007e29ced8ec666214fc2f6739c1cc",
 )
 SIGNALS = ("traces", "metrics", "logs")
 
 
 class CollectorUnavailable(RuntimeError):
-    """Docker or the collector image is not available on this machine."""
+    """Docker or the image is not available, or the collector does not start or answer."""
 
 
 def _docker(*args: str, timeout: float = 60) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
 
 
-def ensure_available() -> None:
+def _ensure_image() -> None:
     if shutil.which("docker") is None:
         raise CollectorUnavailable("the docker command is not installed")
-    try:
-        if _docker("info").returncode:
-            raise CollectorUnavailable("the Docker daemon does not answer")
-        if _docker("image", "inspect", IMAGE).returncode:
-            pull = _docker("pull", IMAGE, timeout=300)
-            if pull.returncode:
-                raise CollectorUnavailable(f"docker pull {IMAGE} failed: {pull.stderr}")
-    except subprocess.TimeoutExpired as e:
-        raise CollectorUnavailable(str(e)) from e
+    if _docker("info").returncode:
+        raise CollectorUnavailable("the Docker daemon does not answer")
+    if _docker("image", "inspect", IMAGE).returncode:
+        pull = _docker("pull", IMAGE, timeout=300)
+        if pull.returncode:
+            raise CollectorUnavailable(f"docker pull {IMAGE} failed: {pull.stderr}")
 
 
 class OtelCollector:
@@ -51,6 +49,18 @@ class OtelCollector:
         self.endpoint = ""
 
     def start(self, *, timeout: float = 60) -> None:
+        """Start the container and wait until it answers. Raises CollectorUnavailable, and leaves no container."""
+        try:
+            _ensure_image()
+            self._start(timeout)
+        except subprocess.TimeoutExpired as e:
+            self.stop()
+            raise CollectorUnavailable(str(e)) from e
+        except RuntimeError:
+            self.stop()
+            raise
+
+    def _start(self, timeout: float) -> None:
         # Run as the test user, so that the output files are readable here.
         user = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
         started = _docker(
@@ -62,13 +72,13 @@ class OtelCollector:
             IMAGE,
         )  # fmt: skip
         if started.returncode:
-            raise RuntimeError(f"the collector did not start: {started.stderr}")
+            raise CollectorUnavailable(f"the collector did not start: {started.stderr}")
         if not self.wait_for(lambda: "Everything is ready" in self._logs(), timeout=timeout):
-            raise RuntimeError(f"the collector is not ready after {timeout} s:\n{self._logs()}")
+            raise CollectorUnavailable(f"the collector is not ready after {timeout} s:\n{self._logs()}")
         self.endpoint = f"http://{_docker('port', self.container, '4318/tcp').stdout.split()[0]}"
         # Docker Desktop and Rancher Desktop forward the port a moment later.
         if self.wait_for(self.post_without_token, timeout=timeout) is None:
-            raise RuntimeError(f"the collector does not answer on {self.endpoint}")
+            raise CollectorUnavailable(f"no answer on {self.endpoint}:\n{self._logs()}")
 
     def post_without_token(self) -> int | None:
         """The HTTP status of an export request without the bearer token; None when nothing answers."""
@@ -83,7 +93,8 @@ class OtelCollector:
             return None
 
     def stop(self) -> None:
-        _docker("rm", "-f", self.container)
+        if shutil.which("docker"):
+            _docker("rm", "-f", self.container)
 
     def _logs(self) -> str:
         result = _docker("logs", self.container)

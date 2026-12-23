@@ -185,8 +185,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-cuga
       # The tests start a real OpenTelemetry Collector in Docker. GitHub sets CI=true, so they fail
-      # instead of being skipped when it cannot start.
-      - run: uv run pytest tests/e2e/otel -m otel_collector --durations=10
+      # instead of being skipped when it cannot start. --maxfail: with more process timeouts, the job
+      # timeout would hide the failures.
+      - run: uv run pytest tests/e2e/otel -m otel_collector --maxfail=3 --durations=10
 
   unit-tests:
     name: Unit Tests
