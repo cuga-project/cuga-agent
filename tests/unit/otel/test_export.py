@@ -136,3 +136,84 @@ assert not any(b"SECRET" in body for body in received["/v1/traces"])
 """,
         otel_on,
     )
+
+
+def test_nested_exceptions_leave_only_their_type(run_python, otel_on):
+    # The stack trace of a group, a cause or a note repeats the text of every nested exception.
+    run_python(
+        RECEIVER
+        + """
+def chained():
+    try:
+        raise KeyError("SECRET-CAUSE")
+    except KeyError as cause:
+        error = RuntimeError("SECRET-OUTER")
+        error.__notes__ = ["SECRET-NOTE"]
+        raise error from cause
+
+class Group(Exception):
+    def __str__(self):
+        return "SECRET-GROUP: " + "; ".join(str(e) for e in self.args[0])
+
+def grouped():
+    raise Group([ValueError("SECRET-INNER")])
+
+for name, fail in (("chained", chained), ("grouped", grouped)):
+    try:
+        with trace.get_tracer("another-library").start_as_current_span(name):
+            fail()
+    except Exception:
+        pass
+provider.force_flush()
+
+assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
+types = {
+    s.name: a.value.string_value
+    for s in scopes()["another-library"] for e in s.events for a in e.attributes if a.key == "exception.type"
+}
+assert types["chained"] == "RuntimeError" and types["grouped"].endswith("Group"), types
+""",
+        otel_on,
+    )
+
+
+def test_exporter_calls_and_harmless_spans_pass_through():
+    # A FAILURE that is reported as SUCCESS would hide lost data; force_flush and shutdown must arrive.
+    from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExportResult
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from opentelemetry.trace import Link, SpanKind
+
+    from cuga.backend.observability.otel.export import SafeSpanExporter
+
+    finished, calls = InMemorySpanExporter(), []
+
+    class Exporter:
+        def export(self, spans):
+            calls.append(("export", spans))
+            return SpanExportResult.FAILURE
+
+        def force_flush(self, timeout_millis):
+            calls.append(("force_flush", timeout_millis))
+            return False
+
+        def shutdown(self):
+            calls.append(("shutdown", None))
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(finished))
+    tracer = provider.get_tracer("lib", "1.2")
+    with tracer.start_as_current_span("parent") as parent:
+        link = Link(parent.get_span_context(), {"n": 1})
+        with tracer.start_as_current_span("child", kind=SpanKind.CLIENT, links=[link]) as child:
+            child.set_attribute("list", ["a", "b"])
+            child.add_event("event", {"x": 1.5})
+    spans = finished.get_finished_spans()
+
+    exporter = SafeSpanExporter(Exporter())
+    assert exporter.export(spans) is SpanExportResult.FAILURE
+    assert exporter.force_flush(7) is False
+    exporter.shutdown()
+    assert [name for name, _ in calls] == ["export", "force_flush", "shutdown"] and calls[1][1] == 7
+    assert encode_spans(calls[0][1]).SerializeToString() == encode_spans(spans).SerializeToString()
