@@ -67,6 +67,7 @@ _NOT_CONTENT = frozenset({"gen_ai.prompt.name", "gen_ai.prompt.version"})
 
 # Namespaces of other tracing products. Their keys are open-ended: litellm writes every field of the raw
 # request and response as llm.<provider>.<field>, headers included. So only the names below pass.
+# thread_id is the conversation ID: it stays because it links the turns of a conversation.
 _PRODUCT_NAMESPACES = ("langfuse.", "langsmith.", "llm.")
 _PRODUCT_SAFE = frozenset(
     {
@@ -149,7 +150,8 @@ def _without_content(attributes: Any) -> dict[str, Any]:
     attributes = attributes or {}
     kept = {k: v for k, v in attributes.items() if not _is_content(k)}
     if any(k.startswith(_PRODUCT_NAMESPACES) for k in attributes):
-        # Langfuse and litellm write these two next to their own. On other spans, the host may have set them.
+        # Langfuse and litellm write these two next to their own. A host's own value on such a span is removed
+        # too, because the writer cannot be told apart. On other spans, both stay.
         kept.pop("user.id", None)
         kept.pop("session.id", None)
     return kept
