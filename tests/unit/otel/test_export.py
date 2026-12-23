@@ -628,6 +628,29 @@ assert [len(a.value.string_value) for a in span.attributes] == {[300] if sent el
     )
 
 
+def test_only_the_startup_setting_turns_capture_on(run_python, otel_on):
+    # The standard variables are not read, and a settings reload does not start the export of content.
+    run_python(
+        RECEIVER
+        + """
+from cuga.config import settings
+os.environ["DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT"] = "true"
+settings.reload()
+assert settings.observability.otel.capture_message_content is True and init_otel() is True
+
+facade.get_tracer().start_span("probe", attributes={"gen_ai.input.messages": "x", "kept": 1}).end()
+provider.force_flush()
+(span,) = scopes()["cuga"]
+assert [a.key for a in span.attributes] == ["kept"]
+""",
+        {
+            **otel_on,
+            "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "true",
+            "OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT": "true",
+        },
+    )
+
+
 def test_private_langfuse_data_on_other_spans_is_removed(run_python, otel_on):
     run_python(
         RECEIVER
