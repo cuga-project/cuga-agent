@@ -88,23 +88,33 @@ of the `invoke_agent` span of the agent that called the tool, and carry a span l
 
 ## Observability settings: today and proposed
 
-Native OTel is switched on with one more value of the single tracing setting that open PR
-[#1291](https://github.com/cuga-project/cuga-agent/pull/1291) adds: `[observability] tracing`.
-**This setting does not exist on `main` today**, so Phase 1 depends on #1291. If #1291 is not merged when
-Phase 1 starts, agree with its author on how the setting lands. "Today" is the code on `main` at 1a582e31.
+Native OTel is switched on with `[observability] tracing = "otel"`. **This setting does not exist on `main`
+today** ("today" is the code at 1a582e31). Open PR
+[#1291](https://github.com/cuga-project/cuga-agent/pull/1291) adds it, with the values `off`, `openlit` and
+`langfuse`, and removes the old switches. Phase 1 does not wait for #1291:
+
+- **Until #1291 lands:** Phase 1 adds `tracing` itself, with only `off` and `otel`. The old switches
+  `openlit` and `langfuse_tracing` stay as they are, and a temporary check stops startup when `otel` and an
+  old switch are both on. `settings.toml` marks `tracing` as experimental until #1291 is settled.
+- **When #1291 lands:** its two values join, and the old switches and the temporary check go. Users of
+  `otel` change nothing. If #1291 merges first, Phase 1 only adds `otel` and skips the temporary check.
+- **Whoever merges second** resolves a small conflict in `settings.toml`, `config.py`,
+  `observability/__init__.py` and the settings docs. #1291 lists the allowed values in both Python files; a
+  value missing from the second list is read as `off`.
+- If #1291 changes the name or shape of the setting, Phase 1 follows it.
 
 Beyond the new settings, the proposal changes three rows. Two apply to every user: E2B tracing with
 Langfuse keys, and `OTEL_SERVICE_NAME` from `.env`. The resource attributes change only in native mode.
 
 | Setting or variable | Default | What it does today | Proposal |
 |---|---|---|---|
-| `[observability] tracing` | `"off"` (in #1291) | Does not exist. #1291 adds `off`, `openlit` and `langfuse` | New value: `otel` |
-| `[observability] openlit` | `false` | Turns on OpenLit auto-instrumentation and OTLP export. Needs `cuga[observability]` | Replaced by `tracing = "openlit"` in #1291, not by this design |
+| `[observability] tracing` | — | Does not exist | New: `off` (default) or `otel`; experimental until #1291 is settled |
+| `[observability] openlit` | `false` | Turns on OpenLit auto-instrumentation and OTLP export. Needs `cuga[observability]` | Unchanged, but cannot be on with `tracing = "otel"`. #1291 replaces it with `tracing = "openlit"` |
 | `[observability] pricing_json` | `""` | Local OpenLit pricing file for air-gapped setups; empty = bundled file | Unchanged |
 | `[observability] litellm_local_model_cost_map` | `true` | Use LiteLLM's bundled model cost map instead of fetching it | Unchanged by this design; #1291 moves it to `[llm]` |
-| `[advanced_features] langfuse_tracing` | `false` | Langfuse tracing. Server: a LangChain callback handler. SDK (with the keys set): one trace per `invoke`/`stream` with a root observation, model generations, one observation per tool call and per lifecycle hook call, nested under the graph step (#1131, #1290); a call paused for a user interaction is marked paused, not failed (#1256); values cut at 20,000 characters | Replaced by `tracing = "langfuse"` in #1291, not by this design |
+| `[advanced_features] langfuse_tracing` | `false` | Langfuse tracing. Server: a LangChain callback handler. SDK (with the keys set): one trace per `invoke`/`stream` with a root observation, model generations, one observation per tool call and per lifecycle hook call, nested under the graph step (#1131, #1290); a call paused for a user interaction is marked paused, not failed (#1256); values cut at 20,000 characters | Unchanged, but cannot be on with `tracing = "otel"`. #1291 replaces it with `tracing = "langfuse"` |
 | `[advanced_features] run_receipt` | `false` | Attaches a per-run token, cost and timing receipt to the SDK result | Unchanged |
-| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | unset | Langfuse credentials | Behavior changed: today the E2B sandbox module (imported by the code sandbox) creates a Langfuse client and traces E2B calls whenever the keys exist, even with `langfuse_tracing = false`. #1291 does not change this. Proposed: only when `tracing = "langfuse"` |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | unset | Langfuse credentials | Behavior changed: today the E2B sandbox module (imported by the code sandbox) creates a Langfuse client and traces E2B calls whenever the keys exist, even with `langfuse_tracing = false`. #1291 does not change this. Proposed: only when Langfuse tracing is on |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Where OpenLit sends data | Unchanged; native OTel reads it too |
 | `OTEL_SERVICE_NAME` | CUGA sets `cuga` when the process has none | Service name on OpenLit data. CUGA sets its default when `openlit_init` is imported, before `.env` loads, so a value in a `.env` that CUGA finds by search is ignored. It is written to the process environment, so any provider built later uses it, including the host app's. A file named by `ENV_FILE` is loaded with override and does apply | Behavior changed: a `.env` value is honored too; the default stays `cuga`. In native mode the new `service_name` setting wins, if CUGA creates the provider |
 | `OTEL_RESOURCE_ATTRIBUTES` | CUGA adds `agent.id=CugaAgent` and `service.version` at import; with OpenLit on, also `tenant.id` and `service.instance.id`, each only when set in `[service]` | Resource attributes on OpenLit data. They are written to the process environment, so any provider built later gets them, including the host app's | Behavior changed for apps that embed CUGA: in native mode CUGA no longer adds these. Unchanged in default and OpenLit modes |
@@ -118,12 +128,12 @@ Langfuse keys, and `OTEL_SERVICE_NAME` from `.env`. The resource attributes chan
 ## Configuration contract
 
 The new public contract is one value, `tracing = "otel"`, and one settings block with four keys that
-have an effect only with that value. Once released, they must stay supported. This is why #1189 is rated
-high design impact.
+have an effect only with that value. Once released, they must stay supported (`tracing`
+itself once #1291 is settled). This is why #1189 is rated high design impact.
 
 ```toml
 [observability]
-tracing = "otel"                 # off (default) | openlit | langfuse | otel
+tracing = "otel"                 # off (default) | otel; #1291 adds openlit | langfuse
                                  # DYNACONF_OBSERVABILITY__TRACING
 
 [observability.otel]
@@ -151,15 +161,22 @@ Standard OpenTelemetry variables are read where CUGA has no setting of its own:
 | `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes |
 | `OTEL_SERVICE_NAME` | Native mode: the `service_name` setting wins, if CUGA creates the provider. Default and OpenLit modes: sets the service name; `cuga` when unset |
 
-One tracing backend at a time. The single setting makes a conflict impossible, so native OTel needs no
-conflict check of its own. Phase 1 adds `otel` to the allowed values. What remains:
+One tracing backend at a time:
 
-- Unknown value: #1291 stops startup, when `cuga.config` is imported. After a settings reload it
-  only logs the value and reads it as `off`. The old names are ignored with a warning.
-- E2B: its Langfuse client ignores the setting, also in #1291. Phase 1 fixes that (see the table).
-- Settings reload: #1291 has no rule for a backend that is already running. OpenLit, for example, cannot
-  be turned off again in a running process. Phase 1 adds the rule: the backend that started first stays,
-  no second one starts, and any change of `tracing` logs a warning that a restart is needed.
+- Unknown value: stops startup. For `openlit` and `langfuse`, the error names the old switch to use until
+  #1291 lands.
+- Temporary conflict check, until #1291 lands: `tracing = "otel"` with `openlit` or `langfuse_tracing` on
+  stops startup, and the error names the switch to turn off.
+- Both checks are settings validators in `config.py`. They raise when `cuga.config` is imported: in the SDK
+  at `from cuga import CugaAgent` (a plain `import cuga` still works), and in the server while uvicorn
+  imports the app, so the process exits with code 1.
+- Validators do not run after a settings reload or a change in code. So CUGA then reads an unknown value as
+  `off` and logs it, and `init_otel()` repeats the conflict check: it logs an error and does not start.
+- E2B: its Langfuse client ignores the Langfuse switch, also in #1291. Phase 1 fixes that (see the table).
+- Settings reload with a backend already running: OpenLit, for example, cannot be turned off again in a
+  running process, and #1291 has no rule for this. Phase 1 adds one: the backend that started first stays,
+  no second one starts, and any change of `tracing` or an old switch logs a warning that a restart is
+  needed.
 - A Langfuse client that the host application creates itself is not checked.
 
 Python API: no change. Internally, `init_otel()` sets up the providers. It runs in each process that
@@ -188,7 +205,7 @@ that was rejected. These are the points to challenge in the review.
 
 | Decision | Why | Rejected alternative |
 |---|---|---|
-| Native OTel is one value of the single tracing setting (`tracing = "otel"`), so it is exclusive with OpenLit and with Langfuse tracing | Two instrumentations produce duplicate spans and compete for the global tracer provider. Langfuse 4.x is itself OTel-based and exports every span with a `gen_ai.*` attribute. With one setting, two backends cannot be configured together | A separate `[observability.otel] enabled` key with a conflict check at startup. Letting Langfuse run alongside through a private, non-global provider: the architect found it feasible, and the product manager chose exclusivity |
+| Native OTel is one value of the single tracing setting (`tracing = "otel"`), so it is exclusive with OpenLit and with Langfuse tracing | Two instrumentations produce duplicate spans and compete for the global tracer provider. Langfuse 4.x is itself OTel-based and exports every span with a `gen_ai.*` attribute. With one setting, two backends cannot be configured together; until #1291 lands, a temporary check prevents it. Phase 1 uses the final name from the start, so nobody has to change their settings later | A separate `[observability.otel] enabled` key; a throwaway setting until #1291 lands; waiting for #1291. Letting Langfuse run alongside through a private, non-global provider: the architect found it feasible, and the product manager chose exclusivity |
 | Reuse a tracer or meter provider that the host app already set; otherwise create one and make it global | CUGA's spans join the host app's trace. FastMCP's own MCP spans and context propagation need the global provider | A private provider that is never global |
 | Content capture off by default; errors record only the exception type | Prompts, tool data and exception messages can hold personal data. The GenAI conventions make content opt-in | Recording messages and stack traces by default |
 | `max_content_length` is unlimited by default; a limit below 256 is raised to 256 | The product manager: "the default should be unlimited". OpenLit uses the same convention (0 = unlimited), and the OTel SDK attribute limit is unlimited by default | A fixed default limit; rejecting bad values instead of falling back |
@@ -481,7 +498,7 @@ included (AGENTS.md), so one author cannot have all 8 phases open at once.
 
 | Phase | Scope | Size (non-test lines) | Gate before merge |
 |---|---|---|---|
-| 1 | Foundation (needs #1291): the `otel` value and `[observability.otel]`, provider setup, content policy, name constants with the pinned version, facade, rule for a settings reload, E2B Langfuse fix, `cuga[otel]` extra, collector CI job, AGENTS.md notes | ~600 (code, settings, docs, CI job) | Nothing exported by default; `tracing = "otel"` starts only native OTel, and an unknown value stops startup; after a reload that changes `tracing`, the first backend stays, no second one starts and a warning is logged; a span and a metric reach a real collector; no content or exception message leaks with capture off; the E2B Langfuse change and the service-name change are tested |
+| 1 | Foundation: `tracing` with `off` and `otel`, the temporary conflict check (both adapted to #1291, whichever merges first), `[observability.otel]`, provider setup, content policy, name constants with the pinned version, facade, rule for a settings reload, E2B Langfuse fix, `cuga[otel]` extra, collector CI job, AGENTS.md notes | ~600 (code, settings, docs, CI job) | Nothing exported by default; `tracing = "otel"` starts only native OTel, and an unknown value stops startup; `otel` with an old switch on stops the SDK and the server with a clear error (until #1291); with `tracing = "off"` the old switches work as before; after a reload that changes the backend, the first backend stays, no second one starts and a warning is logged; a span and a metric reach a real collector; no content or exception message leaks with capture off; the E2B Langfuse change and the service-name change are tested |
 | 2 | Tools: `execute_tool` span in the existing tool wrapper, sandbox span, in-kernel tool callback, tool exception log record | ~260 | Exactly one span per call for each tool source that passes the wrapper; the five other paths are covered or listed as known limits; a refused call gives no span; a tool call inside a tool nests under it; raising and `{"error"}` tools give ERROR; a paused tool gives one span without ERROR; `find_tools` gives one span with its result count; no content unless capture on |
 | 3 | Model calls and graph nodes, token metrics | ~300 | `chat` spans with tokens, one test per usage style (cache separate from input, cache included, normalized by LangChain); tool and `chat` spans nest under their node span, and a `chat` span inside a tool nests under the tool; the bound tool count follows dynamic binding |
 | 4 | Agents and entry points: SERVER root, `invoke_agent`, `create_agent` for ad-hoc agents, conversation ID, delegation and spawn nesting, `plan`, human-in-the-loop, trace context saved at a pause, evaluation script setup | ~260 | See "Phase 4 gate" below |
@@ -521,7 +538,8 @@ and a comment from roy-tong (2026-12-13):
 
 Where the design now differs from the #1189 text (the issue description is updated after the review):
 
-- Switch: `[observability] tracing = "otel"` (after #1291) instead of `[observability.otel] enabled`.
+- Switch: `[observability] tracing = "otel"` instead of `[observability.otel] enabled`. The conflict error with
+  OpenLit and Langfuse is only temporary, until #1291 lands.
 - Pin: GenAI v0.1.0 instead of core v1.45.0.
 - Content length: the issue says each value is truncated to `max_content_length`. The decision is
   unlimited by default (`0`), with a 256-character minimum when a limit is set.
@@ -548,7 +566,7 @@ Where the design now differs from the #1189 text (the issue description is updat
 | Context is lost across sync tools, async generators and detached spawned agents | Explicit context passing; span links for detached spawns; covered by phase gates |
 | FastMCP emits its own spans, outside CUGA's control | Accept them and nest them under CUGA's spans |
 | Startup cost | The facade imports only the standard library; a test checks that no exporter or metrics SDK loads on import |
-| Phase 1 depends on open PR #1291, which can change, be late or not merge | Agree with its author on how the setting lands before Phase 1 starts |
+| Open PR #1291 adds the same `tracing` setting and can change, be late or not merge | Phase 1 does not wait for it; `tracing` is experimental until then, and Phase 1 follows #1291 if the name or shape changes. If #1291 never merges, the conflict check stays |
 | A resumed `invoke_agent` span can start hours after its parent ended. Some backends and tail samplers treat the trace as finished by then, so the span may show late or be sampled separately | Documented; the conversation ID and the interaction ID still find both parts |
 | The new CI job needs Docker on GitHub runners | The job fails instead of skipping when the collector cannot start, so a broken setup is visible |
 | The Python logs API is private (`opentelemetry._logs`) and may move | The call is isolated in one function |
