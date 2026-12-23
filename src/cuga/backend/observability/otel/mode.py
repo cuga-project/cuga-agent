@@ -1,0 +1,98 @@
+"""Which tracing backend this process uses (``[observability] tracing``).
+
+``cuga.config`` records the value once, at import. That value holds until the process ends:
+providers cannot be replaced in a running process, so a later change needs a restart.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from loguru import logger
+
+TRACING_VALUES = ("off", "otel")
+
+# Temporary: the settings that turn on the other backends. When ``tracing`` also selects OpenLit
+# and Langfuse, remove this map and every check that uses it.
+OLD_SWITCHES = {"openlit": "observability.openlit", "langfuse": "advanced_features.langfuse_tracing"}
+
+_startup_tracing = "off"
+_reported: set[str] = set()
+
+
+class ObservabilityConfigError(ValueError):
+    """The tracing settings are invalid or contradict each other."""
+
+
+def read_setting(settings: Any, path: str, default: Any = None) -> Any:
+    """Read a dotted settings path; a missing section gives ``default``."""
+    for key in path.split("."):
+        settings = getattr(settings, key, None)
+    return default if settings is None else settings
+
+
+def _env_name(path: str) -> str:
+    return "DYNACONF_" + path.upper().replace(".", "__")
+
+
+def _old_switches_on(settings: Any) -> list[str]:
+    return [path for path in OLD_SWITCHES.values() if read_setting(settings, path)]
+
+
+def _unknown_value_message(value: Any) -> str | None:
+    if value in TRACING_VALUES:
+        return None
+    message = f"Invalid setting observability.tracing = {value!r}: use 'off' or 'otel'."
+    if isinstance(value, str) and value in OLD_SWITCHES:
+        switch = OLD_SWITCHES[value]
+        message += f" To use {value}, set {switch} = true ({_env_name(switch)}=true) and leave tracing 'off'."
+    return message
+
+
+def _conflict_message(switches: list[str]) -> str:
+    names = " and ".join(f"{path} ({_env_name(path)}=false)" for path in switches)
+    return (
+        "observability.tracing = 'otel' cannot be combined with another tracing backend. "
+        f"Turn off {names}, or set observability.tracing = 'off'."
+    )
+
+
+def record_startup_tracing(settings: Any) -> None:
+    """Check the tracing settings and keep the value for this process. Called by ``cuga.config``."""
+    global _startup_tracing
+    tracing = read_setting(settings, "observability.tracing", "off")
+    message = _unknown_value_message(tracing)
+    if message is None and tracing == "otel" and (switches := _old_switches_on(settings)):
+        message = _conflict_message(switches)
+    if message:
+        raise ObservabilityConfigError(message)
+    _startup_tracing = tracing
+
+
+def startup_tracing() -> str:
+    return _startup_tracing
+
+
+def report_tracing_change(settings: Any, *, running: bool) -> bool:
+    """Log, once per new value, settings that changed after startup (validators do not run again).
+
+    Returns True when an old switch now conflicts with native OTel.
+    """
+    tracing = read_setting(settings, "observability.tracing", "off")
+    switches = _old_switches_on(settings) if _startup_tracing == "otel" else []
+    if tracing == _startup_tracing and not switches:
+        return False
+    state = f"{tracing!r} {switches}"
+    if state not in _reported:
+        _reported.add(state)
+        if switches and not running:
+            logger.error(f"Native OTel does not start. {_conflict_message(switches)}")
+        elif unknown := _unknown_value_message(tracing):
+            logger.error(f"{unknown} Tracing stays {_startup_tracing!r}, the value at startup.")
+        else:
+            changed = ", ".join([f"observability.tracing = {tracing!r}", *(f"{s} = true" for s in switches)])
+            logger.warning(
+                f"Tracing settings changed after startup ({changed}). Tracing stays "
+                f"{_startup_tracing!r}, the value at startup; restart the process to apply the change."
+            )
+    return bool(switches)

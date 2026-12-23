@@ -922,6 +922,9 @@ async def lifespan(app: FastAPI):
     owners, cancelled the background tasks and closed the stores. It is also closed
     when startup fails after it was opened (aiosqlite runs a non-daemon thread).
     """
+    from cuga.backend.observability.otel.bootstrap import init_otel
+
+    init_otel()  # does nothing unless observability.tracing is "otel"
     await _open_checkpointer()
     try:
         await _initialize_conversation_storage()

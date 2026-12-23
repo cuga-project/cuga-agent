@@ -139,6 +139,10 @@ validators = [
     Validator("observability.openlit", default=False),
     Validator("observability.pricing_json", default=""),
     Validator("observability.litellm_local_model_cost_map", default=True),
+    # Allowed values and conflicts: record_startup_tracing() below.
+    Validator("observability.tracing", default="off"),
+    Validator("observability.otel.service_name", default="cuga"),
+    Validator("observability.otel.metrics", default=True),
     Validator("advanced_features.benchmark", default="default"),
     Validator("execution.enforce_code_security", default=True),
     Validator("advanced_features.appworld_final_answer_plain", default=False),
@@ -412,6 +416,11 @@ except dynaconf.ValidationError as e:
 from cuga.backend.llm.request_params import validate_llm_request_params  # noqa: E402
 
 validate_llm_request_params(settings)
+
+# Fail fast on an unknown observability.tracing value, or on two tracing backends.
+from cuga.backend.observability.otel.mode import record_startup_tracing  # noqa: E402
+
+record_startup_tracing(settings)
 
 
 def apply_litellm_local_model_cost_map(enabled: bool) -> None:

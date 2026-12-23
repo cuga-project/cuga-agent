@@ -417,6 +417,10 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 # "my-gateway-alias" = ["temperature", "top_p"]
 
 [observability]
+# Experimental: native OpenTelemetry. "off" (default) or "otel" (requires: pip install cuga[otel]).
+# "otel" cannot be combined with openlit (below) or advanced_features.langfuse_tracing: startup stops.
+# A change needs a restart. Where data goes: the standard OTEL_EXPORTER_OTLP_* variables (http/protobuf only).
+tracing = "off"  # Env: DYNACONF_OBSERVABILITY__TRACING
 openlit = false  # Enable OpenLit LLM observability via OpenTelemetry (OTLP). Requires: pip install cuga[observability]
 # Local OpenLit pricing.json path (airgapped). Empty = bundled asset under observability/assets/.
 # Env: DYNACONF_OBSERVABILITY__PRICING_JSON
@@ -426,6 +430,11 @@ pricing_json = ""
 litellm_local_model_cost_map = true
 # Configure the OTLP endpoint via: OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 # See deployment/docker-compose/openlit/ for a local testing stack (OTel Collector + Tempo + Prometheus + Grafana)
+
+# Used only with tracing = "otel".
+[observability.otel]
+service_name = "cuga"  # Wins over OTEL_SERVICE_NAME; a tracer provider set by the host application keeps its own
+metrics = true  # Record gen_ai.* and mcp.* metrics
 
 [evolve]
 enabled = true             # Master toggle for Evolve integration
