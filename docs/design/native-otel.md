@@ -125,11 +125,18 @@ Standard OpenTelemetry variables are read where CUGA has no setting of its own:
 | `OTEL_SERVICE_NAME` | Native mode: the `service_name` setting wins. Default and OpenLit modes: sets the service name; `cuga` when unset |
 
 One instrumentation at a time. Native OTel cannot be combined with `[observability] openlit = true`
-or `[advanced_features] langfuse_tracing = true`. Startup of the SDK or the server fails with
-`ObservabilityConfigError`, which names every conflict and the override that fixes it. A server
-process exits with code 1. The check runs before the web server starts, because a failure inside the
-server's lifespan would return uvicorn's own startup-failure code, 3. The automatic call made when
-the OpenLit module is imported only logs the conflict, so `import cuga` never crashes.
+or `[advanced_features] langfuse_tracing = true`. A conflict raises `ObservabilityConfigError`, which
+names every conflict and the override that fixes it:
+
+- SDK: the explicit `init_otel()` and `init_openlit()` calls raise it. The automatic call at import
+  of the OpenLit module only logs it, so `import cuga` never crashes.
+- CUGA server: importing `cuga/backend/server/main.py` checks for the conflict and raises, before
+  uvicorn runs the lifespan, so the process exits with code 1. Inside the lifespan it would be
+  uvicorn's own code, 3. The check reads only settings, imports no OTel SDK, and never calls
+  `sys.exit`, because the SDK also imports this module. The registry gets the same check in Phase 7.
+- With `--workers` or `--reload`, only the child process exits. `cuga start` reports the failure only
+  when its wait for the server times out.
+- `cuga-acp` logs only the exception type today, so Phase 6 adds an explicit, safe conflict message.
 
 Python API: no change. Internally, `init_otel()` sets up the providers. It runs in each process that
 produces spans:
@@ -137,13 +144,14 @@ produces spans:
 | Process | Where `init_otel()` runs | Phase |
 |---|---|---|
 | SDK | Next to each explicit `init_openlit()` call: `CugaAgent` initialize, invoke and stream, and `CugaSupervisor` invoke | 1 |
-| CUGA server | Lifespan | 1 |
+| CUGA server | Conflict check at import; `init_otel()` in the lifespan | 1 |
+| Evaluation script (`src/cuga/evaluation/evaluate_cuga.py`), which runs an agent through `AgentRunner` | At startup | 4 |
 | ACP over stdio (`cuga-acp`) | Startup | 6 |
-| Tool registry server | Lifespan | 7 |
+| Tool registry server | Conflict check at import; `init_otel()` in the lifespan | 7 |
 | CUGA's own MCP servers: knowledge and `server/mcp_servers/cuga.py` | Startup of the process | 7 |
 
-The `cuga` CLI needs no call of its own: it runs no agent in its own process. `cuga start` and
-`cuga evaluate` launch the servers and the evaluation script as child processes.
+The `cuga` CLI itself needs no call: `cuga start` and `cuga evaluate` launch the servers and the
+evaluation script as child processes, and each child makes its own call.
 
 Later phases use a small facade that imports only the standard library. The OpenTelemetry SDK and
 exporter are imported only inside `init_otel()`, so `import cuga` stays fast (AGENTS.md lazy-import
@@ -200,6 +208,7 @@ one needs a decision when CUGA moves the pin.
 | 676 (breaking) | `gen_ai.tool.call.result` becomes an object with `value` and `parts` | Tool result capture on `execute_tool` |
 | 776 (breaking) | The inference span must be CLIENT; INTERNAL is no longer allowed | `chat` spans (already planned as CLIENT) |
 | 783 (breaking) | The memory span must be CLIENT | Evolve memory spans (already planned as CLIENT) |
+| 707 (bug fix) | `gen_ai.provider.name` on the CLIENT `invoke_agent` span is required only under a condition, so a remote agent with an unknown provider can omit it | Outbound A2A and ACP spans in Phase 6 |
 | 759 (breaking) | MCP spans and metrics set `error.type = _OTHER` when `CallToolResult.isError` is true | MCP spans and metrics in Phase 7 |
 | 655 (breaking) | New duration histogram bucket boundaries | All duration metrics |
 | 678 (breaking) | Finish reason `interrupted` instead of `error` when the caller closes a stream early | Finish reasons on `chat` spans |
@@ -208,8 +217,8 @@ one needs a decision when CUGA moves the pin.
 | 771 (breaking) | Omit properties with no value instead of setting them to null | Content capture serialization |
 | `+.breaking.2` (breaking) | Tool definitions (`gen_ai.tool.definitions`) fall under the shared content-capture configuration | `capture_message_content` scope |
 
-Fragments 745 and 779 change only the buckets of the `invoke_agent` duration metrics, which CUGA does
-not plan to emit.
+Fragments 745 and 779 change only the buckets of the `invoke_agent` duration metrics, which are not
+emitted (see below).
 
 Also watched:
 
@@ -226,7 +235,7 @@ for a span (for example `retrieval`), adding it is CUGA's choice.
 
 | Span | Kind | Covers | Main attributes | Phase |
 |---|---|---|---|---|
-| `execute_tool {tool}` | INTERNAL | Every tool call, from one wrapper | `gen_ai.tool.name`, `gen_ai.tool.type` (function, extension, datastore), call ID; arguments and result only with capture on; `gen_ai.transfer.*` for delegation, `gen_ai.skill.name` for skills (a skill-loading tool's span is named `execute_tool {tool} {skill}`) | 2 |
+| `execute_tool {tool}` | INTERNAL | Every tool call, from one wrapper | `gen_ai.tool.name`, `gen_ai.tool.type` (function, extension, datastore), call ID; arguments and result only with capture on; `gen_ai.transfer.*` for delegation, `gen_ai.skill.name` for skills (a skill-loading tool's span is named `execute_tool {tool} {skill}`). For command tools such as `run_command`, the Phase 2 plan decides on the v0.1.0 command refinement (`execute_tool {tool} {executable}`, `process.exit.code`) | 2 |
 | sandbox span | INTERNAL | Each CodeAct sandbox run; tool calls made inside the kernel nest under it | Name fixed in the Phase 2 plan | 2 |
 | `chat {model}` | CLIENT | Every model call, through a global LangChain hook | Provider, request and response model, finish reasons, input, output, cache-read, cache-write and reasoning tokens; `gen_ai.prompt.name` for named templates | 3 |
 | `cuga.node {name}` | INTERNAL | LangGraph nodes | Node name | 3 |
@@ -235,11 +244,15 @@ for a span (for example `retrieval`), adding it is CUGA's choice.
 | `plan {agent}` | INTERNAL | The browser planner node only | Agent name | 4 |
 | `cuga.guard {kind}` | INTERNAL | Blocking or allowing checks, and grading steps (see below) | Checks: kind, outcome, policy ID and name, and the #427-style fields below; reasoning only with capture on. Grading steps: kind and `gen_ai.evaluation.*` | 5 |
 | `cuga.find_tools` | INTERNAL | Tool selection | Result count | 5 |
-| `invoke_agent {name}` | CLIENT | Outbound A2A and ACP | `gen_ai.agent.name`; `gen_ai.agent.version` when the remote agent's version is known. The call carries the injected `traceparent` | 6 |
+| `invoke_agent {name}` | CLIENT | Outbound A2A and ACP | `gen_ai.agent.name`; `gen_ai.agent.version` when the remote agent's version is known; `gen_ai.provider.name` (see below). The call carries the injected `traceparent` | 6 |
 | `tools/call {tool}` | CLIENT and SERVER | MCP calls in the registry and CUGA's own MCP servers | `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`; FastMCP emits these itself | 7 |
 | `embeddings {model}` | CLIENT | Knowledge base embedding calls | Provider, request model, input tokens | 8 |
 | `retrieval` | INTERNAL | Knowledge base search | `gen_ai.retrieval.top_k`; query text and documents only with capture on | 8 |
-| `search_memory`, `create_memory`, `update_memory`, `delete_memory` | CLIENT | Evolve memory calls. Evolve runs as a separate service, and v0.1.0 recommends CLIENT for that | `gen_ai.memory.*`; query text and records only with capture on | 8 |
+| `search_memory`, `create_memory`, `update_memory`, `upsert_memory`, `delete_memory` | CLIENT | Evolve memory calls. `store_user_facts` maps to `upsert_memory`; the Phase 8 plan maps the others. Evolve runs as a separate service, and v0.1.0 recommends CLIENT for that | `gen_ai.memory.*`; query text and records only with capture on | 8 |
+
+v0.1.0 requires `gen_ai.provider.name` on the CLIENT `invoke_agent` span but defines no value for a
+generic A2A or ACP agent. The Phase 6 plan chooses a documented custom value, never CUGA's own model
+provider.
 
 Metrics (when `metrics = true`), all with the buckets the pinned spec defines:
 
@@ -253,7 +266,8 @@ Metrics (when `metrics = true`), all with the buckets the pinned spec defines:
 | `mcp.client.operation.duration`, `mcp.client.session.duration` | MCP calls in the registry |
 
 Not emitted: `create_agent` (the spec means remote agent services; an agent entry is an `invoke_agent`
-span) and `invoke_workflow` (the spec says not to report a runner internal to an agent).
+span), `invoke_workflow` (the spec says not to report a runner internal to an agent), and the metrics
+`gen_ai.invoke_agent.duration`, `gen_ai.client.invoke_agent.duration` and `gen_ai.retrieval.duration`.
 
 The events concierge (a routing-decision span, meta-tools through the tool wrapper, and
 event-triggered runs as roots) is agreed in principle; its phase is not set yet.
@@ -309,8 +323,10 @@ in `opentelemetry._logs`.
 
 Reason for both signals: core semantic conventions v1.45.0 (the version v0.1.0 builds on) already
 deprecate exceptions as span events in favor of log records, but some trace backends may not accept
-OTel logs. The transition variable `OTEL_SEMCONV_EXCEPTION_SIGNAL_OPT_IN` is not read: CUGA always
-emits both.
+OTel logs. This departs on purpose from the core
+[recording errors](https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/general/recording-errors.md)
+page, which does not recommend recording the same exception more than once. The transition variable
+`OTEL_SEMCONV_EXCEPTION_SIGNAL_OPT_IN` is not read: CUGA always emits both.
 
 Out of scope for now, with no decision: the other v0.1.0 exception events, such as
 `gen_ai.client.inference.exception` and `gen_ai.invoke_agent.exception`.
@@ -354,7 +370,7 @@ included (AGENTS.md), so one author cannot have all 8 phases open at once.
 | 1 | Foundation: settings, mode and conflict error, provider setup, content policy, name constants with the pinned version, facade, OpenLit gate, E2B Langfuse fix, `cuga[otel]` extra, collector CI job, AGENTS.md notes | ~600 (code, settings, docs, CI job) | Nothing exported by default; conflicts fail startup; a span and a metric reach a real collector; no content or exception message leaks with capture off; the E2B Langfuse change and the service-name change are tested |
 | 2 | Tools: `execute_tool` wrapper at the single tool choke point, sandbox span, in-kernel tool callback, tool exception log record | ~260 | Exactly one span per tool for each tool source; raising and `{"error"}` tools give ERROR; no content unless capture on |
 | 3 | Model calls and graph nodes, token metrics | ~300 | `chat` spans with tokens; node spans |
-| 4 | Agents and entry points: SERVER root, `invoke_agent`, conversation ID, delegation and spawn nesting, `plan`, human-in-the-loop | ~260 | One trace for a scripted conversation; async context kept |
+| 4 | Agents and entry points: SERVER root, `invoke_agent`, conversation ID, delegation and spawn nesting, `plan`, human-in-the-loop, evaluation script setup | ~260 | One trace for a scripted conversation; async context kept |
 | 5 | Guards, evaluation results of grading steps (span attributes and log record), and `find_tools` | ~200 | Guard spans with outcome; evaluation results visible on the span without OTel logging; each node classified as guard or grading step |
 | 6 | Outbound and inbound A2A and ACP, propagation, ACP stdio setup | ~220 | The trace ID survives a hop |
 | 7 | Registry and MCP client and server spans, MCP metrics | ~220 | Agent, registry and MCP server spans in one trace |
@@ -453,8 +469,7 @@ Where the design now differs from the #1189 text (the issue description is updat
   [memory](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/gen-ai-spans.md#memory), [agents](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/gen-ai-agent-spans.md), [client `invoke_agent`](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-invoke-agent.md),
   [tools and `gen_ai.execute_tool.exception`](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/execute-tool.md), [retrieval](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/retrieval.md),
   [`gen_ai.evaluation.result`](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/gen-ai-events.md#event-gen_aievaluationresult), [MCP](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/mcp.md), [A2A](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/a2a.md)
-- [Core recording errors, v1.45.0](https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/general/recording-errors.md)
-  and [exceptions on spans (deprecated)](https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/exceptions/exceptions-spans.md)
+- [Core v1.45.0: exceptions on spans (deprecated)](https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/exceptions/exceptions-spans.md)
 - [GenAI release v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/releases/tag/v0.1.0)
   and the [`changelog.d` folder](https://github.com/open-telemetry/semantic-conventions-genai/tree/main/changelog.d)
 - [semantic-conventions-genai#427](https://github.com/open-telemetry/semantic-conventions-genai/pull/427)
