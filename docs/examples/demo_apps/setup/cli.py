@@ -9,6 +9,7 @@ import sys
 import subprocess
 import time
 import signal
+import tempfile
 import atexit
 from pathlib import Path
 from typing import Optional, List, Tuple
@@ -841,8 +842,12 @@ def main():
     )
     if args.email:
         policy += "\nFor the email application: send emails only using the local SMTP sink"
-    os.environ["CUGA_POLICIES_CONTENT"] = policy
-    os.environ["CUGA_LOAD_POLICIES"] = "true"
+    # Env carries only the path; the CUGA server reads the policies from the file.
+    # A file of its own per run, so two demos on one machine do not share policies.
+    fd, policies_file = tempfile.mkstemp(prefix="cuga_run_policies_", suffix=".md")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(policy)
+    os.environ["CUGA_INTERNAL_POLICIES_FILE"] = policies_file
 
     # Create contacts file
     create_contacts_file(workspace)

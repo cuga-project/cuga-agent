@@ -13,7 +13,7 @@ config SOURCES meant `/run` and the Manage UI could disagree about what the rost
 
 This collapses that. The store is the only thing read at runtime; the YAML is an import format,
 exactly like the JSON import the Manage UI already has. A deployment still boots from a file it
-ships in the image — set ``CUGA_SUPERVISOR_ROSTER`` and the roster is seeded before the first
+ships in the image — set ``supervisor.roster_path`` and the roster is seeded before the first
 request — but nothing parses YAML to answer a request.
 
 OWNERSHIP RULE
@@ -51,7 +51,6 @@ rule independently, so an unpublished edit in Manage is never overwritten.
 
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
@@ -67,12 +66,10 @@ ROSTER_OWNED_KEY = "seeded_from_roster"
 
 
 def roster_path() -> str:
-    """The configured roster file, or "" when this server is not seeding one.
+    """The roster file (``supervisor.roster_path``), or "" when this server is not seeding one."""
+    from cuga.config import settings
 
-    Same variable the events deployment already sets, so adopting the store path needs no
-    deployment change. ` # trailing comments` are stripped, as every other reader here does.
-    """
-    return (os.environ.get("CUGA_SUPERVISOR_ROSTER", "") or "").split(" #", 1)[0].strip()
+    return str(settings.get("supervisor.roster_path") or "").strip()
 
 
 def _agent_id(name: str) -> str:
@@ -268,7 +265,7 @@ async def _upsert(config: Dict[str, Any], agent_id: str) -> str:
 
 
 async def seed_roster(path: Optional[str] = None) -> Tuple[int, Dict[str, int]]:
-    """Import the roster at `path` (default: $CUGA_SUPERVISOR_ROSTER) into the config store.
+    """Import the roster at `path` (default: :func:`roster_path`) into the config store.
 
     Returns ``(agents_seeded, {"created": n, "updated": n, "unchanged": n, "skipped": n})``. Never raises: a
     malformed or missing roster must not stop the server from booting — it degrades to "no

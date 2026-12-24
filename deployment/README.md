@@ -94,11 +94,11 @@ Set `existingSecret` so the chart pulls `OPENAI_API_KEY` and `GROQ_API_KEY` from
 ```bash
 helm install cuga ./deployment/helm/cuga \
   --set existingSecret=cuga-secrets \
-  --set env.MODEL_NAME=llama-3.1-70b-versatile \
-  --set env.AGENT_SETTING_CONFIG=settings.groq.toml
+  --set env.DYNACONF_LLM__MODEL_NAME=llama-3.1-70b-versatile \
+  --set env.DYNACONF_LLM__MODEL_FILE=settings.groq.toml
 ```
 
-The secret can contain `OPENAI_API_KEY`, `GROQ_API_KEY`, `OPENAI_BASE_URL`, or any combination. Other env vars (`MODEL_NAME`, `AGENT_SETTING_CONFIG`) come from `values.yaml` or `--set`.
+The secret can contain `OPENAI_API_KEY`, `GROQ_API_KEY`, `OPENAI_BASE_URL`, or any combination. The model choice (`DYNACONF_LLM__MODEL_NAME`, `DYNACONF_LLM__MODEL_FILE`) comes from `values.yaml` or `--set`.
 
 ### Alternative: inline env (not recommended)
 
@@ -125,8 +125,8 @@ kubectl create secret generic cuga-secrets \
 helm install cuga ./deployment/helm/cuga \
   --set image.pullPolicy=Never \
   --set existingSecret=cuga-secrets \
-  --set env.MODEL_NAME=llama-3.1-70b-versatile \
-  --set env.AGENT_SETTING_CONFIG=settings.groq.toml
+  --set env.DYNACONF_LLM__MODEL_NAME=llama-3.1-70b-versatile \
+  --set env.DYNACONF_LLM__MODEL_FILE=settings.groq.toml
 
 # 4. Access
 kubectl port-forward svc/cuga 7860:7860
@@ -180,8 +180,8 @@ kubectl create secret generic cuga-secrets \
 helm install cuga ./deployment/helm/cuga \
   --set image.pullPolicy=Never \
   --set existingSecret=cuga-secrets \
-  --set env.MODEL_NAME=llama-3.1-70b-versatile \
-  --set env.AGENT_SETTING_CONFIG=settings.groq.toml
+  --set env.DYNACONF_LLM__MODEL_NAME=llama-3.1-70b-versatile \
+  --set env.DYNACONF_LLM__MODEL_FILE=settings.groq.toml
 ```
 
 ## Upgrade
@@ -192,12 +192,23 @@ helm upgrade cuga ./deployment/helm/cuga
 
 # With new values
 helm upgrade cuga ./deployment/helm/cuga \
-  --set env.MODEL_NAME=gpt-4o \
-  --set env.AGENT_SETTING_CONFIG=settings.openai.toml
+  --set env.DYNACONF_LLM__MODEL_NAME=gpt-4o \
+  --set env.DYNACONF_LLM__MODEL_FILE=settings.openai.toml
 
 # List releases
 helm list
 ```
+
+### Renamed environment variables
+
+CUGA no longer reads `MODEL_NAME` or `AGENT_SETTING_CONFIG`. Rename them before you upgrade:
+
+| Old name | New name |
+| --- | --- |
+| `MODEL_NAME` | `DYNACONF_LLM__MODEL_NAME` |
+| `AGENT_SETTING_CONFIG` | `DYNACONF_LLM__MODEL_FILE` |
+
+The chart and `deploy-local.sh` stop with an error when `env` or `.env` still sets an old name, because the pod would otherwise start on the default model.
 
 ## Persistence
 
@@ -244,8 +255,8 @@ kubectl describe pod -l app.kubernetes.io/name=cuga
 | OPENAI_API_KEY | OpenAI API key (for settings.openai.toml) |
 | GROQ_API_KEY | Groq API key (for settings.groq.toml) |
 | OPENAI_BASE_URL | Optional. Custom OpenAI-compatible API base URL |
-| MODEL_NAME | Model name (e.g. gpt-4o, llama-3.1-70b-versatile) |
-| AGENT_SETTING_CONFIG | Config file (settings.groq.toml, settings.openai.toml) |
+| DYNACONF_LLM__MODEL_NAME | Model name, setting `llm.model_name` (e.g. gpt-4o, llama-3.1-70b-versatile) |
+| DYNACONF_LLM__MODEL_FILE | Model file, setting `llm.model_file` (settings.groq.toml, settings.openai.toml) |
 
 ---
 
@@ -376,8 +387,8 @@ To use an external PostgreSQL instead, leave `POSTGRES_PASSWORD` empty, do not u
 | `IMAGE_TAG` | yes | Image tag (default: `latest`) |
 | `ROUTE_HOSTNAME` | no | Custom hostname — leave empty for OpenShift auto-assign |
 | `GROQ_API_KEY` | yes | Groq API key |
-| `MODEL_NAME` | yes | LLM model name |
-| `AGENT_SETTING_CONFIG` | yes | Settings TOML file (e.g. `settings.groq.toml`) |
+| `DYNACONF_LLM__MODEL_NAME` | yes | LLM model name (setting `llm.model_name`) |
+| `DYNACONF_LLM__MODEL_FILE` | yes | Model file under `configurations/models/` (e.g. `settings.groq.toml`) |
 | `DYNACONF_AUTH__ENABLED` | no | Enable OIDC auth (default: `true`) |
 | `DYNACONF_AUTH__REQUIRE_HTTPS` | no | Enforce HTTPS on cookies and routes (default: `false`) |
 | `DYNACONF_AUTH__ROLE_TOKEN_SOURCE` | no | Token used for role checks: `auto` (default), `id_token`, `access_token`, `iam_proxy` |

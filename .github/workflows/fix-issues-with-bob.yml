@@ -93,11 +93,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BOB_TOKEN: ${{ secrets.BOB_GITHUB_TOKEN || github.token }}
-      AGENT_SETTING_CONFIG: ${{ vars.AGENT_SETTING_CONFIG }}
+      DYNACONF_LLM__MODEL_FILE: ${{ vars.AGENT_SETTING_CONFIG }}
       WATSONX_APIKEY: ${{ secrets.WATSONX_APIKEY }}
       WATSONX_PROJECT_ID: ${{ vars.WATSONX_PROJECT_ID }}
       WATSONX_URL: ${{ vars.WATSONX_URL }}
-      MODEL_NAME: ${{ secrets.MODEL_NAME }}
+      DYNACONF_LLM__MODEL_NAME: ${{ secrets.MODEL_NAME }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
 
@@ -223,11 +223,11 @@ jobs:
           ISSUE_NUMBER: ${{ steps.issue.outputs.issue_number }}
           ISSUE_TITLE: ${{ steps.issue.outputs.issue_title }}
           PROMPT_DIR: ${{ steps.issue.outputs.prompt_dir }}
-          AGENT_SETTING_CONFIG: ${{ vars.AGENT_SETTING_CONFIG }}
+          DYNACONF_LLM__MODEL_FILE: ${{ vars.AGENT_SETTING_CONFIG }}
           WATSONX_APIKEY: ${{ secrets.WATSONX_APIKEY }}
           WATSONX_PROJECT_ID: ${{ vars.WATSONX_PROJECT_ID }}
           WATSONX_URL: ${{ vars.WATSONX_URL }}
-          MODEL_NAME: ${{ secrets.MODEL_NAME }}
+          DYNACONF_LLM__MODEL_NAME: ${{ secrets.MODEL_NAME }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
         with:

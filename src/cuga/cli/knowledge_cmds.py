@@ -15,7 +15,6 @@ extraction — pure file move.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Optional
 
@@ -31,9 +30,34 @@ knowledge_app = typer.Typer(
 )
 
 
-def _knowledge_api_base() -> str:
-    base = os.environ.get("CUGA_API_BASE", "http://127.0.0.1:8005")
-    return base.rstrip("/")
+_WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "[::]"})
+
+
+def client_host(bind_host: object) -> str:
+    """Address, ready for a URL, that a client uses to reach a server bound to ``bind_host``.
+
+    A wildcard or empty host gives ``127.0.0.1``; an IPv6 address gets brackets.
+    """
+    host = str(bind_host or "").strip()
+    if host in _WILDCARD_HOSTS:
+        return "127.0.0.1"
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def _cuga_server_base_url() -> str:
+    """Base URL of the cuga server: ``service_urls.api_base``, else ``server.host``:``server_ports.demo``.
+
+    A wildcard or empty bind host connects to ``127.0.0.1``.
+    """
+    from cuga.backend.secrets import resolve_store_reference
+    from cuga.config import settings
+
+    service_urls = settings.get("service_urls")
+    api_base = resolve_store_reference(service_urls.get("api_base") if service_urls else None)
+    if api_base:
+        return str(api_base).rstrip("/")
+    host = client_host(settings.get("server.host"))
+    return f"http://{host}:{settings.get('server_ports.demo') or 7860}"
 
 
 @knowledge_app.command("config-get", help="Print the running knowledge config as JSON.")
@@ -53,7 +77,7 @@ def knowledge_config_get(
 
     import urllib.request as _ur
 
-    url = f"{_knowledge_api_base()}/api/knowledge/settings"
+    url = f"{_cuga_server_base_url()}/api/knowledge/settings"
     try:
         with _ur.urlopen(url, timeout=10) as resp:  # noqa: S310 — operator tool
             payload = _json.loads(resp.read().decode("utf-8"))
@@ -103,7 +127,7 @@ def knowledge_config_set(
                 pass  # keep as string
 
     body = _json.dumps({"knowledge": {field: coerced}}).encode("utf-8")
-    url = f"{_knowledge_api_base()}/api/knowledge/settings"
+    url = f"{_cuga_server_base_url()}/api/knowledge/settings"
     req = _ur.Request(url, data=body, method="POST", headers={"Content-Type": "application/json"})
     try:
         with _ur.urlopen(req, timeout=10) as resp:  # noqa: S310 — operator tool
@@ -111,14 +135,6 @@ def knowledge_config_set(
     except Exception as exc:
         logger.error(f"Failed to update knowledge settings: {exc}")
         raise typer.Exit(code=1)
-
-
-def _manage_api_base() -> str:
-    """The manage-routes endpoint hangs off the main backend port —
-    same host as ``/api/knowledge/*`` but a different prefix. Default
-    matches the dev-server port; override via env for production."""
-    base = os.environ.get("CUGA_API_BASE", "http://127.0.0.1:8005")
-    return base.rstrip("/")
 
 
 @knowledge_app.command(
@@ -151,7 +167,7 @@ def knowledge_snapshot_export(
     import urllib.request as _ur
 
     qs = _up.urlencode({"agent_id": agent_id})
-    url = f"{_manage_api_base()}/api/manage/config?{qs}"
+    url = f"{_cuga_server_base_url()}/api/manage/config?{qs}"
     try:
         with _ur.urlopen(url, timeout=15) as resp:  # noqa: S310 — operator tool
             payload = _json.loads(resp.read().decode("utf-8"))
@@ -248,7 +264,7 @@ def knowledge_snapshot_import(
     # semantics (no restart needed).
     body = _json.dumps({"knowledge": knowledge}).encode("utf-8")
     qs = _up.urlencode({"agent_id": target_agent_id})
-    url = f"{_manage_api_base()}/api/manage/config/draft/knowledge?{qs}"
+    url = f"{_cuga_server_base_url()}/api/manage/config/draft/knowledge?{qs}"
     req = _ur.Request(
         url,
         data=body,
@@ -266,22 +282,6 @@ def knowledge_snapshot_import(
         f"Knowledge snapshot imported (agent_id={target_agent_id}). "
         f"Run `cuga knowledge config-get` to verify the new live values."
     )
-
-
-def _cuga_server_base_url() -> str:
-    """Resolve the cuga backend base URL for CLI HTTP calls.
-
-    Distinct from ``_knowledge_api_base`` above: that one accepts a
-    single ``CUGA_API_BASE`` env override (perf-branch convention used
-    by ``config-get``/``config-set``/``snapshot-*``); this one composes
-    host+port from ``CUGA_HOST``/``CUGA_PORT`` (client-adaptation
-    convention used by ``adaptation-*``/``glossary-*``/``doctor``).
-    Both are retained for back-compat with whichever env vars
-    operators have already wired into their deployment scripts.
-    """
-    port = os.environ.get("CUGA_PORT") or "8000"
-    host = os.environ.get("CUGA_HOST") or "127.0.0.1"
-    return f"http://{host}:{port}"
 
 
 @knowledge_app.command(

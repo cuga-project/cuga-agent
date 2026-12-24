@@ -3,16 +3,18 @@
 Two things this fixes that would otherwise break the demo on a stock
 checkout:
 
-1. ``.env`` — bash run scripts don't auto-load it, so we forward MODEL_NAME
-   and OPENAI_API_KEY to the child process via env. We also surface them
+1. ``.env`` — bash run scripts don't auto-load it, so we forward the model
+   name and OPENAI_API_KEY to the child process via env. We also surface them
    in this script's own output so the run scripts can see them.
 
+   The model name is ``DYNACONF_LLM__MODEL_NAME`` (setting ``llm.model_name``);
+   ``OPENAI_MODEL`` is the fallback.
+
 2. ``cuga.db`` saved config — at lifespan startup, ``_apply_published_config``
-   reads the saved row in the ``agent_configs`` table and, if its
-   ``llm.model`` is empty, calls ``os.environ.pop("MODEL_NAME", None)``.
-   That deletes the value the user just set. We patch the saved row's
-   ``llm.model`` to MODEL_NAME so force_env writes it back instead of
-   nuking it.
+   reads the saved row in the ``agent_configs`` table; an empty
+   ``llm.model`` there used to drop the model the user just set. We patch
+   the saved row's ``llm.model`` to the model name so the saved config
+   carries it instead of clearing it.
 
 Run with: ``uv run python docs/examples/a2a_two_cuga/_preflight.py``.
 """
@@ -58,10 +60,9 @@ def _patch_saved_llm_model(model_name: str) -> None:
     """Rewrite every saved ``llm.model`` in cuga.db to ``model_name``.
 
     Workaround for cuga-project/cuga-agent#322: at lifespan startup,
-    ``_apply_published_config`` calls ``os.environ.pop('MODEL_NAME')``
-    when the saved row's ``llm.model`` is empty, wiping the operator's
-    configured model. By writing ``model_name`` into the saved row we
-    keep the env var alive. Idempotent — running twice is a no-op.
+    ``_apply_published_config`` could wipe the operator's configured model
+    when the saved row's ``llm.model`` is empty. By writing ``model_name``
+    into the saved row we keep it. Idempotent — running twice is a no-op.
     """
     if not DB_PATH.exists():
         print(f"[preflight] no cuga.db at {DB_PATH} — nothing to patch")
@@ -98,15 +99,30 @@ def _patch_saved_llm_model(model_name: str) -> None:
         conn.close()
 
 
+def _model_name() -> str:
+    """``DYNACONF_LLM__MODEL_NAME``, else ``OPENAI_MODEL``."""
+    for name in ("DYNACONF_LLM__MODEL_NAME", "OPENAI_MODEL"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
 def main() -> int:
     """Run the .env load + DB patch and report what was done."""
     _load_dotenv_into_environ()
-    model_name = os.environ.get("MODEL_NAME") or os.environ.get("OPENAI_MODEL") or ""
+    model_name = _model_name()
     if not model_name:
-        print("[preflight] WARNING: MODEL_NAME is unset and .env did not provide one.", file=sys.stderr)
-        print("[preflight] Set MODEL_NAME (e.g. 'Azure/gpt-4.1') and re-run.", file=sys.stderr)
+        print(
+            "[preflight] WARNING: DYNACONF_LLM__MODEL_NAME is unset and .env did not provide one.",
+            file=sys.stderr,
+        )
+        print(
+            "[preflight] Set DYNACONF_LLM__MODEL_NAME (e.g. 'Azure/gpt-4.1') and re-run.",
+            file=sys.stderr,
+        )
         return 1
-    print(f"[preflight] MODEL_NAME = {model_name}")
+    print(f"[preflight] model name = {model_name}")
     _patch_saved_llm_model(model_name)
     if "OPENAI_BASE_URL" in os.environ:
         print(f"[preflight] OPENAI_BASE_URL = {os.environ['OPENAI_BASE_URL']}")

@@ -39,6 +39,9 @@ from cuga.backend.tools_env.registry import mcp_gateway
 from cuga.backend.tools_env.registry.mcp_gateway import AUTH_TYPE as GATEWAY_AUTH_TYPE
 from types import SimpleNamespace
 
+# TRM auth values with one of these prefixes are references; anything else is the credential itself.
+_TRM_REF_SCHEMES = ("env://", "db://", "vault://", "aws://")
+
 
 def _gateway_transport(name: str, config: ServiceConfig):
     """Streamable HTTP transport to an MCP gateway instance, authenticated with a token
@@ -520,9 +523,21 @@ class MCPManager:
         # Convert it to a success response format
         return {"success": trm_output_schema, "failure": {"error": "string"}}
 
+    @staticmethod
+    async def _trm_headers(auth: Auth) -> dict:
+        """TRM auth header. An ``env://``, ``db://``, ``vault://`` or ``aws://`` value is resolved now,
+        in a worker thread (a store lookup can block); any other value is sent as written."""
+        value = auth.value
+        if isinstance(value, str) and value.strip().startswith(_TRM_REF_SCHEMES):
+            from cuga.backend.secrets import resolve_secret
+
+            value = await asyncio.to_thread(resolve_secret, value)
+        return {auth.type: value} if value else {}
+
     async def _get_trm_tools(self, app_name: str, url: str, app_tools: List[str], auth: Auth):
+        headers = await self._trm_headers(auth)
         async with httpx.AsyncClient() as client:
-            response = await client.get(url + '/api/v1/tools/', headers={auth.type: auth.value})
+            response = await client.get(url + '/api/v1/tools/', headers=headers)
             tools = response.json()
         for tool in tools:
             if tool['name'] in app_tools:
@@ -545,6 +560,7 @@ class MCPManager:
             auth = self.auth_config[trm_tool.split("_")[0]]
             tool = self.trm_tools[trm_tool]
             tool_type = next(iter(tool['binding']))
+            trm_headers = await self._trm_headers(auth)
             async with httpx.AsyncClient() as client:
                 response = await client.post(
                     LOCAL_TRM_URL + f"/api/v1/runtime/tools/{tool['id']}/run?tool_type={tool_type}",
@@ -553,7 +569,7 @@ class MCPManager:
                         "type": tool_type,
                         "function": f"{tool['binding'][tool_type]['function']}",
                     },
-                    headers={auth.type: auth.value},
+                    headers=trm_headers,
                 )
                 response_json = response.json()
             return [TextContent(text=response_json['data']['tool_output'], type='text')]

@@ -9,7 +9,7 @@
 # For clean A/B attribution against a default-effort run, prefer the stock-budget
 # profile: this one changes effort and budgets together.
 #
-# Use with:  AGENT_SETTING_CONFIG="settings.openai.reasoning-high-32k.toml"
+# Use with:  DYNACONF_LLM__MODEL_FILE="settings.openai.reasoning-high-32k.toml"
 #
 # Works with any model served over an OpenAI-compatible endpoint (including LiteLLM
 # gateways via OPENAI_BASE_URL). For gpt-5*/o-series models, _is_reasoning_model()

@@ -13,14 +13,14 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-# Load .env (MODEL_NAME, OPENAI_API_KEY, OPENAI_BASE_URL, …). Bash doesn't
-# do this automatically; the Python startup also reads .env, but the saved
-# DB config can later wipe MODEL_NAME from os.environ — see _preflight.py.
+# Load .env (DYNACONF_LLM__MODEL_NAME, OPENAI_API_KEY, OPENAI_BASE_URL, …).
+# Bash doesn't do this automatically; the Python startup also reads .env, but
+# the saved DB config could drop the model name — see _preflight.py.
 if [[ -f .env ]]; then
   set -a; source .env; set +a
 fi
 
-# Patch the saved cuga.db row so force_env doesn't pop MODEL_NAME at
+# Patch the saved cuga.db row so it carries the model name at
 # startup. Idempotent — safe to run on every launch.
 uv run --no-sync python docs/examples/a2a_two_cuga/_preflight.py
 

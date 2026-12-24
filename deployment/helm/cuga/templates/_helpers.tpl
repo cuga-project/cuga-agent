@@ -37,3 +37,16 @@ Selector labels
 app.kubernetes.io/name: {{ include "cuga.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
+
+{{/*
+Stop the install when env still uses a name that CUGA no longer reads.
+The old name would be ignored and the pod would start on the default model.
+*/}}
+{{- define "cuga.validateEnv" -}}
+{{- $renamed := dict "MODEL_NAME" "DYNACONF_LLM__MODEL_NAME" "AGENT_SETTING_CONFIG" "DYNACONF_LLM__MODEL_FILE" -}}
+{{- range $old, $new := $renamed }}
+{{- if hasKey ($.Values.env | default dict) $old }}
+{{- fail (printf "env.%s is no longer read. Rename it to env.%s (see the Upgrade section in deployment/README.md)." $old $new) }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -17,7 +17,7 @@ def run_api_registry_base(mode):
         os.environ["MCP_SERVERS_FILE"] = os.path.join(
             PACKAGE_ROOT, "backend/tools_env/registry/config/mcp_servers_appworld.yaml"
         )
-    host = os.environ.get("CUGA_HOST", "127.0.0.1")
+    host = settings.get("server.host") or "127.0.0.1"
     server_module = os.path.join(PACKAGE_ROOT, "backend/tools_env/registry/registry/api_registry_server.py")
     subprocess.run(
         [
@@ -48,7 +48,7 @@ def run_demo():
     still applies when the registry is started separately from a YAML file.
     Use `cuga start demo` to seed a demo configuration for the selected registry.
     """
-    host = os.environ.get("CUGA_HOST", "127.0.0.1")
+    host = settings.get("server.host") or "127.0.0.1"
     server_module = "backend/server/main.py"
     subprocess.run(
         [
@@ -83,7 +83,7 @@ def run_digital_sales_mcp():
 
 def run_digital_sales_openapi():
     """Run the digital sales OpenAPI server."""
-    host = os.environ.get("CUGA_HOST", "127.0.0.1")
+    host = settings.get("server.host") or "127.0.0.1"
     server_module = os.path.join(PACKAGE_ROOT, "..", "..", "docs/examples/digital_sales_openapi/main.py")
     subprocess.run(
         [

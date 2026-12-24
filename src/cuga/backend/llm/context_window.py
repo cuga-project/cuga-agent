@@ -283,23 +283,54 @@ def _discovery_enabled() -> bool:
     return bool(value)
 
 
-def _ssl_verify() -> Any:
-    if os.environ.get("CUGA_DISABLE_SSL", "").lower() in ("true", "1", "yes"):
+_TRUE_VALUES = ("true", "1", "yes")
+
+
+def _is_set(value: Any) -> bool:
+    """Whether a disable_ssl value (bool, or a string from an env:// reference) turns SSL verification off."""
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUE_VALUES
+    return bool(value)
+
+
+def _bundle(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def resolve_ssl_verify(model_settings: Optional[Mapping], connections: Any) -> Any:
+    """The ``verify`` value for LLM HTTP clients: False, a CA bundle path, or True.
+
+    Priority:
+    1. ``disable_ssl`` in *model_settings* or ``connections.disable_ssl`` → False
+    2. ``OPENAI_SSL_VERIFY=false`` env var → False
+    3. ``ssl_ca_bundle`` in *model_settings* → path
+    4. ``connections.ssl_ca_bundle`` → path
+    5. True
+    """
+    from cuga.backend.secrets import resolve_store_reference  # db://, vault://, aws:// resolve at use
+
+    model_settings = model_settings or {}
+    # A working-folder settings.toml replaces the packaged one and may omit these keys. Each
+    # store lookup runs only when its value is needed: a vault:// read is a blocking call.
+    if _is_set(resolve_store_reference(model_settings.get("disable_ssl"))):
+        return False
+    if _is_set(resolve_store_reference(getattr(connections, "disable_ssl", None))):
         return False
     if os.environ.get("OPENAI_SSL_VERIFY", "true").lower() in ("false", "0", "no"):
         return False
-    bundle = os.environ.get("CUGA_SSL_CA_BUNDLE", "").strip()
-    if bundle:
-        return bundle
-    try:
-        from cuga.config import settings
+    model_bundle = _bundle(resolve_store_reference(model_settings.get("ssl_ca_bundle")))
+    if model_bundle:
+        return model_bundle
+    return _bundle(resolve_store_reference(getattr(connections, "ssl_ca_bundle", None))) or True
 
-        bundle = settings.connections.ssl_ca_bundle
-        if bundle and str(bundle).strip():
-            return str(bundle).strip()
-    except Exception:
-        pass
-    return True
+
+def _ssl_verify() -> Any:
+    from cuga.config import settings
+
+    return resolve_ssl_verify(None, getattr(settings, "connections", None))
 
 
 def _auth_scope(headers: Mapping) -> str:

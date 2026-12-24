@@ -1,10 +1,10 @@
 """Tests for configurable LLM HTTP timeout in LLMManager."""
 
-import os
 from unittest.mock import patch
 
 import pytest
 
+from cuga.config import settings
 from cuga.backend.llm.models import (
     LLMManager,
     _DEFAULT_LLM_HTTP_TIMEOUT,
@@ -19,20 +19,20 @@ BASE_MODEL_SETTINGS = {
 }
 
 
+pytestmark = pytest.mark.unit
+
+
 @pytest.fixture(autouse=True)
-def reset_llm_state():
+def reset_llm_state(monkeypatch):
     mgr = LLMManager()
     mgr._models.clear()
     mgr._pre_instantiated_model = None
     set_current_llm_override(None)
-    for key in ("CUGA_LLM_HTTP_TIMEOUT", "LLM_HTTP_TIMEOUT"):
-        os.environ.pop(key, None)
+    monkeypatch.setitem(settings.connections, "llm_http_timeout", None)
     yield
     mgr._models.clear()
     mgr._pre_instantiated_model = None
     set_current_llm_override(None)
-    for key in ("CUGA_LLM_HTTP_TIMEOUT", "LLM_HTTP_TIMEOUT"):
-        os.environ.pop(key, None)
 
 
 class TestGetHttpTimeout:
@@ -44,33 +44,23 @@ class TestGetHttpTimeout:
         mgr = LLMManager()
         assert mgr._get_http_timeout({"timeout": 120}) == 120.0
 
-    def test_model_settings_timeout_beats_env(self, monkeypatch):
-        monkeypatch.setenv("CUGA_LLM_HTTP_TIMEOUT", "180")
+    def test_model_settings_timeout_beats_settings(self, monkeypatch):
+        monkeypatch.setitem(settings.connections, "llm_http_timeout", 180)
         mgr = LLMManager()
         assert mgr._get_http_timeout({"timeout": 90}) == 90.0
 
-    def test_cuga_env_var(self, monkeypatch):
-        monkeypatch.setenv("CUGA_LLM_HTTP_TIMEOUT", "180")
+    def test_connections_setting_not_env(self, monkeypatch):
+        monkeypatch.setitem(settings.connections, "llm_http_timeout", 180)
+        monkeypatch.setenv("CUGA_LLM_HTTP_TIMEOUT", "333")  # removed: ignored
         mgr = LLMManager()
         assert mgr._get_http_timeout({}) == 180.0
-
-    def test_llm_http_timeout_env_var(self, monkeypatch):
-        monkeypatch.setenv("LLM_HTTP_TIMEOUT", "240")
-        mgr = LLMManager()
-        assert mgr._get_http_timeout({}) == 240.0
-
-    def test_cuga_env_beats_llm_http_timeout_env(self, monkeypatch):
-        monkeypatch.setenv("CUGA_LLM_HTTP_TIMEOUT", "150")
-        monkeypatch.setenv("LLM_HTTP_TIMEOUT", "240")
-        mgr = LLMManager()
-        assert mgr._get_http_timeout({}) == 150.0
 
     def test_invalid_timeout_values_fall_back_to_default(self, monkeypatch):
         mgr = LLMManager()
         for invalid in ("not-a-number", 0, -5, "NaN", "inf", "Infinity"):
             assert mgr._get_http_timeout({"timeout": invalid}) == _DEFAULT_LLM_HTTP_TIMEOUT
-        for env_val in ("NaN", "inf"):
-            monkeypatch.setenv("CUGA_LLM_HTTP_TIMEOUT", env_val)
+        for configured in ("NaN", "inf", 0):
+            monkeypatch.setitem(settings.connections, "llm_http_timeout", configured)
             assert mgr._get_http_timeout({}) == _DEFAULT_LLM_HTTP_TIMEOUT
 
 
@@ -119,7 +109,6 @@ class TestHttpTimeoutPassedToClients:
 
         assert mock_azure.call_args.kwargs["timeout"] == 300.0
 
-    @pytest.mark.unit
     def test_litellm_client_receives_timeout(self):
         with patch("cuga.backend.llm.models.resolve_secret", return_value="dummy"):
             with patch("cuga.backend.llm.models._get_reasoning_chat_litellm") as mock_factory:

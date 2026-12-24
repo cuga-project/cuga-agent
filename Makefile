@@ -26,7 +26,9 @@ TAIL       ?= 60
 CE_URL     := $(shell . events/deploy/.ce_urls.env 2>/dev/null; echo $$CUGA_CE_URL)
 
 # env-check: required must be present+non-empty; optional just reported.
-REQUIRED := LLM_PROVIDER LLM_MODEL AGENT_SETTING_CONFIG \
+# The model file (llm.model_file) is checked on its own: DYNACONF_LLM__MODEL_FILE, or
+# model_file under [llm] in settings.local.toml.
+REQUIRED := LLM_PROVIDER LLM_MODEL \
             WATSONX_APIKEY WATSONX_URL WATSONX_PROJECT_ID \
             AP_BASE_URL AP_EMAIL AP_PASSWORD \
             EVENTS_DB GATEWAY_TOKEN
@@ -278,6 +280,13 @@ env-check: ## Check .env has the required keys (offline, no network)
 	echo "required:"; \
 	for k in $(REQUIRED); do v=$$(get $$k); \
 	  if [ -z "$$v" ]; then echo "  ✗ $$k — missing/empty"; miss=1; else echo "  ✓ $$k"; fi; done; \
+	py=$$( [ -x $(PY) ] && echo $(PY) || command -v python3 ); \
+	src=$$($$py scripts/check_model_file.py "$$(get DYNACONF_LLM__MODEL_FILE)" "$$(get CUGA_LOCAL_SETTINGS)"); rc=$$?; \
+	if [ -z "$$py" ]; then echo "  ? model file — not checked (no Python found)"; \
+	elif [ $$rc -eq 0 ]; then echo "  ✓ $$src"; \
+	elif [ $$rc -eq 2 ]; then echo "  ✗ model file — $$src"; miss=1; \
+	elif [ $$rc -eq 3 ]; then echo "  ? model file — not checked ($$src)"; \
+	else echo "  ✗ DYNACONF_LLM__MODEL_FILE — missing/empty (or model_file in [llm] of the local or working-folder settings file)"; miss=1; fi; \
 	echo "optional:"; \
 	for k in $(OPTIONAL); do v=$$(get $$k); \
 	  if [ -z "$$v" ]; then echo "  · $$k — not set"; else echo "  ✓ $$k"; fi; done; \

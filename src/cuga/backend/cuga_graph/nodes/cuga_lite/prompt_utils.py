@@ -4,7 +4,6 @@ Prompt utilities for CugaLite - handles prompt creation and tool discovery.
 
 import functools
 import json
-import os
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
@@ -893,9 +892,12 @@ def create_mcp_prompt(
         few_shots_enabled: Unused (reserved for API compatibility).
     """
     processed_tools = []
-    # Graph passes "" when no DB instructions; still allow CLI/demo env (e.g. cuga start demo_crm).
+    # Graph passes "" when no DB instructions; still use the run's policies file
+    # written by the CLI (e.g. cuga start demo_crm).
     if not special_instructions:
-        special_instructions = os.getenv("CUGA_POLICIES_CONTENT", "")
+        from cuga.configurations.run_policies import read_run_policies
+
+        special_instructions = read_run_policies()
 
     for tool in tools:
         tool_name = tool.name if hasattr(tool, 'name') else str(tool)

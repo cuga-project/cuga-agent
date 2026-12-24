@@ -34,9 +34,19 @@ def get_embedding_config() -> Dict[str, Any]:
         "provider": getattr(emb, "provider", "local"),
         "model": getattr(emb, "model", "BAAI/bge-small-en-v1.5"),
         "dim": getattr(emb, "dim", 384),
-        "base_url": (getattr(emb, "base_url", None) or "").strip() or None,
-        "api_key": (getattr(emb, "api_key", None) or "").strip() or None,
+        "base_url": _resolve_ref(getattr(emb, "base_url", None)),
+        "api_key": _resolve_ref(getattr(emb, "api_key", None)),
     }
+
+
+def _resolve_ref(value: Any) -> Optional[str]:
+    """``value`` stripped, with a db:// / vault:// / aws:// / env:// reference resolved now."""
+    text = str(value or "").strip()
+    if "://" in text and text.split("://", 1)[0] in ("db", "vault", "aws", "env"):
+        from cuga.backend.secrets import resolve_secret
+
+        text = (resolve_secret(text) or "").strip()
+    return text or None
 
 
 def get_embedding_dimension(

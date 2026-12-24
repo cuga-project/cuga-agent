@@ -26,6 +26,15 @@ def _apply_base_test_env_defaults() -> None:
         "DYNACONF_SERVER_PORTS__DIGITAL_SALES_API",
         str(settings.server_ports.digital_sales_api),
     )
+    # mcp_servers.yaml reads the whole URL through env://.
+    port = os.environ["DYNACONF_SERVER_PORTS__DIGITAL_SALES_API"]
+    os.environ["E2E_DIGITAL_SALES_OPENAPI_URL"] = f"http://localhost:{port}/openapi.json"
+    # mcp_servers_crm*.yaml.
+    ports = settings.server_ports
+    os.environ.setdefault("E2E_CRM_API_OPENAPI_URL", f"http://localhost:{ports.crm_api}/openapi.json")
+    os.environ.setdefault("E2E_FILESYSTEM_MCP_URL", f"http://localhost:{ports.filesystem_mcp}/sse")
+    if email_port := os.environ.get("DYNACONF_SERVER_PORTS__EMAIL_MCP"):
+        os.environ.setdefault("E2E_EMAIL_MCP_URL", f"http://localhost:{email_port}/sse")
 
 
 class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):

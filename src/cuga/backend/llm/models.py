@@ -3,8 +3,10 @@ import math
 import re
 import threading
 import weakref
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
-from typing import Dict, Any, Optional, Mapping, TYPE_CHECKING
+from typing import Dict, Any, Iterator, Optional, Mapping, TYPE_CHECKING
 from urllib.parse import urlsplit
 import hashlib
 import json
@@ -22,6 +24,7 @@ from cuga.backend.cuga_graph.utils.token_counter import ensure_model_context_pro
 from cuga.backend.llm.load_test_mock import clone_load_test_mock_chat_model, is_mock_llm_enabled
 from cuga.backend.secrets import resolve_secret
 from cuga.backend.utils.consts import LOCAL_ORCHESTRATE_URL
+from cuga.backend.utils.settings_flags import as_flag
 from cuga.config import DEFAULT_LLM_HTTP_TIMEOUT, settings
 
 # weakref.ref(loop) on watsonx APIClient for the loop the async httpx client is for.
@@ -488,16 +491,100 @@ def _resolve_max_tokens_from_llm_cfg(llm_cfg: Mapping[str, Any], toml_default: i
     return value
 
 
-_current_llm_override: Optional[Dict[str, Any]] = None
+# Task-local, so one agent's llm_config never changes the model another agent's run sees.
+_current_llm_override: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
+    "cuga_current_llm_override", default=None
+)
 
 
 def get_current_llm_override() -> Optional[Dict[str, Any]]:
-    return _current_llm_override
+    return _current_llm_override.get()
 
 
 def set_current_llm_override(override: Optional[Dict[str, Any]]) -> None:
-    global _current_llm_override
-    _current_llm_override = override
+    _current_llm_override.set(override)
+
+
+def _main_loop_platform(llm_cfg: Dict[str, Any]) -> str:
+    """The platform :func:`create_llm_from_config` builds the agent's main model on.
+
+    With ``secrets.mode = "local"`` (or ``force_env``) it is the platform of the model file
+    (``agent.code.model.platform``), not the provider saved in ``llm_cfg``.
+    """
+    platform = str(llm_cfg.get("provider") or "openai")
+    secrets_cfg = getattr(settings, "secrets", None)
+    use_env = secrets_cfg and (
+        getattr(secrets_cfg, "force_env", False) or getattr(secrets_cfg, "mode", "local") == "local"
+    )
+    if use_env:
+        try:
+            code_model = settings.agent.code.model
+            toml_platform = code_model.get("platform") if hasattr(code_model, "get") else None
+        except Exception:
+            toml_platform = None
+        if toml_platform:
+            platform = str(toml_platform)
+    return platform
+
+
+def llm_override_for_config(llm_cfg: Any) -> Optional[Dict[str, Any]]:
+    """The model and disable_ssl override an agent's ``llm_config`` gives roles that build their own model.
+
+    ``provider`` (the platform the agent's main model really runs on) is kept so
+    :meth:`LLMManager.get_model` applies the override only to roles on that platform.
+    Returns None when ``secrets.force_env`` is set, when the agent has its own ``base_url`` (the
+    endpoint is not copied to the roles), or when there is nothing to override.
+    """
+    if not isinstance(llm_cfg, dict):
+        return None
+    if bool(getattr(getattr(settings, "secrets", None), "force_env", False)):
+        return None
+    if str(llm_cfg.get("base_url") or "").strip():
+        return None
+    override: Dict[str, Any] = {}
+    model = str(llm_cfg.get("model") or "").strip()
+    if model:
+        override["model"] = model
+    if as_flag(llm_cfg.get("disable_ssl"), False):
+        override["disable_ssl"] = True
+    if override:
+        override["provider"] = _main_loop_platform(llm_cfg)
+    return override or None
+
+
+@contextmanager
+def llm_override_scope(llm_cfg: Any) -> Iterator[None]:
+    """Apply an agent's ``llm_config`` override inside the block, then restore the previous one."""
+    token = _current_llm_override.set(llm_override_for_config(llm_cfg))
+    try:
+        yield
+    finally:
+        _current_llm_override.reset(token)
+
+
+# Platforms that read settings.llm.model_name -> fallback model name (None: no default).
+_DEFAULT_MODEL_NAMES: Dict[str, Optional[str]] = {
+    "openai": "gpt-4o",
+    "groq": "openai/gpt-oss-20b",
+    "wxo": "watsonx/openai/gpt-oss-120b",
+    "watsonx": "meta-llama/llama-4-maverick-17b-128e-instruct-fp8",
+    "azure": "gpt-4o",
+    "google-genai": "gemini-1.5-pro",
+    "openrouter": "anthropic/claude-3.5-sonnet",
+    "minimax": "MiniMax-M3",
+    "litellm": "gpt-4o",
+    "rits": None,
+}
+_PLATFORMS_USING_LLM_MODEL_NAME = frozenset(_DEFAULT_MODEL_NAMES)
+
+
+def _configured_llm_setting(key: str) -> str:
+    """Return ``settings.llm.<key>`` as a stripped string; empty when unset."""
+    try:
+        value = settings.llm.get(key)
+    except Exception:
+        return ""
+    return str(value).strip() if value else ""
 
 
 class _ModelSettingsWrap:
@@ -893,151 +980,33 @@ class LLMManager:
         return hashlib.sha256(settings_str.encode()).hexdigest()
 
     def _get_model_name(self, model_settings: Dict[str, Any], platform: str) -> str:
-        """Get model name: config (JSON) first, then env, then TOML."""
+        """Model name: agent/UI ``model``, ``llm.model_name``, the model file, then the platform default."""
         config_model = model_settings.get("model")
         if config_model and str(config_model).strip():
             return str(config_model).strip()
         toml_model_name = model_settings.get('model_name')
 
-        if platform == "openai":
-            # For OpenAI, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback
-                default_model = "gpt-4o"
-                logger.info(f"No model_name specified, using default: {default_model}")
-                return default_model
-        elif platform == "groq":
-            # For Groq, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for Groq: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback
-                default_model = "openai/gpt-oss-20b"
-                logger.info(f"No model_name specified, using default: {default_model}")
-                return default_model
-        elif platform == "wxo":
-            # For watsonx Orchestrate, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for wxO: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback
-                default_model = "watsonx/openai/gpt-oss-120b"
-                logger.info(f"No model_name specified, using default: {default_model}")
-                return default_model
-        elif platform == "watsonx":
-            # For WatsonX, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for WatsonX: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback for WatsonX
-                default_model = "meta-llama/llama-4-maverick-17b-128e-instruct-fp8"
-                logger.info(f"No model_name specified for WatsonX, using default: {default_model}")
-                return default_model
-        elif platform == "azure":
-            # For Azure, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for Azure: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback for Azure
-                default_model = "gpt-4o"
-                logger.info(f"No model_name specified for Azure, using default: {default_model}")
-                return default_model
-        elif platform == "google-genai":
-            # For Google GenAI, check environment variables
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for Google GenAI: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                # Default fallback for Google GenAI
-                default_model = "gemini-1.5-pro"
-                logger.info(f"No model_name specified for Google GenAI, using default: {default_model}")
-                return default_model
-        elif platform == "openrouter":
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for OpenRouter: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                default_model = "anthropic/claude-3.5-sonnet"
-                logger.info(f"No model_name specified for OpenRouter, using default: {default_model}")
-                return default_model
-        elif platform == "minimax":
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for MiniMax: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                default_model = "MiniMax-M3"
-                logger.info(f"No model_name specified for MiniMax, using default: {default_model}")
-                return default_model
-        elif platform == "litellm":
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for LiteLLM: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML: {toml_model_name}")
-                return toml_model_name
-            else:
-                default_model = "gpt-4o"
-                logger.info(f"No model_name specified for LiteLLM, using default: {default_model}")
-                return default_model
-        elif platform == "rits":
-            env_model_name = os.environ.get('MODEL_NAME')
-            if env_model_name:
-                logger.info(f"Using MODEL_NAME from environment for RITS: {env_model_name}")
-                return env_model_name
-            elif toml_model_name:
-                logger.debug(f"Using model_name from TOML for RITS: {toml_model_name}")
-                return toml_model_name
-            else:
-                raise ValueError(
-                    "model_name must be specified for platform rits "
-                    "(set MODEL_NAME env var or model_name in the TOML)"
-                )
-        else:
+        if platform not in _PLATFORMS_USING_LLM_MODEL_NAME:
             # For other platforms, use TOML or default
             if toml_model_name:
                 return toml_model_name
-            else:
-                raise ValueError(f"model_name must be specified for platform: {platform}")
+            raise ValueError(f"model_name must be specified for platform: {platform}")
+
+        configured_model_name = _configured_llm_setting("model_name")
+        if configured_model_name:
+            logger.debug(f"Using llm.model_name from settings for {platform}: {configured_model_name}")
+            return configured_model_name
+        if toml_model_name:
+            logger.debug(f"Using model_name from TOML for {platform}: {toml_model_name}")
+            return toml_model_name
+        default_model = _DEFAULT_MODEL_NAMES.get(platform)
+        if default_model is None:
+            raise ValueError(
+                f"model_name must be specified for platform {platform} "
+                "(set llm.model_name in settings or model_name in the model file)"
+            )
+        logger.info(f"No model_name specified for {platform}, using default: {default_model}")
+        return default_model
 
     def _get_api_version(self, model_settings: Dict[str, Any], platform: str) -> str:
         """Get API version with environment variable override support"""
@@ -1244,45 +1213,11 @@ class LLMManager:
     def _get_ssl_verify(self, model_settings: Dict[str, Any]) -> "bool | str":
         """Return the ssl verify value for httpx / litellm clients.
 
-        Priority:
-        1. disable_ssl flag (model_settings or CUGA_DISABLE_SSL env) → False
-        2. ssl_ca_bundle in model_settings → cert path string
-        3. CUGA_SSL_CA_BUNDLE env var → cert path string
-        4. settings.connections.ssl_ca_bundle (TOML) → cert path string
-        5. OPENAI_SSL_VERIFY=false env var → False
-        6. Default → True
+        Order: ``context_window.resolve_ssl_verify``.
         """
-        disable_ssl = model_settings.get("disable_ssl") or os.environ.get("CUGA_DISABLE_SSL", "").lower() in (
-            "true",
-            "1",
-            "yes",
-        )
-        if disable_ssl:
-            return False
+        from cuga.backend.llm.context_window import resolve_ssl_verify
 
-        # Explicit verify=false via legacy env var
-        if os.environ.get("OPENAI_SSL_VERIFY", "true").lower() in ("false", "0", "no"):
-            return False
-
-        # Per-model CA bundle from config dict
-        ca_bundle = model_settings.get("ssl_ca_bundle")
-        if ca_bundle and str(ca_bundle).strip():
-            return str(ca_bundle).strip()
-
-        # Global env var override
-        env_bundle = os.environ.get("CUGA_SSL_CA_BUNDLE", "").strip()
-        if env_bundle:
-            return env_bundle
-
-        # Global TOML setting via dynaconf
-        try:
-            toml_bundle = settings.connections.ssl_ca_bundle
-            if toml_bundle and str(toml_bundle).strip():
-                return str(toml_bundle).strip()
-        except Exception:
-            pass
-
-        return True
+        return resolve_ssl_verify(model_settings, getattr(settings, "connections", None))
 
     def _get_http_timeout(self, model_settings: Dict[str, Any]) -> float:
         """Return HTTP timeout (seconds) for OpenAI, Azure, OpenRouter, and LiteLLM clients.
@@ -1292,28 +1227,15 @@ class LLMManager:
 
         Priority:
         1. timeout in model_settings (per-agent TOML)
-        2. CUGA_LLM_HTTP_TIMEOUT env var
-        3. LLM_HTTP_TIMEOUT env var
-        4. settings.connections.llm_http_timeout (TOML)
-        5. Default (_DEFAULT_LLM_HTTP_TIMEOUT)
+        2. settings.connections.llm_http_timeout
+        3. Default (_DEFAULT_LLM_HTTP_TIMEOUT)
         """
         per_model = _parse_timeout(model_settings.get("timeout"))
         if per_model is not None:
             return per_model
-
-        for env_var in ("CUGA_LLM_HTTP_TIMEOUT", "LLM_HTTP_TIMEOUT"):
-            env_val = _parse_timeout(os.environ.get(env_var))
-            if env_val is not None:
-                logger.debug(f"Using {env_var} from environment: {env_val}")
-                return env_val
-
-        try:
-            toml_timeout = _parse_timeout(settings.connections.llm_http_timeout)
-            if toml_timeout is not None:
-                return toml_timeout
-        except (AttributeError, TypeError) as exc:
-            logger.debug(f"Could not read connections.llm_http_timeout from settings: {exc}")
-
+        configured = _parse_timeout(getattr(getattr(settings, "connections", None), "llm_http_timeout", None))
+        if configured is not None:
+            return configured
         return _DEFAULT_LLM_HTTP_TIMEOUT
 
     def _is_reasoning_model(self, model_name: str) -> bool:
@@ -1584,14 +1506,11 @@ class LLMManager:
                 keys=("frequency_penalty", "presence_penalty", "stop"),
                 include_extra=True,
             )
-            # REASONING_EFFORT env override, mirroring MODEL_NAME/RITS_BASE_URL:
-            # lets a run switch effort without editing the profile. Supported
-            # values differ per model — RITS rejects an unsupported level with a
-            # 400 naming the ones it accepts.
-            env_effort = os.environ.get("REASONING_EFFORT")
-            if env_effort:
-                rits_params["reasoning_effort"] = env_effort
-                logger.info(f"Using REASONING_EFFORT from environment: {env_effort}")
+            # Supported values differ per model; RITS rejects an unsupported level with a 400.
+            configured_effort = _configured_llm_setting("reasoning_effort")
+            if configured_effort:
+                rits_params["reasoning_effort"] = configured_effort
+                logger.info(f"Using llm.reasoning_effort from settings: {configured_effort}")
             # Reasoning-preserving subclass, as the openai/openrouter/minimax
             # branches use: plain ChatOpenAI discards the provider's reasoning
             # field during message conversion.
@@ -1836,7 +1755,13 @@ class LLMManager:
         Args:
             model_settings: Model configuration dictionary (must contain max_tokens)
         """
-        override = get_current_llm_override()
+        override = dict(get_current_llm_override() or {})
+        provider = override.pop("provider", None)
+        if provider and str(provider).lower() != str(model_settings.get("platform") or "").lower():
+            # The agent's model runs on another platform: the role keeps its own model and connection,
+            # including certificate checks (connections.disable_ssl turns them off for every call).
+            override.pop("model", None)
+            override.pop("disable_ssl", None)
         if override:
             to_dict = getattr(model_settings, "to_dict", None)
             d = (to_dict() if callable(to_dict) else dict(model_settings)).copy()

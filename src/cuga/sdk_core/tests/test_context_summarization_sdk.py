@@ -1137,13 +1137,13 @@ ENTITY_2000: risk 0.67 -> 0.95 (escalation required)""",
         import os
         from cuga.config import settings
 
-        original_config = os.environ.get("AGENT_SETTING_CONFIG")
+        original_config = os.environ.get("DYNACONF_LLM__MODEL_FILE")
         original_enabled = settings.context_summarization.enabled
         original_fraction = settings.context_summarization.trigger_fraction
         original_keep = settings.context_summarization.keep_last_n_messages
 
         try:
-            os.environ["AGENT_SETTING_CONFIG"] = "settings.watsonx.toml"
+            os.environ["DYNACONF_LLM__MODEL_FILE"] = "settings.watsonx.toml"
             os.environ["DYNACONF_CONTEXT_SUMMARIZATION__ENABLED"] = "true"
             os.environ["DYNACONF_CONTEXT_SUMMARIZATION__TRIGGER_FRACTION"] = "0.75"
             os.environ["DYNACONF_CONTEXT_SUMMARIZATION__KEEP_LAST_N_MESSAGES"] = "5"
@@ -1177,9 +1177,9 @@ ENTITY_2000: risk 0.67 -> 0.95 (escalation required)""",
 
         finally:
             if original_config:
-                os.environ["AGENT_SETTING_CONFIG"] = original_config
-            elif "AGENT_SETTING_CONFIG" in os.environ:
-                del os.environ["AGENT_SETTING_CONFIG"]
+                os.environ["DYNACONF_LLM__MODEL_FILE"] = original_config
+            elif "DYNACONF_LLM__MODEL_FILE" in os.environ:
+                del os.environ["DYNACONF_LLM__MODEL_FILE"]
             os.environ["DYNACONF_CONTEXT_SUMMARIZATION__ENABLED"] = str(original_enabled).lower()
             os.environ["DYNACONF_CONTEXT_SUMMARIZATION__TRIGGER_FRACTION"] = str(original_fraction)
             os.environ["DYNACONF_CONTEXT_SUMMARIZATION__KEEP_LAST_N_MESSAGES"] = str(original_keep)

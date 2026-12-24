@@ -2141,8 +2141,8 @@ class KnowledgeEngine:
                 logger.warning(
                     "use_gpu=True with CUDA engaged but max_ingest_workers=%d. "
                     "An H100/A100 fits ~8-14 Docling workers; raise "
-                    "knowledge.engine.max_ingest_workers (or set ``CUGA_MAX_INGEST_WORKERS`` "
-                    "env) to amortize GPU. Keep at 2-4 on T4 / MIG / shared GPUs.",
+                    "knowledge.engine.max_ingest_workers (env "
+                    "DYNACONF_KNOWLEDGE__ENGINE__MAX_INGEST_WORKERS) to amortize GPU. Keep at 2-4 on T4 / MIG / shared GPUs.",
                     config.max_ingest_workers,
                 )
 

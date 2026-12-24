@@ -1,6 +1,9 @@
-"""MCP server for documentation search and analysis tools."""
+"""MCP server for documentation search and analysis tools.
 
-import os
+Options: ``--large-page-chars``, ``--timeout``.
+"""
+
+import argparse
 import re
 from urllib.parse import urlparse
 
@@ -19,7 +22,13 @@ load_dotenv()
 mcp = FastMCP("Docs MCP Server")
 
 EXCLUDED_TAGS = {"nav", "footer", "header", "aside", "form", "iframe", "noscript", "script", "style"}
-LARGE_PAGE_CHARS = int(os.getenv("DOCSEARCH_LARGE_PAGE_CHARS", "100000"))
+DEFAULT_LARGE_PAGE_CHARS = 100_000
+DEFAULT_TIMEOUT_S = 15
+
+
+# main() overrides these from the command line.
+LARGE_PAGE_CHARS = DEFAULT_LARGE_PAGE_CHARS
+TIMEOUT_S = DEFAULT_TIMEOUT_S
 
 _UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -42,7 +51,7 @@ def _html_to_md(html: str) -> str:
 
 
 async def _fetch_single_page(url: str) -> str:
-    timeout_ms = int(os.getenv("DOCSEARCH_TIMEOUT", "15")) * 1000
+    timeout_ms = TIMEOUT_S * 1000
     from playwright.async_api import async_playwright
 
     async with async_playwright() as p:
@@ -285,6 +294,46 @@ def filter_grep(
 # Main entry point
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {text}")
+    return value
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Docs MCP server (demo tool).")
+    parser.add_argument(
+        "--large-page-chars",
+        type=_positive_int,
+        default=None,
+        help=f"Summarize pages longer than this many characters (default {DEFAULT_LARGE_PAGE_CHARS}).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=_positive_int,
+        default=None,
+        help=f"Page load timeout in seconds (default {DEFAULT_TIMEOUT_S}).",
+    )
+    return parser.parse_args(argv)
+
+
+def configure(large_page_chars: int | None = None, timeout: int | None = None) -> None:
+    """Apply command-line values; an omitted value keeps the default."""
+    global LARGE_PAGE_CHARS, TIMEOUT_S
+    if large_page_chars is not None:
+        LARGE_PAGE_CHARS = large_page_chars
+    if timeout is not None:
+        TIMEOUT_S = timeout
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    configure(large_page_chars=args.large_page_chars, timeout=args.timeout)
     port = getattr(settings.server_ports, "docs_mcp", 8113)
     mcp.run(transport="sse", host="127.0.0.1", port=port)
+
+
+if __name__ == "__main__":
+    main()

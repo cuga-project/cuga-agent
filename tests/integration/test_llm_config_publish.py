@@ -87,7 +87,7 @@ def _vault_settings_module_stub():
                 }
             )
         ),
-        connections=SimpleNamespace(ssl_ca_bundle=None, llm_http_timeout=None),
+        connections=SimpleNamespace(disable_ssl=None, ssl_ca_bundle=None, llm_http_timeout=None),
     )
 
 

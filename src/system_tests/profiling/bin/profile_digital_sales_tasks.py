@@ -167,11 +167,11 @@ class DigitalSalesProfiler:
     def _create_test_instance(self, config: str, mode: str) -> BaseTestServerStream:
         """Create a test instance with specific configuration"""
         test_env_vars = {
-            "AGENT_SETTING_CONFIG": config,
+            "DYNACONF_LLM__MODEL_FILE": config,
             "DYNACONF_FEATURES__CUGA_MODE": mode,
             "DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING": "true",
-            # Treat MODEL_NAME like other envs: set or unset explicitly
-            "MODEL_NAME": os.environ.get("MODEL_NAME"),
+            # Treat the model name like other envs: set or unset explicitly
+            "DYNACONF_LLM__MODEL_NAME": os.environ.get("DYNACONF_LLM__MODEL_NAME"),
         }
 
         class TestInstance(BaseTestServerStream):
@@ -765,11 +765,13 @@ def load_config(config_file: str = None) -> Optional[Dynaconf]:
 
 async def main():
     """Main function"""
-    # Debug: Print MODEL_NAME environment variable at startup
-    if "MODEL_NAME" in os.environ:
-        print(f"[DEBUG] MODEL_NAME environment variable detected: {os.environ['MODEL_NAME']}")
+    # Debug: Print the model name environment variable at startup
+    if "DYNACONF_LLM__MODEL_NAME" in os.environ:
+        print(
+            f"[DEBUG] DYNACONF_LLM__MODEL_NAME environment variable detected: {os.environ['DYNACONF_LLM__MODEL_NAME']}"
+        )
     else:
-        print("[DEBUG] MODEL_NAME environment variable not set")
+        print("[DEBUG] DYNACONF_LLM__MODEL_NAME environment variable not set")
 
     parser = argparse.ArgumentParser(
         description='Profile digital sales tasks with different configurations',

@@ -99,8 +99,8 @@ class ManagerProcess:
 
         # Set environment variable for manager mode
         env = os.environ.copy()
-        env["CUGA_MANAGER_MODE"] = "true"
-        env["CUGA_THREAD_WORKSPACE_SEED"] = "ci"
+        env["CUGA_INTERNAL_MANAGER_MODE"] = "true"
+        env["CUGA_INTERNAL_THREAD_WORKSPACE_SEED"] = "ci"
 
         # Create log file in tests/system directory
         self.log_file = Path(__file__).parent / "manager.logs"
@@ -227,7 +227,7 @@ def test_agent_config():
             }
         ],
         "llm": {
-            "model": os.environ.get("MODEL_NAME") or "openai/gpt-oss-120b",
+            "model": os.environ.get("DYNACONF_LLM__MODEL_NAME") or "openai/gpt-oss-120b",
             "temperature": 0.1,
         },
     }
@@ -259,7 +259,7 @@ def test_agent_config_with_partial_tools():
             },
         ],
         "llm": {
-            "model": os.environ.get("MODEL_NAME") or "openai/gpt-oss-120b",
+            "model": os.environ.get("DYNACONF_LLM__MODEL_NAME") or "openai/gpt-oss-120b",
             "temperature": 0.1,
         },
     }

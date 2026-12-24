@@ -1,7 +1,8 @@
 """OpenSandbox executor — provides a persistent sandbox for shell command execution.
 
 OpenSandbox is a remote sandbox service (https://github.com/alibaba/OpenSandbox).
-Requires an OpenSandbox server running at OPEN_SANDBOX_DOMAIN (default: localhost:8080).
+Requires an OpenSandbox server at ``skills.opensandbox_domain`` (env ``OPEN_SANDBOX_DOMAIN``;
+default: localhost:8080).
 
 The executor does NOT run agent Python code — that runs locally with full tool access.
 It provides sandbox tools injected into the agent's local execution context:
@@ -116,10 +117,14 @@ class OpenSandboxExecutor(RemoteExecutor):
     # Sandbox lifecycle                                                    #
     # ------------------------------------------------------------------ #
 
-    def _get_connection_config(self):
+    async def _get_connection_config(self):
         from opensandbox.config import ConnectionConfig  # type: ignore[import]
 
-        domain = getattr(_cfg(), "opensandbox_domain", None) or "localhost:8080"
+        from cuga.backend.secrets import resolve_store_reference  # db://, vault://, aws:// resolve at use
+
+        # A store lookup blocks (db:// waits on a worker thread), so keep it off the event loop.
+        configured = getattr(_cfg(), "opensandbox_domain", None)
+        domain = await asyncio.to_thread(resolve_store_reference, configured) or "localhost:8080"
         return ConnectionConfig(domain=domain)
 
     async def _get_or_create_interpreter(self, thread_id: Optional[str] = None) -> Any:
@@ -148,7 +153,7 @@ class OpenSandboxExecutor(RemoteExecutor):
             timeout_s = int(getattr(cfg, "opensandbox_timeout_seconds", 600))
             python_version = getattr(cfg, "opensandbox_python_version", "3.11")
             entrypoint = getattr(cfg, "opensandbox_entrypoint", "/opt/opensandbox/code-interpreter.sh")
-            conn = self._get_connection_config()
+            conn = await self._get_connection_config()
 
             sandbox = await Sandbox.create(
                 image,
@@ -199,11 +204,7 @@ class OpenSandboxExecutor(RemoteExecutor):
         from opensandbox.models import WriteEntry  # type: ignore[import]
         from cuga.backend.skills.loader import discover_skills
 
-        resolved_folder = (
-            cuga_folder
-            or (os.getenv("CUGA_FOLDER") or "").strip()
-            or (settings.policy.cuga_folder or "").strip()
-        )
+        resolved_folder = cuga_folder or (settings.policy.cuga_folder or "").strip()
         skill_entries = discover_skills(resolved_folder or None)
 
         entries_by_path: dict[str, WriteEntry] = {}
