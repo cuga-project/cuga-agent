@@ -51,7 +51,7 @@ The project is licensed under Apache-2.0 (`LICENSE`, `NOTICE`). The `Licenses` w
 
 ## Libraries that send telemetry
 
-Spans of every library in the process leave through CUGA's exporter. When you add or upgrade a library that contains OpenTelemetry code, or `test_reviewed_libraries.py` fails, follow [Telemetry libraries](docs/contributing/telemetry-libraries.md). New library: the full checklist. Upgrade of a library in `REVIEWED`: run the leak cases and read the release notes for telemetry changes. Never change a library's settings to stop a leak.
+With `observability.tracing = "otel"`, spans of every library in the process leave through CUGA's exporter. When you add or upgrade a library that contains OpenTelemetry code, or `test_reviewed_libraries.py` fails, follow [Telemetry libraries](docs/contributing/telemetry-libraries.md). New library: the full checklist. Upgrade of a library in `REVIEWED`: run the leak cases and read the release notes for telemetry changes. Never change a library's settings to stop a leak.
 
 ## Lazy imports — rules for new code and tests
 

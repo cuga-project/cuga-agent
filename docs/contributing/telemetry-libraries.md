@@ -8,7 +8,7 @@ With `observability.tracing = "otel"`, CUGA sets the global tracer provider of t
 
 `src/cuga/backend/observability/otel/export.py` filters spans while `capture_message_content` is off, in two ways:
 
-- **FastMCP, the MCP SDK and the A2A SDK: an allowed list** (`_ALLOWED`). They write spans as soon as there is a provider, so nobody asked for these spans. Every attribute that is not on the list is held back, numbers too, also one that the application puts on such a span. A useful new attribute stays missing until someone adds it.
+- **FastMCP, the MCP SDK and the A2A SDK: an allowed list** (`_ALLOWED`). They write spans as soon as there is a provider, so nobody asked for these spans. Every attribute that is not on the list is held back, numbers too. Nobody is told about a new attribute: it stays missing until someone adds it. The list also covers spans that an application creates with FastMCP's `get_tracer` or A2A's `trace_function`, and what LiteLLM writes on the active FastMCP span when the application calls a model inside a FastMCP tool (model name, token counts, cost). To keep attributes, use a tracer of your own.
 - **All other spans: a list of known attributes to remove.** It knows names, not meanings: a new library, or a new attribute in a library that we know, passes until someone adds it. Most of these libraries write spans only when the application turns them on. ACP and Evolve need no switch either, but they write only names, counts and IDs.
 
 Four principles:
@@ -35,7 +35,7 @@ uv run --all-extras pytest tests/unit/otel/test_export.py
 uv run --all-extras pytest tests/e2e/otel -m otel_collector
 ```
 
-If the release notes name a new span or attribute, do the full checklist for it. For FastMCP, MCP and A2A, `test_every_attribute_that_fastmcp_mcp_and_a2a_write_is_known` names new attributes: add each one to its lists, and to `_ALLOWED` only if it cannot hold private data.
+If the release notes name a new span or attribute, do the full checklist for it.
 
 ## Checklist for a new library
 
@@ -59,7 +59,7 @@ Write the reason in `REVIEWED` and leave the cases empty when one of these is tr
 
 These can send private text with capture off. We accept them; do not work around them in an unrelated change.
 
-- **Library versions that CI has not tested.** CI tests the versions in `uv.lock`. `pyproject.toml` allows others, and a new version can write a new attribute. FastMCP, MCP and A2A are safe from this as long as the names of their tracers stay the same.
+- **Library versions that CI has not tested.** CI tests the versions in `uv.lock`. `pyproject.toml` allows others, and a new version can write a new attribute. For FastMCP, MCP and A2A the allowed list holds a new attribute back, but a new tracer name gets only the general list (a2a-sdk 1.4.1 has an opt-in one, `a2a-python-sdk.otel`).
 - **Metrics of libraries.** They are not filtered. LiteLLM's metrics, when the application turns them on, hold response headers and can hold user data and tool data.
 - **A tracer provider that the host application or a library set before CUGA.** CUGA uses it as it is and does not filter it. A warning in the log says so.
 - **An application that starts OpenLit itself** next to `tracing = "otel"`. CUGA refuses its own `openlit` setting then, but it cannot see the application's call. The same holds for the `opentelemetry-instrumentation-*` packages.
