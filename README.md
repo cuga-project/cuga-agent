@@ -11,7 +11,7 @@
 
 CUGA turns business requests into actions across your applications, APIs, and documents. Deploy in your private cloud or prepare an air-gapped environment, enforce fine-grained execution policies, and use open models on infrastructure you control. Connect your tools, configure your workflows, and optimize inference for your workload.
 
-**[Get started](#quick-install)** · **[Documentation](https://docs.cuga.dev)** · **[Python SDK](#build-with-the-python-sdk)** · **[Deploy on Kubernetes](deployment/README.md)**
+**[Get started](#quick-install)** · **[Build with an AI assistant](#build-with-an-ai-coding-assistant)** · **[Documentation](https://docs.cuga.dev)** · **[Python SDK](#build-with-the-python-sdk)** · **[Deploy on Kubernetes](deployment/README.md)**
 
 **[CUGA Apps](https://github.com/cuga-project/cuga-apps)** · **[CUGA Harness Kit](https://github.com/cuga-project/cuga-harness-kit)** · **[Discord](https://discord.gg/PN3Zdq4dEd)**
 
@@ -23,26 +23,52 @@ English · [简体中文](docs/readme/README.zh-CN.md)
 
 ## Quick install
 
-Use **Python 3.12** and [uv](https://docs.astral.sh/uv/getting-started/installation/). CUGA supports Python 3.11.5 to 3.14; we recommend 3.12.
+Using Claude Code, Cursor, Codex, or Bob? [Let your coding assistant set up CUGA](#build-with-an-ai-coding-assistant). To install it yourself, follow these steps.
+
+Install CUGA from [PyPI](https://pypi.org/project/cuga/). Use Python 3.11.5 to 3.14 (we recommend 3.12) and [uv](https://docs.astral.sh/uv/getting-started/installation/). You do not need to clone this repository to use CUGA.
 
 ```bash
-git clone https://github.com/cuga-project/cuga-agent.git
-cd cuga-agent
-uv sync --python 3.12
-test -f .env || cp .env.example .env
+uv init my-cuga-app --python 3.12
+cd my-cuga-app
+uv add cuga
+echo ".env" >> .gitignore   # keep your API key out of git
 ```
 
 <a id="llm-configuration---advanced-options"></a>
 
-Set your provider, model, and credentials in `.env`. See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for supported providers.
+Create a `.env` file in the project folder with your provider, model, and credentials. For example, for OpenAI:
+
+```dotenv
+AGENT_SETTING_CONFIG=settings.openai.toml
+OPENAI_API_KEY=your-api-key
+MODEL_NAME=your-model-name
+```
+
+See [model configuration](docs/readme/configuration-guide.md#supported-platforms) for other providers. Then start the server:
 
 ```bash
 uv run cuga start manager --crm
 ```
 
-Open `/manage` at the local URL printed by the CLI. Try the CRM tools, configure policies, and test a draft before publishing. [More source and demo options](#develop-from-source).
+Open `/manage` at the local URL printed by the CLI. Try the CRM tools, configure policies, and test a draft before publishing. To use CUGA from your own Python code instead, see the [Python SDK](#build-with-the-python-sdk).
 
-Prefer to try it in your browser first? [Open the quickstart notebook in Colab](https://colab.research.google.com/github/cuga-project/cuga-agent/blob/main/docs/examples/colab/try_cuga.ipynb).
+Prefer to try it in your browser first? [Open the quickstart notebook in Colab](https://colab.research.google.com/github/cuga-project/cuga-agent/blob/main/docs/examples/colab/try_cuga.ipynb). To change CUGA itself, see [Develop from source](#develop-from-source).
+
+## Build with an AI coding assistant
+
+Open Claude Code, Cursor, Codex, or IBM Bob in your project folder and paste this prompt:
+
+```text
+Run `uv tool install --upgrade cuga-harness-kit`, then `cuga-harness-kit init` in this folder. Read and follow the full `using-cuga` skill.
+```
+
+[cuga-harness-kit](https://github.com/cuga-project/cuga-harness-kit) adds skills to your project that teach the assistant how to build with CUGA. The assistant then:
+
+1. Sets up your LLM provider, checks that the model responds, and installs CUGA if your project needs it.
+2. Asks what you want to build, and helps you choose between the Python SDK and the CUGA server.
+3. Helps you add tools, policies, knowledge, and multi-agent teams. For example, ask *"help me build a cuga tool"* or *"how do I add a policy"*.
+
+AI agents can also read the documentation as Markdown: start at [docs.cuga.dev/llms.txt](https://docs.cuga.dev/llms.txt).
 
 ## Automate enterprise work. Keep control.
 
@@ -99,7 +125,7 @@ Start with the [CRM demo](#develop-from-source), the [knowledge walkthrough](doc
 ## Develop from source
 
 <details>
-<summary>Clone the repository and run with uv</summary>
+<summary>Clone the repository to change CUGA, run its tests, or try the bundled examples</summary>
 
 Use **Python 3.12** and [uv](https://docs.astral.sh/uv/getting-started/installation/). [uv manages the project environment automatically](https://docs.astral.sh/uv/guides/projects/#running-commands), so you can run commands with `uv run` without creating or activating an environment manually.
 
