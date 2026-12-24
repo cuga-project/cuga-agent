@@ -9,6 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from loguru import logger
 
 from cuga.backend.observability.otel import bootstrap
 
@@ -79,6 +80,7 @@ def test_sigterm_sends_the_waiting_data(run_python, otel_on, tmp_path, receiver,
             "CUGA_LOGGING_DIR": str(tmp_path),
             "CUGA_TEST_ENV": "true",  # opens no browser
             "DYNACONF_POLICY__ENABLED": "false",  # it would download an embedding model
+            "DYNACONF_SERVER_PORTS__REGISTRY": "9",  # closed: do not read a registry that runs on this machine
         },
         exit_code=-15,
     )
@@ -108,23 +110,30 @@ async def test_flush_has_one_limit_for_all_and_does_not_block_the_loop(monkeypat
 
     ticker = asyncio.create_task(tick())
     start = time.monotonic()
-    await bootstrap.flush_otel()
-    seconds = time.monotonic() - start
-    ticker.cancel()
-    release.set()
+    try:
+        await asyncio.wait_for(bootstrap.flush_otel(), timeout=10)  # without the limit it would never return
+        seconds = time.monotonic() - start
+    finally:
+        ticker.cancel()
+        release.set()
     assert bootstrap.FLUSH_LIMIT_SECONDS <= seconds < 2.5
     assert ticks > 10
 
 
 async def test_a_failing_flush_does_not_stop_the_other_one(monkeypatch):
-    flushed = []
+    flushed, messages = [], []
 
     def fail():
         raise RuntimeError("no")
 
     monkeypatch.setattr(bootstrap, "_own_providers", [Provider(fail), Provider(lambda: flushed.append(True))])
-    await bootstrap.flush_otel()
+    handler = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    try:
+        await bootstrap.flush_otel()
+    finally:
+        logger.remove(handler)
     assert flushed == [True]
+    assert messages == ["Native OTel could not send the waiting data of Provider: no"]
 
 
 @pytest.mark.parametrize("host", ["tracer", "meter"])
