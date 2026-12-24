@@ -10,7 +10,19 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
-from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, Iterator, List, Optional, Set, Union
+from typing import (
+    Any,
+    AsyncGenerator,
+    AsyncIterator,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.tools import BaseTool, StructuredTool
@@ -38,6 +50,8 @@ class HookResult:
     answer: Optional[str] = (
         None  # on_user_message: answer without running the agent; before_reply: new answer
     )
+    # before_llm_call: text sent as the last message of this model call, after the history, and not kept
+    after_history: Optional[str] = None
 
 
 @dataclass
@@ -166,9 +180,12 @@ def _trace_result(span: Any, name: str, res: HookResult) -> None:
     if not span:
         return
     answer = res.answer if name in ("on_user_message", "before_reply") else None
-    output = {"outcome": _outcome(name, res.message, answer)}
+    after_history = res.after_history if name == "before_llm_call" else None
+    output = {"outcome": _outcome(name, res.message or after_history, answer)}
     if res.message:
         output["message"] = res.message
+    if after_history:
+        output["after_history"] = after_history  # said as well, in another place of the model call
     if answer is not None:
         output["answer"] = answer
     if res.details:
@@ -214,8 +231,8 @@ class HookRegistry:
     """Calls every hook in order and records one HookEvent per hook call."""
 
     # What this registry offers beyond the nine hooks, for hosts that need to know (a hook that must hear about a call
-    # that another hook stopped, or about a hook that raised).
-    FEATURES = frozenset({"tool_blocked", "failure_report"})
+    # that another hook stopped, or about a hook that raised, or one whose text belongs after the history).
+    FEATURES = frozenset({"tool_blocked", "failure_report", "after_history"})
 
     def __init__(self, hooks: Optional[List[AgentHooks]] = None):
         self.hooks: List[AgentHooks] = list(hooks or [])
@@ -299,6 +316,7 @@ class HookRegistry:
 
     def _call(self, name: str, summary: str, *args: Any) -> HookResult:
         messages: List[str] = []
+        later: List[str] = []  # before_llm_call: what the hooks want sent after the history
         details: List[Dict[str, Any]] = []
         answer: Optional[str] = None
         for hook in self.hooks:
@@ -322,13 +340,18 @@ class HookRegistry:
                 _trace_result(span, name, res)
             if res.message:
                 messages.append(res.message)
+            if res.after_history and name == "before_llm_call":
+                later.append(res.after_history)
             details.extend(res.details)
             if res.answer is not None and name in ("on_user_message", "before_reply"):
                 answer = res.answer  # before_reply: the next hook sees the rewritten answer
         message = "\n\n".join(messages) if messages else None
-        outcome = _outcome(name, message, answer)
-        self._emit(HookEvent(name, self._run().thread_id, summary, outcome, message, details, answer=answer))
-        return HookResult(message=message, details=details, answer=answer)
+        after_history = "\n\n".join(later) if later else None
+        # The event tells all that the hooks said, wherever the model is given it.
+        said = "\n\n".join(messages + later) or None
+        outcome = _outcome(name, said, answer)
+        self._emit(HookEvent(name, self._run().thread_id, summary, outcome, said, details, answer=answer))
+        return HookResult(message=message, details=details, answer=answer, after_history=after_history)
 
     # -- the nine hooks ------------------------------------------------------------------------------------------
     def session_start(self, thread_id: Optional[str]) -> None:
@@ -339,10 +362,20 @@ class HookRegistry:
         return self._call("on_user_message", message[:120], message, thread_id)
 
     def before_llm_call(self, thread_id: Optional[str] = None) -> Optional[str]:
-        message = self._call("before_llm_call", "model call", thread_id).message
+        """All that the hooks say before this model call, as one text for the system prompt. A caller that can
+        send text after the history asks ``before_llm_call_parts`` instead."""
+        system, after_history = self.before_llm_call_parts(thread_id)
+        return "\n\n".join(part for part in (system, after_history) if part) or None
+
+    def before_llm_call_parts(self, thread_id: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+        """What the hooks say before this model call, in two parts: the text for the end of the system prompt,
+        and the text that a hook wants sent after the history (``HookResult(after_history=...)``). The second
+        part is for this call only: the caller sends it as the last message and does not keep it."""
+        result = self._call("before_llm_call", "model call", thread_id)
         run = self._run()
         carried, run.carried = run.carried, []
-        return "\n\n".join(carried + ([message] if message else [])) or None
+        system = "\n\n".join(carried + ([result.message] if result.message else [])) or None
+        return system, result.after_history
 
     def after_llm_call(self, text: str) -> None:
         self._call("after_llm_call", text[:120], text)

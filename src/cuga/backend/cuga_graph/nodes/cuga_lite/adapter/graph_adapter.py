@@ -340,6 +340,14 @@ class AgentGraphAdapter(CoreGraphAdapter):
         return getattr(state, "pi", None)
 
     def prepare_system_content(self, state: Any, configurable: dict, base_prompt: str) -> str:
+        """The system prompt for a caller that has no place after the history: what a
+        hook wanted sent there ends the system prompt instead, so nothing a hook said is lost."""
+        content, after_history = self.prepare_call_content(state, configurable, base_prompt)
+        return content + "\n\n" + after_history if after_history else content
+
+    def prepare_call_content(
+        self, state: Any, configurable: dict, base_prompt: str
+    ) -> Tuple[str, Optional[str]]:
         if self._task_todos_ref:
             content = base_prompt + format_task_todos_system_block(self._task_todos_ref)
         else:
@@ -349,13 +357,16 @@ class AgentGraphAdapter(CoreGraphAdapter):
         if self._observed_tool_shapes:
             content += _format_observed_tool_shapes_block(self._observed_tool_shapes)
         # Lifecycle hooks (before_llm_call): hooks attached to the run may add text to the system
-        # prompt on every model call (e.g. a checklist or a reminder). No-op when the run has no hooks.
+        # prompt on every model call (e.g. a checklist or a reminder), and text that is sent after
+        # the history of this call (e.g. a state that is new on every call). No-op when the run has
+        # no hooks.
+        after_history = None
         hooks = (configurable or {}).get("cuga_hooks")
         if hooks:
-            extra = hooks.before_llm_call((configurable or {}).get("thread_id"))
+            extra, after_history = hooks.before_llm_call_parts((configurable or {}).get("thread_id"))
             if extra:
                 content += "\n\n" + extra
-        return content
+        return content, after_history
 
     def get_tools_needing_probing(self) -> frozenset[str]:
         return self._weak_schema_tool_names - self._observed_tool_shapes.keys()
@@ -654,6 +665,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
         budget_exhausted: bool,
         playbook_fired: bool,
         variables_addendum: str = "",
+        after_history: Optional[str] = None,
     ) -> Optional[Command]:
         """Function-calling turn: invoke with real message objects, route on ``tool_calls``.
 
@@ -706,6 +718,9 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 if isinstance(msgs[i], HumanMessage):
                     msgs[i] = msgs[i].model_copy(update={"content": _message_text(msgs[i]) + fc_addendum})
                     break
+        if after_history:
+            # Outbound only as well: what a hook wants sent after the history of this call.
+            msgs.append(HumanMessage(content=after_history))
         if budget_exhausted:
             # Outbound only as well.
             msgs.append(HumanMessage(content=TOOL_BUDGET_EXHAUSTED_INSTRUCTION))

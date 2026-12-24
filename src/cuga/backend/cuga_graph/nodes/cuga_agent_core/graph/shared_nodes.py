@@ -8,7 +8,8 @@ contains only logic that is identical across both graphs.
 Differences handled via hooks:
 - Few-shot messages: ``adapter.get_few_shot_messages``
 - Personal Instructions: ``adapter.get_pi``
-- System content augmentation (todos): ``adapter.prepare_system_content``
+- System content augmentation (todos) and text for after the history:
+  ``adapter.prepare_call_content``, by default ``adapter.prepare_system_content``
 - Variable storage key: ``adapter.get_variables_storage``
 - Activity tracker: ``adapter.get_tracker``
 - Langfuse: pass full LangGraph ``config`` into ``ainvoke`` (preserves parent run ids)
@@ -92,8 +93,10 @@ def create_call_model_node(
         active_model = configurable.get("llm") or base_model
 
         # ── System content (may be augmented, e.g. with todos) ─────────────
+        # ``after_history`` is text that the adapter wants sent after the history
+        # of this call: the last message of the call, never kept.
         base_prompt: str = getattr(state, "prepared_prompt", "") or ""
-        system_content: str = adapter.prepare_system_content(state, configurable, base_prompt)
+        system_content, after_history = adapter.prepare_call_content(state, configurable, base_prompt)
 
         # ── Variables summary (count toward context before summarization) ──
         var_manager = adapter.get_variable_manager(state)
@@ -129,6 +132,8 @@ def create_call_model_node(
         summarization_system_prompt = system_content + variables_addendum
         if playbook_guidance:
             summarization_system_prompt += f"\n\n## Task Guidance\n{playbook_guidance}"
+        if after_history:
+            summarization_system_prompt += f"\n\n{after_history}"  # sent with this call: it counts as well
 
         # ── Context summarisation ──────────────────────────────────────────
         effective_messages = await apply_context_summarization(
@@ -221,6 +226,11 @@ def create_call_model_node(
                 modified_messages.append(msg)
                 logger.warning("call_model: skipping message {} with unknown role: {}", i, msg_role)
 
+        if after_history:
+            # Outbound only, like the variables addendum: it is said anew for every
+            # call, so it must not accumulate in persisted history.
+            messages_for_model.append({"role": "user", "content": after_history})
+
         logger.info(
             "call_model: {} messages → model ({})",
             len(messages_for_model),
@@ -270,6 +280,8 @@ def create_call_model_node(
             budget_exhausted=budget_exhausted,
             playbook_fired=playbook_fired,
             variables_addendum=variables_addendum,
+            # Passed only when there is such text: an adapter that does not know it is called as before.
+            **({"after_history": after_history} if after_history else {}),
         )
         if fc_command is not None:
             return fc_command
