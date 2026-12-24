@@ -429,6 +429,9 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 # is. CUGA does not filter it, so it can send private text; a warning in the log says so.
 # "otel" cannot be combined with openlit (below) or advanced_features.langfuse_tracing: startup stops.
 # A change needs a restart. Where data goes: the standard OTEL_EXPORTER_OTLP_* variables (http/protobuf only).
+# A server that is stopped with SIGTERM sends the last data for at most 1.5 s and drops the rest, whatever
+# OTEL_EXPORTER_OTLP_TIMEOUT says. After Ctrl+C, the stop can take about 20 s (by default 10 s each for spans and
+# metrics) when the collector accepts the data and never answers.
 tracing = "off"  # Env: DYNACONF_OBSERVABILITY__TRACING
 openlit = false  # Enable OpenLit LLM observability via OpenTelemetry (OTLP). Requires: pip install cuga[observability]
 # Local OpenLit pricing.json path (airgapped). Empty = bundled asset under observability/assets/.
