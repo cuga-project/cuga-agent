@@ -6,6 +6,8 @@ Labels on #1189: `design-impact: high`, `design-review: needed`, areas configura
 llm-integrations, observability, tools-integrations
 Scope: `src/cuga/backend/observability/`, `src/cuga/settings.toml`, `src/cuga/sdk.py`,
 `src/cuga/backend/server/main.py`, `pyproject.toml`, and the instrumentation points listed per phase
+One-page overview: [`docs/design-reviews/native-otel/index.html`](../design-reviews/native-otel/index.html).
+GitHub shows only its source, so download it and open it in a browser.
 
 ## Summary
 
@@ -350,14 +352,14 @@ provider.
 
 Metrics (when `metrics = true`), all with the buckets the pinned spec defines:
 
-| Metric | Covers |
-|---|---|
-| `gen_ai.client.inference.duration` | Model calls |
-| `gen_ai.client.inference.operation.input_tokens`, `gen_ai.client.inference.operation.output_tokens` | Tokens per model call (histograms) |
-| `gen_ai.client.inference.usage.*` (`input_tokens`, `output_tokens`, `cache_read.input_tokens`, `cache_write.input_tokens`, `reasoning.output_tokens`) | Tokens used (counters); cache and reasoning are subsets of input and output |
-| `gen_ai.client.embeddings.duration`, `gen_ai.client.embeddings.operation.input_tokens` | Embedding calls |
-| `gen_ai.execute_tool.duration` | Tool calls. The Phase 2 plan decides whether `execute_code` runs count; a run includes the time of the calls inside it |
-| `mcp.client.operation.duration`, `mcp.client.session.duration` | MCP calls in the registry |
+| Metric | Covers | Phase |
+|---|---|---|
+| `gen_ai.client.inference.duration` | Model calls | 3 |
+| `gen_ai.client.inference.operation.input_tokens`, `gen_ai.client.inference.operation.output_tokens` | Tokens per model call (histograms) | 3 |
+| `gen_ai.client.inference.usage.*` (`input_tokens`, `output_tokens`, `cache_read.input_tokens`, `cache_write.input_tokens`, `reasoning.output_tokens`) | Tokens used (counters); cache and reasoning are subsets of input and output | 3 |
+| `gen_ai.client.embeddings.duration`, `gen_ai.client.embeddings.operation.input_tokens` | Embedding calls | 8 |
+| `gen_ai.execute_tool.duration` | Tool calls. The Phase 2 plan decides whether `execute_code` runs count; a run includes the time of the calls inside it | 2 |
+| `mcp.client.operation.duration`, `mcp.client.session.duration` | MCP calls in the registry | 7 |
 
 Not emitted: `invoke_workflow` (the spec says not to report a runner internal to an agent), the
 `gen_ai.main_agent.*` resource attributes (for now: CUGA has no stable agent ID), and the metrics
@@ -646,6 +648,20 @@ Where the design now differs from the #1189 text (the issue description is updat
   `invoke_agent`), the `execute_tool execute_code` span, `cuga.run.outcome`, the `cuga.hook` spans, and
   a resumed run that continues the paused run's trace.
 
+## Feedback from a trace analysis tool
+
+A tool that analyzes agent traces also gave feedback. It reads only traces, skips spans without a standard
+`gen_ai.operation.name`, and needs the text of the request to recognize the kind of task.
+
+| What it asked for | What this design does | Why |
+|---|---|---|
+| Sandbox as a tool, scores also on the run, request and answer with capture on, call IDs and tool types, real provider, knowledge and memory sources, run outcome | Adopted | See "Telemetry: spans and metrics" and "Content at export" |
+| `invoke_agent` for every graph step that does agent work, including the final answer step | **Open.** Working assumption: only for steps where the model chooses the tools (chat agent, CugaLite loop, supervisor). The Phase 3 plan classifies the browser steps. Other steps stay `cuga.node` | v0.1.0 uses `invoke_agent` when a model drives the control flow through tool calls, and has no span for a graph step. The final answer step has no tools and often only passes an answer on, so the trace would say something untrue to suit one reader |
+| One fixed name for all spawned agents | Not adopted. Proposed instead: `cuga.agent.origin` (open question 2) | See "Key decisions" |
+| `gen_ai.agent.version` on the top-level run, with the version of the agent's configuration | Not adopted under this name. **Open:** a `cuga.*` name | v0.1.0 removed the attribute from internal agent spans. The value itself is useful |
+| Names that are not in a release yet, such as `gen_ai.agent.invocation.root` | Not used for now. **Open:** use them if both sides agree on the names and change them together | They can still change before a release |
+| A new, linked trace after a pause, because the tool treats a trace as complete after 30 seconds without spans | **Open.** This design continues the same trace | A resume belongs to the same user turn (see "Tools paused for a user interaction") |
+
 ## Risks
 
 | Risk | Mitigation |
@@ -690,6 +706,7 @@ Where the design now differs from the #1189 text (the issue description is updat
    - Inbound: the HTTP SERVER span is renamed to the A2A method and gets the A2A attributes. There is no
      extra span. Here `contextId` is already CUGA's own conversation ID.
    - CUGA's older A2A fallback (`A2AProtocol`) does not send standard A2A messages, so it gets no A2A span.
+5. The points marked **Open** in "Feedback from a trace analysis tool".
 
 ## How to continue
 
