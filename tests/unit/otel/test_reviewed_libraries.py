@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import re
 import tomllib
+import warnings
 from collections.abc import Iterable
 from importlib import metadata
 from pathlib import Path
@@ -22,7 +23,6 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 class Review(NamedTuple):
-    writes_spans: bool  # on the global tracer provider, in the way CUGA or an application uses it
     covered_by: tuple[str, ...]  # "file::case": a test function, a key of LEAKS or the id of a parameter
     reason: str
 
@@ -30,35 +30,40 @@ class Review(NamedTuple):
 UNIT = "tests/unit/otel/test_export.py::"
 COLLECTOR = "tests/e2e/otel/test_native_otel.py::"
 _OPENLIT = Review(
-    True,
     (),
     "Works only when OpenLit or the application starts it. CUGA refuses openlit next to tracing=otel.",
 )
 
 REVIEWED = {
-    "a2a-sdk": Review(True, (COLLECTOR + "a2a",), "Writes exception text."),
+    "a2a-sdk": Review((COLLECTOR + "a2a",), "Writes exception text."),
     "agent-client-protocol": Review(
-        True, (COLLECTOR + "test_acp_spans_hold_no_content",), "Writes only the name of the method."
+        (COLLECTOR + "test_acp_spans_hold_no_content",), "Writes only the name of the method."
     ),
     "altk-evolve-core": Review(
-        True, (), "Read the code: names, counts, outcomes and namespace IDs; no text and no exception text."
+        (),
+        "Read the code: names, counts, outcomes and namespace IDs; no text and no exception text. Its "
+        "module altk_evolve.auto (EVOLVE_AUTO_ENABLED, with Phoenix installed) can register a provider of its own "
+        "and start OpenInference instrumentors, which write prompts and answers; CUGA does not import it.",
     ),
     "fastmcp-slim": Review(
-        True, (COLLECTOR + "mcp", COLLECTOR + "mcp_resource"), "Writes exception text and resource addresses."
+        (
+            COLLECTOR + "mcp",
+            COLLECTOR + "mcp_resource",
+            COLLECTOR + "test_a_mounted_mcp_server_leaves_the_address_only_in_a_span_name",
+        ),
+        "Writes exception text and resource addresses.",
     ),
     "ibm-watsonx-orchestrate-sdk": Review(
-        False, (), "Its tracer creates its own provider and does not make it the global one."
+        (), "Its tracer creates its own provider and does not make it the global one."
     ),
     "langfuse": Review(
-        True,
         (UNIT + "langfuse", COLLECTOR + "langfuse_after_reload"),
         "Writes prompts, answers and user data, also on spans of other libraries.",
     ),
     "langsmith": Review(
-        True, (UNIT + "langsmith", COLLECTOR + "langsmith"), "Writes prompts, answers and request headers."
+        (UNIT + "langsmith", COLLECTOR + "langsmith"), "Writes prompts, answers and request headers."
     ),
     "litellm": Review(
-        True,
         (
             UNIT + "litellm",
             UNIT + "langtrace callback",
@@ -69,9 +74,9 @@ REVIEWED = {
         ),
         "Writes prompts, answers, headers and user data, also on the active span of the caller.",
     ),
-    "mcp": Review(True, (COLLECTOR + "mcp",), "Writes exception text as the status of the span."),
+    "mcp": Review((COLLECTOR + "mcp",), "Writes exception text as the status of the span."),
     "sentry-sdk": Review(
-        False, (), "Its OpenTelemetry code reads spans of others, and only when the application turns it on."
+        (), "Its OpenTelemetry code reads spans of others, and only when the application turns it on."
     ),
     "openlit": _OPENLIT,
     "opentelemetry-instrumentation-aiohttp-client": _OPENLIT,
@@ -96,7 +101,15 @@ MESSAGE = (
     "docs/contributing/telemetry-libraries.md, then add each package to REVIEWED in "
     "tests/unit/otel/test_reviewed_libraries.py. Do not add it without the review."
 )
-_IMPORT = re.compile(rb"^[ \t]*(?:from|import)[ \t]+opentelemetry\b", re.MULTILINE)
+# These create no spans, and neither do the exporters. Any other opentelemetry-* package needs a review.
+_OPENTELEMETRY_ITSELF = {
+    "opentelemetry-api",
+    "opentelemetry-instrumentation",
+    "opentelemetry-proto",
+    "opentelemetry-sdk",
+    "opentelemetry-semantic-conventions",
+    "opentelemetry-util-http",
+}
 
 
 def _name(name: str) -> str:
@@ -104,8 +117,27 @@ def _name(name: str) -> str:
 
 
 def _is_opentelemetry_itself(name: str) -> bool:
-    # The API, the SDK and the exporters create no spans. The instrumentations do.
-    return name.startswith("opentelemetry-") and not name.startswith("opentelemetry-instrumentation-")
+    return name in _OPENTELEMETRY_ITSELF or name.startswith("opentelemetry-exporter-")
+
+
+def _imports_opentelemetry(code: bytes) -> bool:
+    if b"opentelemetry" not in code:  # fast: only few files need the parser
+        return False
+    try:
+        with warnings.catch_warnings(action="ignore"):
+            tree = ast.parse(code)
+    except (SyntaxError, ValueError):  # a template, or code for another Python version
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            modules = [node.module or ""]
+        else:
+            continue
+        if any(module.split(".")[0] == "opentelemetry" for module in modules):
+            return True
+    return False
 
 
 def _telemetry_packages(distributions: Iterable[metadata.Distribution], lock: list[dict]) -> dict[str, str]:
@@ -114,23 +146,23 @@ def _telemetry_packages(distributions: Iterable[metadata.Distribution], lock: li
     Installed packages that are not in uv.lock are the developer's own.
     """
     locked = {_name(package["name"]) for package in lock}
-    installed, found = set(), {}
+    scanned, found = set(), {}
     for distribution in distributions:
         name = _name(distribution.metadata["Name"])
         if name not in locked:
             continue
-        installed.add(name)
-        for file in distribution.files or ():
+        for file in distribution.files or ():  # None without a RECORD file
             if file.suffix == ".py" and (path := Path(file.locate())).is_file():
-                if _IMPORT.search(path.read_bytes()):
+                scanned.add(name)
+                if _imports_opentelemetry(path.read_bytes()):
                     found[name] = f"{name} {distribution.version} ({file})"
                     break
-    for package in lock:  # not installed here (another platform, a group): only its dependencies are known
+    for package in lock:  # no code here (not installed, no RECORD file): only its dependencies are known
         extras = package.get("optional-dependencies", {}).values()
         needs = [*package.get("dependencies", ()), *(needed for extra in extras for needed in extra)]
         name = _name(package["name"])
-        if name not in installed and any(_name(n["name"]).startswith("opentelemetry-") for n in needs):
-            found[name] = f"{name} {package.get('version', '')} (uv.lock, not installed)"
+        if name not in scanned and any(_name(n["name"]).startswith("opentelemetry-") for n in needs):
+            found[name] = f"{name} {package.get('version', '')} (uv.lock, no code to scan)"
     return {n: text for n, text in found.items() if n != "cuga" and not _is_opentelemetry_itself(n)}
 
 
@@ -174,6 +206,38 @@ def test_a_new_library_fails_with_the_instructions(site_packages):
     assert MESSAGE.format(found="new-library 1.2 (New_Library/tracing.py)") in text
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import os, opentelemetry",
+        "try: import opentelemetry.trace\nexcept ImportError: pass",
+        "x = 1; from opentelemetry import trace",
+        "from \\\n    opentelemetry import trace",
+        "def f():\n    from opentelemetry.trace import get_tracer",
+    ],
+)
+def test_every_form_of_import_is_found(code):
+    assert _imports_opentelemetry(code.encode())
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        '"""Usage:\n\nfrom opentelemetry import trace\n"""',
+        "from .opentelemetry import x",
+        "from opentelemetry import {{ name }}",  # does not parse
+    ],
+)
+def test_other_code_is_not_an_import(code):
+    assert not _imports_opentelemetry(code.encode())
+
+
+def test_a_package_without_a_record_file_is_judged_by_its_dependencies(site_packages, tmp_path):
+    (tmp_path / "New_Library-1.2.dist-info" / "RECORD").unlink()
+    package = {"name": "new-library", "version": "1.2", "dependencies": [{"name": "opentelemetry-api"}]}
+    assert set(_telemetry_packages(site_packages, [package])) == {"new-library"}
+
+
 def test_a_package_outside_the_lock_file_is_ignored(site_packages):
     assert not _telemetry_packages(site_packages, [{"name": "plain"}])
 
@@ -186,19 +250,15 @@ def test_a_locked_library_that_is_not_installed_is_found(key):
         "version": "3.0",
         key: needs if key == "dependencies" else {"telemetry": needs},
     }
-    assert _telemetry_packages([], [package]) == {"elsewhere": "elsewhere 3.0 (uv.lock, not installed)"}
+    assert _telemetry_packages([], [package]) == {"elsewhere": "elsewhere 3.0 (uv.lock, no code to scan)"}
 
 
-def test_instrumentations_are_libraries_and_the_opentelemetry_sdk_is_not():
+def test_only_the_named_opentelemetry_packages_are_exempt():
     needs = [{"name": "opentelemetry-api"}]
-    names = [
-        "cuga",
-        "opentelemetry-sdk",
-        "opentelemetry-instrumentation",
-        "opentelemetry-instrumentation-new",
-    ]
-    found = _telemetry_packages([], [{"name": n, "version": "1", "dependencies": needs} for n in names])
-    assert set(found) == {"opentelemetry-instrumentation-new"}
+    exempt = ["cuga", *_OPENTELEMETRY_ITSELF, "opentelemetry-exporter-otlp-proto-http"]
+    libraries = ["opentelemetry-instrumentation-new", "opentelemetry-util-genai"]
+    lock = [{"name": n, "version": "1", "dependencies": needs} for n in exempt + libraries]
+    assert set(_telemetry_packages([], lock)) == set(libraries)
 
 
 def _cases(file: str) -> set[str]:
