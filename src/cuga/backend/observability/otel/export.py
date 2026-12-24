@@ -69,8 +69,6 @@ _CONTENT = frozenset(
         "litellm.trace_id",
         "wandb.display_name",
         "wandb.thread_id",
-        # OpenLit's MCP instrumentation (FastMCP writes it too, see _ALLOWED)
-        "mcp.resource.uri",
     }
 )
 _CONTENT_PREFIXES = (

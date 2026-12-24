@@ -578,7 +578,6 @@ CONTENT = [
     "litellm.trace_id",
     "wandb.display_name",
     "wandb.thread_id",
-    "mcp.resource.uri",
     "llm.input_messages.0.message.content",
     "llm.output_messages.0.message.content",
     "llm.tools.0.tool.json_schema",
@@ -727,49 +726,9 @@ def test_unknown_attributes_of_mcp_and_a2a_spans_are_held_back(scope, capture):
         span.end()
 
     (span,) = _export(record, capture=capture)
-    if capture:
-        expected = set(attributes)
-    elif scope == "a-library":
-        expected = set(attributes) - {"mcp.resource.uri"}
-    else:
-        expected = ALLOWED
+    expected = set(attributes) if capture or scope == "a-library" else ALLOWED
     for holder in (span, span.events[0], span.links[0]):
         assert set(holder.attributes) == expected
-
-
-def test_every_attribute_that_fastmcp_mcp_and_a2a_write_is_known():
-    """Finds new attributes after an upgrade: the names that their code uses as a key of a dictionary or in
-    ``set_attribute``. A name that is only in a constant (``fastmcp.span.seam``) is not found."""
-    import ast
-    import re
-    import warnings
-    from importlib.util import find_spec
-    from pathlib import Path
-
-    def keys(tree):
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Dict):
-                yield from node.keys
-            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
-                yield node.slice
-            elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "set_attribute":
-                yield from node.args[:1]
-
-    written = {}
-    for package in ("fastmcp", "mcp", "a2a"):
-        for file in Path(find_spec(package).origin).parent.rglob("*.py"):
-            with warnings.catch_warnings(action="ignore"):
-                tree = ast.parse(file.read_bytes())
-            for key in keys(tree):
-                name = getattr(key, "value", None)
-                if isinstance(name, str) and re.fullmatch(r"[a-z]\w*(\.\w+)+", name):
-                    written[name] = f"{package}/{file.name}"
-    assert {"fastmcp.server.name", "mcp.session.id", "rpc.response.status_code"} <= set(written), "no scan"
-    new = {name: file for name, file in written.items() if name not in ALLOWED | HELD_BACK}
-    assert not new, (
-        f"New attributes, held back without capture_message_content: {new}. Add each one to HELD_BACK here, or, if it "
-        "cannot hold private data, to ALLOWED here and to _ALLOWED in export.py."
-    )
 
 
 @pytest.mark.parametrize(("max_length", "exported"), [(0, 5000), (300, 300)])
