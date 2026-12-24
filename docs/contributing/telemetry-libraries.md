@@ -15,9 +15,26 @@ Four principles:
 3. With `capture_message_content` on, the spans of libraries leave as the library wrote them. CUGA is responsible for its own spans only.
 4. The metrics of a library belong to the developer of the application. CUGA does not filter them.
 
-## Checklist
+## What to do
 
-Use it when you add or upgrade a library that contains OpenTelemetry code, or when `tests/unit/otel/test_reviewed_libraries.py` fails. That test finds only libraries that are not on the list: for an upgrade of a reviewed library, nothing but the leak cases tells you about a change.
+New library: the full checklist. Upgrade of a library in `REVIEWED`: run the leak cases and read the release notes for telemetry changes.
+
+`tests/unit/otel/test_reviewed_libraries.py` finds a new library; it does not notice an upgrade. Run it with all extras, because a library in an extra that is not installed can pass:
+
+```bash
+uv run --all-extras pytest tests/unit/otel/test_reviewed_libraries.py
+```
+
+The leak cases (the second command needs Docker):
+
+```bash
+uv run --all-extras pytest tests/unit/otel/test_export.py
+uv run --all-extras pytest tests/e2e/otel -m otel_collector
+```
+
+If the release notes name a new span or attribute, do the full checklist for it.
+
+## Checklist for a new library
 
 1. **Read the library's code.** Search for `get_tracer`, `start_span`, `start_as_current_span`, `set_attribute`, `add_event`, `record_exception` and `set_status`. Does it write on the global provider? Which text does it write, also on spans that it did not create?
 2. **Record a span** in the way CUGA or an application uses the library, with `SECRET` texts in the prompt, the answer, the arguments, the headers and an exception. Look at the original span: its name, attributes, events, links and status.
@@ -44,6 +61,7 @@ These can send private text with capture off. We accept them; do not work around
 - **A tracer provider that the host application or a library set before CUGA.** CUGA uses it as it is and does not filter it. A warning in the log says so.
 - **An application that starts OpenLit itself** next to `tracing = "otel"`. CUGA refuses its own `openlit` setting then, but it cannot see the application's call. The same holds for the `opentelemetry-instrumentation-*` packages.
 - **Span names.** They always stay. When an application reads a resource through a mounted FastMCP server, the name is `delegate <address>`, with the full address of the resource.
-- **`enduser.scope`.** FastMCP writes the OAuth scopes of the caller; they stay.
+- **Other FastMCP attributes that stay:** `enduser.scope` (the OAuth scopes of the caller), `mcp.session.id`, and the `*_uri_template` attributes, which hold the pattern of an address (`users://{name}/file`), not a value.
+- **`altk_evolve.auto`.** With `EVOLVE_AUTO_ENABLED` and Phoenix installed, it can register its own provider and start instrumentors that write prompts and answers. CUGA does not import it.
 - **`gen_ai.request.stop_sequences`.** LiteLLM writes the stop sequences of a request when `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental` is set; they stay.
-- **What the alarm does not see.** Dependency groups that CI does not install (`google-genai`, `sandbox`, `evolve-image`): for these it knows only the dependencies in `uv.lock`, not the code. It also does not see imports by name (`importlib.import_module`) and compiled code. And it cannot tell whether a review was really done.
+- **What the alarm does not see.** Dependency groups that CI does not install (`google-genai`, `sandbox`, `evolve-image`): for these it knows only the dependencies in `uv.lock`, not the code. The same holds for a package that is installed without a list of its files. It does not see `.pyx` and compiled code, files that do not parse, imports by name (`importlib.import_module`), some editable packages, and a library that sends telemetry only through another library. And it cannot tell whether a review was really done.

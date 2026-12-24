@@ -92,8 +92,11 @@ Only if the tree is clean and both counts are zero, continue.
    - Testing
    - Checklist
 5. **Telemetry check.** If the diff changes `pyproject.toml` or `uv.lock`, run
-   `uv run pytest tests/unit/otel/test_reviewed_libraries.py`. If it fails, follow
-   `docs/contributing/telemetry-libraries.md` before you create the PR.
+   `uv run --all-extras pytest tests/unit/otel/test_reviewed_libraries.py`. If it fails, or if the diff upgrades a
+   library in its `REVIEWED` list, follow `docs/contributing/telemetry-libraries.md` before you create the PR.
+   New library: the full checklist. Upgrade of a library in `REVIEWED`: run the leak cases and
+   read the release notes for telemetry changes.
+   If this gives new commits, start again at Step 1.
 6. **Choose labels (MUST).** Follow [labels.md](labels.md) against `origin/main...HEAD`: exactly one
    `design-impact:`, exactly one `design-review:`, one `area:` label per changed area, exactly one `evaluation:`,
    and exactly one `readability:` (improve the description until `readability: good` is true). Do not create the
