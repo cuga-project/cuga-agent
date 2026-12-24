@@ -88,6 +88,59 @@ assert any("SECRET-QUESTION" in (s.status.description or "") for s in others.get
     )
 
 
+def test_the_client_id_and_the_addresses_that_fastmcp_writes_are_removed(run_python, otel_on):
+    # An authenticated caller reads a fixed address, then a template that fails.
+    run_python(
+        RECEIVER
+        + """
+import asyncio
+from fastmcp import FastMCP
+from fastmcp.server.auth import AccessToken
+from mcp.server.auth.middleware.auth_context import auth_context_var
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+originals = InMemorySpanExporter()
+provider.add_span_processor(SimpleSpanProcessor(originals))
+mcp = FastMCP("files")
+
+@mcp.resource("static://SECRET-FIXED")
+def fixed() -> str:
+    return "text"
+
+@mcp.resource("users://{name}/file")
+def file(name: str) -> str:
+    raise ValueError("SECRET-EXC " + name)
+
+async def read():
+    token = AccessToken(token="SECRET-TOKEN", client_id="SECRET-CLIENT", scopes=["read"])
+    auth_context_var.set(AuthenticatedUser(token))
+    await mcp.read_resource("static://SECRET-FIXED")
+    try:
+        await mcp.read_resource("users://SECRET-ARG/file")
+    except Exception as e:
+        assert "SECRET-ARG" in str(e), e
+    else:
+        raise AssertionError("the resource did not fail")
+
+asyncio.run(read())
+provider.force_flush()
+
+written = {(k, str(v)) for s in originals.get_finished_spans() for k, v in s.attributes.items()}
+assert written >= {
+    ("enduser.id", "SECRET-CLIENT"),
+    ("fastmcp.component.key", "resource:static://SECRET-FIXED@"),
+    ("mcp.resource.uri", "static://SECRET-FIXED"),
+    ("mcp.resource.uri", "users://SECRET-ARG/file"),
+}, written
+assert [s.name for s in scopes()["fastmcp"]] == ["resources/read"] * 2, scopes()
+assert not [b for bodies in received.values() for b in bodies if b"SECRET" in b or b"Traceback" in b]
+""",
+        otel_on,
+    )
+
+
 def test_exception_text_in_span_attributes_is_removed(run_python, otel_on):
     run_python(
         RECEIVER
