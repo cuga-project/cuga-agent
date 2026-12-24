@@ -49,6 +49,10 @@ The project is licensed under Apache-2.0 (`LICENSE`, `NOTICE`). The `Licenses` w
 4. Being a dependency already does not make a package approved. Do not use a package whose license is not approved in new code when an approved package does the job (for example, use asyncpg, Apache-2.0, instead of psycopg, LGPL-3.0-only).
 5. Do not copy code from a project whose license is not approved. When you copy from an approved project, keep its copyright and license notice, and carry its `NOTICE` text into ours if it has one.
 
+## Libraries that send telemetry
+
+Spans of every library in the process leave through CUGA's exporter. When you add or upgrade a library that contains OpenTelemetry code, or `test_reviewed_libraries.py` fails, follow [Telemetry libraries](docs/contributing/telemetry-libraries.md). Never change a library's settings to stop a leak.
+
 ## Lazy imports — rules for new code and tests
 
 Cold-start work (#486) made `import cuga` ~4 ms and cut SDK `import_s` ~66%. An eager import in one of the files below undoes that. [Lazy imports](docs/contributing/lazy-imports.md) has the background, the patch-target table, and test examples.

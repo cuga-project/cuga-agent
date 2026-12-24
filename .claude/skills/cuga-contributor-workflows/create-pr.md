@@ -91,11 +91,14 @@ Only if the tree is clean and both counts are zero, continue.
    - Root Cause / Solution (bugfixes)
    - Testing
    - Checklist
-5. **Choose labels (MUST).** Follow [labels.md](labels.md) against `origin/main...HEAD`: exactly one
+5. **Telemetry check.** If the diff changes `pyproject.toml` or `uv.lock`, run
+   `uv run pytest tests/unit/otel/test_reviewed_libraries.py`. If it fails, follow
+   `docs/contributing/telemetry-libraries.md` before you create the PR.
+6. **Choose labels (MUST).** Follow [labels.md](labels.md) against `origin/main...HEAD`: exactly one
    `design-impact:`, exactly one `design-review:`, one `area:` label per changed area, exactly one `evaluation:`,
    and exactly one `readability:` (improve the description until `readability: good` is true). Do not create the
    PR without them.
-6. Create (pass title via a variable; pass body via `--body-file` so shell does not interpolate the Markdown; pass
+7. Create (pass title via a variable; pass body via `--body-file` so shell does not interpolate the Markdown; pass
    each label with `--label`):
 
 ```bash
@@ -114,7 +117,7 @@ gh pr create --repo "$origin_repo" --base main --title "$title" --body-file "$bo
   --label "readability: <good|fair|poor>"
 ```
 
-7. Verify the labels landed: `gh pr view "$branch" --repo "$origin_repo" --json labels --jq '[.labels[].name]'`. If you could
+8. Verify the labels landed: `gh pr view "$branch" --repo "$origin_repo" --json labels --jq '[.labels[].name]'`. If you could
    not set them (for example, a pull request from a fork), follow rule 8 in [labels.md](labels.md).
 
 Return the PR URL and its labels to the user.
