@@ -6,7 +6,10 @@ This file holds the detail for the rule "Libraries that send telemetry" in [AGEN
 
 With `observability.tracing = "otel"`, CUGA sets the global tracer provider of the process. So the spans of every library in the process leave through CUGA's exporter, not only CUGA's own. A library can write prompts, answers, tool data, exception text, request headers or tokens on them.
 
-`src/cuga/backend/observability/otel/export.py` removes the known attributes while `capture_message_content` is off. It knows names, not meanings: a new library, or a new attribute in a library that we know, passes until someone adds it.
+`src/cuga/backend/observability/otel/export.py` filters spans while `capture_message_content` is off, in two ways:
+
+- **FastMCP, the MCP SDK and the A2A SDK: an allowed list** (`_ALLOWED`). They write spans as soon as there is a provider, so nobody asked for these spans. Every attribute that is not on the list is held back, numbers too, also one that the application puts on such a span. A useful new attribute stays missing until someone adds it.
+- **All other spans: a list of known attributes to remove.** It knows names, not meanings: a new library, or a new attribute in a library that we know, passes until someone adds it. Most of these libraries write spans only when the application turns them on. ACP and Evolve need no switch either, but they write only names, counts and IDs.
 
 Four principles:
 
@@ -32,14 +35,14 @@ uv run --all-extras pytest tests/unit/otel/test_export.py
 uv run --all-extras pytest tests/e2e/otel -m otel_collector
 ```
 
-If the release notes name a new span or attribute, do the full checklist for it.
+If the release notes name a new span or attribute, do the full checklist for it. For FastMCP, MCP and A2A, `test_every_attribute_that_fastmcp_mcp_and_a2a_write_is_known` names new attributes: add each one to its lists, and to `_ALLOWED` only if it cannot hold private data.
 
 ## Checklist for a new library
 
 1. **Read the library's code.** Search for `get_tracer`, `start_span`, `start_as_current_span`, `set_attribute`, `add_event`, `record_exception` and `set_status`. Does it write on the global provider? Which text does it write, also on spans that it did not create?
 2. **Record a span** in the way CUGA or an application uses the library, with `SECRET` texts in the prompt, the answer, the arguments, the headers and an exception. Look at the original span: its name, attributes, events, links and status.
 3. **Add a leak case.** Use `tests/e2e/otel/scripts/leaks.py` and `LEAKS` in `tests/e2e/otel/test_native_otel.py`, or `tests/unit/otel/test_export.py` when no other process is needed. The case must first prove that the original span holds the text, then that nothing arrives with capture off.
-4. **If the text arrives,** add the attribute to the filter in `export.py` and to the lists in `test_export.py`. Do not change a setting of the library. If the text is in the name of a span, stop and ask: names always stay.
+4. **If the text arrives,** add the attribute to the filter in `export.py` and to the lists in `test_export.py`. If the library writes spans without a switch, ask whether it needs the allowed list. Do not change a setting of the library. If the text is in the name of a span, stop and ask: names always stay.
 5. **Break it once.** Remove the attribute from the filter, see the case fail, and put it back.
 6. **Add the package to `REVIEWED`** in `tests/unit/otel/test_reviewed_libraries.py`, with its cases and a reason.
 7. If what leaves the process changed, update the comments above `tracing` in `src/cuga/settings.toml`.
@@ -56,12 +59,12 @@ Write the reason in `REVIEWED` and leave the cases empty when one of these is tr
 
 These can send private text with capture off. We accept them; do not work around them in an unrelated change.
 
-- **Library versions that CI has not tested.** CI tests the versions in `uv.lock`. `pyproject.toml` allows others, and a new version can write a new attribute.
+- **Library versions that CI has not tested.** CI tests the versions in `uv.lock`. `pyproject.toml` allows others, and a new version can write a new attribute. FastMCP, MCP and A2A are safe from this as long as the names of their tracers stay the same.
 - **Metrics of libraries.** They are not filtered. LiteLLM's metrics, when the application turns them on, hold response headers and can hold user data and tool data.
 - **A tracer provider that the host application or a library set before CUGA.** CUGA uses it as it is and does not filter it. A warning in the log says so.
 - **An application that starts OpenLit itself** next to `tracing = "otel"`. CUGA refuses its own `openlit` setting then, but it cannot see the application's call. The same holds for the `opentelemetry-instrumentation-*` packages.
-- **Span names.** They always stay. When an application reads a resource through a mounted FastMCP server, the name is `delegate <address>`, with the full address of the resource.
-- **Other FastMCP attributes that stay:** `enduser.scope` (the OAuth scopes of the caller), `mcp.session.id`, and the `*_uri_template` attributes, which hold the pattern of an address (`users://{name}/file`), not a value.
+- **Span names.** They always stay. When an application reads a resource through a mounted FastMCP server, the name is `delegate <address>`, with the full address of the resource. This is for FastMCP to fix.
+- **FastMCP attributes that stay:** `mcp.session.id`, and the `*_uri_template` attributes, which hold the pattern of an address (`users://{name}/file`), not a value. The names of tools and methods stay too, and the caller sends them.
 - **`altk_evolve.auto`.** With `EVOLVE_AUTO_ENABLED` and Phoenix installed, it can register its own provider and start instrumentors that write prompts and answers. CUGA does not import it.
 - **`gen_ai.request.stop_sequences`.** LiteLLM writes the stop sequences of a request when `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental` is set; they stay.
 - **What the alarm does not see.** Dependency groups that CI does not install (`google-genai`, `sandbox`, `evolve-image`): for these it knows only the dependencies in `uv.lock`, not the code. The same holds for a package that is installed without a list of its files. It does not see `.pyx` and compiled code, files that do not parse, imports by name (`importlib.import_module`), some editable packages, and a library that sends telemetry only through another library. And it cannot tell whether a review was really done.
