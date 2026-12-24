@@ -1,0 +1,648 @@
+"""What leaves the process, as received by a local OTLP endpoint."""
+
+from __future__ import annotations
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+RECEIVER = """
+import os, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+received = {}  # path -> bodies
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        received.setdefault(self.path, []).append(body)
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+server = HTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+URL = f"http://127.0.0.1:{server.server_port}"
+os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = URL
+
+def scopes():
+    # scope name -> spans that CUGA's exporter sent
+    found = {}
+    for body in received.get("/v1/traces", []):
+        for resource in ExportTraceServiceRequest.FromString(body).resource_spans:
+            for scope in resource.scope_spans:
+                found.setdefault(scope.scope.name, []).extend(scope.spans)
+    return found
+
+from opentelemetry import trace
+from cuga.backend.observability.otel import facade
+from cuga.backend.observability.otel.bootstrap import init_otel
+assert init_otel() is True
+provider = trace.get_tracer_provider()
+"""
+
+
+def test_library_spans_are_sent_without_exception_text(run_python, otel_on):
+    run_python(
+        RECEIVER
+        + """
+import asyncio
+from fastmcp import Client, FastMCP
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+others = InMemorySpanExporter()
+provider.add_span_processor(SimpleSpanProcessor(others))
+mcp = FastMCP("guidelines")
+
+@mcp.tool
+def get_guidelines(task: str) -> str:
+    raise ValueError("SECRET-EXC could not handle: " + task)
+
+async def call():
+    async with Client(mcp) as client:
+        await client.call_tool("get_guidelines", {"task": "SECRET-QUESTION"})
+
+try:
+    asyncio.run(call())
+except Exception as e:
+    assert "SECRET-QUESTION" in str(e)
+else:
+    raise AssertionError("the tool did not fail")
+provider.force_flush()
+
+assert not [b for bodies in received.values() for b in bodies if b"SECRET" in b or b"Traceback" in b]
+failed = [s for spans in scopes().values() for s in spans if s.status.code == s.status.STATUS_CODE_ERROR]
+assert {s.name for s in failed} >= {"tools/call get_guidelines"}, scopes()
+assert not any(s.status.message for s in failed)
+types = {a.value.string_value for s in failed for e in s.events for a in e.attributes if a.key == "exception.type"}
+assert types, failed
+
+# Only the export is filtered: another span processor still sees the original spans.
+assert any("SECRET-QUESTION" in (s.status.description or "") for s in others.get_finished_spans())
+""",
+        otel_on,
+    )
+
+
+def test_exception_text_in_span_attributes_is_removed(run_python, otel_on):
+    run_python(
+        RECEIVER
+        + """
+from opentelemetry.trace import Link
+
+tracer = facade.get_tracer()
+with tracer.start_as_current_span("parent") as parent:
+    link = Link(parent.get_span_context())
+    span = tracer.start_span("probe", links=[link], attributes={"error.type": "ValueError", "kept": 1})
+    for key in ("exception.message", "exception.stacktrace", "error.message"):
+        span.set_attribute(key, "SECRET")
+    span.add_event("note", {"kept": True})
+    span.end()
+provider.force_flush()
+
+(sent,) = [s for s in scopes()["cuga"] if s.name == "probe"]
+assert {a.key for a in sent.attributes} == {"error.type", "kept"}
+assert [e.name for e in sent.events] == ["note"] and sent.events[0].attributes[0].key == "kept"
+assert len(sent.links) == 1 and sent.parent_span_id and sent.end_time_unix_nano
+""",
+        otel_on,
+    )
+
+
+# The real libraries, with a model server that answers with real content. Each one records a parent and a
+# child span through CUGA's provider.
+MODEL_SERVER = """
+import json, time
+
+class Model(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        answer = {
+            "id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "gpt-4o",
+            "choices": [
+                {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "SECRET-ANSWER"}}
+            ],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+        }
+        status = 200
+        if "fail" in self.path:
+            status, answer = 400, {"error": {"message": "SECRET-ERROR", "type": "invalid_request_error"}}
+        body = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("X-Provider", "SECRET-HEADER")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+model_server = HTTPServer(("127.0.0.1", 0), Model)
+threading.Thread(target=model_server.serve_forever, daemon=True).start()
+MODEL_URL = f"http://127.0.0.1:{model_server.server_port}/v1"
+MESSAGES = [{"role": "user", "content": "SECRET-PROMPT"}]
+HEADERS = {"Authorization": "Bearer SECRET-TOKEN"}
+"""
+LITELLM = """
+import litellm
+from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
+
+litellm.callbacks = [OpenTelemetry(config=OpenTelemetryConfig(exporter="in_memory"))]
+for url in (MODEL_URL, MODEL_URL + "/fail"):
+    try:
+        litellm.completion(
+            model="openai/gpt-4o", messages=MESSAGES, api_base=url, api_key="SECRET-KEY",
+            extra_headers=HEADERS, user="SECRET-USER", metadata={"note": "SECRET-NOTE"},
+        )
+    except litellm.BadRequestError:
+        assert "fail" in url
+"""
+LANGSMITH = """
+import openai
+from langsmith import Client, traceable
+from langsmith.run_helpers import tracing_context
+from langsmith.wrappers import wrap_openai
+
+@traceable(run_type="chain", tags=["SECRET-TAG"], metadata={"note": "SECRET-NOTE"})
+def turn(question):
+    for url in (MODEL_URL, MODEL_URL + "/fail"):
+        model = wrap_openai(openai.OpenAI(base_url=url, api_key="SECRET-KEY", max_retries=0))
+        try:
+            model.chat.completions.create(
+                model="gpt-4o", messages=MESSAGES, stop=["SECRET-STOP"], extra_headers=HEADERS,
+                extra_body={"note": "SECRET-BODY"}, extra_query={"note": "SECRET-QUERY"},
+            )
+        except openai.BadRequestError:
+            assert "fail" in url
+    return "SECRET-ANSWER"
+
+client = Client(api_url="http://127.0.0.1:9", api_key="SECRET-KEY", tracing_mode="otel")
+with tracing_context(enabled=True, client=client):
+    turn("SECRET-QUESTION")
+client.flush()
+"""
+# A reload can turn on the old Langfuse switch next to native OTel (accepted, with a warning).
+LANGFUSE = """
+from cuga.config import settings
+settings.set("advanced_features.langfuse_tracing", True)
+assert init_otel() is True
+
+from langfuse import Langfuse, propagate_attributes
+langfuse = Langfuse(public_key="pk-lf-test", secret_key="SECRET-KEY", base_url=URL)
+with propagate_attributes(user_id="SECRET-USER", session_id="SECRET-SESSION", tags=["SECRET-TAG"]):
+    with langfuse.start_as_current_observation(name="turn", input="SECRET-QUESTION", metadata={"a": "SECRET-NOTE"}):
+        try:
+            with langfuse.start_as_current_observation(
+                as_type="generation", name="answer", model="gpt-4o", input=MESSAGES, output="SECRET-ANSWER",
+                model_parameters={"stop": "SECRET-STOP"}, usage_details={"input": 3, "output": 4},
+                status_message="SECRET-STATUS",
+            ):
+                raise ValueError("SECRET-ERROR")
+        except ValueError:
+            pass
+langfuse.flush()
+"""
+TOKENS = {"gen_ai.usage.input_tokens": 3, "gen_ai.usage.output_tokens": 4}
+
+
+@pytest.mark.parametrize(
+    ("product", "env", "scope", "parent", "child", "span_with_tokens", "expected"),
+    [
+        pytest.param(
+            LITELLM, {}, "litellm", "litellm_request", "raw_gen_ai_request", "litellm_request",
+            {"gen_ai.request.model": "gpt-4o", "gen_ai.response.model": "gpt-4o", **TOKENS},
+            id="litellm",
+        ),
+        pytest.param(
+            LITELLM, {"OTEL_TRACER_NAME": "renamed"}, "renamed", "litellm_request", "raw_gen_ai_request",
+            "litellm_request", {"gen_ai.request.model": "gpt-4o", **TOKENS},
+            id="litellm renamed",
+        ),
+        pytest.param(
+            LANGSMITH, {}, "langsmith", "turn", "ChatOpenAI", "ChatOpenAI",
+            {"gen_ai.request.model": "gpt-4o", "gen_ai.response.model": "gpt-4o", **TOKENS},
+            id="langsmith",
+        ),
+        pytest.param(
+            LANGFUSE, {}, "langfuse-sdk", "turn", "answer", "answer",
+            {
+                "langfuse.observation.model.name": "gpt-4o",
+                "langfuse.observation.usage_details": '{"input": 3, "output": 4}',
+            },
+            id="langfuse",
+        ),
+    ],
+)  # fmt: skip
+def test_spans_of_other_tracing_products_arrive_without_content(
+    run_python, otel_on, product, env, scope, parent, child, span_with_tokens, expected
+):
+    run_python(
+        RECEIVER
+        + MODEL_SERVER
+        + """
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+originals = InMemorySpanExporter()
+provider.add_span_processor(SimpleSpanProcessor(originals))
+"""
+        + product
+        + f"""
+scope, parent, child, with_tokens, expected = {(scope, parent, child, span_with_tokens, expected)!r}
+"""
+        + """
+def recorded():
+    return [s for s in originals.get_finished_spans() if s.instrumentation_scope.name == scope]
+
+deadline = time.monotonic() + 20  # litellm and LangSmith write their spans in a background thread
+while not (
+    {parent, child} <= {s.name for s in recorded()} and any(s.status.status_code.name == "ERROR" for s in recorded())
+) and time.monotonic() < deadline:
+    time.sleep(0.05)
+provider.force_flush()
+
+# The product really wrote private text on both spans.
+for name in (parent, child):
+    assert any("SECRET" in s.to_json() for s in recorded() if s.name == name), (name, recorded())
+
+spans = scopes()[scope]
+leaks = {(s.name, a.key) for s in spans for a in s.attributes if "SECRET" in str(a.value)}
+assert not leaks, leaks
+assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
+assert len(spans) == len(recorded())  # none is lost
+parents = {s.span_id for s in spans if s.name == parent}
+assert any(s.parent_span_id in parents for s in spans if s.name == child)
+sent = [
+    {a.key: a.value.int_value or a.value.string_value for a in s.attributes} for s in spans if s.name == with_tokens
+]
+assert any(expected.items() <= attributes.items() for attributes in sent), sent
+""",
+        {**otel_on, **env},
+    )
+
+
+OTEL_CALLBACK = "OpenTelemetry(config=config)"
+LANGTRACE_CALLBACK = 'OpenTelemetry(config=config, callback_name="langtrace")'
+ARIZE_CALLBACK = 'ArizeLogger(config=config, callback_name="arize")'
+
+
+@pytest.mark.parametrize(
+    ("callback", "tracer_name", "last_written", "secrets", "kept"),
+    [
+        pytest.param(
+            OTEL_CALLBACK, tracer_name, "gen_ai.completion.0.function_call.arguments", ["SECRET-TOOL"],
+            {
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.input_tokens": 10,
+                "gen_ai.usage.output_tokens": 20,
+                "llm.request.functions.0.name": "lookup",
+                "gen_ai.completion.0.function_call.name": "lookup",
+            },
+            id=tracer_name,
+        )
+        for tracer_name in ("litellm", "cuga")
+    ]
+    + [
+        pytest.param(
+            LANGTRACE_CALLBACK, "litellm", "llm.usage.total_tokens", ["SECRET-STOP"],
+            {
+                "gen_ai.request.model": "gpt-4o",
+                "gen_ai.usage.prompt_tokens": 10,
+                "gen_ai.usage.completion_tokens": 20,
+            },
+            id="langtrace callback",
+        ),
+        pytest.param(
+            ARIZE_CALLBACK, "litellm", "llm.response.cost", ["SECRET-TOOL", "SECRET-STOP", "SECRET-SESSION"],
+            {
+                "llm.model_name": "gpt-4o",
+                "llm.token_count.prompt": 10,
+                "llm.token_count.completion": 20,
+                "llm.tools.0.name": "lookup",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": "lookup",
+            },
+            id="arize callback",
+        ),
+    ],
+)  # fmt: skip
+def test_content_that_litellm_writes_on_the_active_span_is_removed(
+    run_python, otel_on, callback, tracer_name, last_written, secrets, kept
+):
+    # By default litellm creates no span inside an active one: it writes on that span instead.
+    # OTEL_TRACER_NAME renames litellm's scope, also to CUGA's.
+    run_python(
+        RECEIVER
+        + f"""
+last_written = {{"success": {last_written!r}, "failure": "error.stack_trace"}}
+secrets, kept = {["SECRET-PROMPT", "SECRET-USER", *secrets]!r}, {kept!r}
+"""
+        + """
+import asyncio, time
+import litellm
+from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
+
+from litellm.integrations.arize.arize import ArizeLogger
+
+config = OpenTelemetryConfig(exporter="in_memory")
+litellm.callbacks = [CALLBACK]
+function = {"name": "lookup", "description": "SECRET-TOOL", "parameters": {"type": "object", "properties": {}}}
+call = {"id": "1", "type": "function", "function": {"name": "lookup", "arguments": '{"a": "SECRET-ARGUMENT"}'}}
+request = {
+    "model": "gpt-4o",
+    "messages": [{"role": "system", "content": "SECRET-SYSTEM"}, {"role": "user", "content": "SECRET-PROMPT"}],
+    "tools": [{"type": "function", "function": function}],
+    "user": "SECRET-USER",
+    "stop": ["SECRET-STOP"],
+}
+METADATA = {"session_id": "SECRET-SESSION"}  # litellm changes the dictionary: each call needs its own
+answers = {
+    "success": {"mock_response": "SECRET-ANSWER", "mock_tool_calls": [call]},
+    "failure": {"mock_response": Exception("SECRET-ERROR")},
+}
+
+def written(span, outcome):
+    return last_written[outcome] in span.attributes
+
+def check_written(span, outcome):
+    text = str([dict(span.attributes)] + [dict(event.attributes) for event in span.events])
+    assert written(span, outcome) and all(secret in text for secret in secrets), text
+
+for outcome, answer in answers.items():
+    with facade.get_tracer().start_as_current_span("sync " + outcome) as span:
+        try:
+            litellm.completion(**request, **answer, metadata=dict(METADATA))
+        except Exception:
+            assert outcome == "failure"
+        deadline = time.monotonic() + 20  # litellm writes in the background
+        while not written(span, outcome) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check_written(span, outcome)
+
+async def main():
+    for outcome, answer in answers.items():
+        with facade.get_tracer().start_as_current_span("async " + outcome) as span:
+            try:
+                await litellm.acompletion(**request, **answer, metadata=dict(METADATA))
+            except Exception:
+                assert outcome == "failure"
+            deadline = time.monotonic() + 20
+            while not written(span, outcome) and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+            check_written(span, outcome)
+
+asyncio.run(main())
+provider.force_flush()
+
+leaks = {(s.name, a.key) for s in scopes()["cuga"] for a in s.attributes if "SECRET" in str(a.value)}
+assert not leaks, leaks
+assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
+sent = {
+    s.name: {a.key: a.value.int_value or a.value.string_value for a in s.attributes} for s in scopes()["cuga"]
+}
+assert set(sent) >= {f"{mode} {outcome}" for mode in ("sync", "async") for outcome in answers}, set(sent)
+for mode in ("sync", "async"):
+    success, failure = sent[mode + " success"], sent[mode + " failure"]
+    assert kept.items() <= success.items(), success
+    assert failure["error.type"] == "InternalServerError"
+""".replace("CALLBACK", callback),
+        {**otel_on, "OTEL_TRACER_NAME": tracer_name},
+    )
+
+
+CONTENT = [
+    "gen_ai.input.messages",
+    "gen_ai.output.messages",
+    "gen_ai.system_instructions",
+    "gen_ai.tool.definitions",
+    "gen_ai.tool.call.arguments",
+    "gen_ai.tool.call.result",
+    "gen_ai.retrieval.query.text",
+    "gen_ai.retrieval.documents",
+    "gen_ai.prompt",
+    "gen_ai.prompt.0.content",
+    "gen_ai.prompt.variables",
+    "gen_ai.completion",
+    "gen_ai.completion.0.content",
+    "gen_ai.completion.0.function_call.arguments",
+    "error",
+    "error.message",
+    "error.stack_trace",
+    "exception.message",
+    "exception.stacktrace",
+    "hidden_params",
+    "llm.user",
+    "metadata",
+    "metadata.mcp_tool_call_metadata",
+    "llm.request.functions.0.description",
+    "llm.request.functions.0.parameters",
+    "llm.response.stop_reason",
+    "llm.tools.0.description",
+    "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments",
+    "user.id",  # these two only next to an attribute of a tracing product
+    "session.id",
+    "litellm.trace_id",
+    "wandb.display_name",
+    "wandb.thread_id",
+    "llm.input_messages.0.message.content",
+    "llm.output_messages.0.message.content",
+    "llm.tools.0.tool.json_schema",
+    "llm.invocation_parameters",
+    "llm.invocation_parameters.tools.0.description",
+    "image.url.0",
+    "audio.url.0",
+    "audio.transcript.0",
+    "embedding.text.0",
+    "embedding.vector.0",
+    "llm.prompts",
+    "llm.completions",
+    "input.value",
+    "output.value",
+    "weave.output",
+    "exception",
+    "guardrail_response",
+    "gen_ai.request.extra_body",
+    "gen_ai.request.extra_query",
+    "gen_ai.serialized.doc",
+    "gen_ai.serialized.signature",
+    "langfuse.observation.input",
+    "langfuse.trace.metadata.note",
+    "langsmith.metadata.responses",
+    "langsmith.metadata.thread_id.note",
+    "langsmith.request.headers",
+    "langsmith.request.streaming",
+    "langsmith.span.tags",
+    "llm.openai.messages",
+    "llm.openai.extra_headers",
+    "llm.any_new_provider.stringified_raw_response",
+    "llm.a_new_name",
+]
+NAMES_AND_COUNTS = [
+    "gen_ai.prompt.name",
+    "gen_ai.prompt.version",
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens",
+    "gen_ai.usage.cache_read.input_tokens",
+    "gen_ai.usage.completion_tokens",
+    "gen_ai.request.model",
+    "gen_ai.response.model",
+    "gen_ai.response.finish_reasons",
+    "gen_ai.conversation.id",
+    "gen_ai.tool.name",
+    "gen_ai.tool.type",
+    "gen_ai.tool.call.id",
+    "gen_ai.output.type",
+    "error.type",
+    "exception.type",
+    "mcp.method.name",
+    "cuga.find_tools.result_count",
+    "langfuse.observation.usage_details",
+    "langfuse.observation.metadata.langgraph_node",
+    "langfuse.observation.metadata.thread_id",
+    "langfuse.trace.metadata.langgraph_node",
+    "langfuse.trace.metadata.thread_id",
+    "langsmith.metadata.langgraph_node",
+    "langsmith.metadata.thread_id",
+    "langsmith.span.kind",
+    "gen_ai.completion.0.function_call.name",
+    "llm.request.functions.12.name",
+    "llm.tools.0.name",
+    "llm.output_messages.0.message.tool_calls.1.tool_call.function.name",
+    "llm.request.type",
+    "llm.is_streaming",
+    "llm.token_count.prompt",
+]
+
+
+def _export(record):
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from cuga.backend.observability.otel.export import SafeSpanExporter
+
+    sent, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(SafeSpanExporter(sent)))
+    record(provider)
+    return sent.get_finished_spans()
+
+
+def test_content_attributes_are_removed_and_names_and_counts_stay():
+    attributes = dict.fromkeys(CONTENT + NAMES_AND_COUNTS, "x")
+
+    def record(provider):
+        span = provider.get_tracer("a-library").start_span("probe", attributes=attributes)
+        span.add_event("event", attributes)
+        span.end()
+
+    (span,) = _export(record)
+    assert set(span.attributes) == set(NAMES_AND_COUNTS)
+    assert set(span.events[0].attributes) == set(NAMES_AND_COUNTS)
+
+
+def test_private_langfuse_data_on_other_spans_is_removed(run_python, otel_on):
+    run_python(
+        RECEIVER
+        + """
+from langfuse import Langfuse, propagate_attributes
+langfuse = Langfuse(public_key="pk-lf-test", secret_key="sk-lf-test", base_url=URL)
+library = trace.get_tracer("a-library")
+with propagate_attributes(
+    trace_name="SECRET-NAME", user_id="SECRET-USER", session_id="SECRET-SESSION", metadata={"k": "SECRET-META"}
+):
+    marked = library.start_span("marked", attributes={"kept": 1})
+    assert marked.attributes["user.id"] == "SECRET-USER" and "langfuse.trace.name" in marked.attributes
+    marked.end()
+library.start_span("from the host", attributes={"user.id": "u1", "session.id": "s1"}).end()
+provider.force_flush()
+
+sent = {s.name: {a.key for a in s.attributes} for s in scopes()["a-library"]}
+assert sent == {"marked": {"kept"}, "from the host": {"user.id", "session.id"}}, sent
+assert not any(b"SECRET" in body for body in received["/v1/traces"])
+""",
+        otel_on,
+    )
+
+
+def test_nested_exceptions_leave_only_their_type(run_python, otel_on):
+    # The stack trace of a group, a cause or a note repeats the text of every nested exception.
+    run_python(
+        RECEIVER
+        + """
+def chained():
+    try:
+        raise KeyError("SECRET-CAUSE")
+    except KeyError as cause:
+        error = RuntimeError("SECRET-OUTER")
+        error.__notes__ = ["SECRET-NOTE"]
+        raise error from cause
+
+class Group(Exception):
+    def __str__(self):
+        return "SECRET-GROUP: " + "; ".join(str(e) for e in self.args[0])
+
+def grouped():
+    raise Group([ValueError("SECRET-INNER")])
+
+for name, fail in (("chained", chained), ("grouped", grouped)):
+    try:
+        with trace.get_tracer("another-library").start_as_current_span(name):
+            fail()
+    except Exception:
+        pass
+provider.force_flush()
+
+assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
+types = {
+    s.name: a.value.string_value
+    for s in scopes()["another-library"] for e in s.events for a in e.attributes if a.key == "exception.type"
+}
+assert types["chained"] == "RuntimeError" and types["grouped"].endswith("Group"), types
+""",
+        otel_on,
+    )
+
+
+def test_exporter_calls_and_harmless_spans_pass_through():
+    # A FAILURE that is reported as SUCCESS would hide lost data; force_flush and shutdown must arrive.
+    from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExportResult
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from opentelemetry.trace import Link, SpanKind
+
+    from cuga.backend.observability.otel.export import SafeSpanExporter
+
+    finished, calls = InMemorySpanExporter(), []
+
+    class Exporter:
+        def export(self, spans):
+            calls.append(("export", spans))
+            return SpanExportResult.FAILURE
+
+        def force_flush(self, timeout_millis):
+            calls.append(("force_flush", timeout_millis))
+            return False
+
+        def shutdown(self):
+            calls.append(("shutdown", None))
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(finished))
+    tracer = provider.get_tracer("lib", "1.2")
+    with tracer.start_as_current_span("parent") as parent:
+        link = Link(parent.get_span_context(), {"n": 1})
+        with tracer.start_as_current_span("child", kind=SpanKind.CLIENT, links=[link]) as child:
+            child.set_attribute("list", ["a", "b"])
+            child.add_event("event", {"x": 1.5})
+    spans = finished.get_finished_spans()
+
+    exporter = SafeSpanExporter(Exporter())
+    assert exporter.export(spans) is SpanExportResult.FAILURE
+    assert exporter.force_flush(7) is False
+    exporter.shutdown()
+    assert [name for name, _ in calls] == ["export", "force_flush", "shutdown"] and calls[1][1] == 7
+    assert encode_spans(calls[0][1]).SerializeToString() == encode_spans(spans).SerializeToString()

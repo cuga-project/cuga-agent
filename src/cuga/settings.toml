@@ -417,6 +417,22 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 # "my-gateway-alias" = ["temperature", "top_p"]
 
 [observability]
+# Experimental: native OpenTelemetry. "off" (default) or "otel" (requires: pip install cuga[otel]).
+# CUGA records no spans or metrics of its own yet; spans of libraries such as FastMCP are exported.
+# The registry process does not start native OTel yet, so the spans of the MCP tools called there are missing for now.
+# Spans of other tracing products (Langfuse, LangSmith, litellm) in the same process are exported too, so a
+# model call can appear twice. CUGA's exporter removes the known attributes for prompts, answers, tool data and
+# exception text, and the user data that these products write. Three things stay: span names, the thread ID
+# (the caller chooses its value), and the user.id or session.id that Langfuse's propagate_attributes puts alone
+# on a span of another library.
+# A tracer provider that the host application or a library (such as LangSmith) set before CUGA is used as it
+# is. CUGA does not filter it, so it can send private text; a warning in the log says so.
+# "otel" cannot be combined with openlit (below) or advanced_features.langfuse_tracing: startup stops.
+# A change needs a restart. Where data goes: the standard OTEL_EXPORTER_OTLP_* variables (http/protobuf only).
+# A server that is stopped with SIGTERM sends the last data for at most 1.5 s and drops the rest, whatever
+# OTEL_EXPORTER_OTLP_TIMEOUT says. After Ctrl+C, the stop can take about 20 s (by default 10 s each for spans and
+# metrics) when the collector accepts the data and never answers.
+tracing = "off"  # Env: DYNACONF_OBSERVABILITY__TRACING
 openlit = false  # Enable OpenLit LLM observability via OpenTelemetry (OTLP). Requires: pip install cuga[observability]
 # Local OpenLit pricing.json path (airgapped). Empty = bundled asset under observability/assets/.
 # Env: DYNACONF_OBSERVABILITY__PRICING_JSON
@@ -426,6 +442,11 @@ pricing_json = ""
 litellm_local_model_cost_map = true
 # Configure the OTLP endpoint via: OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 # See deployment/docker-compose/openlit/ for a local testing stack (OTel Collector + Tempo + Prometheus + Grafana)
+
+# Used only with tracing = "otel".
+[observability.otel]
+service_name = "cuga"  # Wins over OTEL_SERVICE_NAME; a tracer provider set by the host application keeps its own
+metrics = true  # Set up metrics export
 
 [evolve]
 enabled = true             # Master toggle for Evolve integration

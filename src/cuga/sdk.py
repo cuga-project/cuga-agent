@@ -83,6 +83,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.runnables import RunnableConfig
 from cuga.backend.observability.openlit_init import init_openlit, set_session_attribute
+from cuga.backend.observability.otel.bootstrap import init_otel
 from cuga.config import settings
 
 if TYPE_CHECKING:
@@ -2352,6 +2353,7 @@ class CugaAgent:
             await agent.initialize()  # Trigger policy loading
             ```
         """
+        init_otel()
         # Initialize OpenLit observability (no-op if disabled or not installed)
         init_openlit()
 
@@ -2843,6 +2845,9 @@ class CugaAgent:
         This allows advanced users to interact with the graph directly,
         use custom checkpointers, or integrate with LangGraph Cloud.
 
+        With observability.tracing = "otel", an application that uses its own tracer or meter provider sets it
+        before it reads this property, because OpenTelemetry keeps the first one.
+
         Returns:
             Compiled LangGraph graph
 
@@ -2889,6 +2894,7 @@ class CugaAgent:
                 result = await agent.graph.ainvoke(Command(resume=approval.model_dump()), config)
             ```
         """
+        init_otel()  # callers can run the graph directly; does nothing unless observability.tracing is "otel"
         if self._compiled_graph is None:
             # Always compile with checkpointer and interrupt for HITL support.
             # Resolve (and validate) it before building, so a bad saver fails fast.
@@ -3240,6 +3246,7 @@ class CugaAgent:
         ``resume``: the host's outcome of the interaction a tool started (``result.pending_interaction``).
         Call ``invoke(None, thread_id=..., resume=InteractionResume(id=..., status=..., result=...))``.
         """
+        init_otel()  # before the trace opens; does nothing unless observability.tracing is "otel"
         # One Langfuse trace per call when advanced_features.langfuse_tracing is on (see observability/langfuse_sdk.py).
         from cuga.backend.observability.langfuse_sdk import run_trace
 
@@ -3858,6 +3865,7 @@ class CugaAgent:
         When a tool paused the run for a user interaction, the last update is
         ``((), {"pending_interaction": PendingInteraction})``. ``resume`` works as in ``invoke()``.
         """
+        init_otel()  # before the trace opens; does nothing unless observability.tracing is "otel"
         # A dedicated pull task owns the trace context for the whole stream. It advances only on
         # demand: neither tracing nor graph ContextVars leak into the consumer between updates.
         # One task also keeps ContextVar tokens valid on Python 3.10 (which has no Task(context=)).
@@ -4610,9 +4618,13 @@ class CugaSupervisor:
         """
         Get the underlying LangGraph StateGraph (compiled).
 
+        With observability.tracing = "otel", an application that uses its own tracer or meter provider sets it
+        before it reads this property, because OpenTelemetry keeps the first one.
+
         Returns:
             Compiled LangGraph graph
         """
+        init_otel()  # callers can run the graph directly; does nothing unless observability.tracing is "otel"
         if self._compiled_graph is None:
             from cuga.backend.cuga_graph.utils.nodes_names import NodeNames
 
@@ -4639,6 +4651,7 @@ class CugaSupervisor:
         tenant_id: Optional[str] = None,
         checkpoint_thread_id: Optional[str] = None,
     ) -> InvokeResult:
+        init_otel()  # before the trace opens; does nothing unless observability.tracing is "otel"
         # One Langfuse trace per call when advanced_features.langfuse_tracing is on (see observability/langfuse_sdk.py).
         from cuga.backend.observability.langfuse_sdk import run_trace
 

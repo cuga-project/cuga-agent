@@ -136,6 +136,8 @@ wxo = ["ibm-watsonx-orchestrate-sdk>=2.15.0; python_version>='3.11'"]
 # OpenLit (PyPI) pins openai<2; litellm 1.83.x needs openai 2.x — cannot both be core deps for pip/uvx.
 # Note: When using observability extra, ensure python-dotenv>=1.1.0 is installed to avoid conflicts
 observability = ["openlit>=1.40.3"]
+# Native OpenTelemetry ([observability] tracing = "otel"), exported over OTLP/HTTP.
+otel = ["opentelemetry-sdk>=1.45.2,<2", "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2"]
 # profiling-only — never a runtime dep. memray has no Windows or Python 3.14 wheels.
 profiling = ["memray>=1.11; sys_platform != 'win32' and python_version < '3.14'"]
 
