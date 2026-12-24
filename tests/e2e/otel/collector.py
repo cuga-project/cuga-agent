@@ -101,7 +101,10 @@ class OtelCollector:
             _docker("rm", "-f", self.container)
 
     def _logs(self) -> str:
-        result = _docker("logs", self.container)
+        try:
+            result = _docker("logs", self.container)
+        except subprocess.TimeoutExpired:
+            return "(docker logs timed out)"  # an error here would hide the reason that the caller reports
         return result.stdout + result.stderr
 
     def env(self) -> dict[str, str]:

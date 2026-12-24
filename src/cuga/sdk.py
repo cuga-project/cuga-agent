@@ -2845,6 +2845,9 @@ class CugaAgent:
         This allows advanced users to interact with the graph directly,
         use custom checkpointers, or integrate with LangGraph Cloud.
 
+        With observability.tracing = "otel", an application that uses its own tracer or meter provider sets it
+        before it reads this property, because OpenTelemetry keeps the first one.
+
         Returns:
             Compiled LangGraph graph
 
@@ -4614,6 +4617,9 @@ class CugaSupervisor:
     def graph(self):
         """
         Get the underlying LangGraph StateGraph (compiled).
+
+        With observability.tracing = "otel", an application that uses its own tracer or meter provider sets it
+        before it reads this property, because OpenTelemetry keeps the first one.
 
         Returns:
             Compiled LangGraph graph
