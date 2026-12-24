@@ -419,6 +419,7 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 [observability]
 # Experimental: native OpenTelemetry. "off" (default) or "otel" (requires: pip install cuga[otel]).
 # CUGA records no spans or metrics of its own yet; spans of libraries such as FastMCP are exported.
+# The registry process does not start native OTel yet, so the spans of the MCP tools called there are missing for now.
 # Spans of other tracing products (Langfuse, LangSmith, litellm) in the same process are exported too, so a
 # model call can appear twice. Unless capture_message_content (below) is on, CUGA's exporter removes from spans
 # the known attributes for prompts, answers, tool data and exception text, and the user data that these products
@@ -436,6 +437,9 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 # A change needs a restart. Where data goes: the standard OTEL_EXPORTER_OTLP_* variables (http/protobuf only).
 # With an unreachable endpoint, the process can take seconds to tens of seconds to exit: the OTel SDK tries to
 # send the last data. OTEL_EXPORTER_OTLP_TIMEOUT (seconds, default 10) makes that shorter.
+# A server that is stopped with SIGTERM sends the last data for at most 1.5 s and drops the rest, whatever
+# OTEL_EXPORTER_OTLP_TIMEOUT says. After Ctrl+C, the stop can take about 20 s (by default 10 s each for spans and
+# metrics) when the collector accepts the data and never answers.
 tracing = "off"  # Env: DYNACONF_OBSERVABILITY__TRACING
 openlit = false  # Enable OpenLit LLM observability via OpenTelemetry (OTLP). Requires: pip install cuga[observability]
 # Local OpenLit pricing.json path (airgapped). Empty = bundled asset under observability/assets/.

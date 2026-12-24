@@ -5,8 +5,10 @@ The OpenTelemetry SDK and the OTLP exporter are imported inside ``init_otel()``,
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
+import time
 from typing import Any
 
 from loguru import logger
@@ -23,6 +25,10 @@ INSTALL_HINT = (
 _lock = threading.Lock()
 _initialized = False
 _metrics_enabled = False
+_own_providers: list[Any] = []  # created by CUGA and in use; not the host application's
+
+# `cuga start` kills the server 3 s after SIGTERM, and the rest of the shutdown needs time too.
+FLUSH_LIMIT_SECONDS = 1.5
 
 
 def is_initialized() -> bool:
@@ -123,26 +129,36 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
         if trace.get_tracer_provider() is not tracer_provider:
             tracer_provider.shutdown()
             reused.append("tracer")
-        elif not policy.capture:
-            logger.info(
-                "Native OTel removes known private text (prompts, answers, tool data, error text) from all spans that "
-                "CUGA sends, including those of other libraries. To keep it, set "
-                "observability.otel.capture_message_content = true and restart."
-            )
+        else:
+            _own_providers.append(tracer_provider)
+            if policy.capture:
+                logger.warning(
+                    "Native OTel sends prompts, answers and tool data: observability.otel.capture_message_content is "
+                    "on. Spans of other libraries can also hold request headers with access tokens."
+                )
+            else:
+                logger.info(
+                    "Native OTel removes known private text (prompts, answers, tool data, error text) from all spans "
+                    "that CUGA sends, including those of other libraries. To keep it, set "
+                    "observability.otel.capture_message_content = true and restart."
+                )
     if meter_provider:
         metrics.set_meter_provider(meter_provider)
         if metrics.get_meter_provider() is not meter_provider:
             meter_provider.shutdown()
             reused.append("meter")
+        else:
+            _own_providers.append(meter_provider)
     if "tracer" in reused:
         logger.warning(
             "Native OTel uses the tracer provider that the host application or a library set. CUGA adds no "
-            "exporter to it and does not filter it: its spans can carry private text, such as prompts and answers."
+            "exporter to it, so CUGA itself sends no spans to OTEL_EXPORTER_OTLP_ENDPOINT. CUGA does not filter it: "
+            "its spans can carry private text, such as prompts and answers."
         )
     if "meter" in reused:
         logger.info(
             "Native OTel uses the meter provider that the host application or a library set. CUGA adds no "
-            "exporter to it."
+            "exporter to it, so CUGA itself sends no metrics to OTEL_EXPORTER_OTLP_ENDPOINT."
         )
 
 
@@ -171,3 +187,28 @@ def init_otel() -> bool:
             _initialized = True
             logger.info("Native OTel is on.")
     return True
+
+
+def _flush(provider: Any) -> None:
+    try:
+        provider.force_flush()
+    except Exception as e:
+        logger.warning(f"Native OTel could not send the waiting data of {type(provider).__name__}: {e}")
+
+
+async def flush_otel(limit: float = FLUSH_LIMIT_SECONDS) -> None:
+    """Send the waiting spans and metrics of CUGA's own providers, for at most ``limit`` seconds in total.
+
+    Does nothing while native OTel is off. The providers stay usable.
+    """
+    # Daemon threads: the SDK ignores the timeout of force_flush() for spans, and asyncio would wait for the
+    # threads of its own pool when the loop closes.
+    threads = [threading.Thread(target=_flush, args=(p,), daemon=True) for p in _own_providers]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + limit
+    while any(thread.is_alive() for thread in threads):
+        if time.monotonic() >= deadline:
+            logger.warning(f"Native OTel did not send all waiting data in {limit} s. The rest can be lost.")
+            return
+        await asyncio.sleep(0.02)

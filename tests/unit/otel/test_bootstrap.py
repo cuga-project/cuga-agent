@@ -133,20 +133,49 @@ HOST_PROVIDER = "trace.set_tracer_provider(TracerProvider())\n"
 
 
 @pytest.mark.parametrize(
-    ("capture", "host", "logged"),
-    [("false", "", 1), ("true", "", 0), ("false", HOST_PROVIDER, 0)],
-    ids=["capture off", "capture on", "host provider"],
+    ("capture", "host", "removed", "sent"),
+    [
+        ("false", "", 1, 0),
+        ("true", "", 0, 1),
+        ("false", HOST_PROVIDER, 0, 0),
+        ("true", HOST_PROVIDER, 0, 0),
+    ],
+    ids=["capture off", "capture on", "host provider", "host provider, capture on"],
 )
-def test_startup_log_says_that_private_text_is_removed(run_python, otel_on, capture, host, logged):
+def test_startup_log_says_what_happens_to_private_text(run_python, otel_on, capture, host, removed, sent):
     result = run_python(
         IMPORTS + host + "assert init_otel() is True and init_otel() is True",
         {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": capture},
     )
     lines = [line for line in result.stderr.splitlines() if "removes known private text" in line]
-    assert len(lines) == logged, result.stderr
+    assert len(lines) == removed, result.stderr
     for line in lines:
         assert "INFO" in line and "including those of other libraries" in line
         assert "observability.otel.capture_message_content = true" in line
+    lines = [line for line in result.stderr.splitlines() if "sends prompts, answers and tool data" in line]
+    assert len(lines) == sent, result.stderr
+    for line in lines:
+        assert "WARNING" in line and "request headers with access tokens" in line
+
+
+@pytest.mark.parametrize("metrics_on", ["true", "false"])
+@pytest.mark.parametrize(
+    "hosts", [(), ("tracer",), ("meter",), ("tracer", "meter")], ids=lambda h: "+".join(h) or "none"
+)
+def test_the_log_says_which_data_cuga_does_not_send(run_python, otel_on, hosts, metrics_on):
+    setup = {
+        "tracer": "trace.set_tracer_provider(TracerProvider())\n",
+        "meter": "metrics.set_meter_provider(MeterProvider())\n",
+    }
+    result = run_python(
+        IMPORTS + "".join(setup[kind] for kind in hosts) + "assert init_otel() is True",
+        {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__METRICS": metrics_on},
+    )
+    no_spans = "CUGA itself sends no spans to OTEL_EXPORTER_OTLP_ENDPOINT" in result.stderr
+    no_metrics = "CUGA itself sends no metrics to OTEL_EXPORTER_OTLP_ENDPOINT" in result.stderr
+    assert no_spans == ("tracer" in hosts), result.stderr
+    # With metrics off, CUGA uses no meter provider, so there is nothing to say about the host's.
+    assert no_metrics == ("meter" in hosts and metrics_on == "true"), result.stderr
 
 
 def test_missing_meter_provider_is_created_next_to_the_hosts_tracer_provider(run_python, otel_on):
