@@ -78,6 +78,7 @@ def test_sigterm_sends_the_waiting_data(run_python, otel_on, tmp_path, receiver,
             "CUGA_DBS_DIR": str(tmp_path),
             "CUGA_LOGGING_DIR": str(tmp_path),
             "CUGA_TEST_ENV": "true",  # opens no browser
+            "DYNACONF_POLICY__ENABLED": "false",  # it would download an embedding model
         },
         exit_code=-15,
     )
