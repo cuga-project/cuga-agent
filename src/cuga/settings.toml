@@ -419,6 +419,7 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 [observability]
 # Experimental: native OpenTelemetry. "off" (default) or "otel" (requires: pip install cuga[otel]).
 # CUGA records no spans or metrics of its own yet; spans of libraries such as FastMCP are exported.
+# The registry process does not start native OTel yet, so the spans of the MCP tools called there are missing for now.
 # Spans of other tracing products (Langfuse, LangSmith, litellm) in the same process are exported too, so a
 # model call can appear twice. CUGA's exporter removes the known attributes for prompts, answers, tool data and
 # exception text, and the user data that these products write. Three things stay: span names, the thread ID
