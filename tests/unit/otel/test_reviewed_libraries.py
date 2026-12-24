@@ -35,7 +35,7 @@ _OPENLIT = Review(
 )
 
 REVIEWED = {
-    "a2a-sdk": Review((COLLECTOR + "a2a",), "Writes exception text."),
+    "a2a-sdk": Review((COLLECTOR + "a2a",), "Writes exception text. Allowed list in export.py."),
     "agent-client-protocol": Review(
         (COLLECTOR + "test_acp_spans_hold_no_content",), "Writes only the name of the method."
     ),
@@ -51,7 +51,7 @@ REVIEWED = {
             COLLECTOR + "mcp_resource",
             COLLECTOR + "test_a_mounted_mcp_server_leaves_the_address_only_in_a_span_name",
         ),
-        "Writes exception text and resource addresses.",
+        "Writes exception text, resource addresses and the OAuth client. Allowed list in export.py.",
     ),
     "ibm-watsonx-orchestrate-sdk": Review(
         (), "Its tracer creates its own provider and does not make it the global one."
@@ -74,7 +74,9 @@ REVIEWED = {
         ),
         "Writes prompts, answers, headers and user data, also on the active span of the caller.",
     ),
-    "mcp": Review((COLLECTOR + "mcp",), "Writes exception text as the status of the span."),
+    "mcp": Review(
+        (COLLECTOR + "mcp",), "Writes exception text as the status of the span. Allowed list in export.py."
+    ),
     "sentry-sdk": Review(
         (), "Its OpenTelemetry code reads spans of others, and only when the application turns it on."
     ),

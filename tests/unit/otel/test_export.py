@@ -75,6 +75,7 @@ else:
 provider.force_flush()
 
 assert not [b for bodies in received.values() for b in bodies if b"SECRET" in b or b"Traceback" in b]
+assert set(scopes()) == {"fastmcp", "mcp-python-sdk"}  # the allowed list finds their spans by these names
 failed = [s for spans in scopes().values() for s in spans if s.status.code == s.status.STATUS_CODE_ERROR]
 assert {s.name for s in failed} >= {"tools/call get_guidelines"}, scopes()
 assert not any(s.status.message for s in failed)
@@ -578,10 +579,6 @@ CONTENT = [
     "wandb.display_name",
     "wandb.thread_id",
     "mcp.resource.uri",
-    "fastmcp.component.key",
-    "fastmcp.delegate.original_uri",
-    "fastmcp.proxy.backend_uri",
-    "enduser.id",
     "llm.input_messages.0.message.content",
     "llm.output_messages.0.message.content",
     "llm.tools.0.tool.json_schema",
@@ -633,9 +630,6 @@ NAMES_AND_COUNTS = [
     "error.type",
     "exception.type",
     "mcp.method.name",
-    "fastmcp.component.type",
-    "fastmcp.delegate.original_uri_template",  # the pattern users://{name}/file, without a value
-    "fastmcp.proxy.backend_uri_template",
     "cuga.find_tools.result_count",
     "langfuse.observation.usage_details",
     "langfuse.observation.metadata.langgraph_node",
@@ -685,6 +679,97 @@ def test_content_follows_the_setting_and_names_and_counts_stay(capture):
     assert set(span.events[0].attributes) == expected
     assert set(span.links[0].attributes) == expected
     assert span.links[0].context == span.context
+
+
+# FastMCP, the MCP SDK and the A2A SDK, without captured content: what stays, and what they write that does not.
+ALLOWED = {
+    "error.type",
+    "exception.escaped",
+    "exception.type",
+    "fastmcp.component.type",
+    "fastmcp.delegate.original_name",
+    "fastmcp.delegate.original_uri_template",
+    "fastmcp.provider.type",
+    "fastmcp.proxy.backend_name",
+    "fastmcp.proxy.backend_uri_template",
+    "fastmcp.server.name",
+    "fastmcp.span.seam",
+    "gen_ai.operation.name",
+    "gen_ai.prompt.name",
+    "gen_ai.tool.name",
+    "mcp.method.name",
+    "mcp.protocol.version",
+    "mcp.session.id",
+    "rpc.response.status_code",
+}
+HELD_BACK = {
+    "enduser.id",
+    "enduser.scope",
+    "fastmcp.component.key",  # the address of a resource; for tools and prompts it repeats the name
+    "fastmcp.delegate.original_uri",
+    "fastmcp.proxy.backend_uri",
+    "jsonrpc.request.id",  # the client chooses it
+    "mcp.resource.uri",
+}
+
+
+@pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])
+@pytest.mark.parametrize("scope", ["fastmcp", "mcp-python-sdk", "a2a-python-sdk", "a-library"])
+def test_unknown_attributes_of_mcp_and_a2a_spans_are_held_back(scope, capture):
+    # Numbers and names that pass on every other span do not pass here either.
+    unknown = {"new.text": "x", "new.count": 7, "gen_ai.usage.input_tokens": 3, "user.id": "u"}
+    attributes = {**dict.fromkeys(ALLOWED | HELD_BACK, "x"), **unknown}
+
+    def record(provider):
+        span = provider.get_tracer(scope).start_span("probe", attributes=attributes)
+        span.add_event("event", attributes)
+        span.add_link(span.get_span_context(), attributes)
+        span.end()
+
+    (span,) = _export(record, capture=capture)
+    if capture:
+        expected = set(attributes)
+    elif scope == "a-library":
+        expected = set(attributes) - {"mcp.resource.uri"}
+    else:
+        expected = ALLOWED
+    for holder in (span, span.events[0], span.links[0]):
+        assert set(holder.attributes) == expected
+
+
+def test_every_attribute_that_fastmcp_mcp_and_a2a_write_is_known():
+    """Finds new attributes after an upgrade: the names that their code uses as a key of a dictionary or in
+    ``set_attribute``. A name that is only in a constant (``fastmcp.span.seam``) is not found."""
+    import ast
+    import re
+    import warnings
+    from importlib.util import find_spec
+    from pathlib import Path
+
+    def keys(tree):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                yield from node.keys
+            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+                yield node.slice
+            elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "set_attribute":
+                yield from node.args[:1]
+
+    written = {}
+    for package in ("fastmcp", "mcp", "a2a"):
+        for file in Path(find_spec(package).origin).parent.rglob("*.py"):
+            with warnings.catch_warnings(action="ignore"):
+                tree = ast.parse(file.read_bytes())
+            for key in keys(tree):
+                name = getattr(key, "value", None)
+                if isinstance(name, str) and re.fullmatch(r"[a-z]\w*(\.\w+)+", name):
+                    written[name] = f"{package}/{file.name}"
+    assert {"fastmcp.server.name", "mcp.session.id", "rpc.response.status_code"} <= set(written), "no scan"
+    new = {name: file for name, file in written.items() if name not in ALLOWED | HELD_BACK}
+    assert not new, (
+        f"New attributes, held back without capture_message_content: {new}. Add each one to HELD_BACK here, or, if it "
+        "cannot hold private data, to ALLOWED here and to _ALLOWED in export.py."
+    )
 
 
 @pytest.mark.parametrize(("max_length", "exported"), [(0, 5000), (300, 300)])
