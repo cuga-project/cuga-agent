@@ -33,6 +33,13 @@ async def stop(*args, **kwargs):
     seen.append(("work", is_enabled()))
     raise Stop
 
+def stop_build(*args, **kwargs):
+    seen.append(("work", is_enabled()))
+    raise Stop
+
+async def read_graph(owner):
+    return owner.graph
+
 async def drain(updates):
     async for _ in updates:
         pass
@@ -60,6 +67,12 @@ check(drain(agent.stream("hi", thread_id="t")), "work")
 """,
     "initialize": 'agent._ensure_initialized = stop; check(agent.initialize(), "work")',
     "supervisor": 'check(CugaSupervisor(agents={"a": agent}).invoke("hi", thread_id="t"), "cuga.supervisor")',
+    "graph": 'agent._create_graph = stop_build; check(read_graph(agent), "work")',
+    "supervisor graph": """
+supervisor = CugaSupervisor(agents={"a": agent})
+supervisor._create_supervisor_hitl_wrapper_graph = stop_build
+check(read_graph(supervisor), "work")
+""",
     "server": """
 from cuga.backend.server import main
 
@@ -78,3 +91,20 @@ check(start_server(), "work")
 def test_native_otel_is_on_before_the_trace_opens(run_python, otel_on, call, tracing):
     env = {**otel_on, "DYNACONF_OBSERVABILITY__TRACING": tracing}
     run_python(f"EXPECTED = {tracing == 'otel'}\n" + PROBE + call, env)
+
+
+def test_reading_the_graph_with_tracing_off_loads_no_exporter(run_python):
+    # opentelemetry.sdk.trace is not checked: langsmith loads it (see test_import_check.py).
+    run_python(
+        PROBE
+        + """
+import sys
+from opentelemetry import metrics, trace
+
+assert agent.graph and CugaSupervisor(agents={"a": agent}).graph
+loaded = [m for m in sys.modules if m.startswith(("opentelemetry.exporter", "opentelemetry.sdk.metrics"))]
+assert not loaded, loaded
+assert type(trace.get_tracer_provider()).__name__ == "ProxyTracerProvider"
+assert type(metrics.get_meter_provider()).__name__ == "_ProxyMeterProvider"
+"""
+    )
