@@ -2891,6 +2891,7 @@ class CugaAgent:
                 result = await agent.graph.ainvoke(Command(resume=approval.model_dump()), config)
             ```
         """
+        init_otel()  # callers can run the graph directly; does nothing unless observability.tracing is "otel"
         if self._compiled_graph is None:
             # Always compile with checkpointer and interrupt for HITL support.
             # Resolve (and validate) it before building, so a bad saver fails fast.
@@ -4617,6 +4618,7 @@ class CugaSupervisor:
         Returns:
             Compiled LangGraph graph
         """
+        init_otel()  # callers can run the graph directly; does nothing unless observability.tracing is "otel"
         if self._compiled_graph is None:
             from cuga.backend.cuga_graph.utils.nodes_names import NodeNames
 
