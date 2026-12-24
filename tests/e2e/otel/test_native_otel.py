@@ -133,6 +133,7 @@ def test_cuga_processes_do_not_inherit_the_shell(monkeypatch, tmp_path, name):
     [
         ("run", subprocess.TimeoutExpired("docker run", 60), "docker run"),
         ("run", (1, "", "no space left"), "no space left"),
+        ("logs", subprocess.TimeoutExpired("docker logs", 60), "the collector is not ready"),
         ("port", (1, "", "no such container"), "no such container"),
         ("port", (0, "", ""), "docker port gave no address"),
     ],
@@ -140,13 +141,15 @@ def test_cuga_processes_do_not_inherit_the_shell(monkeypatch, tmp_path, name):
 @pytest.mark.parametrize("cleanup_times_out", [False, True])
 def test_a_failed_start_gives_its_reason(monkeypatch, tmp_path, command, result, reason, cleanup_times_out):
     # No Docker needed. The fixture turns CollectorUnavailable into a skip, or a failure in CI.
-    results = {command: result, "logs": (0, "Everything is ready", "")}
+    results = {"logs": (0, "Everything is ready", ""), command: result}
     if cleanup_times_out:
         results["rm"] = subprocess.TimeoutExpired("docker rm", 60)
     commands = []
 
     def docker(*args, timeout=60):
         commands.append(args[0])
+        if args[0] == "logs" and "port" in commands:
+            raise subprocess.TimeoutExpired("docker logs", timeout)  # while the message is built
         outcome = results.get(args[0], (0, "", ""))
         if isinstance(outcome, Exception):
             raise outcome
@@ -157,4 +160,5 @@ def test_a_failed_start_gives_its_reason(monkeypatch, tmp_path, command, result,
     with pytest.raises(collector_module.CollectorUnavailable) as error:
         collector_module.OtelCollector(tmp_path).start(timeout=1)
     assert reason in str(error.value) and commands[-1] == "rm"
+    assert ("docker logs timed out" in str(error.value)) == (command != "run")
     assert ("cleanup timed out too" in str(error.value)) == cleanup_times_out
