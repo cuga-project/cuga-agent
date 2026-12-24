@@ -1,16 +1,28 @@
 """What may leave the process through the span exporter that CUGA creates.
 
 CUGA's tracer provider is global, so spans of other libraries go through it too: FastMCP, litellm, and
-the tracing products LangSmith and Langfuse when they use the global provider. Every span is exported,
-but without private text: prompts, answers, tool data, exception text and user data. litellm and
-Langfuse also write such text onto spans of others. The filter works at export, on copies: other span
-processors still see the original spans.
+the tracing products LangSmith and Langfuse when they use the global provider. Every span is exported.
+Private text (prompts, answers, tool data, exception text and user data) is exported only with
+``capture_message_content``, cut to ``max_content_length``. litellm and Langfuse also write such text onto
+spans of others. The filter works at export, on copies: other span processors still see the original
+spans.
+
+CUGA is responsible for its own spans only: with ``capture_message_content``, spans of libraries leave
+as the library wrote them, apart from the cut.
+
+The policy covers spans only. CUGA's meter provider is global too, and metrics of other libraries leave as
+the library wrote them, also without ``capture_message_content``. litellm's, when the application turns
+them on, hold response headers of the model provider and can hold user data and tool data.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from cuga.backend.observability.otel import semconv
+from cuga.backend.observability.otel.content import ContentPolicy, truncate
 
 # Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
 _CONTENT = frozenset(
@@ -22,15 +34,20 @@ _CONTENT = frozenset(
         "exception.stacktrace",
         "error.message",
         "error.stack_trace",
-        # GenAI conventions, current and older names
-        "gen_ai.input.messages",
-        "gen_ai.output.messages",
-        "gen_ai.system_instructions",
-        "gen_ai.tool.definitions",
-        "gen_ai.tool.call.arguments",
-        "gen_ai.tool.call.result",
-        "gen_ai.retrieval.query.text",
-        "gen_ai.retrieval.documents",
+        # GenAI conventions
+        semconv.GEN_AI_INPUT_MESSAGES,
+        semconv.GEN_AI_OUTPUT_MESSAGES,
+        semconv.GEN_AI_SYSTEM_INSTRUCTIONS,
+        semconv.GEN_AI_TOOL_DEFINITIONS,
+        semconv.GEN_AI_TOOL_CALL_ARGUMENTS,
+        semconv.GEN_AI_TOOL_CALL_RESULT,
+        semconv.GEN_AI_RETRIEVAL_QUERY_TEXT,
+        semconv.GEN_AI_RETRIEVAL_DOCUMENTS,
+        semconv.GEN_AI_MEMORY_QUERY_TEXT,
+        semconv.GEN_AI_MEMORY_RECORDS,
+        # The release does not mark this one as sensitive, but it is free text about the answer.
+        semconv.GEN_AI_EVALUATION_EXPLANATION,
+        # Older GenAI names
         "gen_ai.prompt",
         "gen_ai.completion",
         # LangSmith
@@ -63,7 +80,7 @@ _CONTENT_PREFIXES = (
     "embedding.vector.",
 )
 # These match a prefix above, but they name a prompt template and hold no text.
-_NOT_CONTENT = frozenset({"gen_ai.prompt.name", "gen_ai.prompt.version"})
+_NOT_CONTENT = frozenset({semconv.GEN_AI_PROMPT_NAME, semconv.GEN_AI_PROMPT_VERSION})
 
 # Namespaces of other tracing products. Their keys are open-ended: litellm writes every field of the raw
 # request and response as llm.<provider>.<field>, headers included. So only the names below pass.
@@ -146,40 +163,64 @@ def _is_content(key: str) -> bool:
     return key in _CONTENT or (key.startswith(_CONTENT_PREFIXES) and key not in _NOT_CONTENT)
 
 
-def _without_content(attributes: Any) -> dict[str, Any]:
+def _cut(value: Any, max_length: int) -> Any:
+    """Cut every text in the value. Messages and tool data can be nested lists and mappings; they keep their form."""
+    if not max_length:
+        return value
+    if isinstance(value, str):
+        return truncate(value, max_length)
+    if isinstance(value, bytes):
+        return value[:max_length]  # no marker: it would change the data
+    if isinstance(value, Mapping):
+        return {key: _cut(item, max_length) for key, item in value.items()}
+    if isinstance(value, Sequence):
+        return [_cut(item, max_length) for item in value]
+    return value
+
+
+def _exportable(attributes: Any, policy: ContentPolicy) -> dict[str, Any]:
     attributes = attributes or {}
-    kept = {k: v for k, v in attributes.items() if not _is_content(k)}
-    if any(k.startswith(_PRODUCT_NAMESPACES) for k in attributes):
-        # Langfuse and litellm write these two next to their own. A host's own value on such a span is removed
-        # too, because the writer cannot be told apart. On other spans, both stay.
-        kept.pop("user.id", None)
-        kept.pop("session.id", None)
-    return kept
+    content = {key for key in attributes if _is_content(key)}
+    if any(key.startswith(_PRODUCT_NAMESPACES) for key in attributes):
+        # Langfuse and litellm write these two next to their own. A host's own value on such a span counts as
+        # content too, because the writer cannot be told apart. On other spans, both always stay.
+        content |= {"user.id", "session.id"}
+    if policy.capture:
+        return {k: _cut(v, policy.max_length) if k in content else v for k, v in attributes.items()}
+    return {k: v for k, v in attributes.items() if k not in content}
 
 
-def _filtered(span: Any) -> Any:
-    """Drop content and the status description (exception text).
+def _filtered(span: Any, policy: ContentPolicy) -> Any:
+    """Apply the content policy to the attributes, the events, the links and the status description (exception text).
 
-    Names, token counts, the exception type and the status code stay.
+    Names, token counts, the exception type and the status code always stay.
     """
     from opentelemetry.trace import Status
 
+    code, description = span.status.status_code, span.status.description
+    if policy.capture and description:
+        # A character that UTF-8 cannot encode (a lone surrogate) would make the encoder drop the whole batch.
+        description = truncate(description, policy.max_length).encode("utf-8", "replace").decode("utf-8")
+    else:
+        description = None
     return _View(
         span,
-        attributes=_without_content(span.attributes),
-        events=[_View(event, attributes=_without_content(event.attributes)) for event in span.events],
-        status=Status(span.status.status_code),
+        attributes=_exportable(span.attributes, policy),
+        events=[_View(event, attributes=_exportable(event.attributes, policy)) for event in span.events],
+        links=[_View(link, attributes=_exportable(link.attributes, policy)) for link in span.links],
+        status=Status(code, description),
     )
 
 
 class SafeSpanExporter:
     """Filters spans, then passes them to ``exporter``."""
 
-    def __init__(self, exporter: Any) -> None:
+    def __init__(self, exporter: Any, policy: ContentPolicy = ContentPolicy()) -> None:
         self._exporter = exporter
+        self._policy = policy
 
     def export(self, spans: Sequence[Any]) -> Any:
-        return self._exporter.export([_filtered(span) for span in spans])
+        return self._exporter.export([_filtered(span, self._policy) for span in spans])
 
     def shutdown(self) -> None:
         self._exporter.shutdown()

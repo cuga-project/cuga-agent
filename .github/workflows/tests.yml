@@ -174,12 +174,27 @@ jobs:
       - uses: ./.github/actions/setup-cuga
       - run: uv run pytest src/system_tests/load/load_test_with_mocked_llm.py -m load --load-test-users 5
 
+  otel-collector:
+    name: OTel collector
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-cuga
+      # The tests start a real OpenTelemetry Collector in Docker. GitHub sets CI=true, so they fail
+      # instead of being skipped when it cannot start. --maxfail: with more process timeouts, the job
+      # timeout would hide the failures.
+      - run: uv run pytest tests/e2e/otel -m otel_collector --maxfail=3 --durations=10
+
   unit-tests:
     name: Unit Tests
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: [lint, unit-a, unit-b, policy-a, policy-b, sdk, extras, load]
+    needs: [lint, unit-a, unit-b, policy-a, policy-b, sdk, extras, load, otel-collector]
     steps:
       - name: Require parallel jobs
         run: |
@@ -192,7 +207,8 @@ jobs:
             "${{ needs.policy-b.result }}" \
             "${{ needs.sdk.result }}" \
             "${{ needs.extras.result }}" \
-            "${{ needs.load.result }}"
+            "${{ needs.load.result }}" \
+            "${{ needs.otel-collector.result }}"
           do
             if [ "$result" != "success" ]; then
               echo "A required job did not succeed"

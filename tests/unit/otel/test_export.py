@@ -237,8 +237,9 @@ TOKENS = {"gen_ai.usage.input_tokens": 3, "gen_ai.usage.output_tokens": 4}
         ),
     ],
 )  # fmt: skip
-def test_spans_of_other_tracing_products_arrive_without_content(
-    run_python, otel_on, product, env, scope, parent, child, span_with_tokens, expected
+@pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])
+def test_spans_of_other_tracing_products_arrive_and_their_content_follows_the_setting(
+    run_python, otel_on, product, env, scope, parent, child, span_with_tokens, expected, capture
 ):
     run_python(
         RECEIVER
@@ -253,6 +254,7 @@ provider.add_span_processor(SimpleSpanProcessor(originals))
         + product
         + f"""
 scope, parent, child, with_tokens, expected = {(scope, parent, child, span_with_tokens, expected)!r}
+capture = {capture}
 """
         + """
 def recorded():
@@ -270,10 +272,20 @@ for name in (parent, child):
     assert any("SECRET" in s.to_json() for s in recorded() if s.name == name), (name, recorded())
 
 spans = scopes()[scope]
-leaks = {(s.name, a.key) for s in spans for a in s.attributes if "SECRET" in str(a.value)}
-assert not leaks, leaks
-assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
 assert len(spans) == len(recorded())  # none is lost
+if capture:
+    # Nothing is lost: each span arrives with every attribute, event and status text that the product wrote.
+    before = {s.context.span_id: s for s in recorded()}
+    for s in spans:
+        original = before[int.from_bytes(s.span_id, "big")]
+        assert {a.key for a in s.attributes} == set(original.attributes), s.name
+        assert [{a.key for a in e.attributes} for e in s.events] == [set(e.attributes) for e in original.events]
+        assert s.status.message == (original.status.description or "")
+    assert all(any("SECRET" in str(s) for s in spans if s.name == name) for name in (parent, child)), spans
+else:
+    leaks = {(s.name, a.key) for s in spans for a in s.attributes if "SECRET" in str(a.value)}
+    assert not leaks, leaks
+    assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
 parents = {s.span_id for s in spans if s.name == parent}
 assert any(s.parent_span_id in parents for s in spans if s.name == child)
 sent = [
@@ -281,7 +293,7 @@ sent = [
 ]
 assert any(expected.items() <= attributes.items() for attributes in sent), sent
 """,
-        {**otel_on, **env},
+        {**otel_on, **env, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": str(capture).lower()},
     )
 
 
@@ -422,6 +434,9 @@ CONTENT = [
     "gen_ai.tool.call.result",
     "gen_ai.retrieval.query.text",
     "gen_ai.retrieval.documents",
+    "gen_ai.memory.query.text",
+    "gen_ai.memory.records",
+    "gen_ai.evaluation.explanation",
     "gen_ai.prompt",
     "gen_ai.prompt.0.content",
     "gen_ai.prompt.variables",
@@ -441,6 +456,7 @@ CONTENT = [
     "llm.request.functions.0.parameters",
     "llm.response.stop_reason",
     "llm.tools.0.description",
+    "llm.tools.0.name.x",
     "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments",
     "user.id",  # these two only next to an attribute of a tracing product
     "session.id",
@@ -517,30 +533,193 @@ NAMES_AND_COUNTS = [
 ]
 
 
-def _export(record):
+def _export(record, **policy):
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+    from cuga.backend.observability.otel.content import ContentPolicy
     from cuga.backend.observability.otel.export import SafeSpanExporter
 
     sent, provider = InMemorySpanExporter(), TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(SafeSpanExporter(sent)))
+    provider.add_span_processor(SimpleSpanProcessor(SafeSpanExporter(sent, ContentPolicy(**policy))))
     record(provider)
     return sent.get_finished_spans()
 
 
-def test_content_attributes_are_removed_and_names_and_counts_stay():
+@pytest.mark.parametrize("capture", [False, True])
+def test_content_follows_the_setting_and_names_and_counts_stay(capture):
     attributes = dict.fromkeys(CONTENT + NAMES_AND_COUNTS, "x")
 
     def record(provider):
         span = provider.get_tracer("a-library").start_span("probe", attributes=attributes)
         span.add_event("event", attributes)
+        span.add_link(span.get_span_context(), attributes)
         span.end()
 
-    (span,) = _export(record)
-    assert set(span.attributes) == set(NAMES_AND_COUNTS)
-    assert set(span.events[0].attributes) == set(NAMES_AND_COUNTS)
+    (span,) = _export(record, capture=capture)
+    expected = set(NAMES_AND_COUNTS + (CONTENT if capture else []))
+    assert set(span.attributes) == expected
+    assert set(span.events[0].attributes) == expected
+    assert set(span.links[0].attributes) == expected
+    assert span.links[0].context == span.context
+
+
+@pytest.mark.parametrize(("max_length", "exported"), [(0, 5000), (300, 300)])
+def test_captured_content_is_cut_and_names_are_not(max_length, exported):
+    long = "x" * 5000
+
+    def record(provider):
+        attributes = {
+            "gen_ai.input.messages": long,
+            "gen_ai.prompt.0.content": [long, long],
+            "error.type": long,
+        }
+        try:
+            with provider.get_tracer("a-library").start_as_current_span("probe", attributes=attributes):
+                raise ValueError(long)
+        except ValueError:
+            pass
+
+    (span,) = _export(record, capture=True, max_length=max_length)
+    assert len(span.attributes["gen_ai.input.messages"]) == exported
+    assert [len(text) for text in span.attributes["gen_ai.prompt.0.content"]] == [exported, exported]
+    assert len(span.attributes["error.type"]) == 5000
+    (event,) = span.events
+    assert len(event.attributes["exception.message"]) == exported
+    assert event.attributes["exception.type"] == "ValueError"
+    if max_length:
+        assert len(event.attributes["exception.stacktrace"]) == len(span.status.description) == max_length
+    else:
+        assert long in event.attributes["exception.stacktrace"] and long in span.status.description
+
+
+def test_invalid_characters_in_the_status_text_do_not_lose_the_batch():
+    from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+    from opentelemetry.trace import Status, StatusCode
+
+    def record(provider):
+        tracer = provider.get_tracer("a-library")
+        tracer.start_span("other").end()
+        span = tracer.start_span("probe")
+        span.set_status(Status(StatusCode.ERROR, "caf\u00e9 \ud83d failed"))
+        span.end()
+
+    request = encode_spans(_export(record, capture=True))
+    sent = {s.name: s.status.message for s in request.resource_spans[0].scope_spans[0].spans}
+    assert sent == {"other": "", "probe": "caf\u00e9 ? failed"}
+
+
+def test_nested_content_is_cut_and_keeps_its_form(run_python, otel_on):
+    # OTel before 1.45 drops such attributes when they are set, so this gives the filter a finished span.
+    run_python(
+        RECEIVER
+        + """
+from types import SimpleNamespace
+from cuga.backend.observability.otel.content import ContentPolicy
+from cuga.backend.observability.otel.export import SafeSpanExporter
+from opentelemetry.trace import Status
+
+long = "x" * 6000
+value = {"a": long, "n": 7, "none": None, "parts": ({"text": long, "ok": True}, [long, 1.5]), "raw": b"y" * 6000}
+event = SimpleNamespace(name="event", attributes={"gen_ai.tool.call.result": value})
+link = SimpleNamespace(attributes={"gen_ai.tool.call.result": value})
+span = SimpleNamespace(
+    attributes={"gen_ai.tool.call.arguments": value}, events=[event], links=[link], status=Status(),
+    instrumentation_scope=None,
+)
+
+def export(max_length):
+    sent = []
+    SafeSpanExporter(SimpleNamespace(export=sent.extend), ContentPolicy(capture=True, max_length=max_length)).export([span])
+    (sent,) = sent
+    on_others = [other.attributes["gen_ai.tool.call.result"] for other in (*sent.events, *sent.links)]
+    return [sent.attributes["gen_ai.tool.call.arguments"], *on_others]
+
+for limit in (256, 5000):
+    text = "x" * (limit - 14) + "...[truncated]"
+    cut = {"a": text, "n": 7, "none": None, "parts": [{"text": text, "ok": True}, [text, 1.5]], "raw": b"y" * limit}
+    assert export(limit) == [cut] * 3
+assert export(0) == [value] * 3
+
+# Where the SDK accepts such a value, it also leaves the process cut.
+probe = facade.get_tracer().start_span("probe", attributes={"gen_ai.tool.call.arguments": {"a": long}})
+accepted = "gen_ai.tool.call.arguments" in probe.attributes
+probe.end()
+provider.force_flush()
+(sent,) = scopes()["cuga"]
+values = [a.value.kvlist_value.values[0].value.string_value for a in sent.attributes]
+assert [len(v) for v in values] == ([256] if accepted else [])
+from importlib.metadata import version
+assert accepted or version("opentelemetry-sdk") < "1.45"
+""",
+        {
+            **otel_on,
+            "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": "true",
+            "DYNACONF_OBSERVABILITY__OTEL__MAX_CONTENT_LENGTH": "256",
+        },
+    )
+
+
+def test_captured_attributes_of_other_products_are_cut_too():
+    keys = [
+        "metadata",
+        "hidden_params",
+        "error",
+        "llm.openai.extra_headers",
+        "langfuse.trace.name",
+        "langsmith.metadata.note",
+        "user.id",
+        "session.id",
+    ]
+
+    def record(provider):
+        attributes = {**dict.fromkeys(keys, "x" * 5000), "llm.model": "gpt-4o", "llm.is_streaming": False}
+        provider.get_tracer("a-library").start_span("probe", attributes=attributes).end()
+
+    (span,) = _export(record, capture=True, max_length=300)
+    assert {key: len(span.attributes[key]) for key in keys} == dict.fromkeys(keys, 300)
+    assert span.attributes["llm.model"] == "gpt-4o" and span.attributes["llm.is_streaming"] is False
+
+
+@pytest.mark.parametrize(("capture", "sent"), [(None, False), ("false", False), ("true", True)])
+def test_the_setting_reaches_the_exporter(run_python, otel_on, capture, sent):
+    env = {"DYNACONF_OBSERVABILITY__OTEL__MAX_CONTENT_LENGTH": "300"}
+    if capture:
+        env["DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT"] = capture
+    run_python(
+        RECEIVER
+        + f"""
+facade.get_tracer().start_span("probe", attributes={{"gen_ai.input.messages": "x" * 5000}}).end()
+provider.force_flush()
+(span,) = scopes()["cuga"]
+assert [len(a.value.string_value) for a in span.attributes] == {[300] if sent else []}
+""",
+        {**otel_on, **env},
+    )
+
+
+def test_only_the_startup_setting_turns_capture_on(run_python, otel_on):
+    # The standard variables are not read, and a settings reload does not start the export of content.
+    run_python(
+        RECEIVER
+        + """
+from cuga.config import settings
+os.environ["DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT"] = "true"
+settings.reload()
+assert settings.observability.otel.capture_message_content is True and init_otel() is True
+
+facade.get_tracer().start_span("probe", attributes={"gen_ai.input.messages": "x", "kept": 1}).end()
+provider.force_flush()
+(span,) = scopes()["cuga"]
+assert [a.key for a in span.attributes] == ["kept"]
+""",
+        {
+            **otel_on,
+            "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "true",
+            "OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT": "true",
+        },
+    )
 
 
 def test_private_langfuse_data_on_other_spans_is_removed(run_python, otel_on):

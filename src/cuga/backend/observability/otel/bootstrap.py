@@ -13,6 +13,7 @@ from typing import Any
 
 from loguru import logger
 
+from cuga.backend.observability.otel.content import content_policy
 from cuga.backend.observability.otel.export import SafeSpanExporter
 from cuga.backend.observability.otel.mode import read_setting, report_tracing_change, startup_tracing
 
@@ -99,7 +100,8 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
         if _is_unset(trace.get_tracer_provider()):
             _warn_unsupported_protocol("TRACES")
             tracer_provider = TracerProvider(resource=_resource(settings))
-            exporter = SafeSpanExporter(OTLPSpanExporter())
+            policy = content_policy(settings)
+            exporter = SafeSpanExporter(OTLPSpanExporter(), policy)
             tracer_provider.add_span_processor(BatchSpanProcessor(exporter))
         else:
             # Whoever set this provider controls its export: SafeSpanExporter does not apply, and
@@ -129,6 +131,17 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
             reused.append("tracer")
         else:
             _own_providers.append(tracer_provider)
+            if policy.capture:
+                logger.warning(
+                    "Native OTel sends prompts, answers and tool data: observability.otel.capture_message_content is "
+                    "on. Spans of other libraries can also hold request headers with access tokens."
+                )
+            else:
+                logger.info(
+                    "Native OTel removes known private text (prompts, answers, tool data, error text) from all spans "
+                    "that CUGA sends, including those of other libraries. To keep it, set "
+                    "observability.otel.capture_message_content = true and restart."
+                )
     if meter_provider:
         metrics.set_meter_provider(meter_provider)
         if metrics.get_meter_provider() is not meter_provider:

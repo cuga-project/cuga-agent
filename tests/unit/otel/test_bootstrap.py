@@ -129,6 +129,35 @@ assert len(reader.get_metrics_data().resource_metrics) == 1
     assert "WARNING" in warning and "does not filter it: its spans can carry private text" in warning
 
 
+HOST_PROVIDER = "trace.set_tracer_provider(TracerProvider())\n"
+
+
+@pytest.mark.parametrize(
+    ("capture", "host", "removed", "sent"),
+    [
+        ("false", "", 1, 0),
+        ("true", "", 0, 1),
+        ("false", HOST_PROVIDER, 0, 0),
+        ("true", HOST_PROVIDER, 0, 0),
+    ],
+    ids=["capture off", "capture on", "host provider", "host provider, capture on"],
+)
+def test_startup_log_says_what_happens_to_private_text(run_python, otel_on, capture, host, removed, sent):
+    result = run_python(
+        IMPORTS + host + "assert init_otel() is True and init_otel() is True",
+        {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": capture},
+    )
+    lines = [line for line in result.stderr.splitlines() if "removes known private text" in line]
+    assert len(lines) == removed, result.stderr
+    for line in lines:
+        assert "INFO" in line and "including those of other libraries" in line
+        assert "observability.otel.capture_message_content = true" in line
+    lines = [line for line in result.stderr.splitlines() if "sends prompts, answers and tool data" in line]
+    assert len(lines) == sent, result.stderr
+    for line in lines:
+        assert "WARNING" in line and "request headers with access tokens" in line
+
+
 @pytest.mark.parametrize("metrics_on", ["true", "false"])
 @pytest.mark.parametrize(
     "hosts", [(), ("tracer",), ("meter",), ("tracer", "meter")], ids=lambda h: "+".join(h) or "none"
@@ -309,3 +338,4 @@ assert threading.active_count() == before + 2 - len(raced), threading.enumerate(
     for kind in ("tracer", "meter"):
         reused = f"uses the {kind} provider that the host application or a library set" in result.stderr
         assert reused == (kind in raced), result.stderr
+    assert ("removes known private text" in result.stderr) == ("tracer" not in raced)

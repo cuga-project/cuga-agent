@@ -166,6 +166,27 @@ assert start() == (True, False)
     assert ("Langfuse then also traces, if its keys are set" in line) == ("langfuse" in switch)
 
 
+@pytest.mark.parametrize("capture", ["false", "true"])
+def test_langfuse_warning_ties_its_content_to_the_startup_setting(run_python, otel_on, capture):
+    # test_export.py checks the export itself, for both values. A reloaded value changes nothing.
+    reloaded = capture == "false"
+    result = run_python(
+        PROBE
+        + f"""
+assert start() == (True, False)
+settings.set("observability.otel.capture_message_content", {reloaded})
+settings.set("advanced_features.langfuse_tracing", True)
+start()
+""",
+        {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": capture},
+    )
+    (line,) = _reports(result)
+    assert (
+        "CUGA's exporter sends their prompts and answers only if observability.otel.capture_message_content "
+        "was true at startup." in line
+    )
+
+
 @pytest.mark.parametrize("switch", ["observability.openlit", "advanced_features.langfuse_tracing"])
 def test_old_switch_turned_on_before_the_first_call_stops_otel(run_python, otel_on, switch):
     result = run_python(

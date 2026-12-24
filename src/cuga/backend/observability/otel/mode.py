@@ -93,8 +93,9 @@ def report_tracing_change(settings: Any, *, running: bool) -> bool:
         stays = f"Tracing stays {_startup_tracing!r}, the value at startup."
         if OLD_SWITCHES["langfuse"] in switches:
             stays = (
-                "Native OTel stays on, and Langfuse then also traces, if its keys are set. Its spans are "
-                "then in the native export too, without prompts and answers."
+                "Native OTel stays on, and Langfuse then also traces, if its keys are set. Its spans then "
+                "also go through native OTel. CUGA's exporter sends their prompts and answers only if "
+                "observability.otel.capture_message_content was true at startup."
             )
         if switches and not running:
             logger.error(f"Native OTel does not start. {_conflict_message(switches)}")
