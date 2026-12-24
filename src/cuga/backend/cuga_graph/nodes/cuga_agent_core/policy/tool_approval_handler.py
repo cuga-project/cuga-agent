@@ -3,8 +3,9 @@
 Shared by CugaLite and CugaSupervisor via :class:`CoreGraphAdapter` seams.
 """
 
+import re
 import traceback
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Sequence
 
 from langchain_core.messages import AIMessage
 from langgraph.graph import END
@@ -28,6 +29,25 @@ APPROVAL_CHECK_FAILED_POLICY_ID = "tool_approval_check_failed"
 APPROVAL_CHECK_FAILED_MESSAGE = (
     "The tool-approval policies could not be checked, so this code needs your approval before it runs."
 )
+
+
+_ARGUMENT = re.compile(r"\{(\w+)\}")
+
+
+def approval_text(message: str, ai_message: Optional[AIMessage], tools: Sequence[str]) -> str:
+    """The policy's message for one call. A name in braces that is an argument of the one call the policy
+    names stands for that argument's value, so that a person reads what this very call will do. Any other
+    text in braces stays as it is, and so does the whole message when the turn holds no such call, or more
+    than one."""
+    calls = [
+        call
+        for call in (getattr(ai_message, "tool_calls", None) or [])
+        if "*" in tools or call.get("name") in tools
+    ]
+    if len(calls) != 1:
+        return message
+    args = calls[0].get("args") or {}
+    return _ARGUMENT.sub(lambda named: str(args.get(named.group(1), named.group(0))), message)
 
 
 class ToolApprovalHandler:
@@ -205,8 +225,11 @@ class ToolApprovalHandler:
                 "required_tools": policy.required_tools,
                 "matched_tools": policy_match.trigger_details.get("matched_tools", []),
                 "required_apps": policy.required_apps,
-                "approval_message": policy.approval_message
-                or "This tool requires your approval before execution.",
+                "approval_message": approval_text(
+                    policy.approval_message or "This tool requires your approval before execution.",
+                    ai_message,
+                    policy.required_tools,
+                ),
                 "show_code_preview": policy.show_code_preview,
             },
             ai_message=ai_message,
