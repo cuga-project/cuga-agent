@@ -11,6 +11,13 @@ from loguru import logger
 from cuga.config import DEMO_TOOLS_ROOT, PACKAGE_ROOT, settings
 
 
+# How long uvicorn lets open connections finish once the demo server is told to stop. After that it
+# cancels them and runs the server's own shutdown. Without a limit a reply that never ends by itself,
+# such as a chat stream, holds the shutdown back until the server is killed. The stop waits longer
+# than this for the server: PROCESS_STOP_TIMEOUT in main.py.
+DEMO_GRACEFUL_SHUTDOWN_SECONDS = 2
+
+
 def _demo_app_path(*parts: str) -> str:
     return str(DEMO_TOOLS_ROOT.joinpath(*parts).resolve())
 
@@ -212,6 +219,8 @@ class AppManager:
             host,
             "--port",
             str(self.demo_port),
+            "--timeout-graceful-shutdown",
+            str(DEMO_GRACEFUL_SHUTDOWN_SECONDS),
         ]
         if use_ssl:
             uvicorn_args += ["--ssl-keyfile", ssl_keyfile, "--ssl-certfile", ssl_certfile]
