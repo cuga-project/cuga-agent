@@ -135,8 +135,8 @@ Langfuse keys, and `OTEL_SERVICE_NAME` from `.env`. The resource attributes chan
 | `[observability.otel] service_name` | `"cuga"` | — | New: service name on native OTel data. Applies only when CUGA creates the provider; a reused host provider keeps its own service name |
 | `[observability.otel] metrics` | `true` | — | New: record GenAI and MCP metrics |
 | `[observability.otel] capture_message_content` | `false` | — | New: record prompts, outputs, tool definitions, arguments and results, exception messages. Tools that analyze runs need it (see "Content at export") |
-| `[observability.otel] max_content_length` | `0` (unlimited) | — | New: cut each recorded value to this length |
-| `cuga[otel]` install extra | not installed | — | New: OpenTelemetry SDK and OTLP/HTTP exporter |
+| `[observability.otel] max_content_length` | `0` (unlimited) | — | New: the limit for each recorded text (see "Content at export") |
+| `cuga[otel]` install extra | not installed | — | New: OpenTelemetry SDK and OTLP/HTTP exporter. Adds no package today (see "Dependencies") |
 
 ## Configuration contract
 
@@ -154,7 +154,7 @@ service_name = "cuga"            # resource service.name; wins over OTEL_SERVICE
                                  # only when CUGA creates the provider
 metrics = true                   # gen_ai.* and mcp.* metrics; metrics of libraries also leave, unfiltered
 capture_message_content = false  # prompts, outputs, tool args/results, exception text; when on, library
-                                 # spans can also hold credentials from request headers
+                                 # spans can also hold request headers that the app adds
 max_content_length = 0           # 0 = unlimited (default); 1-255 raised to 256 with a warning;
                                  # negative or not an integer = unlimited, with a warning
 ```
@@ -216,15 +216,19 @@ rules). Phase 1 adds this rule to AGENTS.md.
 ## Key decisions
 
 Each row is a decision the product manager made or approved, with its reason and the alternative
-that was rejected. These are the points to challenge in the review.
+that was rejected. A row that starts with "Proposed" is not decided yet.
+These are the points to challenge in the review.
 
 | Decision | Why | Rejected alternative |
 |---|---|---|
 | Native OTel is one value of the single tracing setting (`tracing = "otel"`), so it is exclusive with OpenLit and with Langfuse tracing | Two instrumentations produce duplicate spans and compete for the global tracer provider. Langfuse 4.x is itself OTel-based and exports every span with a `gen_ai.*` attribute. With one setting, two backends cannot be configured together; until #1291 lands, a temporary check prevents it. Phase 1 uses the final name from the start, so nobody has to change their settings later | A separate `[observability.otel] enabled` key; a throwaway setting until #1291 lands; waiting for #1291. Letting Langfuse run alongside through a private, non-global provider: the architect found it feasible, and the product manager chose exclusivity |
+| Proposed: model calls come from a LangChain callback handler of CUGA's own. It is registered through LangChain's configure hook, with a context variable that is set only during CUGA runs | It covers every LangChain model call of a run without patching, and leaves the host app's own LangChain calls alone | `opentelemetry-instrumentation-genai-langchain` 1.4b0: it patches LangChain and LangGraph for the whole process, and we found no way to limit it to CUGA; it gives no span for ordinary graph nodes; it is a beta and needs OpenTelemetry 1.46. Look again when it is stable |
 | Reuse a tracer or meter provider that the host app already set; otherwise create one and make it global | CUGA's spans join the host app's trace. FastMCP's own MCP spans and context propagation need the global provider | A private provider that is never global |
 | Content capture off by default; errors record only the exception type. CUGA's own provider applies this to all spans at export, also those of libraries | Prompts, tool data and exception messages can hold personal data. The GenAI conventions make content opt-in. Libraries record exception messages and can write content onto any active span | Recording messages and stack traces by default; filtering only CUGA's own spans |
+| Proposed: with capture off, spans of FastMCP, the MCP SDK and the A2A SDK keep only attributes on an allowed list; spans of libraries that a developer turns on (LiteLLM, LangSmith, Langfuse) lose only the known private attributes | Nobody asked for the first group: these libraries write spans as soon as a provider exists. The developer asked for the second group | Passing only numbers and booleans under unknown names: this would remove data that the developer asked for and the application's own attributes, and a number can be private too |
+| Proposed: metrics of libraries are sent unchanged | A developer turned them on | A private meter provider that sends only CUGA's metrics |
 | CUGA's own provider exports every span that reaches it, also those of other tracing products (Langfuse, LangSmith, LiteLLM) | Losing the data of a host app is worse than a duplicate span, and the instrumentation scope shows which library wrote a span | Dropping the spans of other tracing products to avoid duplicates |
-| CUGA keeps credentials off its own spans only; with content capture on, it does not mask them in library spans | The library or the caller owns that data | Masking tokens in library spans, which cannot be complete |
+| Proposed: CUGA's own spans never hold request headers. With capture on, LiteLLM's and LangSmith's spans keep the headers that a developer adds to a model call, and a warning at startup says that content is exported | The developer added these headers and turned capture on | Removing the header attributes: any header can hold a token, so all would have to go, also the useful ones |
 | `max_content_length` is unlimited by default; a limit below 256 is raised to 256 | The product manager: "the default should be unlimited". OpenLit uses the same convention (0 = unlimited), and the OTel SDK attribute limit is unlimited by default | A fixed default limit; rejecting bad values instead of falling back |
 | Content is controlled only by the CUGA setting | One control per behavior, so it cannot be configured in two places | Also honoring the standard variable (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` in v0.1.0) |
 | Only `http/protobuf` export | No new dependency; CUGA does not support gRPC today, so the instrumentation does not either | Adding the gRPC exporter and `grpcio` |
@@ -308,7 +312,7 @@ parent, not the LangChain parent run, so a model call inside a tool nests under 
 |---|---|---|---|---|
 | `execute_tool {tool}` | INTERNAL | Every tool call that passes the shared wrapper (see "Tool wrapper coverage") | `gen_ai.tool.name`, `gen_ai.tool.type`, `gen_ai.tool.call.id`, and `gen_ai.transfer.*` for delegation and spawn (rules below the table); arguments and result only with capture on; `gen_ai.skill.name` for skills (a skill-loading tool's span is named `execute_tool {tool} {skill}`). For command tools such as `run_command`, the Phase 2 plan decides on the v0.1.0 command refinement (`execute_tool {tool} {executable}`, `process.exit.code`). `execute_tool find_tools` also carries `cuga.find_tools.result_count` | 2 |
 | `execute_tool execute_code` | INTERNAL | Each run of code that the model wrote (CodeAct, supervisor); the tool calls of that code nest under it | `gen_ai.tool.name` (`execute_code`), `gen_ai.tool.type` (`extension`), `cuga.sandbox.kind` (for example `local`, `e2b` or `execd`), `cuga.code.language`; the code as `gen_ai.tool.call.arguments`, an object `{"code": ...}`, only with capture on. The Phase 2 plan decides whether the printed output is recorded as `gen_ai.tool.call.result`, also only with capture on | 2 |
-| `chat {model}` | CLIENT | Every model call, through a global LangChain hook | `gen_ai.provider.name` (rule below the table), request and response model, `gen_ai.response.id`, finish reasons, input, output, cache-read, cache-write and reasoning tokens; `gen_ai.request.reasoning.level` when the request sets it; `gen_ai.request.stream = true` only for a streaming request; `server.address`, with the `server.port` that v0.1.0 requires next to it; `gen_ai.prompt.name` for named templates; `cuga.tools.bound_count`, because with dynamic binding (#1104) the bound tools can change on each model call; messages, `gen_ai.system_instructions` and `gen_ai.tool.definitions` only with capture on | 3 |
+| `chat {model}` | CLIENT | Every LangChain model call of a CUGA run, through a callback handler (see "Key decisions") | `gen_ai.provider.name` (rule below the table), request and response model, `gen_ai.response.id`, finish reasons, input, output, cache-read, cache-write and reasoning tokens; `gen_ai.request.reasoning.level` when the request sets it; `gen_ai.request.stream = true` only for a streaming request; `server.address`, with the `server.port` that v0.1.0 requires next to it; `gen_ai.prompt.name` for named templates; `cuga.tools.bound_count`, because with dynamic binding (#1104) the bound tools can change on each model call; messages, `gen_ai.system_instructions` and `gen_ai.tool.definitions` only with capture on | 3 |
 | `cuga.node {name}` | INTERNAL | LangGraph nodes | Node name | 3 |
 | HTTP SERVER | SERVER | `POST /stream`, `/run` and inbound A2A | Method and route only. Proposed for inbound A2A, in Phase 6: renamed to the A2A method, with `a2a.*` attributes | 4 |
 | `invoke_agent {name}` | INTERNAL | Every CUGA agent run: CugaAgent, supervisor, delegated and spawned sub-agents | `gen_ai.agent.name` ("CugaAgent" or the roster key; left out for a spawned agent, whose span is plain `invoke_agent`), `gen_ai.agent.description` from the roster when there is one, `cuga.thread.id`; `cuga.agent.version` and, from Phase 5, `cuga.run.outcome` on the top-level run only. Only with capture on: `gen_ai.input.messages` (only the user's turn, not the history, which is CUGA's choice) and `gen_ai.output.messages` (the final answer) on the top-level run, and the task as `gen_ai.input.messages` on a spawned agent's run | 4 |
@@ -479,25 +483,38 @@ Out of scope for now, with no decision: the other v0.1.0 exception events, such 
 
 ### Content at export
 
-CUGA's provider is global, so spans of libraries in the process go through it too, also those of other
-tracing products (Langfuse, LangSmith, LiteLLM). CUGA's own provider exports all of them and drops none.
-The filter covers spans, not the metrics that libraries record (see Risks). What it does with private text
-in spans depends on content capture:
+CUGA's provider is global, so spans of libraries in the process go through it too. CUGA's own provider exports
+all of them and drops none. The filter covers attributes, events, links and status descriptions, not span
+names and not metrics.
 
-- Off: it removes prompts, answers, tool data, request headers and exception text (messages, stack traces,
-  status descriptions) from all spans and their events. It knows the attribute names that CUGA and these
-  products use. Span names, thread IDs, model, token counts, timings and error type stay. The caller can
-  choose some span names and thread IDs, so they should not hold private text.
-- On: all span content passes, up to `max_content_length`. Library spans are sent as the library wrote
-  them, and CUGA does not search them for credentials.
+With content capture off:
+
+- FastMCP, the MCP SDK and the A2A SDK write spans as soon as a provider exists. Their spans keep only the
+  attributes on an allowed list, such as tool and method names, error types and the MCP session ID.
+  Everything else is held back, numbers too. The cost: a useful new attribute is missing until someone adds
+  it to the list, and so is what the application or LiteLLM writes on a FastMCP span.
+- All other spans, also those of tracing products that a developer turns on (LiteLLM, LangSmith, Langfuse),
+  lose the known attributes for prompts, answers, tool data, request headers and exception text. An
+  attribute that a new library version adds can pass.
+- Span names always stay, also the resource address that FastMCP puts in a name for a mounted server. So do
+  thread IDs, except on the spans of the first group. The caller can choose some of these values, so they
+  should not hold private text.
+
+With content capture on:
+
+- All span content passes, up to `max_content_length`. The Phase 3 plan makes the limit cut the text inside
+  each message, so that the newest message stays and the JSON stays valid.
+- Library spans are sent as the library wrote them, apart from that limit. LiteLLM's raw request span copies
+  the headers that a developer adds with `extra_headers`, not the normal API key. LangSmith copies them too.
+  A warning at startup says that content is exported.
 
 Tools that analyze runs, for example to judge answers or to group runs by task, need capture on and no length
 limit (`max_content_length = 0`): they read the user's turn, the answer and the complete tool definitions. This
-setting sends personal data, and possibly credentials that libraries record, to the backend. The default stays
+setting sends personal data, and possibly credentials in added headers, to the backend. The default stays
 off.
 
-CUGA is responsible for its own spans: it never writes credentials (tokens, API keys, auth headers) on them,
-also with content capture on.
+CUGA is responsible for its own spans: it never writes credentials (tokens, API keys) or request headers on
+them, also with content capture on.
 
 A provider that CUGA reuses, from the host app or from a library that started first, is not filtered: its
 owner controls the export.
@@ -545,9 +562,9 @@ How the trace continues (Phase 4b):
 ## Dependencies
 
 Phase 1 adds an optional `cuga[otel]` extra with `opentelemetry-sdk` and
-`opentelemetry-exporter-otlp-proto-http`. Both are already in `uv.lock` today as transitive
-dependencies (through `langfuse`, `openlit` and others); the extra makes them direct for users who
-opt in. `opentelemetry-api` is already a direct dependency with a security floor.
+`opentelemetry-exporter-otlp-proto-http`. It installs nothing new today, because `langfuse`, a core
+dependency, already requires both. The extra states what native OTel needs and sets the minimum versions.
+`opentelemetry-api` is already a direct dependency with a security floor.
 
 Every new dependency must pass the license policy in [AGENTS.md](../../AGENTS.md)
 ([`.github/licenses/policy.json`](../../.github/licenses/policy.json), see
@@ -580,9 +597,9 @@ included (AGENTS.md), so one author cannot have all 8 phases open at once.
 
 | Phase | Scope | Size (non-test lines) | Gate before merge |
 |---|---|---|---|
-| 1 | Foundation: `tracing` with `off` and `otel`, the temporary conflict check (both adapted to #1291, whichever merges first), `[observability.otel]`, provider setup, content policy, name constants with the pinned version, facade, rule for a settings reload, E2B Langfuse fix, `cuga[otel]` extra, collector CI job, AGENTS.md notes | ~600 (code, settings, docs, CI job) | Nothing exported by default; `tracing = "otel"` starts only native OTel, and an unknown value stops startup; `otel` with an old switch on stops the SDK and the server with a clear error (until #1291); with `tracing = "off"` the old switches work as before; after a reload, the startup value of `tracing` stays and a change is logged; a span and a metric reach a real collector; the resource carries the version and, when set, the tenant and instance IDs; no content or exception message leaks in spans with capture off, also not in library spans (test with a failing MCP call and with content written onto an active span); spans of other tracing products are exported, without private text when capture is off; the E2B Langfuse change and the service-name change are tested |
+| 1 | Foundation: `tracing` with `off` and `otel`, the temporary conflict check (both adapted to #1291, whichever merges first), `[observability.otel]`, provider setup, content policy, name constants with the pinned version, facade, rule for a settings reload, E2B Langfuse fix, `cuga[otel]` extra, collector CI job, AGENTS.md notes | ~600 (code, settings, docs, CI job) | Nothing exported by default; `tracing = "otel"` starts only native OTel, and an unknown value stops startup; `otel` with an old switch on stops the SDK and the server with a clear error (until #1291); with `tracing = "off"` the old switches work as before; after a reload, the startup value of `tracing` stays and a change is logged; a span and a metric reach a real collector; the resource carries the version and, when set, the tenant and instance IDs; no content or exception message leaks in spans with capture off, also not in library spans (test with a failing MCP call and with content written onto an active span); spans of other tracing products are exported, without their known private attributes when capture is off; spans of FastMCP, the MCP SDK and the A2A SDK then hold only allowed attributes; a server stopped with SIGTERM sends the waiting data within its limit; the E2B Langfuse change and the service-name change are tested |
 | 2 | Tools: `execute_tool` span in the existing tool wrapper, `execute_tool execute_code` span for code that the model wrote, in-kernel tool callback, tool exception log record | ~260 | Exactly one span per call for each tool source that passes the wrapper; the five other paths are covered or listed as known limits; a refused call gives no span; a tool call inside a tool nests under it; one `execute_tool execute_code` span per run of the model's code, with the calls of that code under it, ERROR when the code fails, not when it pauses; a function-calling turn gives no `execute_code` span; tool type, call ID and transfer attributes follow the rules for each source; raising and `{"error"}` tools give ERROR; a paused tool gives one span without ERROR; `find_tools` gives one span with its result count; no content unless capture on |
-| 3 | Model calls and graph nodes, token metrics | ~300 | `chat` spans with tokens, one test per usage style (cache separate from input, cache included, normalized by LangChain); tool and `chat` spans nest under their node span, and a `chat` span inside a tool nests under the tool; the bound tool count follows dynamic binding; the provider is never the client library, and behind a gateway it is not guessed; messages, system instructions and tool definitions only with capture on |
+| 3 | Model calls and graph nodes, token metrics | ~300 | `chat` spans with tokens, one test per usage style (cache separate from input, cache included, normalized by LangChain); tool and `chat` spans nest under their node span, and a `chat` span inside a tool nests under the tool; the bound tool count follows dynamic binding; the provider is never the client library, and behind a gateway it is not guessed; messages, system instructions and tool definitions only with capture on; a length limit keeps the newest message and valid JSON; a LangChain call of the host app outside a CUGA run gives no span |
 | 4a | Agents and entry points: SERVER root, `invoke_agent`, `create_agent` for ad-hoc agents, conversation ID, delegation and spawn nesting, `plan`, evaluation script setup | ~260 with 4b | See "Phase 4 gates" below |
 | 4b | Pause and resume (human-in-the-loop): trace context saved in the checkpoint, with a `Data migration` section | With 4a | See "Phase 4 gates" below |
 | 5 | Guards, evaluation results of grading steps (span attributes, span event and log record), `cuga.run.outcome`, and lifecycle hooks | ~200 | Guard spans with outcome; one span per implemented hook call, under the right parent; no hook input or returned value with capture off; a failing hook gives an ERROR hook span and the run goes on; a blocked tool call shows the block on both spans; evaluation results visible on the `cuga.guard` span and as an event on the graded span, without OTel logging; the explanation only with capture on; one test per value of `cuga.run.outcome`; each node classified as guard or grading step |
@@ -625,7 +642,7 @@ and a comment from roy-tong (2026-12-13):
 |---|---|
 | roy-tong: record the resolved response model, and keep provider cache attributes separate so they never blend into wrong spend numbers | Adopted: `gen_ai.response.model` comes only from the response, and cache tokens are separate subsets of input (see the token rules in "Telemetry: spans and metrics") |
 | CodeRabbit: pin the right conventions: GenAI and MCP now live in a separate repository, so core v1.45.0 alone is not a clear pin | Decided: pin GenAI v0.1.0 with a monthly check (see "Semantic conventions version") |
-| CodeRabbit: define who owns the tracer and meter providers, including shutdown | Decided. If the host app set a provider, CUGA uses it, adds no exporters and leaves shutdown to the host. Otherwise CUGA creates both, makes them global, and the OTel SDK flushes and shuts them down at process exit |
+| CodeRabbit: define who owns the tracer and meter providers, including shutdown | Decided. If the host app set a provider, CUGA uses it, adds no exporters and leaves shutdown to the host. Otherwise CUGA creates both, makes them global, and the OTel SDK flushes and shuts them down at process exit. A server stopped with SIGTERM gets no such exit, so it sends the waiting data itself (see "Risks") |
 | CodeRabbit: test end to end: async context, no duplicate spans, no content or exception-message leaks with capture off | No leaks with capture off is a Phase 1 gate against a real collector. Duplicate spans and async context are gates of Phases 2 and 4 |
 
 Where the design now differs from the #1189 text (the issue description is updated after the review):
@@ -670,14 +687,15 @@ A tool that analyzes agent traces also gave feedback. It reads only traces, skip
 | With content capture on and no limit, some collectors or vendors may reject large spans, for example spans with big tool results | `max_content_length`; document it, and that a limit also cuts what analysis tools read |
 | Setting the global provider is final for the process; a reused host provider brings its own sampler and exporters | Documented behavior; host apps keep control |
 | Context is lost across sync tools, async generators and detached spawned agents | Explicit context passing; span links for detached spawns; covered by phase gates |
-| FastMCP emits its own spans, outside CUGA's control | Accept them, nest them under CUGA's spans, and filter their content at export |
+| FastMCP emits its own spans, outside CUGA's control | Accept them, nest them under CUGA's spans, and send only allowed attributes with capture off |
 | LiteLLM (its OpenTelemetry callback) and LangSmith (its OTel mode) write their own spans once someone turns them on, and then include content by default. Their switches (`litellm.turn_off_message_logging` or `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`; `LANGSMITH_HIDE_INPUTS` and `LANGSMITH_HIDE_OUTPUTS`) do not cover error text | The filter at export works independently of these switches. CUGA does not change the libraries' settings |
-| With content capture on, a library span can hold a credential that a caller passes in the headers of a model call (LiteLLM and LangSmith record request headers) | Accepted: capture is off by default, and the settings text warns about it |
-| FastMCP, the MCP SDK and the A2A SDK record error text without any opt-in. It can quote the input, for example in a validation error | The same filter at export |
+| With content capture on, a library span can hold a credential that a developer passes in the headers of a model call (`extra_headers`, recorded by LiteLLM and LangSmith) | Proposed: accept it. Capture is off by default; the settings text and a warning at startup say so |
+| FastMCP, the MCP SDK and the A2A SDK record error text without any opt-in. It can quote the input, for example in a validation error | Error text is not on the allowed list |
 | The same model call can appear twice, once from CUGA and once from such a library | Accepted; the instrumentation scope tells them apart |
-| With content capture off, a span can still send private text under an attribute name that the filter does not know: from a library that CUGA does not know, or from a newer version of a known library (CUGA accepts newer versions than the ones it is tested with) | Accepted for now. The filter removes the known attribute names; for `llm.*`, `langfuse.*` and `langsmith.*` it passes only names known to be safe. Tests run the known libraries against a real collector and search everything that arrives, so a leak shows when CUGA updates the library. The filter is then extended, and users get the fix with the next release |
-| Metrics that a library records through the global meter provider (LiteLLM, when the app turns its metrics on) leave as the library wrote them, also with content capture off. They can hold the model provider's response headers, and user and tool data from the call metadata | Accepted: the app's developer turned them on, and CUGA does not change them. The settings text says so |
+| With content capture off, a span can still send private text under an attribute name that the filter does not know: from a library outside the allowed-list group that CUGA does not know, or from a newer version of LiteLLM, LangSmith or Langfuse | Proposed: accept it. For `llm.*`, `langfuse.*` and `langsmith.*` the filter passes only names known to be safe. Tests run the known libraries against a real collector and search everything that arrives, so a leak shows when CUGA updates the library. Users get the fix with the next release |
+| Metrics that a library records through the global meter provider (LiteLLM, when the app turns its metrics on) leave as the library wrote them, also with content capture off. They can hold the model provider's response headers, and user and tool data from the call metadata | Proposed: accept it, because the developer turned them on. The settings text says so |
 | With an unreachable collector, the process can take seconds to tens of seconds to exit, because the OTel SDK tries to send the last data | Documented; a shorter `OTEL_EXPORTER_OTLP_TIMEOUT` helps |
+| A server stopped with SIGTERM can lose the last data. `cuga start` ends the process after 3 s, so an answer that still streams can use up that time | Proposed: at the end of its shutdown, the server sends the waiting data for at most 1.5 s |
 | Startup cost | The facade imports only the standard library; a test checks that no exporter or metrics SDK loads on import |
 | Open PR #1291 adds the same `tracing` setting and can change, be late or not merge | Phase 1 does not wait for it; `tracing` is experimental until then, and Phase 1 follows #1291 if the name or shape changes. If #1291 never merges, the conflict check stays |
 | A resumed `invoke_agent` span can start hours after its parent ended. Some backends and tail samplers treat the trace as finished by then, so the span may show late or be sampled separately | Documented; the conversation ID and the interaction ID still find both parts |
@@ -688,7 +706,7 @@ A tool that analyzes agent traces also gave feedback. It reads only traces, skip
 ## Open questions for the reviewers
 
 1. Is exclusivity with Langfuse tracing acceptable for users who run Langfuse today, or is
-   coexistence needed later? Note that since #1131 and #1290, the SDK's Langfuse tracing records
+   coexistence needed later? Proposed: one at a time. Note that since #1131 and #1290, the SDK's Langfuse tracing records
    root, tool and hook observations, so Langfuse users get more from it than when this was decided.
 2. Should a spawned or delegated agent be marked with a `cuga.agent.origin` attribute (main,
    delegated, spawned, remote)? Proposed, not confirmed. It would mark delegated
