@@ -554,12 +554,15 @@ def test_content_follows_the_setting_and_names_and_counts_stay(capture):
     def record(provider):
         span = provider.get_tracer("a-library").start_span("probe", attributes=attributes)
         span.add_event("event", attributes)
+        span.add_link(span.get_span_context(), attributes)
         span.end()
 
     (span,) = _export(record, capture=capture)
     expected = set(NAMES_AND_COUNTS + (CONTENT if capture else []))
     assert set(span.attributes) == expected
     assert set(span.events[0].attributes) == expected
+    assert set(span.links[0].attributes) == expected
+    assert span.links[0].context == span.context
 
 
 @pytest.mark.parametrize(("max_length", "exported"), [(0, 5000), (300, 300)])
@@ -591,6 +594,22 @@ def test_captured_content_is_cut_and_names_are_not(max_length, exported):
         assert long in event.attributes["exception.stacktrace"] and long in span.status.description
 
 
+def test_invalid_characters_in_the_status_text_do_not_lose_the_batch():
+    from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+    from opentelemetry.trace import Status, StatusCode
+
+    def record(provider):
+        tracer = provider.get_tracer("a-library")
+        tracer.start_span("other").end()
+        span = tracer.start_span("probe")
+        span.set_status(Status(StatusCode.ERROR, "caf\u00e9 \ud83d failed"))
+        span.end()
+
+    request = encode_spans(_export(record, capture=True))
+    sent = {s.name: s.status.message for s in request.resource_spans[0].scope_spans[0].spans}
+    assert sent == {"other": "", "probe": "caf\u00e9 ? failed"}
+
+
 def test_nested_content_is_cut_and_keeps_its_form(run_python, otel_on):
     # OTel before 1.45 drops such attributes when they are set, so this gives the filter a finished span.
     run_python(
@@ -604,20 +623,24 @@ from opentelemetry.trace import Status
 long = "x" * 6000
 value = {"a": long, "n": 7, "none": None, "parts": ({"text": long, "ok": True}, [long, 1.5]), "raw": b"y" * 6000}
 event = SimpleNamespace(name="event", attributes={"gen_ai.tool.call.result": value})
+link = SimpleNamespace(attributes={"gen_ai.tool.call.result": value})
 span = SimpleNamespace(
-    attributes={"gen_ai.tool.call.arguments": value}, events=[event], status=Status(), instrumentation_scope=None
+    attributes={"gen_ai.tool.call.arguments": value}, events=[event], links=[link], status=Status(),
+    instrumentation_scope=None,
 )
 
 def export(max_length):
     sent = []
     SafeSpanExporter(SimpleNamespace(export=sent.extend), ContentPolicy(capture=True, max_length=max_length)).export([span])
-    return sent[0].attributes["gen_ai.tool.call.arguments"], sent[0].events[0].attributes["gen_ai.tool.call.result"]
+    (sent,) = sent
+    on_others = [other.attributes["gen_ai.tool.call.result"] for other in (*sent.events, *sent.links)]
+    return [sent.attributes["gen_ai.tool.call.arguments"], *on_others]
 
 for limit in (256, 5000):
     text = "x" * (limit - 14) + "...[truncated]"
     cut = {"a": text, "n": 7, "none": None, "parts": [{"text": text, "ok": True}, [text, 1.5]], "raw": b"y" * limit}
-    assert export(limit) == (cut, cut)
-assert export(0) == (value, value)
+    assert export(limit) == [cut] * 3
+assert export(0) == [value] * 3
 
 # Where the SDK accepts such a value, it also leaves the process cut.
 probe = facade.get_tracer().start_span("probe", attributes={"gen_ai.tool.call.arguments": {"a": long}})

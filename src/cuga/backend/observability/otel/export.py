@@ -9,6 +9,10 @@ spans.
 
 CUGA is responsible for its own spans only: with ``capture_message_content``, spans of libraries leave
 as the library wrote them, apart from the cut.
+
+The policy covers spans only. CUGA's meter provider is global too, and metrics of other libraries leave as
+the library wrote them, also without ``capture_message_content``. litellm's, when the application turns
+them on, hold response headers of the model provider and can hold user data and tool data.
 """
 
 from __future__ import annotations
@@ -187,19 +191,24 @@ def _exportable(attributes: Any, policy: ContentPolicy) -> dict[str, Any]:
 
 
 def _filtered(span: Any, policy: ContentPolicy) -> Any:
-    """Apply the content policy to the attributes, the events and the status description (exception text).
+    """Apply the content policy to the attributes, the events, the links and the status description (exception text).
 
     Names, token counts, the exception type and the status code always stay.
     """
     from opentelemetry.trace import Status
 
     code, description = span.status.status_code, span.status.description
-    keep_description = policy.capture and description
+    if policy.capture and description:
+        # A character that UTF-8 cannot encode (a lone surrogate) would make the encoder drop the whole batch.
+        description = truncate(description, policy.max_length).encode("utf-8", "replace").decode("utf-8")
+    else:
+        description = None
     return _View(
         span,
         attributes=_exportable(span.attributes, policy),
         events=[_View(event, attributes=_exportable(event.attributes, policy)) for event in span.events],
-        status=Status(code, truncate(description, policy.max_length) if keep_description else None),
+        links=[_View(link, attributes=_exportable(link.attributes, policy)) for link in span.links],
+        status=Status(code, description),
     )
 
 

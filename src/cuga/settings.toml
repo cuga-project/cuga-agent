@@ -420,10 +420,13 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 # Experimental: native OpenTelemetry. "off" (default) or "otel" (requires: pip install cuga[otel]).
 # CUGA records no spans or metrics of its own yet; spans of libraries such as FastMCP are exported.
 # Spans of other tracing products (Langfuse, LangSmith, litellm) in the same process are exported too, so a
-# model call can appear twice. Unless capture_message_content (below) is on, CUGA's exporter removes the known
-# attributes for prompts, answers, tool data and exception text, and the user data that these products write.
-# Three things always stay: span names, the thread ID (the caller chooses its value), and the user.id or
-# session.id that Langfuse's propagate_attributes puts alone on a span of another library.
+# model call can appear twice. Unless capture_message_content (below) is on, CUGA's exporter removes from spans
+# the known attributes for prompts, answers, tool data and exception text, and the user data that these products
+# write. Three things always stay on spans: their names, the thread ID (the caller chooses its value), and the
+# user.id or session.id that Langfuse's propagate_attributes puts alone on a span of another library.
+# Metrics are not filtered: those of a library leave as the library wrote them, whatever capture_message_content
+# says. If your application turns on litellm's OTel metrics, they hold the response headers of the model provider
+# and, when the metadata of the call has them, user data and tool data.
 # A tracer provider that the host application or a library (such as LangSmith) set before CUGA is used as it
 # is. CUGA does not filter it, so it can send private text; a warning in the log says so.
 # "otel" cannot be combined with openlit (below) or advanced_features.langfuse_tracing: startup stops.
@@ -445,15 +448,15 @@ litellm_local_model_cost_map = true
 # tracer provider; a provider that the host application set exports what the host decides.
 [observability.otel]
 service_name = "cuga"  # Wins over OTEL_SERVICE_NAME; a tracer provider set by the host application keeps its own
-metrics = true  # Set up metrics export
+metrics = true  # Set up metrics export. Metrics are not filtered (see tracing above)
 # Export prompts, answers, tool data and exception text. They can hold personal data.
 # Spans of libraries are then sent as the library wrote them. They can hold credentials that a caller passes in
 # the headers of a model call (seen with litellm's extra_headers).
 # Env: DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT
 capture_message_content = false
-# Longest exported text, in characters. 0 = unlimited; 1-255 are raised to 256. The limit applies to each text
-# value, also to each one inside a list or a message, not to their total. A JSON string that was cut is no longer
-# valid JSON.
+# Longest text, in characters, in the known content attributes and the status text of spans; other text is not cut.
+# 0 = unlimited; 1-255 are raised to 256. The limit applies to each text value, also to each one inside a list or
+# a message, not to their total. A JSON string that was cut is no longer valid JSON.
 max_content_length = 0  # Env: DYNACONF_OBSERVABILITY__OTEL__MAX_CONTENT_LENGTH
 
 [evolve]
