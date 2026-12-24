@@ -198,7 +198,7 @@ Other subsets:
 uv run pytest -m "not stability and not slow and not pgvector and not manual and not e2e and not load"   # fast local loop
 uv run pytest src/system_tests/e2e -m stability --stability-threshold 87 -n0        # stability only
 uv run pytest -m pgvector -o addopts="-ra --strict-markers --import-mode=importlib"
-uv run pytest tests/e2e/otel -m otel_collector   # native OTel; needs Docker, no model keys
+uv run --all-extras pytest tests/e2e/otel -m otel_collector   # native OTel; needs Docker, no model keys
 ```
 
 The default `uv run pytest` excludes `@pytest.mark.manual` and `@pytest.mark.pgvector` tests via `pyproject.toml` `addopts`.
