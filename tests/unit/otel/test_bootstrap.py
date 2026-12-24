@@ -218,24 +218,74 @@ def test_other_protocols_log_a_warning(run_python, otel_on, protocol_env, expect
         assert "WARNING" in line and text in line
 
 
-def test_failed_metrics_setup_shuts_down_traces_and_names_cuga(run_python, otel_on):
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("OTEL_METRIC_EXPORT_INTERVAL", "0"),  # the reader fails
+        (
+            "OTEL_METRICS_EXEMPLAR_FILTER",
+            "invalid",
+        ),  # the provider fails, after the reader started its thread
+    ],
+)
+def test_failed_metrics_setup_leaves_no_thread_and_names_cuga(run_python, otel_on, name, value):
     run_python(
         IMPORTS
         + """
 import os, threading
 
 before = threading.active_count()
-try:
-    init_otel()
-except RuntimeError as e:
-    assert "CUGA could not set up native OTel" in str(e), e
-else:
-    raise AssertionError("no error")
-assert unset() and not facade.is_enabled()
-assert threading.active_count() == before, threading.enumerate()
-
-del os.environ["OTEL_METRIC_EXPORT_INTERVAL"]
+for _ in range(2):
+    try:
+        init_otel()
+    except RuntimeError as e:
+        assert "CUGA could not set up native OTel" in str(e), e
+    else:
+        raise AssertionError("no error")
+    assert unset() and not facade.is_enabled()
+    assert threading.active_count() == before, threading.enumerate()
+"""
+        + f"""
+del os.environ[{name!r}]
 assert init_otel() is True
+assert isinstance(metrics.get_meter_provider(), MeterProvider)
 """,
-        {**otel_on, "OTEL_METRIC_EXPORT_INTERVAL": "0"},
+        {**otel_on, name: value},
     )
+
+
+@pytest.mark.parametrize("raced", [("tracer",), ("meter",), ("tracer", "meter")], ids="+".join)
+def test_a_provider_that_the_host_sets_during_the_setup_is_reused(run_python, otel_on, raced):
+    result = run_python(
+        IMPORTS
+        + f"raced = {raced!r}"
+        + """
+import threading
+
+hosts = {"tracer": TracerProvider(), "meter": MeterProvider()}
+unused = []
+
+def host_is_faster(module, kind):
+    original = getattr(module, f"set_{kind}_provider")
+    def set_provider(provider):
+        original(hosts[kind])
+        unused.append(provider)
+        original(provider)
+    setattr(module, f"set_{kind}_provider", set_provider)
+
+for kind in raced:
+    host_is_faster({"tracer": trace, "meter": metrics}[kind], kind)
+before = threading.active_count()
+assert init_otel() is True
+assert len(unused) == len(raced)
+installed = {"tracer": trace.get_tracer_provider(), "meter": metrics.get_meter_provider()}
+for kind, provider in installed.items():
+    assert (provider is hosts[kind]) == (kind in raced), (kind, provider)
+# Each provider of CUGA has one worker thread; those of the unused ones have ended.
+assert threading.active_count() == before + 2 - len(raced), threading.enumerate()
+""",
+        otel_on,
+    )
+    for kind in ("tracer", "meter"):
+        reused = f"uses the {kind} provider that the host application or a library set" in result.stderr
+        assert reused == (kind in raced), result.stderr

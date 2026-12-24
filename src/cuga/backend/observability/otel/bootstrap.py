@@ -87,7 +87,7 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
     except ImportError as e:
         raise ImportError(INSTALL_HINT) from e
 
-    tracer_provider = meter_provider = metric_exporter = None
+    tracer_provider = meter_provider = metric_exporter = reader = None
     reused = []
     try:
         if _is_unset(trace.get_tracer_provider()):
@@ -107,17 +107,25 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
         elif with_metrics:
             reused.append("meter")
     except Exception as e:
-        for built in (tracer_provider, metric_exporter):
+        # The reader has a worker thread; its shutdown also shuts the exporter down.
+        for built in (tracer_provider, reader or metric_exporter):
             if built:
                 built.shutdown()
         raise RuntimeError(f"CUGA could not set up native OTel (observability.tracing = 'otel'): {e}") from e
 
     # Set them only after both exist: after a failure above, a retry must not take CUGA's own
-    # provider for the host's.
+    # provider for the host's. OTel keeps the first provider that is set: when another thread of the host
+    # was faster since the check above, CUGA's is not used.
     if tracer_provider:
         trace.set_tracer_provider(tracer_provider)
+        if trace.get_tracer_provider() is not tracer_provider:
+            tracer_provider.shutdown()
+            reused.append("tracer")
     if meter_provider:
         metrics.set_meter_provider(meter_provider)
+        if metrics.get_meter_provider() is not meter_provider:
+            meter_provider.shutdown()
+            reused.append("meter")
     if "tracer" in reused:
         logger.warning(
             "Native OTel uses the tracer provider that the host application or a library set. CUGA adds no "
