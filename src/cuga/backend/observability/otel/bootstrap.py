@@ -139,12 +139,13 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
     if "tracer" in reused:
         logger.warning(
             "Native OTel uses the tracer provider that the host application or a library set. CUGA adds no "
-            "exporter to it and does not filter it: its spans can carry private text, such as prompts and answers."
+            "exporter to it, so CUGA itself sends no spans to OTEL_EXPORTER_OTLP_ENDPOINT. CUGA does not filter it: "
+            "its spans can carry private text, such as prompts and answers."
         )
     if "meter" in reused:
         logger.info(
             "Native OTel uses the meter provider that the host application or a library set. CUGA adds no "
-            "exporter to it."
+            "exporter to it, so CUGA itself sends no metrics to OTEL_EXPORTER_OTLP_ENDPOINT."
         )
 
 
