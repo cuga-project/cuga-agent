@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 
 import pytest
 
+from . import collector as collector_module
 from . import conftest
 
 pytestmark = [pytest.mark.e2e, pytest.mark.otel_collector]
@@ -124,3 +126,35 @@ def test_cuga_processes_do_not_inherit_the_shell(monkeypatch, tmp_path, name):
     monkeypatch.setenv(name, "from-the-shell")
     assert conftest.child_env(tmp_path).get(name) != "from-the-shell"
     assert conftest.child_env(tmp_path)["ENV_FILE"] == os.devnull
+
+
+@pytest.mark.parametrize(
+    ("command", "result", "reason"),
+    [
+        ("run", subprocess.TimeoutExpired("docker run", 60), "docker run"),
+        ("run", (1, "", "no space left"), "no space left"),
+        ("port", (1, "", "no such container"), "no such container"),
+        ("port", (0, "", ""), "docker port gave no address"),
+    ],
+)
+@pytest.mark.parametrize("cleanup_times_out", [False, True])
+def test_a_failed_start_gives_its_reason(monkeypatch, tmp_path, command, result, reason, cleanup_times_out):
+    # No Docker needed. The fixture turns CollectorUnavailable into a skip, or a failure in CI.
+    results = {command: result, "logs": (0, "Everything is ready", "")}
+    if cleanup_times_out:
+        results["rm"] = subprocess.TimeoutExpired("docker rm", 60)
+    commands = []
+
+    def docker(*args, timeout=60):
+        commands.append(args[0])
+        outcome = results.get(args[0], (0, "", ""))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return subprocess.CompletedProcess(args, *outcome)
+
+    monkeypatch.setattr(collector_module, "_docker", docker)
+    monkeypatch.setattr(collector_module.shutil, "which", lambda name: name)
+    with pytest.raises(collector_module.CollectorUnavailable) as error:
+        collector_module.OtelCollector(tmp_path).start(timeout=1)
+    assert reason in str(error.value) and commands[-1] == "rm"
+    assert ("cleanup timed out too" in str(error.value)) == cleanup_times_out

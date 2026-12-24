@@ -49,16 +49,17 @@ class OtelCollector:
         self.endpoint = ""
 
     def start(self, *, timeout: float = 60) -> None:
-        """Start the container and wait until it answers. Raises CollectorUnavailable, and leaves no container."""
+        """Start the container and wait until it answers. Raises CollectorUnavailable, after a cleanup."""
         try:
             _ensure_image()
             self._start(timeout)
-        except subprocess.TimeoutExpired as e:
-            self.stop()
-            raise CollectorUnavailable(str(e)) from e
-        except RuntimeError:
-            self.stop()
-            raise
+        except (subprocess.TimeoutExpired, CollectorUnavailable) as e:
+            reason = str(e)
+            try:
+                self.stop()
+            except subprocess.TimeoutExpired:
+                reason += f"\nThe cleanup timed out too: the container {self.container} can still exist."
+            raise CollectorUnavailable(reason) from e
 
     def _start(self, timeout: float) -> None:
         # Run as the test user, so that the output files are readable here.
@@ -75,7 +76,10 @@ class OtelCollector:
             raise CollectorUnavailable(f"the collector did not start: {started.stderr}")
         if not self.wait_for(lambda: "Everything is ready" in self._logs(), timeout=timeout):
             raise CollectorUnavailable(f"the collector is not ready after {timeout} s:\n{self._logs()}")
-        self.endpoint = f"http://{_docker('port', self.container, '4318/tcp').stdout.split()[0]}"
+        port = _docker("port", self.container, "4318/tcp")
+        if port.returncode or not port.stdout.split():
+            raise CollectorUnavailable(f"docker port gave no address: {port.stderr}\n{self._logs()}")
+        self.endpoint = f"http://{port.stdout.split()[0]}"
         # Docker Desktop and Rancher Desktop forward the port a moment later.
         if self.wait_for(self.post_without_token, timeout=timeout) is None:
             raise CollectorUnavailable(f"no answer on {self.endpoint}:\n{self._logs()}")
