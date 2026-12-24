@@ -4,7 +4,9 @@ CUGA's tracer provider is global, so spans of other libraries go through it too:
 the tracing products LangSmith and Langfuse when they use the global provider. Every span is exported.
 Private text (prompts, answers, tool data, exception text and user data) is exported only with
 ``capture_message_content``, cut to ``max_content_length``. litellm and Langfuse also write such text onto
-spans of others. The filter works at export, on copies: other span processors still see the original
+spans of others. FastMCP, the MCP SDK and the A2A SDK write spans as soon as there is a provider, without a
+switch that the application turned on: without ``capture_message_content``, their spans keep only the attributes
+of an allowed list. The filter works at export, on copies: other span processors still see the original
 spans.
 
 CUGA is responsible for its own spans only: with ``capture_message_content``, spans of libraries leave
@@ -144,6 +146,32 @@ _TOOL_NAME = re.compile(
     r"|llm\.output_messages\.\d+\.message\.tool_calls\.\d+\.tool_call\.function\.name"
 )
 
+# Spans of these scopes keep only the attributes of _ALLOWED, also on events and links, unless content is
+# captured. A new attribute of these libraries is held back until it is added here.
+_ALLOWED_LIST_SCOPES = frozenset({"fastmcp", "mcp-python-sdk", "a2a-python-sdk"})
+_ALLOWED = frozenset(
+    {
+        "error.type",
+        "exception.escaped",
+        "exception.type",
+        "fastmcp.component.type",
+        "fastmcp.delegate.original_name",  # of a tool or a prompt
+        "fastmcp.delegate.original_uri_template",  # the pattern users://{name}/file, without a value
+        "fastmcp.provider.type",
+        "fastmcp.proxy.backend_name",  # of a tool or a prompt
+        "fastmcp.proxy.backend_uri_template",
+        "fastmcp.server.name",
+        "fastmcp.span.seam",  # always true
+        "gen_ai.operation.name",
+        "gen_ai.tool.name",
+        "mcp.method.name",
+        "mcp.protocol.version",
+        "mcp.session.id",
+        "rpc.response.status_code",
+        semconv.GEN_AI_PROMPT_NAME,
+    }
+)
+
 
 class _View:
     """``target`` with some attributes replaced; the target itself is not changed."""
@@ -178,8 +206,10 @@ def _cut(value: Any, max_length: int) -> Any:
     return value
 
 
-def _exportable(attributes: Any, policy: ContentPolicy) -> dict[str, Any]:
+def _exportable(attributes: Any, policy: ContentPolicy, scope: str) -> dict[str, Any]:
     attributes = attributes or {}
+    if scope in _ALLOWED_LIST_SCOPES and not policy.capture:
+        return {key: value for key, value in attributes.items() if key in _ALLOWED}
     content = {key for key in attributes if _is_content(key)}
     if any(key.startswith(_PRODUCT_NAMESPACES) for key in attributes):
         # Langfuse and litellm write these two next to their own. A host's own value on such a span counts as
@@ -197,6 +227,7 @@ def _filtered(span: Any, policy: ContentPolicy) -> Any:
     """
     from opentelemetry.trace import Status
 
+    scope = getattr(span.instrumentation_scope, "name", "")
     code, description = span.status.status_code, span.status.description
     if policy.capture and description:
         # A character that UTF-8 cannot encode (a lone surrogate) would make the encoder drop the whole batch.
@@ -205,9 +236,11 @@ def _filtered(span: Any, policy: ContentPolicy) -> Any:
         description = None
     return _View(
         span,
-        attributes=_exportable(span.attributes, policy),
-        events=[_View(event, attributes=_exportable(event.attributes, policy)) for event in span.events],
-        links=[_View(link, attributes=_exportable(link.attributes, policy)) for link in span.links],
+        attributes=_exportable(span.attributes, policy, scope),
+        events=[
+            _View(event, attributes=_exportable(event.attributes, policy, scope)) for event in span.events
+        ],
+        links=[_View(link, attributes=_exportable(link.attributes, policy, scope)) for link in span.links],
         status=Status(code, description),
     )
 

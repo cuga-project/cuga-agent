@@ -1,10 +1,10 @@
 # Native OpenTelemetry e2e tests
 
 Real CUGA processes send to a real OpenTelemetry Collector in Docker; the tests check what it received.
-They need Docker, but no model keys: no test calls a model.
+They need Docker and all extras (one case runs an ACP agent), but no model keys: no test calls a model.
 
 ```bash
-uv run pytest tests/e2e/otel -m otel_collector
+uv run --all-extras pytest tests/e2e/otel -m otel_collector
 ```
 
 - When the collector cannot start (no Docker, no image, no answer), the tests that need it are skipped, with
