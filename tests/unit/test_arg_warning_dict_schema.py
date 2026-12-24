@@ -64,24 +64,54 @@ def test_dict_schema_sync_wrapper_forwards_correctly():
     assert result == 17
 
 
-def test_dict_schema_emits_warning_for_stringized_int(caplog):
-    """Wrapper should log a warning when a stringized integer is passed."""
-    import logging
+def test_dict_schema_emits_warning_for_stringized_int():
+    """Wrapper should log a warning when a stringized integer is passed.
 
-    wrapped = make_arg_warning_callable(_sync_add, _ADD_SCHEMA, enable=True)
-    with caplog.at_level(logging.WARNING):
+    Uses a recording callable so the wrapper completes without TypeError, then
+    asserts the Loguru warning via a temporary sink (warn_suspect_kwargs logs
+    through Loguru, not stdlib logging, so caplog would miss it).
+    """
+    from loguru import logger
+
+    # Recording callable: accepts any kwargs, never raises.
+    received: list = []
+
+    def _record(**kwargs):
+        received.append(kwargs)
+
+    wrapped = make_arg_warning_callable(_record, _ADD_SCHEMA, enable=True)
+
+    captured: list = []
+    sink_id = logger.add(lambda msg: captured.append(msg), level="WARNING")
+    try:
         wrapped(a="2", b=3)
-    assert any("stringized integer" in r.message for r in caplog.records)
+    finally:
+        logger.remove(sink_id)
+
+    assert received == [{"a": "2", "b": 3}], "wrapper must forward kwargs unchanged"
+    assert any("stringized integer" in str(m) for m in captured), (
+        "expected an [arg-warning] about a stringized integer in Loguru output"
+    )
 
 
-def test_dict_schema_no_warning_for_correct_args(caplog):
-    """No warning is emitted for well-formed scalar arguments."""
-    import logging
+def test_dict_schema_no_warning_for_correct_args():
+    """No warning is emitted for well-formed scalar arguments.
+
+    Uses a temporary Loguru sink (see test_dict_schema_emits_warning_for_stringized_int
+    for why caplog is not used here).
+    """
+    from loguru import logger
 
     wrapped = make_arg_warning_callable(_sync_add, _ADD_SCHEMA, enable=True)
-    with caplog.at_level(logging.WARNING):
+
+    captured: list = []
+    sink_id = logger.add(lambda msg: captured.append(msg), level="WARNING")
+    try:
         wrapped(a=2, b=3)
-    assert not any("[arg-warning]" in r.message for r in caplog.records)
+    finally:
+        logger.remove(sink_id)
+
+    assert not any("[arg-warning]" in str(m) for m in captured)
 
 
 def test_dict_schema_disabled_returns_original():
