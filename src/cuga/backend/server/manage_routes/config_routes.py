@@ -392,8 +392,8 @@ async def save_manage_config_publish(request: Request, agent_id: Optional[str] =
                     target_docs = await engine.list_documents(_new_collection)
                 if target_docs:
                     logger.info(
-                        "Knowledge config hash changed (%s -> %s) but target collection "
-                        "already has %d doc(s), skipping migration",
+                        "Knowledge config hash changed ({} -> {}) but target collection "
+                        "already has {} doc(s), skipping migration",
                         _prev_hash or "(none)",
                         _vec_hash,
                         len(target_docs),
@@ -405,7 +405,7 @@ async def save_manage_config_publish(request: Request, agent_id: Optional[str] =
                         old_docs = await engine.list_documents(_old_collection)
                     if old_docs:
                         logger.info(
-                            "Knowledge config hash changed (%s -> %s), migrating %d doc(s) to new collection",
+                            "Knowledge config hash changed ({} -> {}), migrating {} doc(s) to new collection",
                             _prev_hash or "(none)",
                             _vec_hash,
                             len(old_docs),
@@ -456,7 +456,7 @@ async def save_manage_config_publish(request: Request, agent_id: Optional[str] =
                         await save_draft(draft_for_hash, agent_id)
                 except Exception as promo_err:
                     logger.warning(
-                        "Migrated knowledge files but failed to persist new _vector_config_hash: %s",
+                        "Migrated knowledge files but failed to persist new _vector_config_hash: {}",
                         promo_err,
                     )
 
@@ -507,20 +507,20 @@ async def save_manage_config_publish(request: Request, agent_id: Optional[str] =
                 _bg.add_done_callback(lambda t: t.exception())
                 _flip_spawned = True
                 logger.info(
-                    "Publish: reindex started for %s; deferring strict pointer flip "
+                    "Publish: reindex started for {}; deferring strict pointer flip "
                     "(all workers must succeed). Old collection stays active+busy meanwhile.",
                     _new_collection,
                 )
             elif _reindex_status == "failed":
                 logger.error(
-                    "Keeping knowledge_config_hash=%r after vector-config migration/reindex failure "
-                    "(would have switched to %s)",
+                    "Keeping knowledge_config_hash={!r} after vector-config migration/reindex failure "
+                    "(would have switched to {})",
                     getattr(state, "knowledge_config_hash", None),
                     _vec_hash,
                 )
             elif _reindex_status == "started":
                 logger.warning(
-                    "Publish: reindex of %s returned 'started' without task_ids; "
+                    "Publish: reindex of {} returned 'started' without task_ids; "
                     "NOT flipping pointer (would risk an empty active collection).",
                     _new_collection,
                 )

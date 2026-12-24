@@ -42,14 +42,14 @@ async def apply_published_config(app_state: Any, config: dict[str, Any]) -> None
             try:
                 app_state.current_llm = create_llm_from_config(llm_cfg)
                 logger.info(
-                    "Applied LLM from config (mode=%s): provider=%s model=%s",
+                    "Applied LLM from config (mode={}): provider={} model={}",
                     secrets_mode,
                     llm_cfg.get("provider"),
                     llm_cfg.get("model"),
                 )
             except Exception as _e:
                 logger.warning(
-                    "Failed to create LLM from saved config (provider=%s model=%s): %s — "
+                    "Failed to create LLM from saved config (provider={} model={}): {} — "
                     "will use env/TOML settings at request time",
                     llm_cfg.get("provider"),
                     llm_cfg.get("model"),
@@ -132,7 +132,7 @@ def apply_llm_to_state(state: Any, llm_cfg: dict) -> None:
         try:
             state.current_llm = create_llm_from_config(llm_cfg)
             logger.info(
-                "Applied LLM from PATCH (provider=%s model=%s)",
+                "Applied LLM from PATCH (provider={} model={})",
                 llm_cfg.get("provider"),
                 llm_cfg.get("model"),
             )
@@ -166,7 +166,7 @@ def apply_llm_to_draft_state(state: Any, llm_cfg: dict) -> None:
 
         state.current_llm = create_llm_from_config(llm_cfg)
         logger.info(
-            "Applied draft LLM to draft state (provider=%s model=%s)",
+            "Applied draft LLM to draft state (provider={} model={})",
             llm_cfg.get("provider"),
             llm_cfg.get("model"),
         )

@@ -698,7 +698,7 @@ def _apply_junk_filter(
             reason = _classify_junk_chunk(text, filename)
         except (AttributeError, TypeError, ValueError) as exc:
             logger.warning(
-                "junk filter classify failed for filename=%r (kept): %s",
+                "junk filter classify failed for filename={!r} (kept): {}",
                 getattr(r, "filename", "?"),
                 exc,
             )
@@ -2139,7 +2139,7 @@ class KnowledgeEngine:
                 # the operator may have set it deliberately for a small
                 # GPU (T4 / MIG slice / shared device).
                 logger.warning(
-                    "use_gpu=True with CUDA engaged but max_ingest_workers=%d. "
+                    "use_gpu=True with CUDA engaged but max_ingest_workers={}. "
                     "An H100/A100 fits ~8-14 Docling workers; raise "
                     "knowledge.engine.max_ingest_workers (or set ``CUGA_MAX_INGEST_WORKERS`` "
                     "env) to amortize GPU. Keep at 2-4 on T4 / MIG / shared GPUs.",
@@ -2844,8 +2844,8 @@ class KnowledgeEngine:
                         kept_docs.append(d)
                 if flagged_pages:
                     logger.info(
-                        "docling_drop_page_chrome mode=%s collection=%s task_id=%s "
-                        "file=%s would_drop=%d sample_pages=%s",
+                        "docling_drop_page_chrome mode={} collection={} task_id={} "
+                        "file={} would_drop={} sample_pages={}",
                         _chrome_mode,
                         collection,
                         task_id,
@@ -3779,7 +3779,7 @@ class KnowledgeEngine:
         results = results[:_overfetch_k]
         if _stats.filtered_count:
             logger.info(
-                "search_filter mode=%s collection=%s candidates=%d filtered=%d reasons=%s scope=%s query=%r",
+                "search_filter mode={} collection={} candidates={} filtered={} reasons={} scope={} query={!r}",
                 _filter_mode,
                 collection,
                 _stats.candidates,
@@ -3952,7 +3952,7 @@ class KnowledgeEngine:
                 stats.failed_scopes.append(scope_name)
                 stats.partial = True
                 logger.warning(
-                    "search_multi: scope=%s collection=%s failed (%s); continuing with remaining scopes",
+                    "search_multi: scope={} collection={} failed ({}); continuing with remaining scopes",
                     scope_name,
                     collection,
                     outcome,

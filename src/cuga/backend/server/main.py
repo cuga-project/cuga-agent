@@ -460,7 +460,7 @@ async def _rehydrate_citation_ledger(
                         _ledger.restore(snap)
                 except Exception:
                     logger.debug(
-                        "Citation ledger rehydration: skipped event for thread %s",
+                        "Citation ledger rehydration: skipped event for thread {}",
                         thread_id,
                     )
                     continue
@@ -472,7 +472,7 @@ async def _rehydrate_citation_ledger(
         if not is_resume:
             _ledger.begin_turn()
     except Exception as e:
-        logger.debug("Citation ledger rehydration skipped for thread %s: %s", thread_id, e)
+        logger.debug("Citation ledger rehydration skipped for thread {}: {}", thread_id, e)
 
 
 def _skills_effective_enabled() -> bool:
@@ -1199,7 +1199,7 @@ async def _app_lifespan(app: FastAPI):
                 )
                 logger.info("Knowledge subsystem warmup complete")
             except Exception as e:
-                logger.exception("Knowledge subsystem warmup failed: %s", e)
+                logger.exception("Knowledge subsystem warmup failed: {}", e)
                 app_state.set_subsystem_status(
                     "knowledge", "failed", "Knowledge subsystem failed during warmup", {"error": str(e)}
                 )
@@ -1272,7 +1272,7 @@ async def _app_lifespan(app: FastAPI):
                 r = await client.post(f"{registry_url}/reload", timeout=10.0)
                 r.raise_for_status()
             logger.info(
-                "Manager mode: config loaded (version=%s), managed MCP written, registry reloaded", version
+                "Manager mode: config loaded (version={}), managed MCP written, registry reloaded", version
             )
         except Exception as e:
             logger.warning(f"Manager mode startup: {e}")
@@ -1347,7 +1347,7 @@ async def _app_lifespan(app: FastAPI):
 
             await _apply_published_config(app_state, _startup_config)
             logger.info(
-                "Startup: applied saved LLM config — provider=%s model=%s",
+                "Startup: applied saved LLM config — provider={} model={}",
                 _startup_llm_cfg.get("provider"),
                 _startup_llm_cfg.get("model"),
             )
@@ -1372,8 +1372,8 @@ async def _app_lifespan(app: FastAPI):
                     _result = _live_engine.apply_knowledge_config(_saved_kb)
                     logger.info(
                         "Startup: applied saved knowledge config to engine — "
-                        "provider=%s, model=%s, pdf_mode=%s, layout_engine=%s; "
-                        "engine reports embedding_changed=%s, dim_changed=%s",
+                        "provider={}, model={}, pdf_mode={}, layout_engine={}; "
+                        "engine reports embedding_changed={}, dim_changed={}",
                         _saved_kb.get("embedding_provider", "?"),
                         _saved_kb.get("embedding_model", "?"),
                         _saved_kb.get("docling_pdf_mode", "?"),
@@ -1383,7 +1383,7 @@ async def _app_lifespan(app: FastAPI):
                     )
         except Exception as _kb_err:
             logger.warning(
-                "Startup: failed to apply saved knowledge config (engine will use settings.toml only): %s",
+                "Startup: failed to apply saved knowledge config (engine will use settings.toml only): {}",
                 _kb_err,
             )
     app_state.knowledge_startup_config_applied.set()
@@ -4272,7 +4272,7 @@ async def _sync_policy_to_config_store(
     policy_list = policies_section["policies"]
     policy_index = next((i for i, p in enumerate(policy_list) if p.get("id") == policy_id), None)
     if policy_index is None:
-        logger.warning("Tool guard sync failed: policy %s not found in config store", policy_id)
+        logger.warning("Tool guard sync failed: policy {} not found in config store", policy_id)
         return False, "policy_not_in_config"
 
     policy_list[policy_index] = _policy_to_frontend_dict(updated_policy.model_dump())
@@ -4282,16 +4282,16 @@ async def _sync_policy_to_config_store(
     elif config_version is not None:
         if not await update_published_config_at_version(config, agent_id, config_version):
             logger.warning(
-                "Tool guard sync failed: stale config version %s for policy %s",
+                "Tool guard sync failed: stale config version {} for policy {}",
                 config_version,
                 policy_id,
             )
             return False, "stale_config_version"
     else:
-        logger.warning("Tool guard sync failed: no published config version for policy %s", policy_id)
+        logger.warning("Tool guard sync failed: no published config version for policy {}", policy_id)
         return False, "no_published_version"
 
-    logger.info("Synced updated policy %s to config_store (draft=%s)", policy_id, use_draft)
+    logger.info("Synced updated policy {} to config_store (draft={})", policy_id, use_draft)
     return True, None
 
 
@@ -4627,7 +4627,7 @@ async def generate_tool_guard_for_policy(
                         _TOOL_GUARD_SYNC_ERROR_MESSAGES["unexpected"],
                     )
         except Exception as sync_exc:
-            logger.warning("Failed to sync policy to config_store: %s", sync_exc)
+            logger.warning("Failed to sync policy to config_store: {}", sync_exc)
             result["config_synced"] = False
             result["sync_error"] = _TOOL_GUARD_SYNC_ERROR_MESSAGES["unexpected"]
 
@@ -4657,7 +4657,7 @@ async def generate_tool_guard_for_policy(
             {"status": "error", "message": "Invalid policy type for tool guard generation"}, status_code=400
         )
     except Exception:
-        logger.exception("Failed to generate ToolGuard for policy %s", policy_id)
+        logger.exception("Failed to generate ToolGuard for policy {}", policy_id)
         return JSONResponse({"status": "error", "message": "Internal server error"}, status_code=500)
 
 

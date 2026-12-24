@@ -139,7 +139,7 @@ class AppManager:
         """
         logger.info(
             "Filesystem MCP server is deprecated; using consolidated runtime "
-            "filesystem tools instead (workspace=%s).",
+            "filesystem tools instead (workspace={}).",
             workspace_path,
         )
         return self.fs_port

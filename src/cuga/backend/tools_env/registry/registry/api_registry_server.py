@@ -818,7 +818,7 @@ async def reload_config(
             logger.info(f"Registry reloaded from {config_path}")
             return {"status": "ok", "source": config_path, "tool_count": len(services)}
     except Exception as e:
-        logger.exception("Reload failed: %s", e)
+        logger.exception("Reload failed: {}", e)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -851,7 +851,7 @@ async def clear_agent_cache(
             logger.info(f"Cleared cache for {count} agents")
             return {"status": "ok", "message": f"Cache cleared for {count} agents"}
     except Exception as e:
-        logger.exception("Cache clear failed: %s", e)
+        logger.exception("Cache clear failed: {}", e)
         raise HTTPException(status_code=500, detail=str(e))
 
 
