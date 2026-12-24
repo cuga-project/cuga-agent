@@ -67,6 +67,11 @@ _CONTENT = frozenset(
         "litellm.trace_id",
         "wandb.display_name",
         "wandb.thread_id",
+        # FastMCP: the address of a resource (users://<name>/file), and the OAuth client ID of the caller.
+        # The component key repeats the address; for tools and prompts it repeats their name.
+        "mcp.resource.uri",
+        "fastmcp.component.key",
+        "enduser.id",
     }
 )
 _CONTENT_PREFIXES = (
