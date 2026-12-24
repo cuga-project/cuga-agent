@@ -46,15 +46,23 @@ _UNSET = object()
 MAX_FIELD_CHARS = 20000  # longer inputs and outputs are cut, so one tool result cannot fill the trace
 
 
-def enabled() -> bool:
-    """Tracing is on: the setting is true and the Langfuse keys are set."""
+def setting_on() -> bool:
+    """``advanced_features.langfuse_tracing`` is true. Does not check the keys: a host can create its client in code."""
     try:
         from cuga.config import settings
 
-        on = bool(getattr(getattr(settings, "advanced_features", None), "langfuse_tracing", False))
+        return bool(getattr(getattr(settings, "advanced_features", None), "langfuse_tracing", False))
     except Exception:
-        on = False
-    return on and bool(os.environ.get("LANGFUSE_PUBLIC_KEY")) and bool(os.environ.get("LANGFUSE_SECRET_KEY"))
+        return False
+
+
+def enabled() -> bool:
+    """Tracing is on: the setting is true and the Langfuse keys are set."""
+    return (
+        setting_on()
+        and bool(os.environ.get("LANGFUSE_PUBLIC_KEY"))
+        and bool(os.environ.get("LANGFUSE_SECRET_KEY"))
+    )
 
 
 def _client() -> Any:

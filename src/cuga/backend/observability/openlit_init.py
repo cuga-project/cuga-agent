@@ -120,10 +120,10 @@ def _merge_otel_resource_attributes(existing: str, new_attrs: dict[str, str]) ->
 # Set OTel env vars at MODULE LEVEL — before any other import that might
 # trigger Langfuse (or another library) to call trace.set_tracer_provider().
 #
-# Langfuse's LangfuseResourceManager calls set_tracer_provider() at import
-# time (via e2b_sandbox.py → langfuse.get_client()), creating a plain SDK
-# TracerProvider that does NOT include OTEL_RESOURCE_ATTRIBUTES.  By setting
-# these env vars here — and importing this module before any Langfuse import —
+# Langfuse's LangfuseResourceManager calls set_tracer_provider() when the first
+# Langfuse client is created (by CUGA or by the host application), and the
+# resource of that TracerProvider is fixed at that point.  By setting these env
+# vars here — and importing this module before any Langfuse client exists —
 # we ensure that whichever library creates the TracerProvider first will pick
 # up the correct resource attributes via Resource.create().
 # ---------------------------------------------------------------------------
