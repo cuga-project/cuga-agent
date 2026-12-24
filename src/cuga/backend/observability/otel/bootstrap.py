@@ -131,7 +131,12 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
             reused.append("tracer")
         else:
             _own_providers.append(tracer_provider)
-            if not policy.capture:
+            if policy.capture:
+                logger.warning(
+                    "Native OTel sends prompts, answers and tool data: observability.otel.capture_message_content is "
+                    "on. Spans of other libraries can also hold request headers with access tokens."
+                )
+            else:
                 logger.info(
                     "Native OTel removes known private text (prompts, answers, tool data, error text) from all spans "
                     "that CUGA sends, including those of other libraries. To keep it, set "
