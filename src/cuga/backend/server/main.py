@@ -922,7 +922,7 @@ async def lifespan(app: FastAPI):
     owners, cancelled the background tasks and closed the stores. It is also closed
     when startup fails after it was opened (aiosqlite runs a non-daemon thread).
     """
-    from cuga.backend.observability.otel.bootstrap import init_otel
+    from cuga.backend.observability.otel.bootstrap import flush_otel, init_otel
 
     init_otel()  # does nothing unless observability.tracing is "otel"
     await _open_checkpointer()
@@ -931,7 +931,11 @@ async def lifespan(app: FastAPI):
         async with _app_lifespan(app):
             yield
     finally:
-        await _close_checkpointer()
+        try:
+            await _close_checkpointer()
+        finally:
+            # After SIGTERM, uvicorn ends the process without exit handlers, so OTel would not send the rest itself.
+            await flush_otel()
 
 
 @asynccontextmanager
