@@ -53,28 +53,55 @@ def mcp() -> None:
         raise AssertionError("the tool did not fail")
 
 
-def mcp_resource() -> None:
-    from fastmcp import Client, FastMCP
+def _files():
+    from fastmcp import FastMCP
 
-    server = FastMCP("e2e")
+    server = FastMCP("files")
+
+    @server.resource("static://SECRET-FIXED/file")
+    def fixed() -> str:
+        return "text"
 
     @server.resource("users://{name}/file")
     def file(name: str) -> str:
         return "text"
 
+    return server
+
+
+def _read(server, *addresses: str) -> dict[str, set[str]]:
+    """Read the addresses. Return the attributes, on all original spans so far, that hold each address."""
+    from fastmcp import Client
+
     async def read() -> None:
         async with Client(server) as client:
-            await client.read_resource("users://SECRET-ARG/file")
+            for address in addresses:
+                await client.read_resource(address)
 
     asyncio.run(read())
-    written = [
-        key
-        for s in originals.get_finished_spans()
-        for key, v in s.attributes.items()
-        if "SECRET-ARG" in str(v)
-    ]
-    # The client and the server write the address; the component key holds it on the client only.
-    assert sorted(written) == ["fastmcp.component.key", "mcp.resource.uri", "mcp.resource.uri"], written
+    attributes = [item for s in originals.get_finished_spans() for item in s.attributes.items()]
+    return {text: {key for key, v in attributes if text in str(v)} for text in ("SECRET-FIXED", "SECRET-ARG")}
+
+
+def mcp_resource() -> None:
+    from fastmcp.server import create_proxy
+
+    addresses = ("static://SECRET-FIXED/file", "users://SECRET-ARG/file")
+    both = {"mcp.resource.uri", "fastmcp.component.key"}
+    written = _read(_files(), *addresses)
+    assert written == {"SECRET-FIXED": both, "SECRET-ARG": both}, written
+    written = _read(create_proxy(_files()), *addresses)
+    assert written == {"SECRET-FIXED": both | {"fastmcp.proxy.backend_uri"}, "SECRET-ARG": both}, written
+
+
+def mcp_resource_mounted() -> None:
+    from fastmcp import FastMCP
+
+    server = FastMCP("outer")
+    server.mount(_files(), namespace="inner")
+    both = {"mcp.resource.uri", "fastmcp.component.key"}
+    written = _read(server, "static://inner/SECRET-FIXED/file", "users://inner/SECRET-ARG/file")
+    assert written == {"SECRET-FIXED": both | {"fastmcp.delegate.original_uri"}, "SECRET-ARG": both}, written
 
 
 def a2a() -> None:

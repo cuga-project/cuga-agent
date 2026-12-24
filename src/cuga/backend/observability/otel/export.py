@@ -71,6 +71,8 @@ _CONTENT = frozenset(
         # The component key repeats the address; for tools and prompts it repeats their name.
         "mcp.resource.uri",
         "fastmcp.component.key",
+        "fastmcp.delegate.original_uri",  # mounted servers
+        "fastmcp.proxy.backend_uri",
         "enduser.id",
     }
 )

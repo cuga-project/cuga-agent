@@ -114,6 +114,28 @@ def test_content_arrives_only_with_capture_on(collector, run_cuga, service_name,
         assert ("Traceback" in span) == ("SECRET-VALUE" in span) == capture
 
 
+def test_a_mounted_mcp_server_leaves_the_address_only_in_a_span_name(collector, run_cuga, service_name):
+    # Accepted: span names always stay. So this is not in LEAKS, where nothing may arrive.
+    run_cuga("leaks.py", "mcp_resource_mounted", env=_otel_on(collector, service_name))
+    assert collector.wait_for(lambda: "e2e.probe" in collector.spans(service_name))
+    collector.settle()
+    spans = [
+        span
+        for request in collector.requests("traces", service_name)
+        for resource in json.loads(request)["resourceSpans"]
+        for scope in resource["scopeSpans"]
+        for span in scope["spans"]
+    ]
+    names = {span.pop("name") for span in spans}
+    assert {name for name in names if "SECRET" in name} == {
+        "delegate static://SECRET-FIXED/file",
+        "delegate users://SECRET-ARG/file",
+    }
+    rest = json.dumps(spans)
+    assert "SECRET" not in rest, rest
+    assert "fastmcp.delegate.original_uri_template" in rest  # the pattern stays
+
+
 def test_acp_spans_hold_no_content(collector, run_cuga, service_name):
     # The opposite of LEAKS: this library writes only the name of the method. With capture on, the filter
     # removes nothing, so what arrives is what the library wrote.

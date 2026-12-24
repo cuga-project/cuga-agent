@@ -318,9 +318,15 @@ capture = {capture}
 def recorded():
     return [s for s in originals.get_finished_spans() if s.instrumentation_scope.name == scope]
 
+def missing():
+    text = " ".join(s.to_json() for s in recorded())
+    return [secret for secret in written if secret not in text]
+
 deadline = time.monotonic() + 20  # litellm and LangSmith write their spans in a background thread
 while not (
-    {parent, child} <= {s.name for s in recorded()} and any(s.status.status_code.name == "ERROR" for s in recorded())
+    {parent, child} <= {s.name for s in recorded()}
+    and any(s.status.status_code.name == "ERROR" for s in recorded())
+    and not missing()
 ) and time.monotonic() < deadline:
     time.sleep(0.05)
 provider.force_flush()
@@ -328,9 +334,7 @@ provider.force_flush()
 # The product really wrote private text on both spans.
 for name in (parent, child):
     assert any("SECRET" in s.to_json() for s in recorded() if s.name == name), (name, recorded())
-original_text = " ".join(s.to_json() for s in recorded())
-missing = [secret for secret in written if secret not in original_text]
-assert not missing, missing
+assert not missing(), missing()
 
 spans = scopes()[scope]
 assert len(spans) == len(recorded())  # none is lost
@@ -575,6 +579,8 @@ CONTENT = [
     "wandb.thread_id",
     "mcp.resource.uri",
     "fastmcp.component.key",
+    "fastmcp.delegate.original_uri",
+    "fastmcp.proxy.backend_uri",
     "enduser.id",
     "llm.input_messages.0.message.content",
     "llm.output_messages.0.message.content",
@@ -628,6 +634,8 @@ NAMES_AND_COUNTS = [
     "exception.type",
     "mcp.method.name",
     "fastmcp.component.type",
+    "fastmcp.delegate.original_uri_template",  # the pattern users://{name}/file, without a value
+    "fastmcp.proxy.backend_uri_template",
     "cuga.find_tools.result_count",
     "langfuse.observation.usage_details",
     "langfuse.observation.metadata.langgraph_node",
