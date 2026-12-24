@@ -439,14 +439,15 @@ Out of scope for now, with no decision: the other v0.1.0 exception events, such 
 
 CUGA's provider is global, so spans of libraries in the process go through it too, also those of other
 tracing products (Langfuse, LangSmith, LiteLLM). CUGA's own provider exports all of them and drops none.
-What it does with private text depends on content capture:
+The filter covers spans, not the metrics that libraries record (see Risks). What it does with private text
+in spans depends on content capture:
 
 - Off: it removes prompts, answers, tool data, request headers and exception text (messages, stack traces,
   status descriptions) from all spans and their events. It knows the attribute names that CUGA and these
   products use. Span names, thread IDs, model, token counts, timings and error type stay. The caller can
   choose some span names and thread IDs, so they should not hold private text.
-- On: everything passes, up to `max_content_length`. Library spans are sent as the library wrote them, and
-  CUGA does not search them for credentials.
+- On: all span content passes, up to `max_content_length`. Library spans are sent as the library wrote
+  them, and CUGA does not search them for credentials.
 
 CUGA is responsible for its own spans: it never writes credentials (tokens, API keys, auth headers) on them,
 also with content capture on.
@@ -608,7 +609,8 @@ Where the design now differs from the #1189 text (the issue description is updat
 | With content capture on, a library span can hold a credential that a caller passes in the headers of a model call (LiteLLM and LangSmith record request headers) | Accepted: capture is off by default, and the settings text warns about it |
 | FastMCP, the MCP SDK and the A2A SDK record error text without any opt-in. It can quote the input, for example in a validation error | The same filter at export |
 | The same model call can appear twice, once from CUGA and once from such a library | Accepted; the instrumentation scope tells them apart |
-| A library that CUGA does not know can still send content under its own attribute names | The filter covers the known attribute names and is extended when a new one is found |
+| With content capture off, a span can still send private text under an attribute name that the filter does not know: from a library that CUGA does not know, or from a newer version of a known library (CUGA accepts newer versions than the ones it is tested with) | Accepted for now. The filter removes the known attribute names; for `llm.*`, `langfuse.*` and `langsmith.*` it passes only names known to be safe. Tests run the known libraries against a real collector and search everything that arrives, so a leak shows when CUGA updates the library. The filter is then extended, and users get the fix with the next release |
+| Metrics that a library records through the global meter provider (LiteLLM, when the app turns its metrics on) leave as the library wrote them, also with content capture off. They can hold the model provider's response headers, and user and tool data from the call metadata | Accepted: the app's developer turned them on, and CUGA does not change them. The settings text says so |
 | With an unreachable collector, the process can take seconds to tens of seconds to exit, because the OTel SDK tries to send the last data | Documented; a shorter `OTEL_EXPORTER_OTLP_TIMEOUT` helps |
 | Startup cost | The facade imports only the standard library; a test checks that no exporter or metrics SDK loads on import |
 | Open PR #1291 adds the same `tracing` setting and can change, be late or not merge | Phase 1 does not wait for it; `tracing` is experimental until then, and Phase 1 follows #1291 if the name or shape changes. If #1291 never merges, the conflict check stays |
