@@ -434,6 +434,9 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 # A change needs a restart. Where data goes: the standard OTEL_EXPORTER_OTLP_* variables (http/protobuf only).
 # With an unreachable endpoint, the process can take seconds to tens of seconds to exit: the OTel SDK tries to
 # send the last data. OTEL_EXPORTER_OTLP_TIMEOUT (seconds, default 10) makes that shorter.
+# A server that is stopped with SIGTERM sends the last data for at most 1.5 s and drops the rest, whatever
+# OTEL_EXPORTER_OTLP_TIMEOUT says. After Ctrl+C, the stop can take about 20 s (by default 10 s each for spans and
+# metrics) when the collector accepts the data and never answers.
 tracing = "off"  # Env: DYNACONF_OBSERVABILITY__TRACING
 openlit = false  # Enable OpenLit LLM observability via OpenTelemetry (OTLP). Requires: pip install cuga[observability]
 # Local OpenLit pricing.json path (airgapped). Empty = bundled asset under observability/assets/.

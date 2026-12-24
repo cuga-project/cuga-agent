@@ -935,6 +935,7 @@ async def lifespan(app: FastAPI):
             await _close_checkpointer()
         finally:
             # After SIGTERM, uvicorn ends the process without exit handlers, so OTel would not send the rest itself.
+            # `cuga start` kills the process 3 s after SIGTERM: when a step before this one hangs, the data is lost.
             await flush_otel()
 
 
