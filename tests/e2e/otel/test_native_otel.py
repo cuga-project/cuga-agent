@@ -73,6 +73,8 @@ def test_wrong_settings_stop_the_server_startup(collector, run_cuga, service_nam
 LEAKS = {
     "manual": {("cuga", "manual")},
     "mcp": {("fastmcp", "tools/call fail")},
+    "mcp_resource": {("fastmcp", "resources/read")},
+    "a2a": {("a2a-python-sdk", "a2a.client.transports.jsonrpc.JsonRpcTransport.send_message")},
     "litellm_active_span": {("cuga", "active")},
     "litellm_own_span": {("litellm", "litellm_request")},
     "langsmith": {("langsmith", "ask")},
@@ -110,6 +112,20 @@ def test_content_arrives_only_with_capture_on(collector, run_cuga, service_name,
         span = json.dumps(collector.spans(service_name)["manual"])
         assert '"exception.type"' in span and '"code": 2' in span
         assert ("Traceback" in span) == ("SECRET-VALUE" in span) == capture
+
+
+def test_acp_spans_hold_no_content(collector, run_cuga, service_name):
+    # The opposite of LEAKS: this library writes only the name of the method. With capture on, the filter
+    # removes nothing, so what arrives is what the library wrote.
+    env = {
+        **_otel_on(collector, service_name),
+        "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": "true",
+    }
+    assert "NO CONTENT IN THE ORIGINAL SPANS" in run_cuga("leaks.py", "acp", env=env).stdout
+    span = collector.wait_for(lambda: collector.spans(service_name).get("acp.notification"))
+    assert span and span["scope"] == "acp.telemetry" and "session/update" in json.dumps(span), span
+    assert collector.wait_for(lambda: "e2e.probe" in collector.spans(service_name))
+    assert "SECRET" not in "".join(collector.requests("traces", service_name))
 
 
 @pytest.mark.parametrize(

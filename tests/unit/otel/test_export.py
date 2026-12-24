@@ -207,25 +207,29 @@ with propagate_attributes(user_id="SECRET-USER", session_id="SECRET-SESSION", ta
 langfuse.flush()
 """
 TOKENS = {"gen_ai.usage.input_tokens": 3, "gen_ai.usage.output_tokens": 4}
+# What each product must have written on its original spans. Without this, a "nothing arrived" proves nothing.
+IN_LITELLM = ["PROMPT", "ANSWER", "USER", "TOKEN", "HEADER", "ERROR"]
+IN_LANGSMITH = ["QUESTION", "PROMPT", "ANSWER", "TOKEN", "ERROR", "NOTE", "TAG", "STOP", "BODY", "QUERY"]
+IN_LANGFUSE = ["QUESTION", "PROMPT", "ANSWER", "ERROR", "NOTE", "TAG", "STOP", "USER", "SESSION", "STATUS"]
 
 
 @pytest.mark.parametrize(
-    ("product", "env", "scope", "parent", "child", "span_with_tokens", "expected"),
+    ("product", "env", "scope", "parent", "child", "span_with_tokens", "expected", "written"),
     [
         pytest.param(
             LITELLM, {}, "litellm", "litellm_request", "raw_gen_ai_request", "litellm_request",
             {"gen_ai.request.model": "gpt-4o", "gen_ai.response.model": "gpt-4o", **TOKENS},
-            id="litellm",
+            IN_LITELLM, id="litellm",
         ),
         pytest.param(
             LITELLM, {"OTEL_TRACER_NAME": "renamed"}, "renamed", "litellm_request", "raw_gen_ai_request",
-            "litellm_request", {"gen_ai.request.model": "gpt-4o", **TOKENS},
+            "litellm_request", {"gen_ai.request.model": "gpt-4o", **TOKENS}, IN_LITELLM,
             id="litellm renamed",
         ),
         pytest.param(
             LANGSMITH, {}, "langsmith", "turn", "ChatOpenAI", "ChatOpenAI",
             {"gen_ai.request.model": "gpt-4o", "gen_ai.response.model": "gpt-4o", **TOKENS},
-            id="langsmith",
+            IN_LANGSMITH, id="langsmith",
         ),
         pytest.param(
             LANGFUSE, {}, "langfuse-sdk", "turn", "answer", "answer",
@@ -233,13 +237,13 @@ TOKENS = {"gen_ai.usage.input_tokens": 3, "gen_ai.usage.output_tokens": 4}
                 "langfuse.observation.model.name": "gpt-4o",
                 "langfuse.observation.usage_details": '{"input": 3, "output": 4}',
             },
-            id="langfuse",
+            IN_LANGFUSE, id="langfuse",
         ),
     ],
 )  # fmt: skip
 @pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])
 def test_spans_of_other_tracing_products_arrive_and_their_content_follows_the_setting(
-    run_python, otel_on, product, env, scope, parent, child, span_with_tokens, expected, capture
+    run_python, otel_on, product, env, scope, parent, child, span_with_tokens, expected, written, capture
 ):
     run_python(
         RECEIVER
@@ -254,6 +258,7 @@ provider.add_span_processor(SimpleSpanProcessor(originals))
         + product
         + f"""
 scope, parent, child, with_tokens, expected = {(scope, parent, child, span_with_tokens, expected)!r}
+written = {["SECRET-" + name for name in written]!r}
 capture = {capture}
 """
         + """
@@ -270,6 +275,9 @@ provider.force_flush()
 # The product really wrote private text on both spans.
 for name in (parent, child):
     assert any("SECRET" in s.to_json() for s in recorded() if s.name == name), (name, recorded())
+original_text = " ".join(s.to_json() for s in recorded())
+missing = [secret for secret in written if secret not in original_text]
+assert not missing, missing
 
 spans = scopes()[scope]
 assert len(spans) == len(recorded())  # none is lost
@@ -294,6 +302,55 @@ sent = [
 assert any(expected.items() <= attributes.items() for attributes in sent), sent
 """,
         {**otel_on, **env, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": str(capture).lower()},
+    )
+
+
+def test_content_that_litellms_weave_callback_writes_is_removed(run_python, otel_on):
+    # This callback always creates its own span, also inside an active one, and no span for the raw request.
+    run_python(
+        RECEIVER
+        + MODEL_SERVER
+        + """
+import litellm
+from litellm.integrations.opentelemetry import OpenTelemetryConfig
+from litellm.integrations.weave.weave_otel import WeaveOtelLogger
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+originals = InMemorySpanExporter()
+provider.add_span_processor(SimpleSpanProcessor(originals))
+litellm.callbacks = [WeaveOtelLogger(config=OpenTelemetryConfig(exporter="in_memory"))]
+for url in (MODEL_URL, MODEL_URL + "/fail"):
+    try:
+        litellm.completion(
+            model="openai/gpt-4o", messages=MESSAGES, api_base=url, api_key="SECRET-KEY",
+            extra_headers=HEADERS, user="SECRET-USER", metadata={"session_id": "SECRET-SESSION"},
+        )
+    except litellm.BadRequestError:
+        assert "fail" in url
+
+def recorded():
+    return [s for s in originals.get_finished_spans() if s.instrumentation_scope.name == "litellm"]
+
+deadline = time.monotonic() + 20  # litellm writes in the background
+while {s.status.status_code.name for s in recorded()} != {"OK", "ERROR"} and time.monotonic() < deadline:
+    time.sleep(0.05)
+provider.force_flush()
+
+text = " ".join(s.to_json() for s in recorded())
+missing = [
+    name for name in ("PROMPT", "ANSWER", "USER", "SESSION", "ERROR") if "SECRET-" + name not in text
+]
+assert not missing and "output.value" in text, (missing, text)
+
+spans = scopes()["litellm"]
+assert len(spans) == len(recorded()) == 2
+leaks = {(s.name, a.key) for s in spans for a in s.attributes if "SECRET" in str(a.value)}
+assert not leaks, leaks
+assert not any(b"SECRET" in body or b"Traceback" in body for body in received["/v1/traces"])
+assert all(any(a.key == "llm.model_name" for a in s.attributes) for s in spans), spans
+""",
+        otel_on,
     )
 
 

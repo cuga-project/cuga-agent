@@ -36,12 +36,16 @@ _OPENLIT = Review(
 )
 
 REVIEWED = {
-    "a2a-sdk": Review(True, (), "Writes exception text."),
-    "agent-client-protocol": Review(True, (), "Writes only the name of the method."),
+    "a2a-sdk": Review(True, (COLLECTOR + "a2a",), "Writes exception text."),
+    "agent-client-protocol": Review(
+        True, (COLLECTOR + "test_acp_spans_hold_no_content",), "Writes only the name of the method."
+    ),
     "altk-evolve-core": Review(
         True, (), "Read the code: names, counts, outcomes and namespace IDs; no text and no exception text."
     ),
-    "fastmcp-slim": Review(True, (COLLECTOR + "mcp",), "Writes exception text and resource addresses."),
+    "fastmcp-slim": Review(
+        True, (COLLECTOR + "mcp", COLLECTOR + "mcp_resource"), "Writes exception text and resource addresses."
+    ),
     "ibm-watsonx-orchestrate-sdk": Review(
         False, (), "Its tracer creates its own provider and does not make it the global one."
     ),
@@ -59,6 +63,7 @@ REVIEWED = {
             UNIT + "litellm",
             UNIT + "langtrace callback",
             UNIT + "arize callback",
+            UNIT + "test_content_that_litellms_weave_callback_writes_is_removed",
             COLLECTOR + "litellm_active_span",
             COLLECTOR + "litellm_own_span",
         ),
