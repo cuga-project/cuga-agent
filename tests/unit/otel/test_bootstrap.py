@@ -142,7 +142,7 @@ def test_startup_log_says_that_private_text_is_removed(run_python, otel_on, capt
         IMPORTS + host + "assert init_otel() is True and init_otel() is True",
         {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": capture},
     )
-    lines = [line for line in result.stderr.splitlines() if "removes private text" in line]
+    lines = [line for line in result.stderr.splitlines() if "removes known private text" in line]
     assert len(lines) == logged, result.stderr
     for line in lines:
         assert "INFO" in line and "including those of other libraries" in line

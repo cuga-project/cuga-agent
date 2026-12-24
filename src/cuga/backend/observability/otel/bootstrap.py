@@ -120,7 +120,7 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
         trace.set_tracer_provider(tracer_provider)
         if not policy.capture:
             logger.info(
-                "Native OTel removes private text (prompts, answers, tool data, error text) from all spans that "
+                "Native OTel removes known private text (prompts, answers, tool data, error text) from all spans that "
                 "CUGA sends, including those of other libraries. To keep it, set "
                 "observability.otel.capture_message_content = true and restart."
             )
