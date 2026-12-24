@@ -94,7 +94,8 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
         if _is_unset(trace.get_tracer_provider()):
             _warn_unsupported_protocol("TRACES")
             tracer_provider = TracerProvider(resource=_resource(settings))
-            exporter = SafeSpanExporter(OTLPSpanExporter(), content_policy(settings))
+            policy = content_policy(settings)
+            exporter = SafeSpanExporter(OTLPSpanExporter(), policy)
             tracer_provider.add_span_processor(BatchSpanProcessor(exporter))
         else:
             # Whoever set this provider controls its export: SafeSpanExporter does not apply, and
@@ -117,6 +118,12 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
     # provider for the host's.
     if tracer_provider:
         trace.set_tracer_provider(tracer_provider)
+        if not policy.capture:
+            logger.info(
+                "Native OTel removes private text (prompts, answers, tool data, error text) from all spans that "
+                "CUGA sends, including those of other libraries. To keep it, set "
+                "observability.otel.capture_message_content = true and restart."
+            )
     if meter_provider:
         metrics.set_meter_provider(meter_provider)
     if "tracer" in reused:

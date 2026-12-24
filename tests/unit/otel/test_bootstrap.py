@@ -129,6 +129,26 @@ assert len(reader.get_metrics_data().resource_metrics) == 1
     assert "WARNING" in warning and "does not filter it: its spans can carry private text" in warning
 
 
+HOST_PROVIDER = "trace.set_tracer_provider(TracerProvider())\n"
+
+
+@pytest.mark.parametrize(
+    ("capture", "host", "logged"),
+    [("false", "", 1), ("true", "", 0), ("false", HOST_PROVIDER, 0)],
+    ids=["capture off", "capture on", "host provider"],
+)
+def test_startup_log_says_that_private_text_is_removed(run_python, otel_on, capture, host, logged):
+    result = run_python(
+        IMPORTS + host + "assert init_otel() is True and init_otel() is True",
+        {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": capture},
+    )
+    lines = [line for line in result.stderr.splitlines() if "removes private text" in line]
+    assert len(lines) == logged, result.stderr
+    for line in lines:
+        assert "INFO" in line and "including those of other libraries" in line
+        assert "observability.otel.capture_message_content = true" in line
+
+
 def test_missing_meter_provider_is_created_next_to_the_hosts_tracer_provider(run_python, otel_on):
     run_python(
         IMPORTS
