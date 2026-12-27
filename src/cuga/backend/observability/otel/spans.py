@@ -31,6 +31,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 
 from cuga.backend.observability.otel import bootstrap, semconv
 from cuga.backend.observability.otel.facade import get_meter, get_tracer
+from cuga.backend.observability.otel.hooks import NO_AGENT_RUN, Cancelled
 from cuga.backend.observability.otel.redaction import clean
 
 # From the core conventions, which semconv.py does not pin.
@@ -454,14 +455,14 @@ class AgentRun:
     def __init__(self, run: Run) -> None:
         self._run = run
 
-    def end(self, output: Any = None, error: str | None = None, cancelled: bool = False) -> None:
+    def end(self, output: Any = None, error: str | None = None) -> None:
         """What the run returned; the span stays open until ``close``. The last call counts."""
         if self._run.ended:
             return
         if output and isinstance(output, str):
             answer = _text_message("assistant", output, finish_reason="stop")
             set_content(self._run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: answer)
-        if cancelled:
+        if isinstance(error, Cancelled):
             self.close(asyncio.CancelledError())
         elif error:
             self._run.failure, self._run.failure_message = _AGENT_ERROR, error
@@ -510,7 +511,6 @@ def start_agent(
 @contextmanager
 def agent_run(entry: str, message: Any, thread_id: str | None) -> Iterator[Any]:
     """An ``invoke_agent`` span around the block. After it, the caller has its own context again."""
-    from cuga.backend.observability.otel.hooks import NO_AGENT_RUN
     from cuga.backend.observability.otel.langchain_handler import active_handler
 
     context, handler = otel_context.get_current(), active_handler.get()
@@ -537,7 +537,7 @@ def _read_event(run: AgentRun, event: str) -> bool:
         return False
     data = "\n".join(line.removeprefix("data: ") for line in rest.strip().split("\n"))
     if name == "event: Stopped":
-        run.end(cancelled=True)
+        run.close(asyncio.CancelledError())
     elif name == "event: Error":
         run.end(error=data)
     else:

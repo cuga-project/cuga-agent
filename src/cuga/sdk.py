@@ -3872,6 +3872,7 @@ class CugaAgent:
         from contextlib import aclosing
 
         from cuga.backend.observability.langfuse_sdk import (
+            Cancelled,
             check_tool_ownership,
             cuga_owns_trace,
             final_answer,
@@ -3992,8 +3993,7 @@ class CugaAgent:
                 # End the root observation now; the detached cleanup may run for much longer.
                 for trace in traces:
                     trace.end(
-                        error="cancelled: stream cleanup was still running when the caller left",
-                        cancelled=True,
+                        error=Cancelled("cancelled: stream cleanup was still running when the caller left")
                     )
                     trace.close()
 

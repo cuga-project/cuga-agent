@@ -86,10 +86,14 @@ def code_outcome(outcome: dict[str, Any]) -> None:
         code_failed(str(outcome.get("error_type")))
 
 
+class Cancelled(str):
+    """The text of an error that means: the run was cancelled, it did not fail."""
+
+
 class _NoAgentRun:
     """Stands for an agent run that is not recorded."""
 
-    def end(self, output: Any = None, error: str | None = None, cancelled: bool = False) -> None:
+    def end(self, output: Any = None, error: str | None = None) -> None:
         pass
 
     def close(self) -> None:
@@ -101,8 +105,7 @@ NO_AGENT_RUN = _NoAgentRun()
 
 def agent_run(entry: str, message: Any, thread_id: str | None) -> AbstractContextManager[Any]:
     """One agent run of the SDK as an ``invoke_agent`` span; ``entry`` is ``cuga.invoke``, ``cuga.stream`` or
-    ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``end(output, error, cancelled)``
-    and ``close()``.
+    ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``end(output, error)`` and ``close()``.
     """
     if not is_enabled():
         return nullcontext(NO_AGENT_RUN)

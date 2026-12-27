@@ -152,6 +152,7 @@ def test_a_turn_through_run_is_complete(collector, run_cuga, registry, service_n
     env = _env(collector, service_name, capture=True)
     process, port = registry(env)
     env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
+    env |= {"CUGA_EVENTS_ENABLED": "true", "CUGA_RUN_ALLOW_UNAUTHENTICATED": "1"}  # /run is off by default
     run_cuga("turn.py", f"00-{TRACE_ID}-{CALLER}-01", "/run", env=env)
     _stop(process)
     spans = _wait_for(collector, service_name, "POST /run", "invoke_agent CugaAgent")

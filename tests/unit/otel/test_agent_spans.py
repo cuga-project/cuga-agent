@@ -231,10 +231,10 @@ with hooks.agent_run("cuga.invoke", "x", "t") as outer:
 assert agents() == [("invoke_agent CugaAgent", None)], agents()
 
 # Cancelled is a fact, not a word in the text of an error.
-for given, status, cancelled in (({}, "ERROR", None), ({"cancelled": True}, "UNSET", True)):
+for kind, status, cancelled in ((str, "ERROR", None), (hooks.Cancelled, "UNSET", True)):
     memory.clear()
     with hooks.agent_run("cuga.invoke", "x", "t") as run:
-        run.end(error="cancelled by the policy", **given)
+        run.end(error=kind("cancelled by the policy"))
     (run,) = recorded()
     assert (run.status.status_code.name, run.attributes.get("cuga.cancelled")) == (status, cancelled)
 
