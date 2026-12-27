@@ -25,6 +25,7 @@ from cuga.backend.observability.otel.spans import (
     current_run,
     end_run,
     end_tool,
+    note_conversation,
     open_run,
     open_tool,
     record_metric,
@@ -220,11 +221,17 @@ class CugaTracingHandler(BaseCallbackHandler):
         node = (metadata or {}).get("langgraph_node")
         if not node or _HIDDEN in (tags or []) or not any(t.startswith("graph:step:") for t in tags or []):
             return
+        parent = current_run()
+        if parent:
+            note_conversation(parent, metadata.get("thread_id"))
+        agent = AGENT_STEPS.get(node) if parent and parent.agent_steps else None
         attributes = {semconv.CUGA_NODE_NAME: node}
-        if run := self._open(
-            run_id, open_run("step", f"cuga.node {node}", attributes, name=node, from_callback=True)
-        ):
-            attach(run)
+        if agent:
+            attributes |= {semconv.GEN_AI_OPERATION_NAME: "invoke_agent", semconv.GEN_AI_AGENT_NAME: agent}
+        name = f"invoke_agent {agent}" if agent else f"cuga.node {node}"
+        run = self._open(run_id, open_run("step", name, attributes, name=node, from_callback=True))
+        run.agent_name = agent or run.agent_name
+        attach(run)
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
         if run := self._runs.pop(run_id, None):

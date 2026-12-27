@@ -61,9 +61,10 @@ CALLS = {
 langfuse_sdk.enabled = lambda: True  # the branch that opens a trace
 check(drain(agent.stream("hi", thread_id="t")), "cuga.stream")
 """,
+    # Only with tracing off: native OTel always opens a trace.
     "stream without a trace": """
 agent._check_interaction = stop
-check(drain(agent.stream("hi", thread_id="t")), "work")
+check(drain(agent.stream("hi", thread_id="t")), "cuga.stream" if EXPECTED else "work")
 """,
     "initialize": 'agent._ensure_initialized = stop; check(agent.initialize(), "work")',
     "supervisor": 'check(CugaSupervisor(agents={"a": agent}).invoke("hi", thread_id="t"), "cuga.supervisor")',

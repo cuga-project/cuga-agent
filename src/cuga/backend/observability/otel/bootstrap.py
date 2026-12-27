@@ -66,18 +66,21 @@ def _warn_unsupported_protocol(signal: str) -> None:
         logger.warning(f"Native OTel ignores {name}={value}: {signal.lower()} are sent as http/protobuf.")
 
 
-def _resource(settings: Any) -> Any:
+def cuga_version() -> str:
     from importlib.metadata import PackageNotFoundError, version
 
+    try:
+        return version("cuga")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def _resource(settings: Any) -> Any:
     from opentelemetry.sdk.resources import Resource
 
-    try:
-        cuga_version = version("cuga")
-    except PackageNotFoundError:
-        cuga_version = "unknown"
     attributes = {
         "service.name": str(read_setting(settings, "observability.otel.service_name") or "cuga"),
-        "service.version": cuga_version,
+        "service.version": cuga_version(),
     }
     if instance_id := read_setting(settings, "service.instance_id"):
         attributes["service.instance.id"] = str(instance_id)

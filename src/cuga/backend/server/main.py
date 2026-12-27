@@ -43,6 +43,7 @@ import cuga.backend.observability.openlit_init as _openlit_init  # noqa: F401
 
 from loguru import logger
 
+from cuga.backend.observability.otel.hooks import SERVER_ROUTES, RequestSpans, traced_stream
 from cuga.backend.server.error_responses import (
     log_error_ref,
     safe_error_payload,
@@ -2005,6 +2006,7 @@ async def _cancel_pending_interrupt(graph: Any, checkpoint_key: str) -> bool:
         return False
 
 
+@traced_stream
 @runtime_stream
 async def event_stream(
     query: str,
@@ -2796,6 +2798,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestSpans, routes=SERVER_ROUTES)
 
 app.include_router(manage_routes.router)
 app.include_router(secrets_routes.router)

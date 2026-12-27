@@ -1,0 +1,413 @@
+"""Spans of agent runs: SDK, supervisor and the event stream of the server."""
+
+from __future__ import annotations
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+SDK = """
+from typing import Any
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
+from cuga import CugaAgent, CugaSupervisor
+
+class Model(BaseChatModel):
+    answers: list
+    pause: float = 0
+    turn: Any = None
+
+    @property
+    def _llm_type(self):
+        return "fake"
+
+    def _get_ls_params(self, stop=None, **kwargs):
+        return {"ls_provider": "openai", "ls_model_name": "m", "ls_model_type": "chat"}
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.turn = (self.turn if self.turn is not None else -1) + 1
+        answer = self.answers[self.turn % len(self.answers)]
+        if isinstance(answer, Exception):
+            raise answer
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(answer))])
+
+    async def _agenerate(self, *args, **kwargs):
+        await asyncio.sleep(self.pause)
+        return self._generate(*args, **kwargs)
+
+@tool
+async def lookup() -> dict:
+    'Look up.'
+    return {"found": 1}
+
+CODE = "```python\\nprint(await lookup())\\n```"
+
+def agent(*answers, **options):
+    return CugaAgent(model=Model(answers=list(answers) or [CODE, "TEXT-ANSWER"], **options), tools=[lookup])
+
+def agents():
+    # name and parent of every agent span
+    names = {s.context.span_id: s.name for s in recorded()}
+    return [
+        (s.name, names[s.parent.span_id] if s.parent else None)
+        for s in recorded() if s.name.startswith("invoke_agent")
+    ]
+
+def traced(coroutine):
+    # Run it inside a span of the caller, and check that this span is current again afterwards.
+    async def main():
+        with host.start_as_current_span("caller") as caller:
+            result = await coroutine
+            assert trace.get_current_span() is caller, trace.get_current_span()
+            await Model(answers=["x"]).ainvoke("x")  # a model call of the caller
+            return result
+    result = asyncio.run(main())
+    assert len({s.context.trace_id for s in recorded()}) == 1
+    assert not dict(one("caller").attributes) and not one("caller").events
+    assert "caller" not in [parent for name, parent in tree().items() if name.startswith("chat")]
+    return result
+"""
+
+
+@pytest.fixture
+def run_sdk(run_traced):
+    env = {"DYNACONF_POLICY__ENABLED": "false"}
+    return lambda code, **options: run_traced(SDK + code, env=env, **options)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_invoke(run_sdk, capture):
+    run_sdk(
+        f"capture = {capture}"
+        + """
+result = traced(agent().invoke("TEXT-QUESTION", thread_id="thread-1"))
+assert result.answer == "TEXT-ANSWER", result
+assert agents() == [("invoke_agent CugaAgent", "caller")], agents()  # the loop itself is a step here
+found = tree()
+assert found["cuga.node CugaLiteSubgraph"] == "invoke_agent CugaAgent"
+assert found["execute_tool execute_code"] == "cuga.node sandbox"
+assert found["execute_tool lookup"] == "execute_tool execute_code"
+assert set(found["chat m"]) == {"cuga.node call_model"}
+own = [s for s in recorded() if s.instrumentation_scope.name == "cuga"]
+assert {s.attributes.get("gen_ai.conversation.id") for s in own} == {"thread-1"}
+assert one("execute_tool lookup").attributes["gen_ai.agent.name"] == "CugaAgent"
+
+run = json.loads(one("invoke_agent CugaAgent").to_json())["attributes"]
+assert run["gen_ai.operation.name"] == "invoke_agent" and run["cuga.agent.version"]
+if capture:
+    assert run["gen_ai.input.messages"] == [
+        {"role": "user", "parts": [{"type": "text", "content": "TEXT-QUESTION"}]}
+    ]
+    assert run["gen_ai.output.messages"] == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "TEXT-ANSWER"}], "finish_reason": "stop"}
+    ]
+else:
+    assert "TEXT" not in text()
+""",
+        capture=capture,
+    )
+
+
+def test_stream_complete_and_closed_early(run_sdk):
+    run_sdk(
+        """
+async def stream(steps, thread_id):
+    updates = agent().stream("x", thread_id=thread_id)
+    async for _ in updates:
+        steps -= 1
+        if not steps:
+            break
+    await updates.aclose()
+
+traced(stream(-1, "all"))
+assert agents() == [("invoke_agent CugaAgent", "caller")], agents()
+assert "execute_tool lookup" in tree()
+assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
+memory.clear()
+
+traced(stream(1, "early"))
+assert agents() == [("invoke_agent CugaAgent", "caller")], agents()
+assert "execute_tool lookup" not in tree()
+assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
+"""
+    )
+
+
+def test_a_supervisor_and_its_sub_agents(run_sdk):
+    run_sdk(
+        """
+delegate = '''```python
+print(await asyncio.gather(delegate_to_crm(task="a"), delegate_to_mail(task="b")))
+```'''
+supervisor = CugaSupervisor(
+    agents={"crm": agent(), "mail": agent()}, model=Model(answers=[delegate, "TEXT-ANSWER"])
+)
+result = traced(supervisor.invoke("x"))
+assert result.answer == "TEXT-ANSWER", result
+assert sorted(agents()) == [
+    ("invoke_agent CugaSupervisor", "caller"),
+    ("invoke_agent crm", "execute_tool delegate_to_crm"),
+    ("invoke_agent mail", "execute_tool delegate_to_mail"),
+], agents()
+assert set(tree()["execute_tool lookup"]) == {"execute_tool execute_code"}
+assert len(tree()["execute_tool lookup"]) == 2  # one per sub-agent: recorded once although the handlers nest
+# The thread ID is created inside the run.
+assert one("invoke_agent CugaSupervisor").attributes["gen_ai.conversation.id"] == result.thread_id
+"""
+    )
+
+
+def test_a_background_agent_stays_under_the_tool_that_started_it(run_sdk):
+    run_sdk(
+        """
+async def spawn_agent():
+    return asyncio.create_task(agent("x").invoke("x", thread_id="s"))
+
+async def main():
+    task = await hooks.call_tool("spawn_agent", spawn_agent, (), {})
+    await task
+
+asyncio.run(main())
+assert agents() == [("invoke_agent", "execute_tool spawn_agent")], agents()
+assert "gen_ai.agent.name" not in one("invoke_agent").attributes
+"""
+    )
+
+
+def test_failed_and_cancelled_runs(run_sdk):
+    run_sdk(
+        """
+result = None
+try:
+    result = traced(agent(ConnectionError("SECRET")).invoke("x", thread_id="t"))
+except ConnectionError:
+    pass
+failed = one("invoke_agent CugaAgent")
+assert failed.status.status_code.name == "ERROR" and failed.attributes["error.type"], result
+assert "SECRET" not in "".join(s.to_json() for s in recorded() if s.name != "caller")
+memory.clear()
+
+async def cancel():
+    task = asyncio.create_task(agent("x", pause=60).invoke("x", thread_id="t"))
+    await asyncio.sleep(3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+traced(cancel())
+for name in ("invoke_agent CugaAgent", "cuga.node call_model", "chat m"):
+    assert one(name).attributes["cuga.cancelled"] is True, name
+assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
+"""
+    )
+
+
+def test_a_run_inside_the_same_run_is_the_same_agent(run_sdk):
+    # invoke() calls itself again when a hook sends the answer back.
+    run_sdk(
+        """
+with hooks.agent_run("cuga.invoke", "x", "t") as outer:
+    with hooks.agent_run("cuga.invoke", "x", "t") as inner:
+        inner.end("ignored")
+        inner.close()
+    outer.end("answer")
+assert agents() == [("invoke_agent CugaAgent", None)], agents()
+"""
+    )
+
+
+STREAM = """
+from contextvars import ContextVar
+from cuga.backend.server.main import event_stream
+from cuga.backend.server import main
+
+variable = ContextVar("variable", default=None)
+events = ["event: ChatAgent\\ndata: x\\n\\n", 'event: Answer\\ndata: {"data": "TEXT-ANSWER"}\\n\\n']
+closed = []
+
+async def body(query, thread_id=None):
+    token = variable.set(1)
+    try:
+        for event in events:
+            with host.start_as_current_span("in stream"):
+                yield event
+    finally:
+        await asyncio.sleep(0)
+        closed.append(trace.get_current_span().get_span_context().span_id)
+        variable.reset(token)  # raises in another context
+
+stream = hooks.traced_stream(body)
+"""
+
+
+def test_the_event_stream_of_the_server(run_traced):
+    run_traced(
+        STREAM
+        + """
+assert event_stream.__wrapped__.__name__ == "event_stream"  # the production function has the decorator
+
+async def main():
+    found = [event async for event in stream("TEXT-QUESTION", thread_id="t")]
+    assert found == events and variable.get() is None
+    run = one("invoke_agent CugaAgent")
+    assert run.attributes["gen_ai.conversation.id"] == "t" and closed == [run.context.span_id]
+    assert set(tree()["in stream"]) == {"invoke_agent CugaAgent"}
+    assert "TEXT-QUESTION" in text() and "TEXT-ANSWER" in text()
+
+    # Closed early, and by another task: the generator still finishes in its own context.
+    memory.clear()
+    updates = stream("x", thread_id="t")
+    await updates.__anext__()
+    await asyncio.create_task(updates.aclose())
+    run = one("invoke_agent CugaAgent")
+    assert closed[-1] == run.context.span_id and run.attributes["cuga.cancelled"] is True
+    assert run.status.status_code.name == "UNSET"
+
+    # An error reaches the client as an event.
+    memory.clear()
+    events[:] = ["event: Error\\ndata: SECRET-REF\\n\\n"]
+    async for _ in stream("x"):
+        pass
+    run = one("invoke_agent CugaAgent")
+    assert run.status.status_code.name == "ERROR" and run.attributes["error.type"] == "agent_error"
+
+    memory.clear()
+    events[:] = ["event: Stopped\\ndata: x\\n\\n"]
+    async for _ in stream("x"):
+        pass
+    assert one("invoke_agent CugaAgent").attributes["cuga.cancelled"] is True
+
+asyncio.run(main())
+""",
+        capture=True,
+    )
+
+
+def test_steps_that_are_agents_in_the_graph_of_the_server(run_traced):
+    run_traced(
+        """
+from langgraph.graph import END, START, StateGraph
+from cuga.backend.observability.otel.langchain_handler import AGENT_STEPS
+
+def graph(**nodes):
+    built = StateGraph(dict)
+    for name, node in nodes.items():
+        built.add_node(name, node)
+    names = [START, *nodes, END]
+    for edge in zip(names, names[1:]):
+        built.add_edge(*edge)
+    return built.compile()
+
+async def step(state):
+    return {}
+
+async def turn(query, thread_id=None):
+    await graph(ChatAgent=step, CugaLiteSubgraph=graph(prepare=step), Other=step).ainvoke({})
+    yield "event: Answer\\ndata: x\\n\\n"
+
+async def main():
+    async for _ in hooks.traced_stream(turn)("x", thread_id="t"):
+        pass
+
+asyncio.run(main())
+top = "invoke_agent CugaAgent"
+assert tree() == {
+    top: None, "invoke_agent ChatAgent": top, "invoke_agent CugaLite": top,
+    "cuga.node prepare": "invoke_agent CugaLite", "cuga.node Other": top,
+}, tree()
+
+# The names in the table are those of the real graph.
+import inspect
+from cuga.backend.cuga_graph import entry_graph
+from cuga.backend.cuga_graph.nodes.chat.chat_agent import chat_agent
+from cuga.backend.cuga_graph.nodes.cuga_supervisor import cuga_supervisor_node
+sources = "".join(inspect.getsource(m) for m in (entry_graph, chat_agent, cuga_supervisor_node))
+assert all(f'"{name}"' in sources for name in AGENT_STEPS)
+"""
+    )
+
+
+REQUESTS = """
+from cuga.backend.observability.otel.hooks import RequestSpans
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.responses import PlainTextResponse, StreamingResponse
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+async def answer(request):
+    if request.url.path == "/fails":
+        raise ValueError("SECRET")
+    async def body():
+        with host.start_as_current_span("in body"):
+            yield "ok"
+    return StreamingResponse(body(), int(request.query_params.get("status", 200)))
+
+paths = ("/work", "/fails", "/other")
+app = Starlette(
+    routes=[Route(path, answer, methods=["GET", "POST"]) for path in paths],
+    middleware=[Middleware(RequestSpans, routes=frozenset({"/work", "/fails"}))],
+)
+client = TestClient(app, raise_server_exceptions=False)
+"""
+
+
+def test_a_request_continues_the_trace_of_the_caller(run_traced):
+    run_traced(
+        REQUESTS
+        + """
+trace_id, span_id = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
+header = {"traceparent": f"00-{trace_id}-{span_id}-01", "authorization": "SECRET"}
+assert client.post("/work?q=SECRET", headers=header).text == "ok"
+span = one("POST /work")
+assert f"{span.context.trace_id:032x}" == trace_id and f"{span.parent.span_id:016x}" == span_id
+assert span.kind.name == "SERVER" and tree()["in body"] == "POST /work"
+assert dict(span.attributes) == {
+    "http.request.method": "POST", "http.route": "/work", "url.path": "/work", "url.scheme": "http",
+    "http.response.status_code": 200,
+}
+assert "SECRET" not in text()
+"""
+    )
+
+
+def test_a_bad_header_starts_a_new_trace(run_traced):
+    run_traced(
+        REQUESTS
+        + """
+bad = ["", "x", "00-0-0-01", "00-" + "0" * 32 + "-" + "0" * 16 + "-01", "\\u00ff" * 9, "00" * 9000, "ff-" + "a" * 60]
+for value in bad:
+    memory.clear()
+    headers = {"traceparent": value.encode("latin-1"), "tracestate": "=,=;\\u00ff".encode("latin-1")}
+    assert client.post("/work", headers=headers).status_code == 200, value[:20]
+    assert one("POST /work").parent is None, value[:20]
+"""
+    )
+
+
+def test_status_and_routes_of_requests(run_traced):
+    run_traced(
+        REQUESTS
+        + """
+assert client.get("/work").text == client.post("/other").text == "ok"
+assert {s.name for s in recorded()} == {"in body"}
+memory.clear()
+
+for status, code in ((404, "UNSET"), (503, "ERROR")):
+    client.post(f"/work?status={status}")
+    span = one("POST /work")
+    assert span.status.status_code.name == code and span.attributes["http.response.status_code"] == status
+    memory.clear()
+assert client.post("/fails").status_code == 500
+span = one("POST /fails")
+assert span.status.status_code.name == "ERROR" and span.attributes["error.type"] == "ValueError"
+assert "SECRET" not in text()
+
+from cuga.backend.server.main import app as server
+(middleware,) = [m for m in server.user_middleware if m.cls is RequestSpans]
+assert {"/stream", "/run", "/a2a"} <= middleware.kwargs["routes"]
+"""
+    )

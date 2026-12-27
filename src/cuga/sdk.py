@@ -3221,9 +3221,9 @@ class CugaAgent:
         """Allocate the new SDK thread before opening its trace, never for a resume."""
         if thread_id or message is None or action_response is not None:
             return thread_id
-        from cuga.backend.observability.langfuse_sdk import caller_has_trace, enabled
+        from cuga.backend.observability.langfuse_sdk import cuga_owns_trace
 
-        if not enabled() or caller_has_trace(config, getattr(self, "_callbacks", None)):
+        if not cuga_owns_trace(config, getattr(self, "_callbacks", None)):
             return thread_id
         return f"sdk_{uuid.uuid4().hex[:8]}"
 
@@ -3872,9 +3872,8 @@ class CugaAgent:
         from contextlib import aclosing
 
         from cuga.backend.observability.langfuse_sdk import (
-            caller_has_trace,
             check_tool_ownership,
-            enabled,
+            cuga_owns_trace,
             final_answer,
             run_trace,
         )
@@ -3901,7 +3900,7 @@ class CugaAgent:
                 ),
             )
 
-        if not enabled() or caller_has_trace(config, getattr(self, "_callbacks", None)):
+        if not cuga_owns_trace(config, getattr(self, "_callbacks", None)):
             # Without an SDK span, preserve caller-task execution and ContextVar changes.
             check_tool_ownership(config, getattr(self, "_callbacks", None))
             async with aclosing(source()) as updates:

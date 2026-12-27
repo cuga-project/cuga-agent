@@ -61,5 +61,6 @@ GEN_AI_CLIENT_INFERENCE_OUTPUT_TOKENS = "gen_ai.client.inference.operation.outpu
 CUGA_SANDBOX_KIND = "cuga.sandbox.kind"  # where a code block ran: local, e2b or execd
 CUGA_CANCELLED = "cuga.cancelled"
 CUGA_TOOL_PAUSED = "cuga.tool.paused"  # the tool waits for the user: not an error
+CUGA_AGENT_VERSION = "cuga.agent.version"  # on the top-level agent span
 CUGA_NODE_NAME = "cuga.node.name"
 CUGA_TOOLS_BOUND_COUNT = "cuga.tools.bound_count"  # tools offered to the model in this call

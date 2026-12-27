@@ -10,12 +10,16 @@ the span through tasks, and tells later spans their agent, their conversation an
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import inspect
+import json
 import sys
 import time
 import traceback
-from collections.abc import Callable
+import types
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,9 +38,10 @@ OTHER_ERROR = "_OTHER"
 
 _RUN = otel_context.create_key("cuga-run")
 _EXECUTE_CODE = "execute_code"
+_DELEGATE = "delegate_to_"
 # CUGA's own words for a failure without an exception: a tool that returned an error, a code block that did not end.
-_TOOL_ERROR = "tool_error"
-_FAILURES = frozenset({_TOOL_ERROR, "timeout", "budget", "unfinished"})
+_TOOL_ERROR, _AGENT_ERROR = "tool_error", "agent_error"
+_FAILURES = frozenset({_TOOL_ERROR, _AGENT_ERROR, "timeout", "budget", "unfinished"})
 _DURATION_BUCKETS = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
 _TOKEN_BUCKETS = [4**n for n in range(14)]  # 1, 4, 16 ... 67108864
 
@@ -49,9 +54,11 @@ class Run:
     name: str | None = None
     parent: Run | None = None
     agent_name: str | None = None
+    agent_steps: bool = False  # some steps of this run's graph are agents (langchain_handler.AGENT_STEPS)
     conversation_id: str | None = None
     metric: dict[str, Any] = field(default_factory=dict)
     failure: BaseException | str | None = None  # reported by the code itself, without raising
+    failure_message: str | None = None
     started: float = field(default_factory=time.perf_counter)
     ended: bool = False
     # Opened by the LangChain handler, which cannot detach it: after its end it can still be the current one.
@@ -100,13 +107,17 @@ def open_run(
     name: str | None = None,
     span_kind: SpanKind = SpanKind.INTERNAL,
     from_callback: bool = False,
+    conversation_id: str | None = None,
 ) -> Run:
     """Start a span under the current one. The caller attaches it (``attach``) and ends it (``end_run``)."""
     context = _live_context()
     parent = context.get(_RUN)
     run = Run(kind, None, context, name=name, parent=parent, from_callback=from_callback)
     if parent:
-        run.agent_name, run.conversation_id = parent.agent_name, parent.conversation_id
+        run.agent_name, run.agent_steps = parent.agent_name, parent.agent_steps
+        run.conversation_id = parent.conversation_id
+    if conversation_id:
+        run.conversation_id = conversation_id
     if run.conversation_id:
         attributes = {**attributes, semconv.GEN_AI_CONVERSATION_ID: run.conversation_id}
     run.span = get_tracer().start_span(span_name, context, kind=span_kind, attributes=attributes)
@@ -216,6 +227,7 @@ def end_run(run: Run, error: BaseException | str | None = None, message: str | N
             if isinstance(error, BaseException):
                 _record_exception(run, error, error_type)
                 message = str(error)
+            message = message or run.failure_message
             policy = bootstrap.content()
             text = clean(message, policy.max_length) if policy.capture and message else None
             run.span.set_status(Status(StatusCode.ERROR, text))
@@ -359,6 +371,243 @@ def code_failed(error: BaseException | str) -> None:
     run = _code_run()
     if run and run.failure is None:  # the first report is the most precise one
         run.failure = error
+
+
+# --- Agents
+
+
+def _agent_name(entry: str, parent: Run | None) -> str | None:
+    """The name of a sub-agent is known only from the tool that started it. A spawned agent has none."""
+    if parent and parent.kind == "tool" and parent.name:
+        if parent.name.startswith(_DELEGATE):
+            return parent.name.removeprefix(_DELEGATE)
+        if parent.name == "spawn_agent":
+            return None
+    return "CugaSupervisor" if entry == "cuga.supervisor" else "CugaAgent"
+
+
+def _user_turn(message: Any) -> Any:
+    if isinstance(message, (list, tuple)):  # the history: only its last message is the turn
+        message = message[-1] if message else None
+    return getattr(message, "content", message)
+
+
+def _text_message(role: str, text: Any, **more: str) -> list[dict[str, Any]]:
+    return [{"role": role, "parts": [{"type": "text", "content": text}], **more}]
+
+
+def note_conversation(run: Run, thread_id: Any) -> None:
+    """Complete an agent run that began without a thread ID; the graph always has one."""
+    while run.kind != "agent" and run.parent:
+        run = run.parent
+    if run.kind == "agent" and not run.conversation_id and isinstance(thread_id, str):
+        run.conversation_id = thread_id
+        run.span.set_attribute(semconv.GEN_AI_CONVERSATION_ID, thread_id)
+
+
+class AgentRun:
+    """One ``invoke_agent`` span. ``close`` works from any context: it does not touch the current span."""
+
+    def __init__(self, run: Run) -> None:
+        self._run = run
+
+    @_safe
+    def end(self, output: Any = None, error: str | None = None) -> None:
+        """What the run returned; the span stays open until ``close``. The last call counts."""
+        if self._run.ended:
+            return
+        if output and isinstance(output, str):
+            answer = _text_message("assistant", output, finish_reason="stop")
+            set_content(self._run, semconv.GEN_AI_OUTPUT_MESSAGES, answer)
+        if error and error.startswith("cancelled"):  # as the SDK words it
+            self.close(asyncio.CancelledError())
+        elif error:
+            self._run.failure, self._run.failure_message = _AGENT_ERROR, error
+
+    def close(self, error: BaseException | None = None) -> None:
+        end_run(self._run, error)
+
+
+@_safe
+def start_agent(
+    entry: str, message: Any, thread_id: str | None, *, agent_steps: bool = False
+) -> AgentRun | None:
+    """Open the span of an agent run, and record its graph. Changes the current context.
+
+    None when this call is already part of a run: ``invoke`` calls itself again when a hook sends an answer back.
+    """
+    from cuga.backend.observability.otel.langchain_handler import CugaTracingHandler, active_handler
+
+    parent = current_run()
+    if parent and parent.kind == "agent" and not parent.ended:
+        return None
+    name = _agent_name(entry, parent)
+    attributes = {semconv.GEN_AI_OPERATION_NAME: "invoke_agent"}
+    if name:
+        attributes[semconv.GEN_AI_AGENT_NAME] = name
+    if parent is None:
+        attributes[semconv.CUGA_AGENT_VERSION] = bootstrap.cuga_version()
+    span_name = f"invoke_agent {name}" if name else "invoke_agent"
+    run = open_run("agent", span_name, attributes, conversation_id=thread_id)
+    run.agent_name, run.agent_steps = name, agent_steps
+    if turn := _user_turn(message):
+        set_content(run, semconv.GEN_AI_INPUT_MESSAGES, _text_message("user", turn))
+    attach(run)
+    if active_handler.get() is None:  # a sub-agent inherits the handler: a second one would record all twice
+        active_handler.set(CugaTracingHandler())
+    return AgentRun(run)
+
+
+@contextmanager
+def agent_run(entry: str, message: Any, thread_id: str | None) -> Iterator[Any]:
+    """An ``invoke_agent`` span around the block. After it, the caller has its own context again."""
+    from cuga.backend.observability.otel.hooks import NO_AGENT_RUN
+    from cuga.backend.observability.otel.langchain_handler import active_handler
+
+    context, handler = otel_context.get_current(), active_handler.get()
+    token = otel_context.attach(context)
+    run = start_agent(entry, message, thread_id)
+    try:
+        yield run or NO_AGENT_RUN
+    except BaseException as e:
+        if run:
+            run.close(e)
+        raise
+    finally:
+        if run:
+            run.close()
+        active_handler.set(handler)
+        otel_context.detach(token)
+
+
+@_safe
+def _read_event(run: AgentRun, event: Any) -> None:
+    """The answer or the error in an event of the server's stream (``event: <name>``, then ``data: <data>``)."""
+    if not isinstance(event, str) or not event.startswith(
+        ("event: Answer", "event: Error", "event: Stopped")
+    ):
+        return
+    name, _, rest = event.partition("\n")
+    data = "\n".join(line.removeprefix("data: ") for line in rest.strip().split("\n"))
+    if name == "event: Error":
+        run.end(error=data)
+    elif name == "event: Stopped":
+        run.close(asyncio.CancelledError())
+    elif name == "event: Answer":
+        try:
+            answer = json.loads(data)
+        except ValueError:
+            answer = data
+        run.end(answer.get("data") if isinstance(answer, dict) else data)
+
+
+@types.coroutine
+def _in_context(context: contextvars.Context, awaitable: Any) -> Any:
+    """Await in the caller's task, but with ``context`` as the current one."""
+    iterator = awaitable.__await__()
+    step, value = iterator.send, None
+    while True:
+        try:
+            waiting = context.run(step, value)
+        except StopIteration as done:
+            return done.value
+        try:
+            step, value = iterator.send, (yield waiting)
+        except BaseException as e:
+            step, value = iterator.throw, e
+
+
+async def trace_stream(stream: Any, message: Any, thread_id: str | None) -> Any:
+    """The events of ``stream``, recorded as one agent run.
+
+    A generator has no context of its own: it runs in that of whoever asks for the next event, and an early close
+    can come from another task. So all its steps run in one saved context.
+    """
+    context = contextvars.copy_context()
+    run = context.run(start_agent, "cuga.stream", message, thread_id, agent_steps=True)
+    error = None
+    try:
+        while True:
+            try:
+                event = await _in_context(context, stream.__anext__())
+            except StopAsyncIteration:
+                return
+            if run:
+                _read_event(run, event)
+            yield event
+    except BaseException as e:
+        error = e
+        raise
+    finally:
+        try:
+            await _in_context(context, stream.aclose())
+        finally:
+            if run:
+                run.close(error)
+
+
+# --- HTTP
+
+
+@_safe
+def _open_request(scope: dict[str, Any]) -> Any:
+    """Continue the caller's trace. A missing or malformed ``traceparent`` starts a new one."""
+    from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+    headers = {name.decode("latin-1").lower(): value.decode("latin-1") for name, value in scope["headers"]}
+    context = otel_context.get_current()
+    if (
+        not trace.get_current_span(context).get_span_context().is_valid
+    ):  # else a host's own server span is open
+        context = TraceContextTextMapPropagator().extract(headers, context)
+    attributes = {
+        "http.request.method": scope["method"],
+        "http.route": scope["path"],
+        "url.path": scope["path"],
+        "url.scheme": scope.get("scheme", "http"),
+    }
+    name = f"{scope['method']} {scope['path']}"
+    span = get_tracer().start_span(name, context, kind=SpanKind.SERVER, attributes=attributes)
+    return span, trace.set_span_in_context(span, context)
+
+
+@_safe
+def _end_request(span: Any, status: int | None, error: BaseException | None) -> None:
+    if isinstance(error, asyncio.CancelledError):
+        span.set_attribute(semconv.CUGA_CANCELLED, True)
+    elif error is not None:
+        span.set_attribute(ERROR_TYPE, _error_type(error))
+        span.set_status(Status(StatusCode.ERROR))
+    elif status is not None and status >= 500:
+        span.set_attribute(ERROR_TYPE, str(status))
+        span.set_status(Status(StatusCode.ERROR))
+    if status is not None:
+        span.set_attribute("http.response.status_code", status)
+    span.end()
+
+
+async def run_request(app: Callable[..., Any], scope: dict[str, Any], receive: Any, send: Any) -> None:
+    opened = _open_request(scope)
+    if opened is None:
+        return await app(scope, receive, send)
+    span, context = opened
+    status = error = None
+
+    async def send_and_note(message: dict[str, Any]) -> None:
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = message["status"]
+        await send(message)
+
+    token = otel_context.attach(context)
+    try:
+        await app(scope, receive, send_and_note)
+    except BaseException as e:
+        error = e
+        raise
+    finally:
+        otel_context.detach(token)
+        _end_request(span, status, error)
 
 
 def in_this_context(function: Callable[..., Any]) -> Callable[..., Any]:

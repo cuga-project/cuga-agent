@@ -8,10 +8,28 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from cuga.backend.observability.otel.facade import is_enabled
+from cuga.backend.observability.otel.http import REGISTRY_ROUTES, SERVER_ROUTES, RequestSpans
+
+__all__ = [
+    "NO_AGENT_RUN",
+    "REGISTRY_ROUTES",
+    "RequestSpans",
+    "SERVER_ROUTES",
+    "agent_run",
+    "call_tool",
+    "code_failed",
+    "code_outcome",
+    "code_runs_in",
+    "is_enabled",
+    "keep_trace",
+    "traced_code",
+    "traced_stream",
+]
 
 # The namespace that function calling builds for its own block (see fc_actions.py).
 _FUNCTION_CALLING_KEY = "_fc_ok"
@@ -72,6 +90,47 @@ def code_outcome(outcome: dict[str, Any]) -> None:
         code_failed(status)
     elif status == "error":
         code_failed(str(outcome.get("error_type")))
+
+
+class _NoAgentRun:
+    """Stands for an agent run that is not recorded."""
+
+    def end(self, output: Any = None, error: str | None = None) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+NO_AGENT_RUN = _NoAgentRun()
+
+
+def agent_run(entry: str, message: Any, thread_id: str | None) -> AbstractContextManager[Any]:
+    """One agent run of the SDK as an ``invoke_agent`` span; ``entry`` is ``cuga.invoke``, ``cuga.stream`` or
+    ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``end(output, error)`` and ``close()``.
+    """
+    if not is_enabled():
+        return nullcontext(NO_AGENT_RUN)
+    from cuga.backend.observability.otel import spans
+
+    return spans.agent_run(entry, message, thread_id)
+
+
+def traced_stream(function: Callable[..., AsyncIterator[str]]) -> Callable[..., AsyncIterator[str]]:
+    """Decorator for the event stream of the server: each turn is one ``invoke_agent`` span."""
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def wrapped(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        stream = function(*args, **kwargs)
+        if not is_enabled():
+            return stream
+        from cuga.backend.observability.otel.spans import trace_stream
+
+        arguments = signature.bind(*args, **kwargs).arguments
+        return trace_stream(stream, arguments.get("query"), arguments.get("thread_id"))
+
+    return wrapped
 
 
 def keep_trace(function: Callable[..., Any]) -> Callable[..., Any]:
