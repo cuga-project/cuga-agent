@@ -1,6 +1,8 @@
 """Traces of the stability tests (src/system_tests/e2e): ``start`` a collector before them, ``check`` the traces after.
 
 The check is a step of its own: the stability tests may fail a few times because of the model, a trace may not.
+The job uploads the logs of these tests, for everybody to read. So the traces stay out of that folder: only a report
+goes there, with names of spans, counts and problems, and no value of an attribute.
 
     python tests/e2e/otel/stability_traces.py start env-file
     set -a; . ./env-file; set +a; pytest src/system_tests/e2e -m stability -n0
@@ -14,6 +16,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -21,7 +24,9 @@ from collector import OtelCollector
 from trace_rules import REGISTRY, Turn, check_content, check_tools, check_turns, read_spans
 
 LOGS = Path(__file__).resolve().parents[3] / "src" / "system_tests" / "e2e" / "logs"
-FOLDER = LOGS / "otel"  # the job uploads LOGS
+FOLDER = Path(tempfile.gettempdir()) / "cuga-stability-traces"
+# The name in the configuration that each stack of servers sets up (cuga/backend/server/demo_manage_setup.py).
+AGENTS = {"crm": "CRM Agent", "digital_sales": "Digital Sales Agent"}
 TURNS, CONTAINER = FOLDER / "turns.jsonl", FOLDER / "container"
 # The registry prints this before it does anything, with tracing on or off.
 TOOL_CALL = re.compile(r"Received request to call function: (\S+) with args")
@@ -59,6 +64,7 @@ def _turns() -> dict[str, list[Turn]]:
             name=entry["test"],
             private=[entry["question"], *answers, *outputs, *(str(data.get("code") or "") for data in code)],
             answered=bool(answers),
+            agent=AGENTS[entry["stack"]],
             trace_id=entry["trace_id"],
             parent=entry["span_id"],
             failed_code=sum("error" in output.lower() for output in outputs),
@@ -76,6 +82,7 @@ def check() -> int:
     classes, spans = _turns(), read_spans(collector.requests("traces"))
     turns = [turn for some in classes.values() for turn in some]
     report = check_turns(turns, spans)
+    lines = []
     for name, some in classes.items():
         logs = "".join(p.read_text(errors="replace") for p in (LOGS / name).glob("*.log"))
         ran = Counter(TOOL_CALL.findall(logs))
@@ -87,7 +94,8 @@ def check() -> int:
             report.broken.append(
                 f"{name}: the registry ran {sum(ran.values())} tools, but recorded {requests}"
             )
-        print(f"{name}: {len(some)} turns, {len(of_class)} spans, tools of the registry: {dict(ran)}")
+        lines.append(f"{name}: {len(some)} turns, {len(of_class)} spans, tools of the registry: {dict(ran)}")
+        lines += [f"    {n} x {span}" for span, n in Counter(s["name"] for s in of_class).items()]
     received = [request for signal in ("traces", "metrics", "logs") for request in collector.requests(signal)]
     report.broken += check_content([text for turn in turns for text in turn.private], received)
 
@@ -95,16 +103,15 @@ def check() -> int:
         report.broken.append("no trace arrived")
     if not turns:
         report.broken.append("the stability tests sent no question, or CUGA_STABILITY_TURNS_FILE was not set")
-    for text in report.model:
-        print(f"MODEL PROVIDER, not tracing: {text}")
-    for text in report.broken:
-        print(f"BROKEN TRACE: {text}")
-    if not report.broken and turns and not any(turn.answered for turn in turns):
-        print(
-            "MODEL PROVIDER, not tracing: no turn got an answer, so the traces of a good turn are not checked."
-        )
-        return 1
-    return 1 if report.broken else 0
+    no_answer = bool(turns) and not any(turn.answered for turn in turns)
+    if no_answer:
+        report.model.append("no turn got an answer, so the traces of a good turn are not checked")
+    lines += [f"MODEL PROVIDER, not tracing: {text}" for text in report.model]
+    lines += [f"BROKEN TRACE: {text}" for text in report.broken]
+    print("\n".join(lines))
+    LOGS.mkdir(parents=True, exist_ok=True)
+    (LOGS / "trace-report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return 1 if report.broken or no_answer else 0
 
 
 if __name__ == "__main__":

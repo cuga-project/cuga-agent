@@ -57,7 +57,8 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
     def _record_turn(self, trace_id: str, **facts: Any) -> None:
         """For the check of the traces, in the CI job that turns tracing on."""
         if path := os.environ.get("CUGA_STABILITY_TURNS_FILE"):
-            entry = {"trace_id": trace_id, "test": self.id(), "class": type(self).__name__, **facts}
+            test = {"test": self.id(), "class": type(self).__name__, "stack": self._stability_stack}
+            entry = {"trace_id": trace_id, **test, **facts}
             with open(path, "a", encoding="utf-8") as file:
                 file.write(json.dumps(entry, default=str) + "\n")
 

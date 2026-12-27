@@ -20,6 +20,7 @@ uv run --all-extras pytest tests/e2e/otel -m otel_collector
   them to an application and to a supervisor, with the model of the environment (`AGENT_SETTING_CONFIG` and its key).
   Without a key it is skipped. When the model or its provider fails twice, the message says so.
 - `stability_traces.py` applies them to the stability tests (`src/system_tests/e2e`), in one job of that workflow.
-  Its docstring shows how to run it locally.
+  Its docstring shows how to run it locally. The traces stay in the temporary folder of the machine; CI uploads
+  only a report without values.
 - `scripts/` are the CUGA processes. `leaks.py` has one function for each way in which content reaches CUGA's
   tracer provider. To cover another way, add a function there and a line in `LEAKS` in `test_native_otel.py`.

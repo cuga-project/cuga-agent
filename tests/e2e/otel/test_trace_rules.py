@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -28,7 +29,8 @@ def _good() -> dict[str, dict]:
         _span("root", "POST /stream", "caller"),
         _span("agent", "invoke_agent", "root"),
         _span("node", "cuga.node sandbox", "agent"),
-        _span("inner", "invoke_agent crm", "node"),
+        _span("delegate", "execute_tool delegate_to_crm", "node"),
+        _span("inner", "invoke_agent crm", "delegate", attributes={"gen_ai.agent.name": "crm"}),
         _span("chat", "chat m", "inner", attributes=usage),
         _span("code", "execute_tool execute_code", "inner"),
         _span("tool", "execute_tool lookup", "code"),
@@ -61,7 +63,16 @@ FAILED = {"status": {"code": 2}}
         ("chat", {"traceId": "other"}, "belongs to no turn"),
         ("node", None, "orphan"),
         ("agent", {"parentSpanId": ""}, "one root"),
-        ("node", {"parentSpanId": "root"}, "one top-level agent"),
+        ("delegate", {"parentSpanId": "root"}, "one top-level agent"),
+        # Agents: the one that was asked, and one for each delegation or spawn. Names are never made up.
+        ("node", {"name": "invoke_agent ChatAgent"}, "no agent ran"),
+        ("inner", None, "ran no agent"),
+        ("inner", {"parentSpanId": "node"}, "no agent ran"),
+        ("inner", {"name": "invoke_agent CugaAgent"}, "expected 'crm'"),
+        ("inner", {"attributes": {"gen_ai.agent.name": "CugaAgent"}}, "expected 'crm'"),
+        ("agent", {"name": "invoke_agent CugaAgent"}, "expected None"),
+        ("agent", {"attributes": {"gen_ai.agent.name": "CugaAgent"}}, "expected None"),
+        ("delegate", {"name": "execute_tool spawn_agent"}, "expected None"),
         ("chat", {"attributes": {"gen_ai.usage.input_tokens": "3"}}, "no model name"),
         (
             "chat",
@@ -117,3 +128,89 @@ def test_private_text_is_found_anywhere():
         values = {"arrayValue": {"values": [{"stringValue": text}]}}
         assert check_content(private, [request({"stringValue": "x"}), request(values)]), text
     assert read_spans([request({"stringValue": "x"})])[0]["attributes"] == {"k": "x", "n": "4711"}
+
+
+def test_the_name_of_the_agent_that_was_asked():
+    spans = _good()
+    assert "expected 'Desk'" in str(_check(spans, agent="Desk").broken)
+    spans["agent"] = {
+        **spans["agent"],
+        "name": "invoke_agent Desk",
+        "attributes": {"gen_ai.agent.name": "Desk"},
+    }
+    assert not _check(spans, agent="Desk").broken
+
+
+def test_mistakes_of_the_model_are_not_broken_traces():
+    # A call with a wrong argument stops before the registry, which then logs nothing.
+    spans = _good()
+    spans["wrong"] = _span("wrong", "execute_tool lookup", "code", **FAILED)
+    assert not _check(spans).broken
+    # A call that failed in the registry did run.
+    spans["tool"] = {**spans["tool"], **FAILED}
+    assert not _check(spans).broken
+    del spans["registry"]
+    assert "0 spans arrived" in str(_check(spans).broken)
+    # A delegation that failed before its agent started.
+    spans = _good()
+    spans["wrong"] = _span("wrong", "execute_tool delegate_to_crm", "node", **FAILED)
+    assert not _check(spans).broken
+
+
+def test_a_model_call_without_an_end_is_not_a_broken_trace():
+    spans = _good()
+    attributes = {"gen_ai.request.model": "m", "cuga.end_unknown": True}
+    spans["late"] = _span("late", "chat m", "node", attributes=attributes)
+    report = _check(spans)
+    assert not report.broken and "no end" in report.model[0]
+
+
+def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    import stability_traces
+
+    folder, logs = tmp_path / "traces", tmp_path / "logs"
+    folder.mkdir()
+    monkeypatch.setattr(stability_traces, "FOLDER", folder)
+    monkeypatch.setattr(stability_traces, "TURNS", folder / "turns.jsonl")
+    monkeypatch.setattr(stability_traces, "CONTAINER", folder / "container")
+    monkeypatch.setattr(stability_traces, "LOGS", logs)
+    private = {
+        "server.address": "model.internal",
+        "server.port": "8443",
+        "url.full": "https://model.internal/v1",
+    }
+    private |= {"error": "cannot reach https://model.internal with sk-KEY", "answer": ANSWER}
+    spans = _good()
+    spans["agent"]["name"] = "invoke_agent CRM Agent"
+    for name in ("agent", "chat", "code"):
+        spans[name]["attributes"] = {**spans[name]["attributes"], **private}
+    del spans["chat"]["attributes"]["gen_ai.usage.input_tokens"]
+    spans["code"] |= {"status": {"code": 2, "message": private["error"]}}
+    sent = []
+    for span in spans.values():
+        attributes = [{"key": k, "value": {"stringValue": v}} for k, v in span["attributes"].items()]
+        sent.append({**span, "attributes": attributes})
+    request = {"resourceSpans": [{"resource": {}, "scopeSpans": [{"spans": sent}]}]}
+    (folder / "traces.jsonl").write_text(json.dumps(request) + "\n")
+    turn = {"trace_id": "t", "span_id": "caller", "test": "test_it", "class": "Tests", "stack": "crm"}
+    events = [{"event": "Answer", "data": ANSWER}]
+    (folder / "turns.jsonl").write_text(json.dumps({**turn, "question": QUESTION, "events": events}) + "\n")
+
+    assert stability_traces.check() == 1
+    (report,) = logs.iterdir()  # the job uploads this folder, and nothing else of the traces
+    text = report.read_text()
+    assert "no input tokens" in text and "content is off" in text and "1 x POST /stream" in text, text
+    for shown in (text, capsys.readouterr().out):  # the log of the job is public too
+        for value in (*private.values(), *ANSWER.splitlines(), QUESTION, "sk-KEY"):
+            assert value not in shown, value
+
+
+def test_the_raw_traces_are_not_in_the_folder_that_ci_uploads(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    import stability_traces
+
+    workflow = Path(__file__).parents[3] / ".github" / "workflows" / "stability-tests.yml"
+    assert "path: src/system_tests/e2e/logs/" in workflow.read_text()
+    assert stability_traces.LOGS.parts[-3:] == ("system_tests", "e2e", "logs")
+    assert stability_traces.LOGS not in stability_traces.FOLDER.parents

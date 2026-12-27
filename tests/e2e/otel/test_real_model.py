@@ -71,6 +71,7 @@ def run_turns(collector, run_cuga, model_env, service_name, tmp_path):
                     [told["question"], told["tool_data"], turn["answer"]],
                     answered=bool(turn["answer"]),
                     trace_id=turn["trace_id"],
+                    agent=told["agent"],
                 )
                 for turn in told["turns"]
             ]
@@ -82,12 +83,9 @@ def run_turns(collector, run_cuga, model_env, service_name, tmp_path):
             if report.model or ran.total() < len(turns):
                 problems.append(f"{attempt} run: tools {dict(ran)}, {report.model}, {errors}")
                 continue
-            failed = [s for s in spans if s["name"].startswith(TOOL) and s.get("status", {}).get("code") == 2]
-            # A call with wrong arguments is an error, and the tool did not run.
-            tools = check_tools(ran, [span for span in spans if span not in failed])
             broken = [
                 *report.broken,
-                *tools,
+                *check_tools(ran, spans),
                 *check_content([t for turn in turns for t in turn.private], requests),
             ]
             assert not broken, "\n".join(broken)

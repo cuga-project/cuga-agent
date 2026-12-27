@@ -182,7 +182,11 @@ def test_which_agent_answered(collector, run_cuga, registry, service_name):
         # The same turn through the SDK: also one agent span.
         sdk: [("invoke_agent", None, None, None)],
     }
-    turns = [Turn(trace_id, [], trace_id=trace_id, parent=CALLER) for trace_id in server]
+    names = (None, "Sales two", "Support", "Sales three", "Sales three", "Desk", "Main", "Front desk two")
+    turns = [
+        Turn(trace_id, [], trace_id=trace_id, parent=CALLER, agent=name)
+        for trace_id, name in zip(server, names)
+    ]
     report = check_turns([*turns, Turn("sdk", [], trace_id=sdk)], spans)
     assert not report.broken and not report.model, report
 

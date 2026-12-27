@@ -85,4 +85,5 @@ async def supervisor() -> list[dict]:
 
 if __name__ == "__main__":
     turns = asyncio.run({"sdk": sdk, "supervisor": supervisor}[sys.argv[1]]())
-    print(json.dumps({"question": QUESTION, "tool_data": STATUS, "turns": turns}))
+    agent = "desk" if sys.argv[1] == "supervisor" else None  # only a supervisor has a name
+    print(json.dumps({"agent": agent, "question": QUESTION, "tool_data": STATUS, "turns": turns}))
