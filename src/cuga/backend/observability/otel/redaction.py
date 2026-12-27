@@ -14,6 +14,12 @@ from cuga.backend.observability.otel.content import truncate
 
 REDACTED = "***"
 MAX_DEPTH = 20
+# The most text, in characters, that is cleaned for one value: it happens on the event loop, and this much takes up to
+# about 100 ms. Each entry of a list or a dict counts as ``_VALUE_WORK`` characters more.
+MAX_WORK = 500_000
+TOO_LARGE = "...[too large to record]"
+_VALUE_WORK = 10
+_SCHEMA_VALUES = ("default", "examples", "example", "enum", "const")
 _INT64 = 2**63
 
 # A name that ends with one of these is a credential: api_key, openai_api_key, X-API-Key, dbPassword.
@@ -26,11 +32,14 @@ _WHOLE = r"token|pwd|jwt|authorization|proxy-authorization|cookie|set-cookie"
 _NAME = rf"(?:[A-Za-z0-9_\-]{{0,60}}?(?:{_ENDINGS})|{_WHOLE})"
 
 _CREDENTIAL_NAME = re.compile(_NAME, re.IGNORECASE)
-# A name with its value inside text: JSON, Python (also with a type annotation), headers, query strings.
+# A name with its value inside text: JSON, Python (also with a type annotation), headers, query strings. A quoted
+# value without its end reaches to the end of the text: a text that was cut must not show the start of a credential.
+# The possessive repeats (*+, ++) keep the time linear.
 _NAMED_VALUE = re.compile(
     rf"""(?<![A-Za-z0-9_\-])(?P<name>{_NAME}\\*["']?\s*(?::\s*[\w.\[\]| ]{{1,40}}=(?!=)|={{1,2}}|:)\s*)"""
-    r'''(?P<value>"""(?:.|\n)*?"""|\'\'\'(?:.|\n)*?\'\'\''''
-    r'''|[rbfuRBFU]{0,2}"(?:[^"\\]|\\.)*"|[rbfuRBFU]{0,2}'(?:[^'\\]|\\.)*'|\\+"(?:.|\n)*?\\+"'''
+    r'''(?P<value>(?P<triple>"{3}|'{3})(?:(?!(?P=triple))[\s\S])*+(?:(?P=triple)|\Z)'''
+    r'''|[rbfu]{0,2}"(?:[^"\\]|\\[\s\S])*+(?:"|\\?\Z)|[rbfu]{0,2}'(?:[^'\\]|\\[\s\S])*+(?:'|\\?\Z)'''
+    r'''|(?P<escaped>\\++["'])(?:(?!(?P=escaped))(?:[^\\]|\\++(?:[^\\]|\Z)))*+(?:(?P=escaped)|\Z)'''
     r"""|(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+)""",
     re.IGNORECASE,
 )
@@ -60,33 +69,83 @@ def redact_text(text: str) -> str:
     return _NAMED_VALUE.sub(_hide_value, text)
 
 
-def _clean_text(text: str, max_length: int) -> str:
-    # A character that UTF-8 cannot encode (a lone surrogate) would make the exporter drop the whole batch.
-    text = text.encode("utf-8", "replace").decode("utf-8")
-    return truncate(redact_text(text), max_length)
+def _cut_to(text: str, length: int) -> str:
+    """The start of ``text``, without its last word: half a credential would no longer look like one."""
+    text = text[:length]
+    return text[: max(0, *(text.rfind(end) for end in (" ", "\n", "\t", ',"')))]
 
 
-def clean(value: Any, max_length: int = 0, _depth: int = 0) -> Any:
-    """``value`` as plain data for a span attribute: credentials replaced, every text cut to ``max_length``."""
-    if value is None or isinstance(value, (bool, float)):
-        return value
-    if isinstance(value, int):
-        return value if -_INT64 <= value < _INT64 else str(value)  # OTLP has no larger numbers
-    if isinstance(value, str):
-        return _clean_text(value, max_length)
-    if isinstance(value, (bytes, bytearray)):
-        return f"<{len(value)} bytes>"
-    if _depth >= MAX_DEPTH:
-        return "..."
-    if callable(getattr(value, "model_dump", None)) and not isinstance(value, type):
-        value = value.model_dump()
-    if isinstance(value, Mapping):
-        return {
-            _clean_text(str(key), max_length): REDACTED
-            if is_credential_name(key) and item is not None and not isinstance(item, bool)
-            else clean(item, max_length, _depth + 1)
-            for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [clean(item, max_length, _depth + 1) for item in value]
-    return _clean_text(str(value), max_length)
+class _Cleaner:
+    """Cleans one value, with a limit for the work in total: see ``MAX_WORK``."""
+
+    def __init__(self, max_length: int, *, schemas: bool) -> None:
+        self.max_length = max_length
+        self.schemas = schemas
+        self.left = MAX_WORK
+        self.parents: set[int] = set()
+
+    def text(self, text: str) -> str:
+        left, self.left = self.left, self.left - len(text)
+        if left <= 0:
+            return TOO_LARGE
+        too_large = len(text) > left
+        # A character that UTF-8 cannot encode (a lone surrogate) would make the exporter drop the whole batch.
+        text = (_cut_to(text, left) if too_large else text).encode("utf-8", "replace").decode("utf-8")
+        return truncate(redact_text(text) + (TOO_LARGE if too_large else ""), self.max_length)
+
+    def value(self, value: Any, name: Any = None) -> Any:
+        self.left -= _VALUE_WORK
+        if self.left <= 0:
+            return TOO_LARGE
+        if value is None or isinstance(value, (bool, float)):
+            return value
+        if isinstance(value, int):
+            return value if -_INT64 <= value < _INT64 else str(value)  # OTLP has no larger numbers
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, (bytes, bytearray)):
+            return f"<{len(value)} bytes>"
+        if isinstance(fields := getattr(type(value), "model_fields", None), dict):  # pydantic, one level only
+            value = {k: getattr(value, k, None) for k, field in fields.items() if not field.exclude}
+        elif not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+            return self.text(str(value))
+        if id(value) in self.parents or len(self.parents) >= MAX_DEPTH:
+            return "..."
+        self.parents.add(id(value))
+        try:
+            return self._items(value, name) if isinstance(value, Mapping) else self._list(value)
+        finally:
+            self.parents.discard(id(value))
+
+    def _list(self, values: Any) -> list[Any]:
+        found = []
+        for value in values:
+            found.append(self.value(value))
+            if self.left <= 0:
+                break
+        return found
+
+    def _items(self, items: Mapping[Any, Any], name: Any) -> dict[str, Any]:
+        found = {}
+        for key, item in items.items():
+            if self.left <= 0:
+                found[TOO_LARGE] = TOO_LARGE
+                break
+            if is_credential_name(key) and item is not None and not isinstance(item, bool):
+                if self.schemas and name == "properties" and isinstance(item, Mapping):
+                    # The description of a parameter, not its value. An example or a default could be a real one.
+                    item = {k: v for k, v in item.items() if k not in _SCHEMA_VALUES}
+                else:
+                    self.left -= _VALUE_WORK
+                    found[self.text(str(key))] = REDACTED
+                    continue
+            found[self.text(str(key))] = self.value(item, key)
+        return found
+
+
+def clean(value: Any, max_length: int = 0, *, schemas: bool = False) -> Any:
+    """``value`` as plain data for a span attribute: credentials replaced, every text cut to ``max_length``.
+
+    ``schemas``: the value holds JSON schemas, where a parameter named ``password`` is not a password.
+    """
+    return _Cleaner(max_length, schemas=schemas).value(value)
