@@ -1000,7 +1000,9 @@ class PoliciesManager:
             approval_message: Custom message shown when requesting approval. In function-calling mode
                 a name in braces that is an argument of the call, such as ``{order_id}``, is replaced
                 by that argument's value when the turn runs exactly one call to a tool in
-                ``required_tools``. In CodeAct mode the message is shown as it is
+                ``required_tools``. The value is written on one line as plain text: a sign that Markdown
+                reads as formatting gets a backslash, and a value of more than 1,000 characters is cut.
+                In CodeAct mode the message is shown as it is
             show_code_preview: Whether to show code preview in approval request
             auto_approve_after: Auto-approve after N seconds (None = no auto-approve)
             priority: Priority (higher = checked first)
