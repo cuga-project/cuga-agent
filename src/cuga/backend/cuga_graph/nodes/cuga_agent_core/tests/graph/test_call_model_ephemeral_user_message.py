@@ -81,8 +81,8 @@ class _TakesOver(_SaysMore):
     def __init__(self) -> None:
         self.given: List[Optional[str]] = []
 
-    async def execute_call_model_fc(self, *, after_history=None, **rest):
-        self.given.append(after_history)
+    async def execute_call_model_fc(self, *, ephemeral_user_message=None, **rest):
+        self.given.append(ephemeral_user_message)
         return Command(goto=END, update={})
 
 

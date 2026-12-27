@@ -93,10 +93,12 @@ def create_call_model_node(
         active_model = configurable.get("llm") or base_model
 
         # ── System content (may be augmented, e.g. with todos) ─────────────
-        # ``after_history`` is text that the adapter wants sent after the history
-        # of this call: the last message of the call, never kept.
+        # ``ephemeral_user_message`` is text that the adapter wants sent after the history
+        # of this call: the last message of the call, never saved.
         base_prompt: str = getattr(state, "prepared_prompt", "") or ""
-        system_content, after_history = adapter.prepare_call_content(state, configurable, base_prompt)
+        system_content, ephemeral_user_message = adapter.prepare_call_content(
+            state, configurable, base_prompt
+        )
 
         # ── Variables summary (count toward context before summarization) ──
         var_manager = adapter.get_variable_manager(state)
@@ -132,8 +134,9 @@ def create_call_model_node(
         summarization_system_prompt = system_content + variables_addendum
         if playbook_guidance:
             summarization_system_prompt += f"\n\n## Task Guidance\n{playbook_guidance}"
-        if after_history:
-            summarization_system_prompt += f"\n\n{after_history}"  # sent with this call: it counts as well
+        if ephemeral_user_message:
+            # sent with this call: it counts as well
+            summarization_system_prompt += f"\n\n{ephemeral_user_message}"
 
         # ── Context summarisation ──────────────────────────────────────────
         effective_messages = await apply_context_summarization(
@@ -226,11 +229,11 @@ def create_call_model_node(
                 modified_messages.append(msg)
                 logger.warning("call_model: skipping message {} with unknown role: {}", i, msg_role)
 
-        if after_history:
+        if ephemeral_user_message:
             # Outbound only, like the variables addendum: it is said anew for every
             # call, so it must not accumulate in persisted history. The instruction of
             # a spent tool budget, below, is the one message that is sent after it.
-            messages_for_model.append({"role": "user", "content": after_history})
+            messages_for_model.append({"role": "user", "content": ephemeral_user_message})
 
         logger.info(
             "call_model: {} messages → model ({})",
@@ -282,7 +285,7 @@ def create_call_model_node(
             playbook_fired=playbook_fired,
             variables_addendum=variables_addendum,
             # Passed only when there is such text: an adapter that does not know it is called as before.
-            **({"after_history": after_history} if after_history else {}),
+            **({"ephemeral_user_message": ephemeral_user_message} if ephemeral_user_message else {}),
         )
         if fc_command is not None:
             return fc_command

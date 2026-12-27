@@ -159,7 +159,7 @@ class CoreGraphAdapter(ABC):
         budget_exhausted: bool,
         playbook_fired: bool,
         variables_addendum: str = "",
-        after_history: Optional[str] = None,
+        ephemeral_user_message: Optional[str] = None,
     ) -> Optional[Command]:
         """Native function-calling seam.
 
@@ -168,7 +168,7 @@ class CoreGraphAdapter(ABC):
         path below runs exactly as before. Returning a ``Command`` short-circuits
         ``call_model`` entirely.
 
-        ``after_history`` is the second part of ``prepare_call_content``. It is
+        ``ephemeral_user_message`` is the second part of ``prepare_call_content``. It is
         passed only when there is such text, so an override that does not know
         it is called as before.
 

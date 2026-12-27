@@ -1,4 +1,4 @@
-"""Text that a hook wants sent after the history: ``HookResult(after_history=...)`` from ``before_llm_call``.
+"""Text that a hook wants sent after the history: ``HookResult(ephemeral_user_message=...)`` from ``before_llm_call``.
 
 The registry keeps it apart from the text for the system prompt. In the real CugaAgent loop (SDK), in CodeAct
 and in function calling, it is the last message of the model call it was said for, and it is never kept: the
@@ -32,7 +32,7 @@ class _State(AgentHooks):
 
     def before_llm_call(self, thread_id):
         self.calls += 1
-        return HookResult(message=MARKER, after_history=f"{NOW} call {self.calls}")
+        return HookResult(message=MARKER, ephemeral_user_message=f"{NOW} call {self.calls}")
 
 
 class _Says(AgentHooks):
@@ -53,28 +53,28 @@ def test_the_registry_keeps_the_two_kinds_of_text_apart():
     registry = HookRegistry(
         [
             _Says("for the system prompt"),
-            _Says(HookResult(after_history="after the history")),
-            _Says(HookResult(message="both: system", after_history="both: after")),
+            _Says(HookResult(ephemeral_user_message="after the history")),
+            _Says(HookResult(message="both: system", ephemeral_user_message="both: after")),
             _Says(None),
         ]
     )
 
-    system, after_history = registry.before_llm_call_parts("t1")
+    system, ephemeral_user_message = registry.before_llm_call_parts("t1")
 
     assert system == "for the system prompt\n\nboth: system"
-    assert after_history == "after the history\n\nboth: after"
+    assert ephemeral_user_message == "after the history\n\nboth: after"
 
 
 def test_a_caller_with_no_place_after_the_history_loses_nothing():
-    registry = HookRegistry([_Says(HookResult(message="system", after_history="after"))])
+    registry = HookRegistry([_Says(HookResult(message="system", ephemeral_user_message="after"))])
 
     assert registry.before_llm_call("t1") == "system\n\nafter"
-    assert HookRegistry([_Says(HookResult(after_history="after"))]).before_llm_call("t1") == "after"
+    assert HookRegistry([_Says(HookResult(ephemeral_user_message="after"))]).before_llm_call("t1") == "after"
     assert HookRegistry([_Says(None)]).before_llm_call_parts("t1") == (None, None)
 
 
 def test_the_event_tells_all_that_was_said_wherever_it_goes():
-    registry = HookRegistry([_Says(HookResult(after_history="after"))])
+    registry = HookRegistry([_Says(HookResult(ephemeral_user_message="after"))])
     events: list = []
     registry.add_listener(events.append)
 
@@ -84,7 +84,7 @@ def test_the_event_tells_all_that_was_said_wherever_it_goes():
 
 
 def test_only_the_hook_before_a_model_call_has_a_place_after_the_history():
-    registry = HookRegistry([_Says(HookResult(after_history="after"))])
+    registry = HookRegistry([_Says(HookResult(ephemeral_user_message="after"))])
     events: list = []
     registry.add_listener(events.append)
 
@@ -116,8 +116,8 @@ def test_the_trace_of_a_hook_call_tells_it_as_well(monkeypatch):
     monkeypatch.setattr(registry_module, "hook_observation", observation)
     registry = HookRegistry(
         [
-            _Says(HookResult(after_history="after")),
-            _Says(HookResult(message="system", after_history="both")),
+            _Says(HookResult(ephemeral_user_message="after")),
+            _Says(HookResult(message="system", ephemeral_user_message="both")),
         ]
     )
 
@@ -125,8 +125,8 @@ def test_the_trace_of_a_hook_call_tells_it_as_well(monkeypatch):
     registry.after_tool_call("touch", {}, "done")
 
     assert outputs == [
-        {"outcome": "inject", "after_history": "after"},
-        {"outcome": "inject", "message": "system", "after_history": "both"},
+        {"outcome": "inject", "ephemeral_user_message": "after"},
+        {"outcome": "inject", "message": "system", "ephemeral_user_message": "both"},
         {"outcome": "observe"},
         {"outcome": "note", "message": "system"},
     ]

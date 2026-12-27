@@ -480,7 +480,7 @@ def test_prepare_call_content_keeps_what_a_hook_wants_after_the_history_apart():
 
     adapter = _make_adapter(task_todos_ref=[])
     state = SimpleNamespace(task_todos=None)
-    configurable = _hooked("A reminder.", HookResult(after_history="The state now."))
+    configurable = _hooked("A reminder.", HookResult(ephemeral_user_message="The state now."))
 
     assert adapter.prepare_call_content(state, configurable, "You are an agent.") == (
         "You are an agent.\n\nA reminder.",
@@ -499,7 +499,7 @@ def test_prepare_system_content_puts_it_last_for_a_caller_with_no_place_after_th
 
     adapter = _make_adapter(task_todos_ref=[])
     state = SimpleNamespace(task_todos=None)
-    configurable = _hooked(HookResult(after_history="The state now."), "A reminder.")
+    configurable = _hooked(HookResult(ephemeral_user_message="The state now."), "A reminder.")
 
     result = adapter.prepare_system_content(state, configurable, "You are an agent.")
 
