@@ -2,6 +2,7 @@ from typing import Callable
 import asyncio
 import time
 from loguru import logger
+from cuga.backend.observability.otel.hooks import sandbox_trace_header
 from cuga.config import settings
 
 
@@ -206,7 +207,7 @@ async def call_api(app_name, api_name, args=None, *, knowledge_run_token=None):
         req = urllib.request.Request(
             url,
             data=json.dumps(body).encode(),
-            headers={{"Content-Type": "application/json", "accept": "application/json"}},
+            headers={{"Content-Type": "application/json", "accept": "application/json"{sandbox_trace_header()}}},
             method="POST",
         )
         try:

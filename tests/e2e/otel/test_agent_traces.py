@@ -1,0 +1,189 @@
+"""Traces of whole turns, through the server, the registry and a sandbox as separate processes."""
+
+from __future__ import annotations
+
+import json
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+import pytest
+
+from .conftest import SCRIPTS_DIR, child_env
+
+pytestmark = [pytest.mark.e2e, pytest.mark.otel_collector]
+
+TRACE_ID, CALLER = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
+
+
+def _env(collector, service_name: str, *, capture: bool = False) -> dict[str, str]:
+    return {
+        **collector.env(),
+        "DYNACONF_OBSERVABILITY__TRACING": "otel",
+        "DYNACONF_OBSERVABILITY__OTEL__SERVICE_NAME": service_name,
+        "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": str(capture).lower(),
+        "DYNACONF_POLICY__ENABLED": "false",
+        "CUGA_MOCK_LLM": "true",
+    }
+
+
+@pytest.fixture
+def registry(tmp_path):
+    """Start the registry with one MCP server; gives ``(process, port)``."""
+    processes = []
+
+    def _start(env: dict[str, str]) -> tuple[subprocess.Popen, int]:
+        directory = tmp_path / "registry"
+        directory.mkdir()
+        config = {
+            "mcpServers": {
+                "digital_sales": {
+                    "command": sys.executable,
+                    "args": [str(SCRIPTS_DIR / "accounts_mcp.py")],
+                    "transport": "stdio",
+                    "description": "Accounts",
+                }
+            }
+        }
+        (directory / "mcp.yaml").write_text(json.dumps(config))
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        app = "cuga.backend.tools_env.registry.registry.api_registry_server:app"
+        with (directory / "log").open("w") as log:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", app, "--host", "127.0.0.1", "--port", str(port)],
+                cwd=directory,
+                env={**child_env(directory), **env, "MCP_SERVERS_FILE": str(directory / "mcp.yaml")},
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        processes.append(process)
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/applications", timeout=5).close()
+                return process, port
+            except OSError:
+                assert process.poll() is None and time.monotonic() < deadline, (directory / "log").read_text()
+                time.sleep(0.3)
+
+    yield _start
+    for process in processes:
+        process.kill()
+        process.wait()
+
+
+def _spans(collector, service_name: str) -> list[dict]:
+    return [
+        {**span, "scope": scope.get("scope", {}).get("name", "")}
+        for request in collector.requests("traces", service_name)
+        for resource in json.loads(request)["resourceSpans"]
+        for scope in resource["scopeSpans"]
+        for span in scope["spans"]
+    ]
+
+
+def _path(spans: list[dict], name: str) -> list[str]:
+    """The names from the only span ``name`` up to the root that arrived."""
+    by_id = {span["spanId"]: span for span in spans}
+    (span,) = [s for s in spans if s["name"] == name]
+    path = [name]
+    while span := by_id.get(span.get("parentSpanId", "")):
+        path.append(span["name"])
+    return path
+
+
+def _wait_for(collector, service_name: str, *names: str) -> list[dict]:
+    assert collector.wait_for(
+        lambda: set(names) <= {span["name"] for span in _spans(collector, service_name)}
+    ), {span["name"] for span in _spans(collector, service_name)}
+    collector.settle()
+    return _spans(collector, service_name)
+
+
+def _stop(process: subprocess.Popen) -> None:
+    process.send_signal(signal.SIGTERM)
+    process.wait(timeout=30)
+
+
+@pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])
+def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capture):
+    env = _env(collector, service_name, capture=capture)
+    process, port = registry(env)
+    env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
+    run_cuga("turn.py", f"00-{TRACE_ID}-{CALLER}-01", env=env)
+    _stop(process)
+    spans = _wait_for(collector, service_name, "POST /stream", "POST /functions/call")
+
+    turn = [span for span in spans if span["traceId"] == TRACE_ID]
+    assert {span["traceId"] for span in spans if span["scope"] == "cuga"} == {TRACE_ID}
+    assert [span["parentSpanId"] for span in turn if span["name"] == "POST /stream"] == [CALLER]
+    # Exactly one span for the tool, although the registry runs it: its request is the child of that span.
+    assert _path(turn, "POST /functions/call") == [
+        "POST /functions/call",
+        "execute_tool digital_sales_my_accounts",
+        "execute_tool execute_code",
+        "cuga.node sandbox",
+        "invoke_agent CugaLite",
+        "invoke_agent CugaAgent",
+        "POST /stream",
+    ]
+    chats = [span for span in turn if span["name"].startswith("chat ")]
+    names = {span["spanId"]: span["name"] for span in turn}
+    assert chats and {names[span["parentSpanId"]] for span in chats} == {"cuga.node call_model"}
+    assert not [span["name"] for span in turn if span.get("status", {}).get("code") == 2]
+
+    received = "".join(
+        r for signal in ("traces", "metrics", "logs") for r in collector.requests(signal, service_name)
+    )
+    assert "SECRET" not in received
+    assert "gen_ai.client.inference.duration" in received and "gen_ai.execute_tool.duration" in received
+    for text in ("TEXT-QUESTION", "TEXT-RESULT", "There are 50 accounts", "await digital_sales_my_accounts"):
+        assert (text in received) == capture, text
+
+
+@pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])
+def test_a_tool_call_from_a_sandbox_is_in_the_trace_of_the_agent(
+    collector, run_cuga, registry, service_name, capture
+):
+    env = _env(collector, service_name, capture=capture)
+    process, port = registry(env)
+    env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
+    env["DYNACONF_SERVER_PORTS__FUNCTION_CALL_HOST"] = f"http://127.0.0.1:{port}"
+    run_cuga("sandbox.py", env=env)
+    _stop(process)
+    spans = _wait_for(
+        collector, service_name, "execute_tool digital_sales_my_accounts", "execute_tool execute_code"
+    )
+    assert _path(spans, "execute_tool digital_sales_my_accounts") == [
+        "execute_tool digital_sales_my_accounts",
+        "POST /functions/call",
+        "execute_tool execute_code",
+        "invoke_agent CugaAgent",
+    ]
+    received = "".join(collector.requests("traces", service_name))
+    assert "SECRET" not in received
+    for text in ("TEXT-ARGUMENT", "TEXT-RESULT"):
+        assert (text in received) == capture, text
+
+
+def test_a_registry_that_stops_right_after_a_call_sends_its_span(collector, registry, service_name):
+    # The exporter sends every 5 s, and `cuga` kills the registry 3 s after SIGTERM.
+    process, port = registry(_env(collector, service_name))
+    body = {"app_name": "digital_sales", "function_name": "digital_sales_my_accounts", "args": {}}
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/functions/call",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "traceparent": "malformed"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert len(json.loads(response.read())["accounts"]) == 50
+    started = time.monotonic()
+    _stop(process)
+    assert time.monotonic() - started < 3
+    spans = _wait_for(collector, service_name, "POST /functions/call")
+    assert _path(spans, "execute_tool digital_sales_my_accounts")[1:] == ["POST /functions/call"]

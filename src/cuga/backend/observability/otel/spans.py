@@ -37,6 +37,10 @@ ERROR_TYPE = "error.type"
 OTHER_ERROR = "_OTHER"
 
 _RUN = otel_context.create_key("cuga-run")
+# Sent with a call to the registry from inside a tool span: the registry must not record the same tool again.
+# A forged one only hides a span.
+_TOOL_SPAN_HEADER = "x-cuga-tool-span"
+_CALLER_HAS_TOOL_SPAN = otel_context.create_key("cuga-caller-has-tool-span")
 _EXECUTE_CODE = "execute_code"
 _DELEGATE = "delegate_to_"
 # CUGA's own words for a failure without an exception: a tool that returned an error, a code block that did not end.
@@ -306,6 +310,13 @@ def open_tool(
 
 def _reported_error(result: Any) -> tuple[bool, str | None]:
     """Whether a tool returned an error as data: ``{"error": ...}`` or ``{"status": "exception"}``."""
+    if isinstance(result, list) and len(result) == 1:  # MCP: the data is JSON text
+        text = getattr(result[0], "text", None)
+        if isinstance(text, str) and text.startswith("{") and ('"error"' in text or '"exception"' in text):
+            try:
+                result = json.loads(text)
+            except ValueError:
+                pass
     if isinstance(result, dict):
         if result.get("status") == "exception":
             return True, str(result.get("message") or "")
@@ -321,8 +332,18 @@ def end_tool(run: Run, result: Any) -> None:
     end_run(run, _TOOL_ERROR if failed else None, message)
 
 
-async def run_tool(name: str, call: Callable[..., Any], args: tuple, kwargs: dict[str, Any]) -> Any:
-    run = open_tool(name, lambda: _named_arguments(call, args, kwargs))
+async def run_tool(
+    name: str,
+    call: Callable[..., Any],
+    args: tuple,
+    kwargs: dict[str, Any],
+    *,
+    arguments: Any = None,
+    tool_type: str | None = None,
+) -> Any:
+    """``arguments``: what to record instead of ``args`` and ``kwargs``."""
+    recorded = (lambda: _named_arguments(call, args, kwargs)) if arguments is None else (lambda: arguments)
+    run = open_tool(name, recorded, tool_type=tool_type)
     if run is None:
         return await call(*args, **kwargs)
     token = attach(run)
@@ -568,6 +589,7 @@ def _open_request(scope: dict[str, Any]) -> Any:
     }
     name = f"{scope['method']} {scope['path']}"
     span = get_tracer().start_span(name, context, kind=SpanKind.SERVER, attributes=attributes)
+    context = otel_context.set_value(_CALLER_HAS_TOOL_SPAN, headers.get(_TOOL_SPAN_HEADER) == "1", context)
     return span, trace.set_span_in_context(span, context)
 
 
@@ -608,6 +630,29 @@ async def run_request(app: Callable[..., Any], scope: dict[str, Any], receive: A
     finally:
         otel_context.detach(token)
         _end_request(span, status, error)
+
+
+@_safe
+def _registry_headers() -> dict[str, str]:
+    from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+    headers: dict[str, str] = {}
+    context = _live_context()
+    TraceContextTextMapPropagator().inject(headers, context)
+    run = context.get(_RUN)
+    if run and run.kind == "tool":
+        headers[_TOOL_SPAN_HEADER] = "1"
+    return headers
+
+
+def registry_headers() -> dict[str, str]:
+    return _registry_headers() or {}
+
+
+async def run_registry_call(call: Callable[[], Any], name: str, arguments: Any) -> Any:
+    if otel_context.get_value(_CALLER_HAS_TOOL_SPAN):
+        return await call()
+    return await run_tool(name, call, (), {}, arguments=arguments, tool_type="extension")
 
 
 def in_this_context(function: Callable[..., Any]) -> Callable[..., Any]:

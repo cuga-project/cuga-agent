@@ -27,7 +27,10 @@ __all__ = [
     "code_runs_in",
     "is_enabled",
     "keep_trace",
+    "sandbox_trace_header",
+    "trace_headers",
     "traced_code",
+    "traced_registry_call",
     "traced_stream",
 ]
 
@@ -131,6 +134,39 @@ def traced_stream(function: Callable[..., AsyncIterator[str]]) -> Callable[..., 
         return trace_stream(stream, arguments.get("query"), arguments.get("thread_id"))
 
     return wrapped
+
+
+def traced_registry_call(function: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """Decorator for the registry's tool call: one ``execute_tool`` span, unless the caller already has it."""
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    async def wrapped(*args: Any, **kwargs: Any) -> Any:
+        if not is_enabled():
+            return await function(*args, **kwargs)
+        from cuga.backend.observability.otel.spans import run_registry_call
+
+        arguments = signature.bind(*args, **kwargs).arguments  # never record the credentials among them
+        return await run_registry_call(
+            lambda: function(*args, **kwargs), arguments["function_name"], arguments["arguments"]
+        )
+
+    return wrapped
+
+
+def trace_headers(headers: dict[str, str]) -> dict[str, str]:
+    """A copy of ``headers`` for a call to the registry, with the current trace."""
+    if not is_enabled():
+        return dict(headers)
+    from cuga.backend.observability.otel.spans import registry_headers
+
+    return {**headers, **registry_headers()}
+
+
+def sandbox_trace_header() -> str:
+    """The current trace as one more entry of the headers in generated Python code. Empty while tracing is off."""
+    traceparent = trace_headers({}).get("traceparent")
+    return f', "traceparent": "{traceparent}"' if traceparent else ""
 
 
 def keep_trace(function: Callable[..., Any]) -> Callable[..., Any]:

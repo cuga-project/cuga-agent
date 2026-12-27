@@ -1,0 +1,165 @@
+"""What CUGA sends to the registry, and the spans that the registry records."""
+
+from __future__ import annotations
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+REGISTRY = """
+from types import SimpleNamespace
+from mcp.types import TextContent
+from cuga.backend.tools_env.registry.registry.api_registry import ApiRegistry
+from cuga.backend.tools_env.registry.registry import api_registry_server
+from cuga.backend.tools_env.registry.utils import api_utils
+
+class Tools:
+    result = [TextContent(type="text", text='{"found": 1}')]
+
+    async def call_tool(self, *args, **kwargs):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+registry = ApiRegistry(client=Tools())
+
+def call(**more):
+    arguments = {"q": "TEXT-ARGUMENT", "password": "SECRET"}
+    return registry.call_function(app_name="app", function_name="app_lookup", arguments=arguments, **more)
+"""
+
+
+def test_the_trace_headers_of_a_registry_call(run_traced):
+    run_traced(
+        REGISTRY
+        + """
+sent = []
+
+class Response:
+    status = 200
+    async def text(self):
+        return "{}"
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *args):
+        pass
+
+class Session:
+    def post(self, url, json, headers, timeout):
+        sent.append(headers)
+        return Response()
+
+async def post():
+    await api_utils.post_registry_call(Session(), "http://registry", {}, 5)
+
+async def main():
+    await post()  # no span is open
+    await hooks.call_tool("lookup", post, (), {})
+    with hooks.agent_run("cuga.invoke", "x", "t"):
+        await post()  # code that calls the registry without a tool of CUGA
+
+asyncio.run(main())
+ids = [f"{one(n).context.span_id:016x}" for n in ("execute_tool lookup", "invoke_agent CugaAgent")]
+assert "traceparent" not in sent[0] and "x-cuga-tool-span" not in sent[0]
+assert sent[1]["traceparent"].split("-")[2] == ids[0] and sent[1]["x-cuga-tool-span"] == "1"
+assert sent[2]["traceparent"].split("-")[2] == ids[1] and "x-cuga-tool-span" not in sent[2]
+assert api_utils._CALL_HEADERS == {"accept": "application/json", "Content-Type": "application/json"}
+"""
+    )
+
+
+@pytest.mark.parametrize("tracing", ["off", "otel"])
+def test_the_code_for_a_sandbox(run_python, otel_on, tracing):
+    run_python(
+        f"tracing = {tracing!r}"
+        + """
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.common.call_api_helper import CallApiHelper
+from cuga.backend.observability.otel import hooks
+from cuga.backend.observability.otel.bootstrap import init_otel
+
+assert init_otel() is (tracing == "otel")
+plain = CallApiHelper.create_remote_call_api_code("http://registry")
+headers = '            headers={"Content-Type": "application/json", "accept": "application/json"'
+assert headers + "},\\n" in plain  # as before tracing existed
+with hooks.agent_run("cuga.invoke", "x", "t"):
+    code = CallApiHelper.create_remote_call_api_code("http://registry")
+compile(code, "sandbox", "exec")
+if tracing == "off":
+    assert code == plain
+else:
+    before, after = code.split(headers)
+    header, rest = after.split("}", 1)
+    assert before + headers + "}" + rest == plain
+    assert header.startswith(', "traceparent": "00-') and len(header) == len(', "traceparent": ""') + 55
+""",
+        {**otel_on, "DYNACONF_OBSERVABILITY__TRACING": tracing},
+    )
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_a_call_in_the_registry(run_traced, capture):
+    run_traced(
+        REGISTRY
+        + f"capture = {capture}"
+        + """
+asyncio.run(call(auth_config=None, knowledge_run_token="SECRET-TOKEN"))
+span = one("execute_tool app_lookup")
+assert span.attributes["gen_ai.tool.type"] == "extension" and span.status.status_code.name == "UNSET"
+assert "SECRET" not in text() and ("TEXT-ARGUMENT" in text()) == capture
+if capture:
+    assert span.attributes["gen_ai.tool.call.arguments"] == {"q": "TEXT-ARGUMENT", "password": "***"}
+""",
+        capture=capture,
+    )
+
+
+def test_errors_of_a_call_in_the_registry(run_traced):
+    run_traced(
+        REGISTRY
+        + """
+failures = [
+    Exception("SECRET"),  # call_function returns it as {"status": "exception"}
+    [TextContent(type="text", text='{"status": "exception", "message": "SECRET"}')],
+    [TextContent(type="text", text='{"error": "SECRET"}')],
+]
+for Tools.result in failures:
+    memory.clear()
+    try:
+        asyncio.run(call())
+    except Exception:
+        pass
+    assert one("execute_tool app_lookup").status.status_code.name == "ERROR", Tools.result
+    assert "SECRET" not in text()
+
+for Tools.result in ([], [TextContent(type="text", text='{"error": broken')], [TextContent(type="text", text="[1]")]):
+    memory.clear()
+    asyncio.run(call())
+    assert one("execute_tool app_lookup").status.status_code.name == "UNSET", Tools.result
+"""
+    )
+
+
+def test_a_tool_that_the_caller_recorded_is_not_recorded_again(run_traced):
+    run_traced(
+        REGISTRY
+        + """
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.responses import PlainTextResponse
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+async def endpoint(request):
+    await call()
+    return PlainTextResponse("ok")
+
+(middleware,) = [m for m in api_registry_server.app.user_middleware if m.cls is hooks.RequestSpans]
+app = Starlette(routes=[Route("/functions/call", endpoint, methods=["POST"])], middleware=[middleware])
+client = TestClient(app)
+client.post("/functions/call", headers={"x-cuga-tool-span": "1"})
+assert tree() == {"POST /functions/call": None}, tree()
+memory.clear()
+client.post("/functions/call", headers={"x-cuga-tool-span": "x"})
+assert tree() == {"execute_tool app_lookup": "POST /functions/call", "POST /functions/call": None}, tree()
+"""
+    )
