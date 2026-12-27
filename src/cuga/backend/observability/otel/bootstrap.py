@@ -27,7 +27,7 @@ _initialized = False
 _metrics_enabled = False
 _own_providers: list[Any] = []  # created by CUGA and in use; not the host application's
 
-# `cuga start` kills the server 3 s after SIGTERM, and the rest of the shutdown needs time too.
+# `cuga start` kills the server 8 s after SIGTERM, and the rest of the shutdown needs time too.
 FLUSH_LIMIT_SECONDS = 1.5
 
 
