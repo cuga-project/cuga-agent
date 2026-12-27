@@ -11,6 +11,15 @@ from loguru import logger
 from cuga.config import DEMO_TOOLS_ROOT, PACKAGE_ROOT, settings
 
 
+# How long uvicorn lets open connections finish once the registry or the demo server is told to stop.
+# After that it cancels them and runs the server's own shutdown. Without a limit a request that does
+# not end by itself holds the shutdown back until the server is killed: a chat stream on the demo
+# server, a tool call that is still running on the registry. The registry is stopped first, so the
+# demo server is told only when the registry has ended. The stop waits longer than this for each of
+# them: PROCESS_STOP_TIMEOUT in main.py.
+GRACEFUL_SHUTDOWN_SECONDS = 2
+
+
 def _demo_app_path(*parts: str) -> str:
     return str(DEMO_TOOLS_ROOT.joinpath(*parts).resolve())
 
@@ -193,6 +202,8 @@ class AppManager:
             host,
             "--port",
             str(self.registry_port),
+            "--timeout-graceful-shutdown",
+            str(GRACEFUL_SHUTDOWN_SECONDS),
         ]
         proc = self._run("registry", cmd, None)
         if proc:
@@ -212,6 +223,8 @@ class AppManager:
             host,
             "--port",
             str(self.demo_port),
+            "--timeout-graceful-shutdown",
+            str(GRACEFUL_SHUTDOWN_SECONDS),
         ]
         if use_ssl:
             uvicorn_args += ["--ssl-keyfile", ssl_keyfile, "--ssl-certfile", ssl_certfile]

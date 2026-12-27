@@ -29,7 +29,7 @@ from cuga.backend.server.demo_manage_setup import (
     setup_demo_manage_config,
 )
 from cuga.backend.server.managed_mcp import ensure_managed_mcp_file_exists, get_managed_mcp_path
-from cuga.cli.app_manager import AppManager
+from cuga.cli.app_manager import GRACEFUL_SHUTDOWN_SECONDS, AppManager
 from cuga.cli.knowledge_cmds import knowledge_app
 
 instructions_manager = InstructionsManager()
@@ -413,44 +413,88 @@ def wait_for_registry_server(port: int, max_retries: int = None, retry_interval:
     wait_for_server(port, "Registry server", max_retries, retry_interval)
 
 
+# How long a service gets to shut down by itself once it is told to stop. The demo server's shutdown
+# runs in this time: uvicorn gives open connections GRACEFUL_SHUTDOWN_SECONDS (app_manager.py),
+# then the server closes what it holds, which may take seconds. A container gets ten seconds for its
+# whole stop unless its deployment says otherwise.
+PROCESS_STOP_TIMEOUT = 8.0
+# How long its children get after that, before whatever is left is killed. It counts inside the time
+# above: the children of a service that ended late get only what is left of it.
+CHILDREN_STOP_TIMEOUT = 3.0
+
+
+def _has_ended(process: psutil.Process) -> bool:
+    """Whether a process has ended. A zombie has: it only waits for its parent to collect it.
+
+    Never raises. A process that cannot be asked counts as still there, so it is killed at last.
+    """
+    try:
+        return not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+    except Exception:
+        return False
+
+
+def _terminate(processes: List[psutil.Process]) -> None:
+    """Tell each process to end. One that cannot be told does not keep the others from being told."""
+    for process in processes:
+        try:
+            process.terminate()
+        except Exception:
+            pass
+
+
+def _wait_until_ended(processes: List[psutil.Process], timeout: float) -> List[psutil.Process]:
+    """Wait until every process has ended or `timeout` seconds have passed. Returns those still there.
+
+    psutil.wait_procs() is not used: on Linux it raises OSError(EINVAL) for a process that has ended
+    while its pid still names a process group with members, as a browser's main process does.
+    """
+    deadline = time.monotonic() + timeout
+    left = [process for process in processes if not _has_ended(process)]
+    while left and time.monotonic() < deadline:
+        time.sleep(0.02)
+        left = [process for process in left if not _has_ended(process)]
+    return left
+
+
 def kill_process_tree(pid):
-    """Kill a process and all its children.
+    """Stop a process and all its children.
+
+    The process itself is told first and given time to end, because its own shutdown may still need
+    its children: a server that has something to finish in a browser needs the browser, and the browser
+    is one of its children. Then the children are told, and whatever is still there is killed. The process
+    and its children have one time together, PROCESS_STOP_TIMEOUT: the children get what the process
+    left of it, and a process that did not end in its time is killed with its children at once. A step
+    that fails does not skip the steps after it.
 
     Note: No logging in this function to avoid deadlock when called from signal handler.
     """
     try:
         parent = psutil.Process(pid)
-        children = parent.children(recursive=True)
-
-        # Terminate children first
-        for child in children:
-            try:
-                child.terminate()
-            except psutil.NoSuchProcess:
-                pass
-
-        # Wait a bit for graceful termination
-        psutil.wait_procs(children, timeout=3)
-
-        # Kill any remaining children
-        for child in children:
-            try:
-                if child.is_running():
-                    child.kill()
-            except psutil.NoSuchProcess:
-                pass
-
-        # Now terminate the parent
-        try:
-            parent.terminate()
-            parent.wait(timeout=3)
-        except psutil.TimeoutExpired:
-            parent.kill()
-    except psutil.NoSuchProcess:
-        pass
     except Exception:
-        # Silently ignore errors to avoid deadlock in signal handler
-        pass
+        return
+    try:
+        # Listed while the process is still there: once it has ended they are no longer its children.
+        children = parent.children(recursive=True)
+    except Exception:
+        children = []
+
+    deadline = time.monotonic() + PROCESS_STOP_TIMEOUT
+    _terminate([parent])
+    if _wait_until_ended([parent], PROCESS_STOP_TIMEOUT):
+        left = children
+    else:
+        _terminate(children)
+        left = _wait_until_ended(children, min(CHILDREN_STOP_TIMEOUT, max(0.0, deadline - time.monotonic())))
+    for process in left + [parent]:
+        try:
+            if not _has_ended(process):
+                process.kill()
+        except Exception:
+            # Silently ignore errors to avoid deadlock in signal handler
+            pass
 
 
 def start_extension_browser_if_configured():
@@ -2499,6 +2543,8 @@ def evaluate(
                 "127.0.0.1",
                 "--port",
                 str(settings.server_ports.registry),
+                "--timeout-graceful-shutdown",
+                str(GRACEFUL_SHUTDOWN_SECONDS),
             ],
         )
 
