@@ -60,6 +60,7 @@ GEN_AI_CLIENT_INFERENCE_OUTPUT_TOKENS = "gen_ai.client.inference.operation.outpu
 
 # CUGA's own names, for what the conventions do not cover
 CUGA_SANDBOX_KIND = "cuga.sandbox.kind"  # where a code block ran: local, e2b or execd
+CUGA_THREAD_ID = "cuga.thread.id"  # the own thread of an agent inside another agent
 CUGA_CANCELLED = "cuga.cancelled"
 CUGA_END_UNKNOWN = (
     "cuga.end_unknown"  # nobody reported the end: the duration of the span is not that of the call

@@ -622,6 +622,7 @@ NAMES_AND_COUNTS = [
     "gen_ai.response.model",
     "gen_ai.response.finish_reasons",
     "gen_ai.conversation.id",
+    "cuga.thread.id",
     "gen_ai.tool.name",
     "gen_ai.tool.type",
     "gen_ai.tool.call.id",

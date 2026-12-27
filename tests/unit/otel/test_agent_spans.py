@@ -58,6 +58,16 @@ def agents():
         for s in recorded() if s.name.startswith("invoke_agent")
     ]
 
+def threads():
+    # Conversation and own thread of every agent span. All other spans have the conversation only.
+    own = [s for s in recorded() if s.instrumentation_scope.name == "cuga"]
+    assert len({s.attributes.get("gen_ai.conversation.id") for s in own}) == 1
+    assert not [s.name for s in own if "cuga.thread.id" in s.attributes and not s.name.startswith("invoke_agent")]
+    return {
+        s.name: (s.attributes.get("gen_ai.conversation.id"), s.attributes.get("cuga.thread.id"))
+        for s in own if s.name.startswith("invoke_agent")
+    }
+
 def traced(coroutine):
     # Run it inside a span of the caller, and check that this span is current again afterwards.
     async def main():
@@ -160,8 +170,11 @@ for name in ("crm", "mail"):
     assert delegation["gen_ai.transfer.mode"] == "return_to_caller"
     assert delegation["gen_ai.transfer.target.name"] == name
 assert len(tree()["execute_tool lookup"]) == 2  # one per sub-agent: recorded once although the handlers nest
-# The thread ID is created inside the run.
-assert one("invoke_agent CugaSupervisor").attributes["gen_ai.conversation.id"] == result.thread_id
+# The thread ID is created inside the run. The sub-agents are part of the conversation, each in a thread of its own.
+found = threads()
+assert {conversation for conversation, _ in found.values()} == {result.thread_id}, found
+assert found["invoke_agent CugaSupervisor"][1] is None
+assert found["invoke_agent crm"][1] and found["invoke_agent crm"][1] != found["invoke_agent mail"][1], found
 """
     )
 
@@ -179,6 +192,52 @@ async def main():
 asyncio.run(main())
 assert agents() == [("invoke_agent", "execute_tool spawn_agent")], agents()
 assert "gen_ai.agent.name" not in one("invoke_agent").attributes
+"""
+    )
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_agents_that_a_sub_agent_spawns_stay_in_the_conversation(run_sdk, mode):
+    run_sdk(
+        f"mode = {mode!r}"
+        + """
+from cuga.backend.agent_spawn import runtime
+from cuga.backend.agent_spawn.tools import create_spawn_tools
+
+release = asyncio.Event()
+
+@tool
+async def wait() -> str:
+    'Wait.'
+    if mode == "async":
+        await release.wait()
+    return "ok"
+
+spawned = "```python\\nprint(await wait())\\nprint(await lookup())\\n```"
+runtime.SpawnAgentRuntime._build_agent = lambda self, tools: CugaAgent(model=Model(answers=[spawned, "x"]), tools=[wait, lookup])
+spawn, _ = create_spawn_tools({})
+code = f"```python\\nprint(await spawn_agent(task='x', mode='{mode}'))\\n```"
+crm = CugaAgent(model=Model(answers=[code, "x"]), tools=[spawn])
+delegate = "```python\\nprint(await delegate_to_crm(task='a'))\\n```"
+supervisor = CugaSupervisor(agents={"crm": crm}, model=Model(answers=[delegate, "x"]))
+
+async def main():
+    await supervisor.invoke("x", thread_id="t")
+    if mode == "async":  # it outlives the turn that started it
+        assert "invoke_agent CugaSupervisor" in tree() and "invoke_agent" not in tree()
+        release.set()
+        await asyncio.gather(*[t for tasks in list(runtime._tasks_by_thread.values()) for t in tasks])
+
+asyncio.run(main())
+assert sorted(agents()) == [
+    ("invoke_agent", "execute_tool spawn_agent"),
+    ("invoke_agent CugaSupervisor", None),
+    ("invoke_agent crm", "execute_tool delegate_to_crm"),
+], agents()
+found = threads()
+assert "execute_tool lookup" in tree() and {conversation for conversation, _ in found.values()} == {"t"}, found
+assert found["invoke_agent"][1].startswith("sub_cuga_"), found
+assert found["invoke_agent crm"][1] not in (None, "t", found["invoke_agent"][1]), found
 """
     )
 
@@ -268,6 +327,26 @@ for kind, status, cancelled in ((str, "ERROR", None), (hooks.Cancelled, "UNSET",
         run.end(error=kind("cancelled by the policy"))
     (run,) = recorded()
     assert (run.status.status_code.name, run.attributes.get("cuga.cancelled")) == (status, cancelled)
+
+# The last call says whether the run failed.
+for errors, status in ((("SECRET", None), "UNSET"), ((None, "SECRET"), "ERROR")):
+    memory.clear()
+    with hooks.agent_run("cuga.invoke", "x", "t") as run:
+        for error in errors:
+            run.end("answer", error)
+    assert recorded()[0].status.status_code.name == status, errors
+
+# An agent that calls itself again inside another agent, and one that learns its thread from its graph.
+memory.clear()
+with hooks.agent_run("cuga.supervisor", "x", "t"):
+    with hooks.agent_run("cuga.invoke", "x", "own"):
+        with hooks.agent_run("cuga.invoke", "x", "own"):
+            pass
+    with hooks.agent_run("cuga.stream", "x", None):
+        spans.note_conversation(spans.current_run(), "noted")
+        spans.note_conversation(spans.current_run(), "ignored")
+ids = [(s.attributes["gen_ai.conversation.id"], s.attributes.get("cuga.thread.id")) for s in recorded()]
+assert ids == [("t", "own"), ("t", "noted"), ("t", None)], ids
 
 # Another conversation or another kind of agent is a run of its own.
 memory.clear()
@@ -523,6 +602,22 @@ assert dict(span.attributes) == {
     "http.response.status_code": 200,
 }
 assert "SECRET" not in text()
+"""
+    )
+
+
+def test_a_caller_that_is_not_sampled_gets_metrics_and_no_spans(run_traced):
+    run_traced(
+        REQUESTS
+        + """
+async def tool():
+    return 1
+async def work(request):
+    await hooks.call_tool("tool", tool, (), {})
+    return PlainTextResponse("ok")
+app.router.routes.insert(0, Route("/work", work, methods=["POST"]))
+client.post("/work", headers={"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"})
+assert not recorded() and [p.count for p in points("gen_ai.execute_tool.duration")] == [1]
 """
     )
 

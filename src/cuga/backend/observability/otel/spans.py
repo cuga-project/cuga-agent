@@ -57,7 +57,8 @@ class Run:
     parent: Run | None = None
     agent_name: str | None = None
     agent_steps: bool = False  # some steps of this run's graph are agents (langchain_handler.AGENT_STEPS)
-    conversation_id: str | None = None
+    conversation_id: str | None = None  # that of the outermost agent run
+    thread_id: str | None = None  # an agent: its own thread
     metric: dict[str, Any] = field(default_factory=dict)
     entry: str | None = None  # an agent: how the run was started
     failure: BaseException | str | None = None  # reported by the code itself, without raising
@@ -116,7 +117,6 @@ def open_run(
     name: str | None = None,
     span_kind: SpanKind = SpanKind.INTERNAL,
     from_callback: bool = False,
-    conversation_id: str | None = None,
 ) -> Run:
     """Start a span under the current one. The caller attaches it (``attach``) and ends it (``end_run``)."""
     context = live_context()
@@ -125,8 +125,6 @@ def open_run(
     if parent:
         run.agent_name, run.agent_steps = parent.agent_name, parent.agent_steps
         run.conversation_id = parent.conversation_id
-    if conversation_id:
-        run.conversation_id = conversation_id
     if run.conversation_id:
         attributes = {**attributes, semconv.GEN_AI_CONVERSATION_ID: run.conversation_id}
     run.span = get_tracer().start_span(span_name, context, kind=span_kind, attributes=attributes)
@@ -432,13 +430,27 @@ def _text_message(role: str, text: Any, **more: str) -> list[dict[str, Any]]:
     return [{"role": role, "parts": [{"type": "text", "content": text}], **more}]
 
 
-def note_conversation(run: Run, thread_id: Any) -> None:
-    """Complete an agent run that began without a thread ID; the graph always has one."""
-    while run.kind != "agent" and run.parent:
+def _agent_around(run: Run | None) -> Run | None:
+    while run and run.kind != "agent":
         run = run.parent
-    if run.kind == "agent" and not run.conversation_id and isinstance(thread_id, str):
+    return run
+
+
+def _set_thread(run: Run, thread_id: str) -> None:
+    """The thread of the outermost agent is the conversation. An agent inside it stays in that conversation."""
+    run.thread_id = thread_id
+    if _agent_around(run.parent):
+        run.span.set_attribute(semconv.CUGA_THREAD_ID, thread_id)
+    else:
         run.conversation_id = thread_id
         run.span.set_attribute(semconv.GEN_AI_CONVERSATION_ID, thread_id)
+
+
+def note_conversation(run: Run, thread_id: Any) -> None:
+    """Complete an agent run that began without a thread ID; the graph always has one."""
+    agent = _agent_around(run)
+    if agent and not agent.thread_id and isinstance(thread_id, str):
+        _set_thread(agent, thread_id)
 
 
 class AgentRun:
@@ -452,7 +464,10 @@ class AgentRun:
         return self._run.answered
 
     def end(self, output: Any = None, error: str | None = None) -> None:
-        """What the run returned; the span stays open until ``close``. The last call counts."""
+        """What the run returned; the span stays open until ``close``.
+
+        Of several calls, the last one says whether the run failed, and an answer replaces the one before.
+        """
         if self._run.ended:
             return
         if output and isinstance(output, str):
@@ -460,8 +475,8 @@ class AgentRun:
             set_content(self._run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: answer)
         if isinstance(error, Cancelled):  # ends the span now: ``close`` does not know why the run ended
             self.close(asyncio.CancelledError())
-        elif error:
-            self._run.failure, self._run.failure_message = _AGENT_ERROR, error
+        else:
+            self._run.failure, self._run.failure_message = (_AGENT_ERROR, error) if error else (None, None)
 
     def close(self, error: BaseException | None = None) -> None:
         end_run(self._run, error)
@@ -482,7 +497,7 @@ def start_agent(
         parent
         and not parent.ended
         and parent.entry == entry
-        and (not thread_id or parent.conversation_id in (None, thread_id))
+        and (not thread_id or parent.thread_id in (None, thread_id))
     ):
         return None
     name = _agent_name(entry, parent)
@@ -490,7 +505,9 @@ def start_agent(
     if name:
         attributes[semconv.GEN_AI_AGENT_NAME] = name
     span_name = f"invoke_agent {name}" if name else "invoke_agent"
-    run = open_run("agent", span_name, attributes, conversation_id=thread_id)
+    run = open_run("agent", span_name, attributes)
+    if thread_id:
+        _set_thread(run, thread_id)
     run.entry, run.agent_name, run.agent_steps = entry, name, agent_steps
 
     def question() -> Any:
