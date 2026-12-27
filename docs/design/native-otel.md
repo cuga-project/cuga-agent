@@ -17,7 +17,7 @@ CUGA gets opt-in, vendor-neutral OpenTelemetry traces and metrics that follow th
 (GenAI) and MCP semantic conventions. Any OTLP backend can then show one user turn end to end, and find all turns of
 a conversation. The work is delivered in phases. The next pull request brings tools, model calls, graph steps,
 agents and the registry together, so that one turn is one trace. Because #1189 is rated high design impact, the team
-reviews this design before any phase merges.
+reviews this design before the next phases merge; the foundation is already merged.
 
 ## Context and goals
 
@@ -422,7 +422,7 @@ Each grading step also writes `gen_ai.evaluation.result`, with the same attribut
 reads both must not count the result twice.
 
 - The standard form is a log record. It goes through the same function as the tool exception record (see "Errors
-  and tool exceptions"), so it is dropped when the host has no OTel logging. As the spec asks, it is parented to
+  and tool exceptions"), so it is written only when the host application has set up OTel logging. As the spec asks, it is parented to
   the span of the evaluated operation when that context is available; otherwise it carries
   `gen_ai.response.id` when known.
 - A span event with the same name, on the span it grades: the top-level `invoke_agent` for answer grading.
@@ -477,17 +477,16 @@ content capture on, so CUGA does not use the SDK's `record_exception()` as is, b
 and `_OTHER` for a class that generated code defines. Cancellation, ACP permission pauses and tools paused for a
 user interaction are not errors.
 
-Decision for tool exceptions (2026-12-20): both signals. Phase 2 brings the first one; the log record comes later,
-because CUGA sets up no log provider.
+Decision for tool exceptions (2026-12-20): both signals. The trace is the main one: it always holds the
+tool failure and the evaluation result, also without logs. Phase 2 brings the span part, Phase 5 the log record.
 
 - A tool that raises gives its `execute_tool` span ERROR status, `error.type` and the classic `exception` span
   event (type always; message and stack trace only with capture on). Other failed CUGA spans do the same.
-- Later, CUGA also writes the `gen_ai.execute_tool.exception` log record (severity WARN, number 13).
+- From Phase 5, CUGA also writes the `gen_ai.execute_tool.exception` log record (severity WARN, number 13).
 
 Both log records, this one and `gen_ai.evaluation.result`, go through the global OpenTelemetry logs
-API. CUGA builds no log pipeline: if the host application configured OTel logging, the records flow
-through it; otherwise the API drops them. CUGA's own log export pipeline is a possible later phase,
-not scheduled. The logs API call is isolated in one function, because the Python logs API still lives
+API. CUGA writes them only to a logger provider that the host application has already set up. CUGA sets up
+no log provider and no log export, now or later. The logs API call is isolated in one function, because the Python logs API still lives
 in `opentelemetry._logs`.
 
 Reason for both signals: core semantic conventions v1.45.0 (the version v0.1.0 builds on) already
@@ -626,7 +625,7 @@ requests, drafts included (AGENTS.md).
 | 1 | Foundation: `tracing` with `off` and `otel`, the temporary conflict check (both adapted to #1291, whichever merges first), `[observability.otel]`, provider setup, content policy, name constants with the pinned version, facade, rule for a settings reload, E2B Langfuse fix (merged in #1303), `cuga[otel]` extra, collector CI job, AGENTS.md notes | ~600 (code, settings, docs, CI job) | Nothing exported by default; `tracing = "otel"` starts only native OTel, and an unknown value stops startup; `otel` with an old switch on stops the SDK and the server with a clear error (until #1291); with `tracing = "off"` the old switches work as before; after a reload, the startup value of `tracing` stays and a change is logged; a span and a metric reach a real collector; the resource carries the version and, when set, the tenant and instance IDs; no known content attribute or exception message leaks in spans with capture off, also not in library spans (test with a failing MCP call and with content written onto an active span); spans of other tracing products are exported, without their known private attributes when capture is off; spans of FastMCP, the MCP SDK and the A2A SDK then hold only allowed attributes; a server stopped with SIGTERM sends the waiting data within its limit; the E2B Langfuse change and the service-name change are tested |
 | 2 | One turn as one trace: `execute_tool` and `execute_code` spans, model calls, graph steps, agents and entry points (SERVER root, `invoke_agent`, conversation ID, nesting of delegation and spawn), the registry and the `traceparent` through E2B, metrics for model and tool calls | ~1,700, of which ~65 outside the `otel` package | See "Phase 2 gates" below |
 | 4b | Pause and resume (human-in-the-loop): trace context saved in the checkpoint, with a `Data migration` section | ~100 | See "Phase 4b gates" below |
-| 5 | Guards, evaluation results of grading steps (span attributes, span event and log record), `cuga.run.outcome`, and lifecycle hooks | ~200 | Guard spans with outcome; one span per implemented hook call, under the right parent; no hook input or returned value with capture off; a failing hook gives an ERROR hook span and the run goes on; a blocked tool call shows the block on both spans; evaluation results visible on the `cuga.guard` span and as an event on the graded span, without OTel logging; the explanation only with capture on; one test per value of `cuga.run.outcome`; each node classified as guard or grading step |
+| 5 | Guards, evaluation results of grading steps (span attributes, span event and log record), the log record for tool exceptions, `cuga.run.outcome`, and lifecycle hooks | ~200 | Guard spans with outcome; one span per implemented hook call, under the right parent; no hook input or returned value with capture off; a failing hook gives an ERROR hook span and the run goes on; a blocked tool call shows the block on both spans; evaluation results visible on the `cuga.guard` span and as an event on the graded span, without OTel logging; both log records reach a logger provider that the host has set up, and without one CUGA creates none; the explanation only with capture on; one test per value of `cuga.run.outcome`; each node classified as guard or grading step |
 | 6 | Outbound and inbound A2A and ACP, propagation, ACP stdio setup; proposed: the standard A2A client span and A2A attributes on the inbound SERVER span | ~220 | The trace ID survives a hop; if the proposal is confirmed: one `SendMessage` span under `invoke_agent` per outbound A2A request, and no extra span inbound |
 | 7 | The rest of the registry and MCP: setup in CUGA's own MCP servers, MCP metrics | ~150 | Agent, registry and MCP server spans in one trace |
 | 8 | Knowledge retrieval and embeddings, Evolve memory spans (CLIENT), docs | ~220 | Retrieval spans with the data source, and memory spans with the store and the record count; query text, documents and records only with capture on |
@@ -651,7 +650,7 @@ Phase 2 gates:
   (except in the existing Langfuse code).
 
 Later, not in Phase 2 and without a phase yet: the `create_agent` span and the span link for background agents;
-the `plan` span and the evaluation script; the log record for tool exceptions; the conversation ID on
+the `plan` span and the evaluation script; the conversation ID on
 registry spans (until then they are found through the trace); `cuga.agent.version` and
 `gen_ai.agent.description`; `gen_ai.prompt.name`; `gen_ai.tool.call.id`, only when the model sent it; the other tool
 types (`datastore` for `find_tools` and knowledge tools, `function` for Python, LangChain and shell tools); and the
@@ -691,7 +690,7 @@ Where the design now differs from the #1189 text (the issue description is updat
   metrics table for the new names.
 - New since the issue: evaluation results of grading steps (`gen_ai.evaluation.*` span attributes and
   `gen_ai.evaluation.result` as a span event and a log record), the `gen_ai.execute_tool.exception` log record for
-  tool exceptions and the `create_agent` span for ad-hoc agents (both later), the `execute_tool execute_code` span,
+  tool exceptions, the `create_agent` span for ad-hoc agents (later), the `execute_tool execute_code` span,
   `cuga.run.outcome`, the `cuga.hook` spans, and a resumed run that continues the paused run's trace.
 
 ## Feedback from a trace analysis tool
@@ -729,7 +728,7 @@ A tool that analyzes agent traces also gave feedback. It reads only traces, skip
 | A resumed `invoke_agent` span can start hours after its parent ended. Some backends and tail samplers treat the trace as finished by then, so the span may show late or be sampled separately | Documented; the conversation ID and the interaction ID still find both parts |
 | The new CI job needs Docker on GitHub runners | The job fails instead of skipping when the collector cannot start, so a broken setup is visible |
 | The Python logs API is private (`opentelemetry._logs`) and may move | The call is isolated in one function |
-| Tool exception and evaluation log records are dropped when the host has no OTel logging | Intended; the span always carries the error and the evaluation result |
+| Without OTel logging in the host application, there are no log records for tool exceptions and evaluations | Intended; the span always carries the error and the evaluation result |
 
 ## Open questions for the reviewers
 
