@@ -4341,6 +4341,7 @@ class CugaSupervisor:
     """
 
     _given_name: Optional[str] = None  # ``name`` as the caller gave it, for the trace
+    _stored_agent: Optional[Tuple[str, str]] = None  # the server sets it: agent ID and configuration version
 
     def __init__(
         self,
@@ -4662,7 +4663,7 @@ class CugaSupervisor:
 
         trace_config: Dict[str, Any] = {"callbacks": list(self._callbacks or [])}
         async with run_trace("cuga.supervisor", message, thread_id, trace_config) as trace:
-            trace.agent_run.named(self._given_name)
+            await trace.agent_run.identify(self._given_name, self._stored_agent)
             result = await self._invoke_untraced(
                 message,
                 thread_id=thread_id,

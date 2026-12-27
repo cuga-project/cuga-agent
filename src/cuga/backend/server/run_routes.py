@@ -356,6 +356,7 @@ async def _get_supervisor_once(*, retain: bool = False):
             for name in (agents or {})
         ]
         supervisor._cuga_roster = roster
+        supervisor._stored_agent = (SUPERVISOR_AGENT_ID, str(version))  # for the trace
         unpublished = None
         immediately_close = []
         leased = False

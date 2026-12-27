@@ -152,6 +152,7 @@ def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capt
 
 def test_which_agent_answered(collector, run_cuga, registry, service_name):
     env = _env(collector, service_name) | {"DYNACONF_SUPERVISOR__REGISTRY_ENABLED": "true"}
+    env |= {"CUGA_EVENTS_ENABLED": "true", "CUGA_RUN_ALLOW_UNAUTHENTICATED": "1"}  # /run is off by default
     process, port = registry(env)
     env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
     run_cuga("agents.py", env=env)
@@ -164,7 +165,7 @@ def test_which_agent_answered(collector, run_cuga, registry, service_name):
         found = (span["name"], *(span["attributes"].get(name) for name in names))
         agents.setdefault(span["traceId"], []).append(found)
 
-    server = [f"{number:032x}" for number in range(1, 8)]
+    server = [f"{number:032x}" for number in range(1, 9)]
     (sdk,) = set(agents) - set(server)
     assert {trace_id: sorted(found) for trace_id, found in agents.items()} == {
         server[0]: [("invoke_agent", None, "cuga-default", None)],
@@ -174,6 +175,10 @@ def test_which_agent_answered(collector, run_cuga, registry, service_name):
         server[4]: [("invoke_agent Sales three", "Sales three", "sales", "draft")],
         server[5]: [("invoke_agent Desk", "Desk", "desk", "1"), ("invoke_agent sales", "sales", None, None)],
         server[6]: [("invoke_agent Main", "Main", "cuga-default", "1")],
+        server[7]: [
+            ("invoke_agent Front desk two", "Front desk two", "cuga", "2"),
+            ("invoke_agent sales", "sales", None, None),
+        ],
         # The same turn through the SDK: also one agent span.
         sdk: [("invoke_agent", None, None, None)],
     }

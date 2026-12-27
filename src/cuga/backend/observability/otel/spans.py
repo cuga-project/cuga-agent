@@ -462,9 +462,16 @@ class AgentRun:
     def answered(self) -> bool:
         return self._run.answered
 
-    def named(self, name: str | None) -> None:
-        """The agent's own name. A sub-agent keeps the one that its supervisor uses."""
-        if not self._run.agent_name:
+    async def identify(self, name: str | None, stored: tuple[str, str] | None) -> None:
+        """The agent's own name, or the ID and version of its stored configuration, which has the name.
+
+        A sub-agent keeps the name that its supervisor uses.
+        """
+        if self._run.agent_name:
+            return
+        if stored:
+            await _identify(self._run, *stored)
+        else:
             _set_agent_name(self._run, name)
 
     def end(self, output: Any = None, error: str | None = None) -> None:
@@ -548,30 +555,32 @@ def _server_turn() -> Run | None:
     return run
 
 
-async def server_agent(agent_id: str, graph: Any) -> None:
-    """Which agent answers the current turn: its ID, and the name and version in its stored configuration.
+async def _identify(run: Run, agent_id: str, version: str | None) -> None:
+    """The ID of an agent of the server, and the name and version in its stored configuration.
 
-    The only place that reads these values. ``graph`` knows the version it was built from, also while another
-    agent runs or a newer version is published. A draft graph has none.
+    The only place that reads these values. ``version``: the one that the running agent was built from, also while a
+    newer one is published. None: a draft.
     """
-    if (run := _server_turn()) is None:
-        return
     agent_id = agent_id.removesuffix("--draft")
     run.span.set_attribute(semconv.CUGA_AGENT_ID, agent_id)
     try:
         from cuga.backend.server.config_store import load_config, load_draft
 
-        version = getattr(graph, "_checkpoint_config_version", None)
         config = await load_draft(agent_id) if version is None else None
-        config = (
-            config or (await load_config(version, agent_id))[0]
-        )  # no draft yet: it runs the published one
+        if not config:  # a draft that is not saved yet runs the published configuration
+            config, _ = await load_config(version, agent_id)
     except Exception as e:
         logger.warning(f"Native OTel: the configuration of the agent is not known: {type(e).__name__}")
         return
     if config:
         run.span.set_attribute(semconv.CUGA_AGENT_CONFIG_VERSION, version or "draft")
         _set_agent_name(run, (config.get("agent") or {}).get("name"))
+
+
+async def server_agent(agent_id: str, graph: Any) -> None:
+    """Which agent answers the current turn. ``graph`` knows its version; a draft graph has none."""
+    if run := _server_turn():
+        await _identify(run, agent_id, getattr(graph, "_checkpoint_config_version", None))
 
 
 @safe

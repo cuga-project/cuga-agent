@@ -621,6 +621,16 @@ async def main():
         await run(agent_id, graph(version))
         assert (found := seen()) == [expected], found
 
+    # The supervisor of ``/run`` is an SDK supervisor that knows what it was built from. Its ``name`` is only an ID.
+    for name, stored, expected in (
+        ("sales", ("sales", "1"), ("invoke_agent Sales", "Sales", "sales", "1")),
+        ("nameless", ("nameless", "1"), ("invoke_agent", None, "nameless", "1")),
+        ("Desk", None, ("invoke_agent Desk", "Desk", None, None)),
+    ):
+        with hooks.agent_run("cuga.supervisor", "x", "t") as run_:
+            await run_.identify(name, stored)
+        assert (found := seen()) == [expected], found
+
     async def broken(*args):
         raise OSError("SECRET")
     config_store.load_config = broken

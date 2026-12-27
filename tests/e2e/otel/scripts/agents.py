@@ -41,7 +41,7 @@ with TestClient(
 
     def publish(agent_id: str, name: str, **config) -> None:
         agent = {"name": name, "kind": "supervisor" if "supervisor" in config else "single"}
-        if agent_id != "cuga-default" and agent_id not in client.get("/api/agents").text:
+        if agent_id != "cuga-default" and f'"{agent_id}"' not in client.get("/api/agents").text:
             post("/api/agents", {**agent, "name": agent_id})
         body = {"agent": agent, "tools": [{"name": "digital_sales"}], **config}
         post(f"/api/manage/config?agent_id={agent_id}", {"config": body})
@@ -64,6 +64,13 @@ with TestClient(
     turn(6, "desk")
     publish("cuga-default", "Main")
     turn(7, "cuga-default")
+    # A stored supervisor with the ID "cuga" answers every /run.
+    publish("cuga", "Front desk", supervisor={"subAgents": [{"kind": "internal", "ref": "sales"}]}, tools=[])
+    publish(
+        "cuga", "Front desk two", supervisor={"subAgents": [{"kind": "internal", "ref": "sales"}]}, tools=[]
+    )
+    answer = post("/run", {"query": QUESTION}, traceparent=f"00-{8:032x}-{CALLER}-01")
+    assert "There are 50 accounts" in answer, answer
 
     agent = CugaAgent(tool_provider=CombinedToolProvider(app_names=["digital_sales"]))
     result = asyncio.run(agent.invoke(QUESTION, thread_id="sdk"))

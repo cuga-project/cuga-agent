@@ -56,7 +56,7 @@ A tracer provider that the host application or a library (such as LangSmith) set
 
 - Code inside an E2B sandbox. The registry records the tools that the code calls through it.
 - A run of the graph itself (`agent.graph.ainvoke`) instead of `CugaAgent.invoke()` or `stream()`.
-- The stored name, ID and version of the supervisor with the ID `cuga` when it answers `/run`: its span is `invoke_agent cuga`.
+- The ID of a model's response (`gen_ai.response.id`) when an OpenAI chat completion is streamed: `langchain-openai` does not pass it on. Without streaming, it is recorded.
 - Shell and file tools that run inside an execd sandbox.
 - Model calls that do not go through a LangChain chat model.
 - A tool error that the tool returns as ordinary text: that call looks successful.

@@ -93,7 +93,7 @@ class Cancelled(str):
 class _NoAgentRun:
     """Stands for an agent run that is not recorded."""
 
-    def named(self, name: str | None) -> None:
+    async def identify(self, name: str | None, stored: tuple[str, str] | None) -> None:
         pass
 
     def end(self, output: Any = None, error: str | None = None) -> None:
@@ -108,7 +108,7 @@ NO_AGENT_RUN = _NoAgentRun()
 
 def agent_run(entry: str, message: Any, thread_id: str | None) -> AbstractContextManager[Any]:
     """One agent run of the SDK as an ``invoke_agent`` span; ``entry`` is ``cuga.invoke``, ``cuga.stream`` or
-    ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``named(name)``,
+    ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``identify(name, stored)``,
     ``end(output, error)`` and ``close()``.
     """
     if not is_enabled():
