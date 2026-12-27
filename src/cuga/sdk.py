@@ -4340,6 +4340,8 @@ class CugaSupervisor:
         sub-agents, which keep their own checkpointers.
     """
 
+    _given_name: Optional[str] = None  # ``name`` as the caller gave it, for the trace
+
     def __init__(
         self,
         agents: Optional[Dict[str, Union[CugaAgent, Dict[str, Any]]]] = None,
