@@ -38,11 +38,12 @@ _EXECUTE_CODE = "execute_code"
 _TOOL_ERROR = "tool_error"
 _FAILURES = frozenset({_TOOL_ERROR, "timeout", "budget", "unfinished"})
 _DURATION_BUCKETS = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+_TOKEN_BUCKETS = [4**n for n in range(14)]  # 1, 4, 16 ... 67108864
 
 
 @dataclass(eq=False)
 class Run:
-    kind: str  # "tool" or "code"
+    kind: str  # "agent", "step", "chat", "tool" or "code"
     span: Any
     outer: Any  # the context in which the span was opened
     name: str | None = None
@@ -53,6 +54,10 @@ class Run:
     failure: BaseException | str | None = None  # reported by the code itself, without raising
     started: float = field(default_factory=time.perf_counter)
     ended: bool = False
+    # Opened by the LangChain handler, which cannot detach it: after its end it can still be the current one.
+    from_callback: bool = False
+    claimed: bool = False  # a tool: LangChain already reported the same call
+    unfinished: set[Run] = field(default_factory=set)  # callback runs below this one that have not ended
 
 
 def _safe(function: Callable[..., Any]) -> Callable[..., Any]:
@@ -70,8 +75,18 @@ def _safe(function: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
+def _live_context() -> Any:
+    """The current context, without the ended spans that LangChain callbacks left in it."""
+    context = otel_context.get_current()
+    while (run := context.get(_RUN)) and run.ended and run.from_callback:
+        if trace.get_current_span(context) is not run.span:  # someone else's span is open below it
+            break
+        context = run.outer
+    return context
+
+
 def current_run() -> Run | None:
-    return otel_context.get_current().get(_RUN)
+    return _live_context().get(_RUN)
 
 
 # --- Start and end
@@ -84,16 +99,19 @@ def open_run(
     *,
     name: str | None = None,
     span_kind: SpanKind = SpanKind.INTERNAL,
+    from_callback: bool = False,
 ) -> Run:
     """Start a span under the current one. The caller attaches it (``attach``) and ends it (``end_run``)."""
-    context = otel_context.get_current()
+    context = _live_context()
     parent = context.get(_RUN)
-    run = Run(kind, None, context, name=name, parent=parent)
+    run = Run(kind, None, context, name=name, parent=parent, from_callback=from_callback)
     if parent:
         run.agent_name, run.conversation_id = parent.agent_name, parent.conversation_id
     if run.conversation_id:
         attributes = {**attributes, semconv.GEN_AI_CONVERSATION_ID: run.conversation_id}
     run.span = get_tracer().start_span(span_name, context, kind=span_kind, attributes=attributes)
+    if parent and from_callback:
+        parent.unfinished.add(run)
     return run
 
 
@@ -164,6 +182,20 @@ def _log_tool_exception(run: Run, attributes: dict[str, Any]) -> None:
     )
 
 
+def _settle_unfinished(run: Run, error: BaseException | str | None) -> None:
+    """LangChain reports no end for some calls that are cancelled. End them with the agent run, or with the
+    cancelled run around them. Otherwise hand them to the next run outside: they may still be working."""
+    if run.parent:
+        run.parent.unfinished.discard(run)
+    unfinished, run.unfinished = run.unfinished, set()
+    cancelled = isinstance(error, (asyncio.CancelledError, GeneratorExit))
+    for child in unfinished:
+        if cancelled or run.kind == "agent":
+            end_run(child, asyncio.CancelledError())
+        elif run.parent:
+            run.parent.unfinished.add(child)
+
+
 @_safe
 def end_run(run: Run, error: BaseException | str | None = None, message: str | None = None) -> None:
     """End the span once. A cancelled or paused run is not an error."""
@@ -171,6 +203,7 @@ def end_run(run: Run, error: BaseException | str | None = None, message: str | N
         return
     run.ended = True
     try:
+        _settle_unfinished(run, error)
         if isinstance(error, (asyncio.CancelledError, GeneratorExit)):
             run.span.set_attribute(semconv.CUGA_CANCELLED, True)
         elif isinstance(error, BaseException) and _is_pause(error):
@@ -186,8 +219,7 @@ def end_run(run: Run, error: BaseException | str | None = None, message: str | N
             policy = bootstrap.content()
             text = clean(message, policy.max_length) if policy.capture and message else None
             run.span.set_status(Status(StatusCode.ERROR, text))
-        if run.kind in ("tool", "code"):
-            _record_duration(run)
+        _record_duration(run)
     finally:
         run.span.end()
 
@@ -196,21 +228,26 @@ def end_run(run: Run, error: BaseException | str | None = None, message: str | N
 
 
 @functools.lru_cache(maxsize=None)
-def _tool_duration() -> Any:
-    return get_meter().create_histogram(
-        semconv.GEN_AI_EXECUTE_TOOL_DURATION,
-        unit="s",
-        description="The duration of a single tool execution.",
-        explicit_bucket_boundaries_advisory=_DURATION_BUCKETS,
-    )
+def _histogram(name: str) -> Any:
+    unit, buckets = ("{token}", _TOKEN_BUCKETS) if name.endswith("_tokens") else ("s", _DURATION_BUCKETS)
+    return get_meter().create_histogram(name, unit=unit, explicit_bucket_boundaries_advisory=buckets)
+
+
+def record_metric(run: Run, name: str, value: float) -> None:
+    if bootstrap.metrics_enabled():
+        _histogram(name).record(value, run.metric)
 
 
 def _record_duration(run: Run) -> None:
-    if not bootstrap.metrics_enabled():
+    if run.kind == "chat":
+        name = semconv.GEN_AI_CLIENT_INFERENCE_DURATION
+    elif run.kind in ("tool", "code"):
+        name = semconv.GEN_AI_EXECUTE_TOOL_DURATION
+        if run.agent_name:
+            run.metric[semconv.GEN_AI_AGENT_NAME] = run.agent_name
+    else:
         return
-    if run.agent_name:
-        run.metric[semconv.GEN_AI_AGENT_NAME] = run.agent_name
-    _tool_duration().record(time.perf_counter() - run.started, run.metric)
+    record_metric(run, name, time.perf_counter() - run.started)
 
 
 # --- Tools and code
@@ -235,7 +272,12 @@ def _named_arguments(call: Callable[..., Any], args: tuple, kwargs: dict[str, An
 
 @_safe
 def open_tool(
-    name: str, arguments: Callable[[], Any], *, kind: str = "tool", tool_type: str | None = None
+    name: str,
+    arguments: Callable[[], Any],
+    *,
+    kind: str = "tool",
+    tool_type: str | None = None,
+    from_callback: bool = False,
 ) -> Run:
     attributes = {semconv.GEN_AI_OPERATION_NAME: "execute_tool", semconv.GEN_AI_TOOL_NAME: name}
     if tool_type:
@@ -243,7 +285,7 @@ def open_tool(
     metric = {k: v for k, v in attributes.items() if k != semconv.GEN_AI_OPERATION_NAME}
     if (parent := current_run()) and parent.agent_name:
         attributes[semconv.GEN_AI_AGENT_NAME] = parent.agent_name
-    run = open_run(kind, f"execute_tool {name}", attributes, name=name)
+    run = open_run(kind, f"execute_tool {name}", attributes, name=name, from_callback=from_callback)
     run.metric = metric
     if bootstrap.content().capture:
         set_content(run, semconv.GEN_AI_TOOL_CALL_ARGUMENTS, arguments())
@@ -320,14 +362,18 @@ def code_failed(error: BaseException | str) -> None:
 
 
 def in_this_context(function: Callable[..., Any]) -> Callable[..., Any]:
-    context = otel_context.get_current()
+    from cuga.backend.observability.otel import langchain_handler
+
+    context, handler = otel_context.get_current(), langchain_handler.active_handler.get()
 
     @functools.wraps(function)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         token = otel_context.attach(context)
+        handler_token = langchain_handler.active_handler.set(handler)
         try:
             return function(*args, **kwargs)
         finally:
+            langchain_handler.active_handler.reset(handler_token)
             otel_context.detach(token)
 
     return wrapped

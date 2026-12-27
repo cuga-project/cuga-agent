@@ -1,0 +1,342 @@
+"""Spans of graph steps, model calls and LangChain tools, on a small real LangGraph graph.
+
+These tests also guard against a LangGraph upgrade: the handler finds a step by its ``langgraph_node`` metadata
+and its ``graph:step:`` tag.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+GRAPH = """
+import operator
+from typing import Annotated, Any, TypedDict
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langchain_core.tools import StructuredTool
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+from cuga.backend.observability.otel.langchain_handler import CugaTracingHandler, active_handler
+
+active_handler.set(CugaTracingHandler())
+USAGE = {
+    "input_tokens": 10, "output_tokens": 5, "total_tokens": 15,
+    "input_token_details": {"cache_read": 4, "cache_creation": 0}, "output_token_details": {"reasoning": 3},
+}
+
+class Model(BaseChatModel):
+    model: str = "model-1"
+    error: Any = None
+
+    @property
+    def _llm_type(self):
+        return "fake"
+
+    @property
+    def _identifying_params(self):
+        return {"temperature": 0.5}
+
+    def _get_ls_params(self, stop=None, **kwargs):
+        return {"ls_provider": "azure", "ls_model_name": self.model, "ls_model_type": "chat"}
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.error:
+            raise self.error
+        details = {"model_name": "model-1-2026", "finish_reason": "stop", "id": "answer-1"}
+        answer = AIMessage("TEXT-ANSWER api_key='SECRET'", response_metadata=details, usage_metadata=USAGE)
+        return ChatResult(generations=[ChatGeneration(message=answer)])
+
+class StreamingModel(Model):
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        for part in ("a", "b"):
+            yield ChatGenerationChunk(message=AIMessageChunk(part))
+
+class State(TypedDict):
+    log: Annotated[list, operator.add]
+
+def graph(edges=None, checkpointer=None, **nodes):
+    built = StateGraph(State)
+    for name, node in nodes.items():
+        built.add_node(name, node)
+    names = [START, *nodes, END]
+    for edge in edges if edges is not None else zip(names, names[1:]):
+        built.add_edge(*edge)
+    return built.compile(checkpointer=checkpointer)
+
+def run(graph, config=None):
+    return asyncio.run(graph.ainvoke({"log": []}, config))
+"""
+
+
+@pytest.fixture
+def run_graph(run_traced):
+    return lambda code, **options: run_traced(GRAPH + code, **options)
+
+
+def test_steps_model_calls_and_tools_nest(run_graph):
+    run_graph(
+        """
+async def lookup(q):
+    with host.start_as_current_span("in lookup"):
+        return "r"
+tool = StructuredTool.from_function(coroutine=lookup, name="lookup", description="d")
+
+async def think(state):
+    await Model().ainvoke([HumanMessage("x")])
+    await tool.ainvoke({"q": 1})
+    with host.start_as_current_span("in think"):
+        return {"log": ["t"]}
+
+def sync_step(state):
+    Model().invoke("x")
+    with host.start_as_current_span("in sync_step"):
+        return {}
+
+async def main():
+    with host.start_as_current_span("caller") as caller:
+        await graph(inner=graph(think=think), sync_step=sync_step).ainvoke({"log": []})
+        with host.start_as_current_span("in main"):
+            pass
+
+asyncio.run(main())
+assert tree() == {
+    "cuga.node inner": "caller",
+    "cuga.node think": "cuga.node inner",
+    "chat model-1": ["cuga.node think", "cuga.node sync_step"],
+    "execute_tool lookup": "cuga.node think",
+    "in lookup": "execute_tool lookup",
+    "cuga.node sync_step": "caller",
+    "in sync_step": "cuga.node sync_step",
+    # LangChain gives the handler no way to restore the context after the end of a step or a tool. CUGA's own
+    # spans look past an ended one ("sync_step" above). A span of others gets it as parent, until agent_run ends.
+    "in think": "execute_tool lookup",
+    "in main": "cuga.node sync_step",
+    "caller": None,
+}, tree()
+assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
+"""
+    )
+
+
+def test_parallel_steps_have_their_own_children(run_graph):
+    run_graph(
+        """
+def node(name):
+    async def step(state):
+        await asyncio.sleep(0.01)
+        await Model(model=name).ainvoke("x")
+        return {}
+    return step
+
+names = ["a", "b", "c"]
+edges = [(START, n) for n in names] + [(names, "last"), ("last", END)]
+run(graph(edges, **{n: node(n) for n in [*names, "last"]}))
+assert tree() == {
+    **{f"cuga.node {n}": None for n in [*names, "last"]},
+    **{f"chat {n}": f"cuga.node {n}" for n in [*names, "last"]},
+}, tree()
+"""
+    )
+
+
+def test_control_flow_of_the_graph_is_not_an_error(run_graph):
+    run_graph(
+        """
+async def leave(state):
+    return Command(goto="after", graph=Command.PARENT)
+
+async def ask(state):
+    interrupt("question")
+
+async def fail(state):
+    raise ValueError("SECRET")
+
+built = StateGraph(State)
+built.add_node("sub", graph(leave=leave), destinations=("after",))
+built.add_node("after", ask)
+built.add_edge(START, "sub")
+built = built.compile(checkpointer=MemorySaver())
+config = {"configurable": {"thread_id": "t"}}
+run(built, config)
+assert set(tree()) == {"cuga.node sub", "cuga.node leave", "cuga.node after"}, tree()
+assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
+assert not [e for s in recorded() for e in s.events]
+memory.clear()
+
+try:
+    run(graph(fail=fail))
+except ValueError:
+    pass
+failed = one("cuga.node fail")
+assert failed.status.status_code.name == "ERROR" and failed.attributes["error.type"] == "ValueError"
+assert "SECRET" not in text()
+"""
+    )
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_a_model_call(run_graph, capture):
+    run_graph(
+        f"capture = {capture}"
+        + """
+call = {"id": "1", "name": "lookup", "args": {"password": "SECRET", "q": "TEXT-ARGUMENT"}, "type": "tool_call"}
+messages = [
+    SystemMessage("TEXT-SYSTEM"),
+    HumanMessage([{"type": "text", "text": "TEXT-QUESTION"}, {"type": "image_url", "image_url": "data:SECRET"}]),
+    AIMessage("", tool_calls=[call]),
+    ToolMessage("TEXT-RESULT", tool_call_id="1"),
+]
+Model().invoke(messages, tools=[{"name": "TEXT-TOOL"}], max_tokens=7)
+chat = one("chat model-1")
+content = {k: v for k, v in chat.attributes.items() if "messages" in k or "instructions" in k or "definitions" in k}
+rest = {k: v for k, v in chat.attributes.items() if k not in content}
+assert rest == {
+    "gen_ai.operation.name": "chat", "gen_ai.provider.name": "azure.ai.openai",
+    "gen_ai.request.model": "model-1", "gen_ai.request.temperature": 0.5, "gen_ai.request.max_tokens": 7,
+    "cuga.tools.bound_count": 1,
+    "gen_ai.response.id": "answer-1", "gen_ai.response.model": "model-1-2026",
+    "gen_ai.response.finish_reasons": ("stop",),
+    "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 5,
+    "gen_ai.usage.cache_read.input_tokens": 4, "gen_ai.usage.reasoning.output_tokens": 3,
+}, rest
+assert chat.kind.name == "CLIENT"
+assert "SECRET" not in text()
+if not capture:
+    assert not content and "TEXT" not in text()
+else:
+    plain = json.loads(chat.to_json())["attributes"]
+    assert plain["gen_ai.system_instructions"] == [{"type": "text", "content": "TEXT-SYSTEM"}]
+    assert plain["gen_ai.input.messages"] == [
+        {"role": "user", "parts": [{"type": "text", "content": "TEXT-QUESTION"}, {"type": "image_url"}]},
+        {"role": "assistant", "parts": [
+            {"type": "tool_call", "id": "1", "name": "lookup",
+             "arguments": {"password": "***", "q": "TEXT-ARGUMENT"}},
+        ]},
+        {"role": "tool", "parts": [{"type": "tool_call_response", "id": "1", "response": "TEXT-RESULT"}]},
+    ]
+    assert plain["gen_ai.output.messages"] == [
+        {"role": "assistant", "finish_reason": "stop",
+         "parts": [{"type": "text", "content": "TEXT-ANSWER api_key='***'"}]},
+    ]
+    assert plain["gen_ai.tool.definitions"] == [{"name": "TEXT-TOOL"}]
+
+for name, value in (("operation.input_tokens", 10), ("operation.output_tokens", 5)):
+    (point,) = points("gen_ai.client.inference." + name)
+    assert point.sum == value and point.attributes["gen_ai.response.model"] == "model-1-2026"
+(duration,) = points("gen_ai.client.inference.duration")
+assert duration.count == 1 and duration.attributes["gen_ai.provider.name"] == "azure.ai.openai"
+""",
+        capture=capture,
+    )
+
+
+def test_streamed_failed_and_cancelled_model_calls(run_graph):
+    run_graph(
+        """
+for _ in StreamingModel(model="s").stream("x"):
+    pass
+streamed = one("chat s").attributes
+assert streamed["gen_ai.request.stream"] is True and streamed["gen_ai.response.time_to_first_chunk"] >= 0
+
+try:
+    Model(model="f", error=ConnectionError("SECRET")).invoke("x")
+except ConnectionError:
+    pass
+failed = one("chat f")
+assert failed.status.status_code.name == "ERROR" and failed.attributes["error.type"] == "ConnectionError"
+assert "SECRET" not in text()
+
+class Slow(Model):
+    async def _agenerate(self, *args, **kwargs):
+        await asyncio.sleep(60)
+
+async def step(state):
+    await Slow(model="c").ainvoke("x")
+
+async def main():
+    task = asyncio.create_task(graph(step=step).ainvoke({"log": []}))
+    await asyncio.sleep(0.3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+asyncio.run(main())
+for name in ("chat c", "cuga.node step"):  # LangChain reports no end for this model call
+    assert one(name).attributes["cuga.cancelled"] is True and one(name).status.status_code.name == "UNSET", name
+"""
+    )
+
+
+def test_a_tool_of_cuga_that_langchain_also_reports_is_one_span(run_graph):
+    run_graph(
+        """
+from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import counted_tool_call
+
+async def lookup(q):
+    if q == "again":
+        return "r"
+    return await tool.ainvoke({"q": "again"})
+tool = StructuredTool.from_function(coroutine=lookup, name="lookup", description="d")
+
+async def by_cuga(q):  # as ActivityTracker.invoke_tool calls a provider's tool
+    return await tool.ainvoke({"q": q})
+
+asyncio.run(counted_tool_call(by_cuga, "lookup")(q="again"))
+assert tree() == {"execute_tool lookup": None}, tree()
+
+# A second call inside it, or a tool with another name, is a call of its own.
+memory.clear()
+asyncio.run(counted_tool_call(by_cuga, "lookup")(q="x"))
+assert tree() == {"execute_tool lookup": ["execute_tool lookup", None]}, tree()
+memory.clear()
+asyncio.run(counted_tool_call(by_cuga, "other")(q="again"))
+assert tree() == {"execute_tool lookup": "execute_tool other", "execute_tool other": None}, tree()
+"""
+    )
+
+
+def test_the_thread_of_a_sync_tool_keeps_the_handler(run_graph):
+    run_graph(
+        """
+from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.code_extraction import make_tool_awaitable
+from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import counted_tool_call
+
+def summarize():
+    return Model().invoke("x").content
+
+asyncio.run(counted_tool_call(make_tool_awaitable(summarize), "summarize")())
+assert tree() == {"chat model-1": "execute_tool summarize", "execute_tool summarize": None}, tree()
+"""
+    )
+
+
+def test_model_calls_outside_a_run_of_cuga_are_not_recorded(run_graph):
+    run_graph(
+        """
+active_handler.set(None)
+Model().invoke("x")
+assert not recorded()
+"""
+    )
+
+
+def test_the_provider_and_the_address(run_graph):
+    run_graph(
+        """
+from cuga.backend.observability.otel.langchain_handler import _request_attributes
+
+def attributes(provider, **settings):
+    return _request_attributes("chat", {"kwargs": settings}, {"ls_provider": provider}, {})
+
+found = attributes("openai", openai_api_base="https://user:SECRET@openrouter.ai/api/v1")
+assert found["gen_ai.provider.name"] == "openrouter"
+assert found["server.address"] == "openrouter.ai" and found["server.port"] == 443
+assert "SECRET" not in str(found)
+found = attributes("ibm", url="http://host:8080/x")
+assert found["gen_ai.provider.name"] == "ibm.watsonx.ai" and found["server.port"] == 8080
+assert "server.address" not in attributes("openai") | attributes("openai", openai_api_base="http://[bad")
+"""
+    )
