@@ -53,7 +53,7 @@ If the release notes name a new span or attribute, do the full checklist for it.
 4. **If the text arrives,** add the attribute to the filter in `export.py` and to the lists in `test_export.py`. If the library writes spans without a switch, ask whether it needs the allowed list. Do not change a setting of the library. If the text is in the name of a span, stop and ask: names always stay.
 5. **Break it once.** Remove the attribute from the filter, see the case fail, and put it back.
 6. **Add the package to `REVIEWED`** in `tests/unit/otel/test_reviewed_libraries.py`, with its cases and a reason.
-7. If what leaves the process changed, update the comments above `tracing` in `src/cuga/settings.toml`.
+7. If what leaves the process changed, update [the page for operators](../readme/opentelemetry.md).
 
 ### When no case is needed
 

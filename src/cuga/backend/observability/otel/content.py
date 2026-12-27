@@ -20,7 +20,7 @@ TRUNCATION_MARKER = "...[truncated]"
 @dataclass(frozen=True)
 class ContentPolicy:
     capture: bool = False
-    max_length: int = 0  # 0 = unlimited
+    max_length: int = 0  # 0 = no limit from this setting
 
 
 def _max_length(value: Any) -> int:
@@ -30,7 +30,7 @@ def _max_length(value: Any) -> int:
         length = -1
     if length < 0:
         logger.warning(
-            f"observability.otel.max_content_length = {value!r} is not a valid length: content is not cut."
+            f"observability.otel.max_content_length = {value!r} is not a valid length: the setting is ignored."
         )
         return 0
     if 0 < length < MIN_CONTENT_LENGTH:
@@ -52,7 +52,7 @@ def content_policy(settings: Any) -> ContentPolicy:
 
 
 def truncate(text: str, max_length: int) -> str:
-    """Cut ``text`` to ``max_length`` characters, the marker included. 0 = unlimited."""
+    """Cut ``text`` to ``max_length`` characters, the marker included. 0 = no limit."""
     if not max_length or len(text) <= max_length:
         return text
     return text[: max_length - len(TRUNCATION_MARKER)] + TRUNCATION_MARKER

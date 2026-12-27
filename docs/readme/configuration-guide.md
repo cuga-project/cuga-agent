@@ -414,6 +414,10 @@ Enabling it puts tool tracking in a **timings-only** mode unless you passed
 arguments, results or errors. Coverage matches `track_tool_calls` (registry/MCP
 tools and `@tracked_tool` functions).
 
+### OpenTelemetry
+
+Send traces and metrics of agent runs to a collector: see [Native OpenTelemetry](opentelemetry.md).
+
 ### Configuring the final answer
 
 Everything about the final answer lives behind four knobs — this table is the map:
