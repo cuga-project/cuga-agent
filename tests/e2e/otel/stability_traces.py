@@ -1,0 +1,116 @@
+"""Traces of the stability tests (src/system_tests/e2e): ``start`` a collector before them, ``check`` the traces after.
+
+The check is a step of its own: the stability tests may fail a few times because of the model, a trace may not.
+
+    python tests/e2e/otel/stability_traces.py start env-file
+    set -a; . ./env-file; set +a; pytest src/system_tests/e2e -m stability -n0
+    python tests/e2e/otel/stability_traces.py check
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+from collections import Counter
+from pathlib import Path
+
+from collector import OtelCollector
+from trace_rules import REGISTRY, Turn, check_content, check_tools, check_turns, read_spans
+
+LOGS = Path(__file__).resolve().parents[3] / "src" / "system_tests" / "e2e" / "logs"
+FOLDER = LOGS / "otel"  # the job uploads LOGS
+TURNS, CONTAINER = FOLDER / "turns.jsonl", FOLDER / "container"
+# The registry prints this before it does anything, with tracing on or off.
+TOOL_CALL = re.compile(r"Received request to call function: (\S+) with args")
+
+
+def start(env_file: str) -> None:
+    shutil.rmtree(FOLDER, ignore_errors=True)
+    FOLDER.mkdir(parents=True)
+    collector = OtelCollector(FOLDER)
+    collector.start()
+    CONTAINER.write_text(collector.container)
+    env = {
+        **collector.env(),
+        "DYNACONF_OBSERVABILITY__TRACING": "otel",
+        "OTEL_BSP_SCHEDULE_DELAY": "500",  # ms; the tests kill a server that does not stop in 5 s
+        "CUGA_STABILITY_TURNS_FILE": str(TURNS),
+    }
+    with open(env_file, "a", encoding="utf-8") as file:
+        file.writelines(f"{name}={value}\n" for name, value in env.items())
+
+
+def _turns() -> dict[str, list[Turn]]:
+    """Test class -> its turns, as the tests wrote them: one line when a turn starts, one when it ends."""
+    found: dict[str, dict] = {}
+    for line in TURNS.read_text(encoding="utf-8").splitlines() if TURNS.exists() else ():
+        entry = json.loads(line)
+        found.setdefault(entry["trace_id"], {"events": []}).update(entry)
+    classes: dict[str, list[Turn]] = {}
+    for entry in found.values():
+        events = [(event.get("event"), event.get("data")) for event in entry["events"]]
+        code = [data for name, data in events if name == "CodeAgent" and isinstance(data, dict)]
+        answers = [str(data) for name, data in events if name == "Answer" and data]
+        outputs = [str(data.get("execution_output") or "") for data in code]
+        turn = Turn(
+            name=entry["test"],
+            private=[entry["question"], *answers, *outputs, *(str(data.get("code") or "") for data in code)],
+            answered=bool(answers),
+            trace_id=entry["trace_id"],
+            parent=entry["span_id"],
+            failed_code=sum("error" in output.lower() for output in outputs),
+        )
+        classes.setdefault(entry["class"], []).append(turn)
+    return classes
+
+
+def check() -> int:
+    collector = OtelCollector(FOLDER)
+    if CONTAINER.exists():
+        collector.container = CONTAINER.read_text()
+        collector.settle()
+        collector.stop()
+    classes, spans = _turns(), read_spans(collector.requests("traces"))
+    turns = [turn for some in classes.values() for turn in some]
+    report = check_turns(turns, spans)
+    for name, some in classes.items():
+        logs = "".join(p.read_text(errors="replace") for p in (LOGS / name).glob("*.log"))
+        ran = Counter(TOOL_CALL.findall(logs))
+        ids = {turn.trace_id for turn in some}
+        of_class = [span for span in spans if span["traceId"] in ids]
+        report.broken += [f"{name}: {text}" for text in check_tools(ran, of_class)]
+        requests = sum(span["name"] == REGISTRY for span in of_class)
+        if requests != sum(ran.values()):
+            report.broken.append(
+                f"{name}: the registry ran {sum(ran.values())} tools, but recorded {requests}"
+            )
+        print(f"{name}: {len(some)} turns, {len(of_class)} spans, tools of the registry: {dict(ran)}")
+    received = [request for signal in ("traces", "metrics", "logs") for request in collector.requests(signal)]
+    report.broken += check_content([text for turn in turns for text in turn.private], received)
+
+    if not spans:
+        report.broken.append("no trace arrived")
+    if not turns:
+        report.broken.append("the stability tests sent no question, or CUGA_STABILITY_TURNS_FILE was not set")
+    for text in report.model:
+        print(f"MODEL PROVIDER, not tracing: {text}")
+    for text in report.broken:
+        print(f"BROKEN TRACE: {text}")
+    if not report.broken and turns and not any(turn.answered for turn in turns):
+        print(
+            "MODEL PROVIDER, not tracing: no turn got an answer, so the traces of a good turn are not checked."
+        )
+        return 1
+    return 1 if report.broken else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["start"]:
+        start(sys.argv[2] if len(sys.argv) > 2 else os.environ["GITHUB_ENV"])
+    elif sys.argv[1:] == ["check"]:
+        sys.exit(check())
+    else:
+        sys.exit(__doc__)
