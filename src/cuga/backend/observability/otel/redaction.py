@@ -19,6 +19,7 @@ MAX_DEPTH = 20
 MAX_WORK = 500_000
 TOO_LARGE = "...[too large to record]"
 _VALUE_WORK = 10
+_LEAST_WORK = 500  # less is not worth a message
 _SCHEMA_VALUES = ("default", "examples", "example", "enum", "const")
 _INT64 = 2**63
 
@@ -35,16 +36,32 @@ _CREDENTIAL_NAME = re.compile(_NAME, re.IGNORECASE)
 # A name with its value inside text: JSON, Python (also with a type annotation), headers, query strings. A quoted
 # value without its end reaches to the end of the text: a text that was cut must not show the start of a credential.
 # The possessive repeats (*+, ++) keep the time linear.
+_STRING = r""""(?:[^"\\]|\\[\s\S])*+(?:"|\Z)|'(?:[^'\\]|\\[\s\S])*+(?:'|\Z)"""
+
+
+def _object(depth: int) -> str:
+    """An object or a list in text. Deeper than ``depth``, or without its end, it reaches to the end of the text."""
+    inner = f"|{_object(depth - 1)}" if depth else ""
+    return rf"""[\[{{](?:[^\[\]{{}}"'\\]|\\[\s\S]|{_STRING}{inner})*+(?:[\]}}]|[\s\S]*)"""
+
+
 _NAMED_VALUE = re.compile(
     rf"""(?<![A-Za-z0-9_\-])(?P<name>{_NAME}\\*["']?\s*(?::\s*[\w.\[\]| ]{{1,40}}=(?!=)|={{1,2}}|:)\s*)"""
     r'''(?P<value>(?P<triple>"{3}|'{3})(?:(?!(?P=triple))[\s\S])*+(?:(?P=triple)|\Z)'''
     r'''|[rbfu]{0,2}"(?:[^"\\]|\\[\s\S])*+(?:"|\\?\Z)|[rbfu]{0,2}'(?:[^'\\]|\\[\s\S])*+(?:'|\\?\Z)'''
     r'''|(?P<escaped>\\++["'])(?:(?!(?P=escaped))(?:[^\\]|\\++(?:[^\\]|\Z)))*+(?:(?P=escaped)|\Z)'''
+    rf"""|{_object(5)}"""
     r"""|(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+)""",
     re.IGNORECASE,
 )
+# A header in text. A cookie holds several values, so all of the line goes; ``\\n`` ends it too, in JSON text.
+_COOKIE = re.compile(
+    r"(?<![A-Za-z0-9_\-])((?:set-)?cookie[ \t]*:[ \t]*)(?:(?!\\[rn])[^\r\n])+", re.IGNORECASE
+)
 _BEARER = re.compile(r"\b(Bearer\s+)(?=[A-Za-z0-9._~+/=\-]*\d)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE)
 _URL_LOGIN = re.compile(r"(?<=://)[^/\s:@\"']*:[^/\s@\"']+(?=@)")
+# At the end of a text that was cut: the start of a login or a token that the two patterns above need as a whole.
+_CUT_SECRET = re.compile(r"(?:(?<=://)[^/\s:@\"']*:[^/\s@\"']*|(?<=\bBearer\s)\s*[^\s\"']*)\Z", re.IGNORECASE)
 _NOT_A_SECRET = re.compile(r"(?:none|null|true|false)", re.IGNORECASE)
 
 
@@ -63,16 +80,11 @@ def _hide_value(match: re.Match[str]) -> str:
 
 
 def redact_text(text: str) -> str:
-    # Named values last: they also cover a value that the first two changed.
+    # Named values last: they also cover a value that the others changed.
     text = _URL_LOGIN.sub(REDACTED, text)
+    text = _COOKIE.sub(rf"\g<1>{REDACTED}", text)
     text = _BEARER.sub(rf"\g<1>{REDACTED}", text)
     return _NAMED_VALUE.sub(_hide_value, text)
-
-
-def _cut_to(text: str, length: int) -> str:
-    """The start of ``text``, without its last word: half a credential would no longer look like one."""
-    text = text[:length]
-    return text[: max(0, *(text.rfind(end) for end in (" ", "\n", "\t", ',"')))]
 
 
 class _Cleaner:
@@ -85,13 +97,12 @@ class _Cleaner:
         self.parents: set[int] = set()
 
     def text(self, text: str) -> str:
-        left, self.left = self.left, self.left - len(text)
-        if left <= 0:
-            return TOO_LARGE
-        too_large = len(text) > left
+        left, self.left = max(self.left, 0), self.left - len(text)
         # A character that UTF-8 cannot encode (a lone surrogate) would make the exporter drop the whole batch.
-        text = (_cut_to(text, left) if too_large else text).encode("utf-8", "replace").decode("utf-8")
-        return truncate(redact_text(text) + (TOO_LARGE if too_large else ""), self.max_length)
+        start = redact_text(text[:left].encode("utf-8", "replace").decode("utf-8"))
+        if len(text) > left:
+            start = _CUT_SECRET.sub(REDACTED, start) + TOO_LARGE
+        return truncate(start, self.max_length)
 
     def value(self, value: Any, name: Any = None) -> Any:
         self.left -= _VALUE_WORK
@@ -120,27 +131,47 @@ class _Cleaner:
     def _list(self, values: Any) -> list[Any]:
         found = []
         for value in values:
-            found.append(self.value(value))
             if self.left <= 0:
+                found.append(TOO_LARGE)
                 break
+            found.append(self.value(value))
         return found
 
     def _items(self, items: Mapping[Any, Any], name: Any) -> dict[str, Any]:
         found = {}
         for key, item in items.items():
             if self.left <= 0:
-                found[TOO_LARGE] = TOO_LARGE
+                found.setdefault(TOO_LARGE, TOO_LARGE)
                 break
+            label = self.text(str(key))  # before the value, which can use up the rest
             if is_credential_name(key) and item is not None and not isinstance(item, bool):
                 if self.schemas and name == "properties" and isinstance(item, Mapping):
                     # The description of a parameter, not its value. An example or a default could be a real one.
                     item = {k: v for k, v in item.items() if k not in _SCHEMA_VALUES}
                 else:
                     self.left -= _VALUE_WORK
-                    found[self.text(str(key))] = REDACTED
+                    found[label] = REDACTED
                     continue
-            found[self.text(str(key))] = self.value(item, key)
+            found[label] = self.value(item, key)
         return found
+
+
+def clean_newest(messages: list[Any], max_length: int = 0) -> list[Any]:
+    """``clean`` for a conversation: when it is too large, the newest messages stay.
+
+    One message gets at most half of what is left, so a large tool result cannot push out the question before it.
+    """
+    cleaner = _Cleaner(max_length, schemas=False)
+    found: list[Any] = []
+    for message in reversed(messages):
+        half = cleaner.left // 2
+        if half < _LEAST_WORK:
+            found.append({"role": "system", "parts": [{"type": "text", "content": TOO_LARGE}]})
+            break
+        cleaner.left -= half
+        found.append(cleaner.value(message))
+        cleaner.left = max(cleaner.left, 0) + half
+    return found[::-1]
 
 
 def clean(value: Any, max_length: int = 0, *, schemas: bool = False) -> Any:
