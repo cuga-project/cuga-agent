@@ -360,6 +360,7 @@ sent = [
 assert any(expected.items() <= attributes.items() for attributes in sent), sent
 """,
         {**otel_on, **env, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": str(capture).lower()},
+        fresh=bool(env),  # litellm reads the name at its import
     )
 
 

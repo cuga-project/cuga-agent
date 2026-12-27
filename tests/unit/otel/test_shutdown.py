@@ -17,11 +17,14 @@ pytestmark = pytest.mark.unit
 
 # The real server, as `uvicorn cuga.backend.server.main:app` runs it. It stops itself with SIGTERM.
 SERVER = """
-import os, signal, threading, time
+import asyncio, os, signal, threading, time
 import uvicorn
 from opentelemetry import metrics, trace
 from cuga.backend.server.main import app
 
+# The start of the server has a pause of 3 s that the test does not need.
+sleep = asyncio.sleep
+asyncio.sleep = lambda seconds, *args: sleep(min(seconds, 0.05), *args)
 server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0))
 
 def record_and_stop():
@@ -111,12 +114,14 @@ async def test_flush_has_one_limit_for_all_and_does_not_block_the_loop(monkeypat
     ticker = asyncio.create_task(tick())
     start = time.monotonic()
     try:
-        await asyncio.wait_for(bootstrap.flush_otel(), timeout=10)  # without the limit it would never return
+        await asyncio.wait_for(
+            bootstrap.flush_otel(limit=0.3), timeout=10
+        )  # without the limit it would never return
         seconds = time.monotonic() - start
     finally:
         ticker.cancel()
         release.set()
-    assert bootstrap.FLUSH_LIMIT_SECONDS <= seconds < 2.5
+    assert 0.3 <= seconds < 1.3
     assert ticks > 10
 
 

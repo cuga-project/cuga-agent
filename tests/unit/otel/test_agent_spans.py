@@ -85,9 +85,9 @@ def traced(coroutine):
 
 
 @pytest.fixture
-def run_sdk(run_traced):
+def run_sdk(run_traced, the_agent):
     env = {"DYNACONF_POLICY__ENABLED": "false"}
-    return lambda code, **options: run_traced(SDK + code, env=env, **options)
+    return lambda code, **options: run_traced(SDK + code, env=env, imports=the_agent, **options)
 
 
 @pytest.mark.parametrize("capture", [False, True])

@@ -71,5 +71,6 @@ def test_hooks_do_nothing_with_tracing_off(run_python):
         assert asyncio.run(run("x", {})) == ("x", {})
         assert hooks.keep_trace(tool) is tool
         assert not [m for m in sys.modules if m.startswith("opentelemetry")]
-        """
+        """,
+        fresh=True,
     )

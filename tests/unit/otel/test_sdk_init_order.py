@@ -89,9 +89,9 @@ check(start_server(), "work")
 
 @pytest.mark.parametrize("call", CALLS.values(), ids=CALLS.keys())
 @pytest.mark.parametrize("tracing", ["otel", "off"])
-def test_native_otel_is_on_before_the_trace_opens(run_python, otel_on, call, tracing):
+def test_native_otel_is_on_before_the_trace_opens(run_python, otel_on, the_agent, call, tracing):
     env = {**otel_on, "DYNACONF_OBSERVABILITY__TRACING": tracing}
-    run_python(f"EXPECTED = {tracing == 'otel'}\n" + PROBE + call, env)
+    run_python(f"EXPECTED = {tracing == 'otel'}\n" + PROBE + call, env, imports=the_agent)
 
 
 def test_reading_the_graph_with_tracing_off_loads_no_exporter(run_python):
@@ -107,5 +107,6 @@ loaded = [m for m in sys.modules if m.startswith(("opentelemetry.exporter", "ope
 assert not loaded, loaded
 assert type(trace.get_tracer_provider()).__name__ == "ProxyTracerProvider"
 assert type(metrics.get_meter_provider()).__name__ == "_ProxyMeterProvider"
-"""
+""",
+        fresh=True,
     )
