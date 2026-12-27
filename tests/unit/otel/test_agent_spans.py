@@ -654,6 +654,29 @@ async def main():
     assert (found := seen()) == [("invoke_agent Sales two", "Sales two", "sales", "2")], found
     assert loads == [("1", "sales"), ("2", "sales")], loads
 
+    # What the first graph had must not stay when the second one has no name, or cannot be read.
+    config_store.load_config = load
+    await save({"agent": {}}, "sales")
+    async def replaced(second, fail=False):
+        await hooks.server_agent("sales", graph("2"))
+        async def unreadable(*args):
+            raise OSError("SECRET")
+        if fail:
+            config_store.load_config = unreadable
+        await hooks.server_agent("sales", graph(second))
+        config_store.load_config = load
+        await hooks.call_tool("lookup", lookup, (), {})
+        yield "x"
+    for options, expected in (
+        (("3",), ("invoke_agent", None, "sales", "3")), (("1", True), ("invoke_agent", None, "sales", None)),
+    ):
+        async for _ in hooks.traced_stream(lambda query, thread_id: replaced(*options))("x", "t"):
+            pass
+        assert "gen_ai.agent.name" not in one("execute_tool lookup").attributes
+        assert (found := seen()) == [expected], found
+    await run("sales--draft", None)  # no graph: nothing runs, so there is no version
+    assert (found := seen()) == [("invoke_agent", None, "sales", None)], found
+
     async def broken(*args):
         raise OSError("SECRET")
     config_store.load_config = broken

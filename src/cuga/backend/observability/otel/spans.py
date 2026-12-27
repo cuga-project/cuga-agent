@@ -62,6 +62,7 @@ class Run:
     metric: dict[str, Any] = field(default_factory=dict)
     entry: str | None = None  # an agent: how the run was started
     stored: tuple[str, str | None] | None = None  # an agent of the server: its ID and configuration version
+    config_version: str | None = None  # the same version, when that configuration could be read
     failure: BaseException | str | None = None  # reported by the code itself, without raising
     failure_message: Any = None
     started: float = field(default_factory=time.perf_counter)
@@ -218,6 +219,7 @@ def end_run(run: Run, error: BaseException | str | None = None, message: Any = N
         return
     run.ended = True
     try:
+        _set_agent(run)
         _settle_unfinished(run, error)
         failure = _set_outcome(run, error, message)
         _record_duration(run)
@@ -414,10 +416,19 @@ def code_failed(error: BaseException | str) -> None:
 @safe
 def _set_agent_name(run: Run, name: Any) -> None:
     """The name that the operator gave the agent. Without one, the span has no name: never a made-up one."""
-    if name := name.strip() if isinstance(name, str) else None:
-        run.agent_name = name
-        run.span.update_name(f"invoke_agent {name}")
-        run.span.set_attribute(semconv.GEN_AI_AGENT_NAME, name)
+    run.agent_name = (name.strip() if isinstance(name, str) else None) or None
+
+
+@safe
+def _set_agent(run: Run) -> None:
+    """Only at the end of the run: the agent can change until then, and an attribute cannot be removed."""
+    if run.kind != "agent":
+        return
+    if run.agent_name:
+        run.span.update_name(f"invoke_agent {run.agent_name}")
+        run.span.set_attribute(semconv.GEN_AI_AGENT_NAME, run.agent_name)
+    if run.config_version:
+        run.span.set_attribute(semconv.CUGA_AGENT_CONFIG_VERSION, run.config_version)
 
 
 def _user_turn(message: Any) -> Any:
@@ -556,6 +567,12 @@ def _server_turn() -> Run | None:
     return run
 
 
+def _set_agent_id(run: Run, agent_id: str) -> None:
+    # The name and version of a graph that was replaced must not stay.
+    run.stored = run.agent_name = run.config_version = None
+    run.span.set_attribute(semconv.CUGA_AGENT_ID, agent_id.removesuffix("--draft"))
+
+
 async def _identify(run: Run, agent_id: str, version: str | None) -> None:
     """The ID of an agent of the server, and the name and version in its stored configuration.
 
@@ -565,8 +582,8 @@ async def _identify(run: Run, agent_id: str, version: str | None) -> None:
     agent_id = agent_id.removesuffix("--draft")
     if run.stored == (agent_id, version):
         return
+    _set_agent_id(run, agent_id)
     run.stored = agent_id, version
-    run.span.set_attribute(semconv.CUGA_AGENT_ID, agent_id)
     try:
         from cuga.backend.server.config_store import load_config, load_draft
 
@@ -574,15 +591,18 @@ async def _identify(run: Run, agent_id: str, version: str | None) -> None:
         if not config:  # a draft that is not saved yet runs the published configuration
             config, _ = await load_config(version, agent_id)
         if config:
-            run.span.set_attribute(semconv.CUGA_AGENT_CONFIG_VERSION, version or "draft")
             _set_agent_name(run, (config.get("agent") or {}).get("name"))
+            run.config_version = version or "draft"
     except Exception as e:
         logger.warning(f"Native OTel: the configuration of the agent is not known: {type(e).__name__}")
 
 
 async def server_agent(agent_id: str, graph: Any) -> None:
     """Which agent answers the current turn. ``graph`` knows its version; a draft graph has none."""
-    if run := _server_turn():
+    run = _server_turn()
+    if run and graph is None:
+        _set_agent_id(run, agent_id)
+    elif run:
         await _identify(run, agent_id, getattr(graph, "_checkpoint_config_version", None))
 
 
