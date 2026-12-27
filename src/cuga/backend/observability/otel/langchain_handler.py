@@ -62,6 +62,7 @@ _REQUEST = {
 }
 _ROLES = {"human": "user", "ai": "assistant"}
 _HIDDEN = "langsmith:hidden"
+_LANGCHAIN_IDS = ("lc_", "run-")  # a message without an ID of the provider gets the run ID of LangChain
 
 
 def _first(source: dict[str, Any], *names: str) -> Any:
@@ -159,6 +160,12 @@ def _usage(message: Any, llm_output: dict[str, Any]) -> dict[str, int]:
     return {name: count for name, count in counts.items() if isinstance(count, int)}
 
 
+def _provider_id(answer: Any) -> str | None:
+    """The ID of the message: for a streamed answer, some libraries put the ID of the response only there."""
+    found = getattr(answer, "id", None)
+    return found if isinstance(found, str) and not found.startswith(_LANGCHAIN_IDS) else None
+
+
 @safe
 def _answered(run: Run, response: Any) -> None:
     generation = response.generations[0][0] if response.generations and response.generations[0] else None
@@ -170,7 +177,7 @@ def _answered(run: Run, response: Any) -> None:
     llm_output = response.llm_output or {}
     reason = _first(details, "finish_reason", "stop_reason", "done_reason")
     attributes = {
-        semconv.GEN_AI_RESPONSE_ID: _first(details, "id") or llm_output.get("id"),
+        semconv.GEN_AI_RESPONSE_ID: _first(details, "id") or llm_output.get("id") or _provider_id(answer),
         semconv.GEN_AI_RESPONSE_MODEL: _first(details, "model_name", "model", "model_id")
         or llm_output.get("model_name"),
         semconv.GEN_AI_RESPONSE_FINISH_REASONS: [str(reason)] if reason else None,

@@ -271,6 +271,51 @@ assert chat.attributes["cuga.end_unknown"] is True and "cuga.cancelled" not in c
     )
 
 
+def test_the_response_of_a_streamed_model_call(run_graph):
+    run_graph(
+        """
+import httpx
+from langchain_openai import ChatOpenAI
+
+def response(name):
+    names = ("id", "model", "finish_reasons")
+    found = [one(f"chat {name}").attributes.get("gen_ai.response." + n) for n in names]
+    memory.clear()
+    return found
+
+class Streams(Model):
+    streaming: bool = False
+    ids: tuple = ()
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        details = {"finish_reason": "stop", "model_name": "model-1-2026"}
+        for id_, info in zip(self.ids, (None, details)):
+            yield ChatGenerationChunk(message=AIMessageChunk("a", id=id_), generation_info=info)
+
+async def read(model, question):
+    return [part async for part in model.astream(question)]
+
+# Some libraries give the ID of the provider only as that of the message. LangChain invents one if there is none.
+for ids, expected in ((("answer-2", "answer-2"), "answer-2"), ((None, None), None), (("run-1", "run-1"), None)):
+    model = Streams(model="s", ids=ids, streaming=True)
+    for call in (model.invoke, lambda x: list(model.stream(x)), lambda x: asyncio.run(read(model, x))):
+        call("x")
+        found = response("s")
+        assert found == [expected, "model-1-2026", ("stop",)], (ids, found)
+
+# The real OpenAI client, without a network. It drops the ID of a streamed chat completion: then there is none.
+def chunk(delta, reason=None):
+    choice = {"index": 0, "delta": delta, "finish_reason": reason}
+    return {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "model-1-2026", "choices": [choice]}
+chunks = [chunk({"role": "assistant", "content": "a"}), chunk({}, "length")]
+body = "".join(f"data: {json.dumps(c)}\\n\\n" for c in chunks) + "data: [DONE]\\n\\n"
+answers = httpx.MockTransport(lambda _: httpx.Response(200, text=body, headers={"content-type": "text/event-stream"}))
+ChatOpenAI(model="m", streaming=True, http_client=httpx.Client(transport=answers)).invoke("x")
+assert response("m") == [None, "model-1-2026", ("length",)]
+"""
+    )
+
+
 def test_a_model_call_whose_end_nobody_reports(run_graph):
     run_graph(
         """
