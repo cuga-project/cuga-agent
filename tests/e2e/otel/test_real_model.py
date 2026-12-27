@@ -10,6 +10,7 @@ import json
 import os
 import tomllib
 from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,6 +43,10 @@ def model_env() -> dict[str, str]:
 
 @pytest.fixture
 def run_turns(collector, run_cuga, model_env, service_name, tmp_path):
+    return _runner(collector, run_cuga, model_env, service_name, tmp_path)
+
+
+def _runner(collector, run_cuga, model_env, service_name, tmp_path):
     def _run(kind: str) -> tuple[list[Turn], list[dict]]:
         """Run the application; once more when the model gave no answer or did not use the tool."""
         problems = []
@@ -80,15 +85,16 @@ def run_turns(collector, run_cuga, model_env, service_name, tmp_path):
             assert not errors or any("a call of the model failed" in text for text in report.model), (
                 f"the application failed, and no span of a failed model call arrived: {errors}"
             )
-            if report.model or ran.total() < len(turns):
-                problems.append(f"{attempt} run: tools {dict(ran)}, {report.model}, {errors}")
-                continue
+            # Also when the model failed: these rules do not need a model that answered.
             broken = [
                 *report.broken,
-                *check_tools(ran, spans),
                 *check_content([t for turn in turns for t in turn.private], requests),
             ]
             assert not broken, "\n".join(broken)
+            if report.model or ran.total() < len(turns):
+                problems.append(f"{attempt} run: tools {dict(ran)}, {report.model}, {errors}")
+                continue
+            assert not (missing := check_tools(ran, spans)), "\n".join(missing)
             return turns, spans
         pytest.fail(
             "The MODEL or its provider, not tracing: no good answer in two runs.\n" + "\n".join(problems),
@@ -115,3 +121,62 @@ def test_a_supervisor_with_a_sub_agent(run_turns):
         if is_agent(above):
             agents.append(above["name"])
     assert agents == ["invoke_agent orders", "invoke_agent desk"]
+
+
+QUESTION, STATUS = "What is the status of order 4711?", "waiting at the harbour since Tuesday"
+
+
+def _attempt(model_failed: bool, **root) -> tuple[dict, list[dict]]:
+    """What an application prints, and its spans."""
+    usage = {"gen_ai.request.model": "m", "gen_ai.usage.input_tokens": "3", "gen_ai.usage.output_tokens": "4"}
+    failed = {"attributes": {"error.type": "RateLimitError"}, "status": {"code": 2}}
+    spans = [
+        {"name": "invoke_agent", "spanId": "agent", "attributes": {}, **root},
+        {
+            "name": "chat m",
+            "spanId": "chat",
+            "parentSpanId": "agent",
+            **(failed if model_failed else {"attributes": usage}),
+        },
+        {"name": TOOL + "get_order_status", "spanId": "tool", "parentSpanId": "agent", "attributes": {}},
+    ]
+    answer, error = ("", "RateLimitError: x") if model_failed else ("It waits.", None)
+    turn = {"name": "invoke", "answer": answer, "error": error, "trace_id": "t"}
+    told = {"agent": None, "question": QUESTION, "tool_data": STATUS, "turns": [turn]}
+    return told, spans
+
+
+@pytest.mark.parametrize(
+    ("root", "expected"),
+    [
+        ({}, None),  # only the provider had a problem
+        ({"parentSpanId": "gone"}, "orphan"),
+        ({"attributes": {"gen_ai.tool.name": QUESTION}}, "content is off"),
+    ],
+)
+def test_an_attempt_that_is_repeated_is_checked_too(tmp_path, root, expected):
+    attempts = [_attempt(True, **root), _attempt(False)]
+    sent = []
+
+    def run_cuga(*args, **kwargs):
+        told, spans = attempts.pop(0)
+        for span in spans:
+            pairs = span["attributes"].items()
+            span |= {
+                "traceId": "t",
+                "attributes": [{"key": k, "value": {"stringValue": v}} for k, v in pairs],
+            }
+        sent[:] = [json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]})]
+        (tmp_path / "tools.log").write_text("get_order_status\n")
+        return SimpleNamespace(stdout=json.dumps(told))
+
+    collector = SimpleNamespace(
+        env=dict, settle=lambda: None, requests=lambda signal, name: sent if signal == "traces" else []
+    )
+    run = _runner(collector, run_cuga, {}, "test", tmp_path)
+    if expected:
+        with pytest.raises(AssertionError, match=expected):
+            run("sdk")
+    else:
+        run("sdk")
+        assert not attempts
