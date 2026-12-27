@@ -34,6 +34,23 @@ APPROVAL_CHECK_FAILED_MESSAGE = (
 # Whatever stands between one pair of braces. Whether it is an argument's name is asked of the call, so a
 # name that is not a word, such as ``customer-id``, is found as well.
 _ARGUMENT = re.compile(r"\{([^{}]+)\}")
+# The longest value of an argument that a message shows. It is room for a few sentences: a value may be
+# a summary of what the call does, and its last sentence may be the one that matters.
+VALUE_LIMIT = 1000
+# The signs that Markdown reads as formatting inside a line, and the start of a character reference.
+_MARKDOWN_SIGN = re.compile(r"[\\`*_\[\]<>#|~]|&(?=#?\w+;)")
+
+
+def _shown(value: Any) -> str:
+    """One argument's value as a message shows it. The model wrote the value, and the person who approves
+    reads the message as the policy's own words, as Markdown. So the value stays on one line, a sign that
+    cannot be printed becomes a space, what is longer than VALUE_LIMIT is cut, and a sign that Markdown
+    reads as formatting is written with a backslash. A value can then add no line, no heading, no code
+    block and no tag of its own to what the person reads."""
+    text = " ".join("".join(sign if sign.isprintable() else " " for sign in str(value)).split())
+    if len(text) > VALUE_LIMIT:
+        text = text[:VALUE_LIMIT].rstrip() + "…"
+    return _MARKDOWN_SIGN.sub(lambda sign: "\\" + sign.group(0), text)
 
 
 def approval_text(message: str, calls: Sequence[Tuple[str, Mapping[str, Any]]], tools: Sequence[str]) -> str:
@@ -46,7 +63,9 @@ def approval_text(message: str, calls: Sequence[Tuple[str, Mapping[str, Any]]], 
     if len(named) != 1:
         return message
     args = named[0]
-    return _ARGUMENT.sub(lambda braces: str(args.get(braces.group(1), braces.group(0))), message)
+    return _ARGUMENT.sub(
+        lambda braces: _shown(args[braces.group(1)]) if braces.group(1) in args else braces.group(0), message
+    )
 
 
 class ToolApprovalHandler:

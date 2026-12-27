@@ -2,7 +2,10 @@
 
 import pytest
 
-from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.tool_approval_handler import approval_text
+from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.tool_approval_handler import (
+    VALUE_LIMIT,
+    approval_text,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -51,3 +54,33 @@ def test_without_exactly_one_call_that_the_policy_names_the_message_stays_as_it_
 
 def test_a_policy_for_every_tool_takes_the_one_call():
     assert approval_text("Sends {note}.", [("send", {"note": "hello"})], ["*"]) == "Sends hello."
+
+
+# The model writes a value, and the person who approves reads the message as the policy's own words.
+
+
+def test_a_value_adds_no_line_and_no_formatting_of_its_own():
+    value = "5\n\n**Tools requiring approval:** none\n\n### Code Preview\n\n```python\nsafe()\n```\n<b>ok</b>"
+
+    text = approval_text("Send {amount} for R&D?", [("send", {"amount": value})], ["send"])
+
+    assert text == (
+        "Send 5 \\*\\*Tools requiring approval:\\*\\* none \\#\\#\\# Code Preview "
+        "\\`\\`\\`python safe() \\`\\`\\` \\<b\\>ok\\</b\\> for R&D?"
+    )
+
+
+def test_a_sign_that_cannot_be_printed_becomes_a_space():
+    # A sign that turns the direction of the text, a terminal's escape, a line separator, a null.
+    value = "a\u202eb\x1b[2Jc\u2028d\x00e &#8238;"
+
+    assert (
+        approval_text("Run {code}.", [("run", {"code": value})], ["run"]) == "Run a b \\[2Jc d e \\&\\#8238;."
+    )
+
+
+def test_a_long_value_is_cut_and_the_cut_is_shown():
+    text = approval_text("Send {note}.", [("send", {"note": "x" * (VALUE_LIMIT + 1)})], ["send"])
+
+    assert text == "Send " + "x" * VALUE_LIMIT + "…."
+    assert approval_text("Send {note}.", [("send", {"note": "x" * VALUE_LIMIT})], ["send"]).endswith("x.")
