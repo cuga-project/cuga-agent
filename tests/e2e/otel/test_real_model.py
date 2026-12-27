@@ -88,13 +88,13 @@ def _runner(collector, run_cuga, model_env, service_name, tmp_path):
             # Also when the model failed: these rules do not need a model that answered.
             broken = [
                 *report.broken,
+                *check_tools(ran, spans),
                 *check_content([t for turn in turns for t in turn.private], requests),
             ]
             assert not broken, "\n".join(broken)
             if report.model or ran.total() < len(turns):
                 problems.append(f"{attempt} run: tools {dict(ran)}, {report.model}, {errors}")
                 continue
-            assert not (missing := check_tools(ran, spans)), "\n".join(missing)
             return turns, spans
         pytest.fail(
             "The MODEL or its provider, not tracing: no good answer in two runs.\n" + "\n".join(problems),
@@ -147,15 +147,18 @@ def _attempt(model_failed: bool, **root) -> tuple[dict, list[dict]]:
 
 
 @pytest.mark.parametrize(
-    ("root", "expected"),
+    ("root", "tool_span", "expected"),
     [
-        ({}, None),  # only the provider had a problem
-        ({"parentSpanId": "gone"}, "orphan"),
-        ({"attributes": {"gen_ai.tool.name": QUESTION}}, "content is off"),
+        ({}, True, None),  # only the provider had a problem
+        ({}, False, "0 spans arrived"),
+        ({"parentSpanId": "gone"}, True, "orphan"),
+        ({"attributes": {"gen_ai.tool.name": QUESTION}}, True, "content is off"),
     ],
 )
-def test_an_attempt_that_is_repeated_is_checked_too(tmp_path, root, expected):
+def test_an_attempt_that_is_repeated_is_checked_too(tmp_path, root, tool_span, expected):
     attempts = [_attempt(True, **root), _attempt(False)]
+    if not tool_span:
+        attempts[0][1].pop()
     sent = []
 
     def run_cuga(*args, **kwargs):

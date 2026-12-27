@@ -27,6 +27,7 @@ PLACES = {
     "resourceLogs",
 }  # not in an attribute: a name, a status or a body
 PLACES |= {"service.name", "service.version", "service.instance.id", "tenant.id"}
+PLACES |= {"exception.message", "exception.stacktrace", "url.full"}
 PLACES |= {name for key, name in vars(semconv).items() if key.startswith(("GEN_AI_", "CUGA_"))}
 
 
@@ -166,7 +167,10 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
             continue
         ended += 1
         for kind in ("input", "output"):
-            if not int(chat["attributes"].get(f"gen_ai.usage.{kind}_tokens") or 0) > 0:
+            count = chat["attributes"].get(f"gen_ai.usage.{kind}_tokens")
+            if kind == "output" and count is not None and int(count) == 0 and not turn.answered:
+                report.model.append(f"{turn.name}: an empty answer of the model")
+            elif not int(count or 0) > 0:
                 broken(f"a model call has no {kind} tokens")
     if not turn.answered:
         report.model.append(f"{turn.name}: no answer")

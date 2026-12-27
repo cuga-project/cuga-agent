@@ -116,6 +116,17 @@ def test_a_failure_of_the_model_is_not_a_broken_trace():
     assert not report.broken and "RateLimitError" in report.model[0] and "no answer" in report.model[1]
 
 
+def test_an_empty_answer_of_the_model_is_not_a_broken_trace():
+    spans = _good()
+    usage = spans["chat"]["attributes"]
+    usage["gen_ai.usage.output_tokens"] = "0"
+    report = _check(spans, answered=False)
+    assert not report.broken and "empty answer" in report.model[0]
+    assert "no output tokens" in str(_check(spans).broken)  # the turn has an answer, so this is wrong
+    del usage["gen_ai.usage.output_tokens"]
+    assert "no output tokens" in str(_check(spans, answered=False).broken)
+
+
 def test_private_text_is_found_anywhere():
     def request(value: dict) -> str:
         attributes = [{"key": "k", "value": value}, {"key": "n", "value": {"intValue": "4711"}}]
@@ -131,6 +142,8 @@ def test_private_text_is_found_anywhere():
     nested = {"kvlistValue": {"values": [{"key": QUESTION, "value": {"stringValue": ANSWER}}]}}
     known = request(nested).replace('"k"', '"gen_ai.tool.name"')
     assert "'gen_ai.tool.name'" in str(check_content(private, [known]))
+    for name in ("exception.message", "exception.stacktrace", "url.full"):
+        assert f"{name!r}" in str(check_content(private, [request(nested).replace('"k"', f'"{name}"')]))
     log = json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [{"body": nested}]}]}]})
     for sent in (known, log, request(nested), request(nested).replace('"k"', json.dumps(QUESTION))):
         (*_, leak) = check_content(private, [sent])
