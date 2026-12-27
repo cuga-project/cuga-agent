@@ -1,7 +1,8 @@
 """The rules for the trace of a turn, whichever model answered it. They never look at the wording of an answer.
 
 The facts about a turn come from another source than the trace: the caller, the event stream, the log of the tools.
-What the checks report goes to public logs: names of spans and counts, never a value of an attribute.
+What the checks report goes to public logs: known operations and counts, never a value of an attribute or the rest of
+a span name, which can hold the name of a model or any text.
 """
 
 from __future__ import annotations
@@ -12,9 +13,12 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from cuga.backend.observability.otel.hooks import REGISTRY_ROUTES, SERVER_ROUTES
+
 CHAT, TOOL = "chat ", "execute_tool "
 DELEGATE, SPAWN = "execute_tool delegate_to_", "execute_tool spawn_agent"
 CODE, REGISTRY = "execute_tool execute_code", "POST /functions/call"
+ROUTES = frozenset(f"POST {route}" for route in SERVER_ROUTES | REGISTRY_ROUTES)
 
 
 @dataclass
@@ -52,6 +56,18 @@ def is_agent(span: dict) -> bool:
     return span["name"].split(" ")[0] == "invoke_agent"  # without a name when the agent has none
 
 
+def shown(span: dict) -> str:
+    """What a report may say about a span: its operation."""
+    operation = span["name"].split(" ")[0]
+    if operation in ("invoke_agent", "chat", "execute_tool", "cuga.node"):
+        return operation
+    return span["name"] if span["name"] in ROUTES else "other"
+
+
+def counts(spans: Iterable[dict]) -> dict[str, int]:
+    return dict(Counter(map(shown, spans)))
+
+
 def _failed(span: dict) -> bool:
     return span.get("status", {}).get("code") == 2
 
@@ -68,20 +84,24 @@ def _check_agents(turn: Turn, spans: list[dict], broken: Callable[[str], None]) 
         parent = above = by_id.get(agent.get("parentSpanId", ""))
         while above and not is_agent(above):
             above = by_id.get(above.get("parentSpanId", ""))
-        expected = turn.agent
+        expected, rule = turn.agent, "not the configured name"
         if above:
             if not parent["name"].startswith((DELEGATE, SPAWN)):
-                broken(f"{agent['name']!r} is under {parent['name']!r}, where no agent ran")
+                broken(f"{shown(agent)} is under {shown(parent)}, where no agent ran")
                 continue
             started[parent["spanId"]] += 1
-            expected = parent["name"].removeprefix(DELEGATE) if parent["name"] != SPAWN else None
+            if parent["name"] == SPAWN:
+                expected, rule = None, "a name, but a spawned agent has no name"
+            else:
+                expected, rule = parent["name"].removeprefix(DELEGATE), "not the name of its delegation"
         name = agent["attributes"].get("gen_ai.agent.name")
         if name != expected or agent["name"] != (f"invoke_agent {expected}" if expected else "invoke_agent"):
-            broken(f"{agent['name']!r} has the agent name {name!r}, expected {expected!r}")
+            broken(f"an agent span has {rule}")
     for tool in _of(spans, (DELEGATE, SPAWN)):
         count = started[tool["spanId"]]
         if count > 1 or (count == 0 and not _failed(tool)):
-            broken(f"{tool['name']!r} ran {count or 'no'} agent{'s' if count else ''}, expected one")
+            kind = "spawn" if tool["name"] == SPAWN else "delegation"
+            broken(f"a {kind} ran {count or 'no'} agent{'s' if count else ''}, expected one")
 
 
 def check_turn(turn: Turn, spans: list[dict]) -> Report:
@@ -101,10 +121,10 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
 
     for span in spans:
         if not parent(span) and span.get("parentSpanId", "") not in ("", turn.parent):
-            broken(f"orphan: the parent of {span['name']!r} did not arrive")
-    roots = [span["name"] for span in spans if span.get("parentSpanId", "") in ("", turn.parent)]
+            broken(f"orphan: the parent of {shown(span)} did not arrive")
+    roots = [span for span in spans if span.get("parentSpanId", "") in ("", turn.parent)]
     if len(roots) != 1:
-        broken(f"one root expected: {roots}")
+        broken(f"one root expected: {counts(roots)}")
 
     top = []
     for agent in filter(is_agent, spans):
@@ -112,12 +132,12 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
         while above and not is_agent(above):
             above = parent(above)
         if not above:
-            top.append(agent["name"])
+            top.append(agent)
     if len(top) != 1:
-        broken(f"one top-level agent expected: {top}")
+        broken(f"one top-level agent expected, not {len(top)}")
     _check_agents(turn, spans, broken)
 
-    chats = _of(spans, CHAT)
+    chats, ended = _of(spans, CHAT), 0
     for chat in chats:
         if _failed(chat):
             if error := chat["attributes"].get("error.type"):
@@ -130,25 +150,27 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
         if chat["attributes"].get("cuga.end_unknown"):  # cancelled or timed out: nobody knows its tokens
             report.model.append(f"{turn.name}: a call of the model has no end")
             continue
+        ended += 1
         for kind in ("input", "output"):
             if not int(chat["attributes"].get(f"gen_ai.usage.{kind}_tokens") or 0) > 0:
                 broken(f"a model call has no {kind} tokens")
     if not turn.answered:
         report.model.append(f"{turn.name}: no answer")
-    elif not chats:
-        broken("no model call arrived")
+    elif not ended:
+        broken("answered, but there is no model call that ended")
 
     for request in _of(spans, REGISTRY):
         if not (above := parent(request)) or not above["name"].startswith(TOOL) or above["name"] == CODE:
-            broken(f"{REGISTRY!r} is not under its tool, but under {above and above['name']!r}")
+            broken(f"{REGISTRY!r} is not under its tool, but under {shown(above) if above else 'nothing'}")
 
-    failures = [span["name"] for span in spans if _failed(span)]
-    if turn.failed_code is not None and failures.count(CODE) > turn.failed_code:
-        broken(f"{failures.count(CODE)} code runs are errors, but {turn.failed_code} failed")
+    failures = [span for span in spans if _failed(span)]
+    code = sum(span["name"] == CODE for span in failures)
+    if turn.failed_code is not None and code > turn.failed_code:
+        broken(f"{code} code runs are errors, but {turn.failed_code} failed")
     # The tools themselves: see check_tools(). A failed model call can fail everything above it.
-    wrong = [name for name in failures if not name.startswith((CHAT, TOOL, REGISTRY))]
+    wrong = [span for span in failures if not span["name"].startswith((CHAT, TOOL, REGISTRY))]
     if wrong and not report.model:
-        broken(f"the turn succeeded, but these are errors: {wrong}")
+        broken(f"the turn succeeded, but these are errors: {counts(wrong)}")
     return report
 
 
@@ -161,8 +183,8 @@ def check_turns(turns: list[Turn], spans: list[dict]) -> Report:
         turns[0].trace_id = min(traces)
     known = {turn.trace_id for turn in turns}
     for extra in sorted(traces - known):
-        names = Counter(s["name"] for s in spans if s["traceId"] == extra)
-        total.broken.append(f"a trace that belongs to no turn, one turn must be one trace: {dict(names)}")
+        names = counts(s for s in spans if s["traceId"] == extra)
+        total.broken.append(f"a trace that belongs to no turn, one turn must be one trace: {names}")
     for turn in turns:
         report = check_turn(turn, [s for s in spans if s["traceId"] == turn.trace_id])
         total.broken += report.broken
@@ -173,11 +195,13 @@ def check_turns(turns: list[Turn], spans: list[dict]) -> Report:
 def check_tools(ran: Counter, spans: list[dict]) -> list[str]:
     """``ran``: name -> how often, as the tools or their server logged it.
 
-    A failed call without a request to the registry did not run: the model used wrong arguments.
+    A failed or cancelled call without a request to the registry did not run, for example with wrong arguments.
     """
     asked = {s.get("parentSpanId") for s in spans if s["name"] == REGISTRY}
     recorded = Counter(
-        s["name"].removeprefix(TOOL) for s in _of(spans, TOOL) if not _failed(s) or s["spanId"] in asked
+        s["name"].removeprefix(TOOL)
+        for s in _of(spans, TOOL)
+        if s["spanId"] in asked or not (_failed(s) or s["attributes"].get("cuga.cancelled"))
     )
     return [
         f"tool {name!r} ran {count} times, but {recorded[name]} spans arrived"
@@ -186,16 +210,19 @@ def check_tools(ran: Counter, spans: list[dict]) -> list[str]:
     ]
 
 
-def _texts(value: Any, key: str = "") -> Iterable[tuple[str, str]]:
-    """Each text, with the name of the attribute or field that holds it."""
+def _texts(value: Any, key: str = "", inside: bool = False) -> Iterable[tuple[str, str]]:
+    """Each text, with the name of the attribute or field that holds it. ``inside`` an attribute, keys are data."""
     if isinstance(value, str):
         yield key, value
     elif isinstance(value, dict):
         for name, item in value.items():
-            yield from _texts(item, value["key"] if name == "value" and "key" in value else key or name)
+            if name == "value" and "key" in value and not inside:
+                yield from _texts(item, value["key"], True)
+            else:
+                yield from _texts(item, key or name, inside)
     elif isinstance(value, list):
         for item in value:
-            yield from _texts(item, key)
+            yield from _texts(item, key, inside)
 
 
 def _fragments(private: Iterable[str]) -> set[str]:

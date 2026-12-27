@@ -68,11 +68,11 @@ FAILED = {"status": {"code": 2}}
         ("node", {"name": "invoke_agent ChatAgent"}, "no agent ran"),
         ("inner", None, "ran no agent"),
         ("inner", {"parentSpanId": "node"}, "no agent ran"),
-        ("inner", {"name": "invoke_agent CugaAgent"}, "expected 'crm'"),
-        ("inner", {"attributes": {"gen_ai.agent.name": "CugaAgent"}}, "expected 'crm'"),
-        ("agent", {"name": "invoke_agent CugaAgent"}, "expected None"),
-        ("agent", {"attributes": {"gen_ai.agent.name": "CugaAgent"}}, "expected None"),
-        ("delegate", {"name": "execute_tool spawn_agent"}, "expected None"),
+        ("inner", {"name": "invoke_agent CugaAgent"}, "not the name of its delegation"),
+        ("inner", {"attributes": {"gen_ai.agent.name": "CugaAgent"}}, "not the name of its delegation"),
+        ("agent", {"name": "invoke_agent CugaAgent"}, "not the configured name"),
+        ("agent", {"attributes": {"gen_ai.agent.name": "CugaAgent"}}, "not the configured name"),
+        ("delegate", {"name": "execute_tool spawn_agent"}, "a spawned agent has no name"),
         ("chat", {"attributes": {"gen_ai.usage.input_tokens": "3"}}, "no model name"),
         (
             "chat",
@@ -127,12 +127,16 @@ def test_private_text_is_found_anywhere():
     for text in (f'say "{QUESTION}"', ANSWER, "x\nof the city of Rotterdam."):
         values = {"arrayValue": {"values": [{"stringValue": text}]}}
         assert check_content(private, [request({"stringValue": "x"}), request(values)]), text
+    # The name of the attribute, not that of something inside it: a key can be private too.
+    nested = {"kvlistValue": {"values": [{"key": QUESTION, "value": {"stringValue": ANSWER}}]}}
+    assert "'k'" in str(check_content(private, [request(nested)]))
+    assert QUESTION not in str(check_content(private, [request(nested)]))
     assert read_spans([request({"stringValue": "x"})])[0]["attributes"] == {"k": "x", "n": "4711"}
 
 
 def test_the_name_of_the_agent_that_was_asked():
     spans = _good()
-    assert "expected 'Desk'" in str(_check(spans, agent="Desk").broken)
+    assert "not the configured name" in str(_check(spans, agent="Desk").broken)
     spans["agent"] = {
         **spans["agent"],
         "name": "invoke_agent Desk",
@@ -151,6 +155,12 @@ def test_mistakes_of_the_model_are_not_broken_traces():
     assert not _check(spans).broken
     del spans["registry"]
     assert "0 spans arrived" in str(_check(spans).broken)
+    # A call that was cancelled before it reached the registry.
+    spans = _good()
+    spans["late"] = _span("late", "execute_tool lookup", "code", attributes={"cuga.cancelled": True})
+    assert not _check(spans).broken
+    spans["tool"]["attributes"]["cuga.cancelled"] = True  # this one did reach it
+    assert not _check(spans).broken
     # A delegation that failed before its agent started.
     spans = _good()
     spans["wrong"] = _span("wrong", "execute_tool delegate_to_crm", "node", **FAILED)
@@ -163,6 +173,10 @@ def test_a_model_call_without_an_end_is_not_a_broken_trace():
     spans["late"] = _span("late", "chat m", "node", attributes=attributes)
     report = _check(spans)
     assert not report.broken and "no end" in report.model[0]
+    # But an answer needs one that ended.
+    spans["chat"]["attributes"]["cuga.end_unknown"] = True
+    assert "no model call that ended" in str(_check(spans).broken)
+    assert not _check(spans, answered=False).broken
 
 
 def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys):
@@ -186,6 +200,16 @@ def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys)
     for name in ("agent", "chat", "code"):
         spans[name]["attributes"] = {**spans[name]["attributes"], **private}
     del spans["chat"]["attributes"]["gen_ai.usage.input_tokens"]
+    spans["chat"]["name"] = "chat MODELNAME"
+    for number, parent in enumerate(("root", "", "gone")):  # in the counts, as a second root and as an orphan
+        for name in (
+            f"GET {QUESTION}",
+            f"execute_tool {QUESTION}",
+            f"invoke_agent {QUESTION}",
+            "chat MODELNAME",
+        ):
+            spans[f"{number}{name}"] = _span(f"{number}{name}", name, parent, **FAILED)
+    spans["extra"] = _span("extra", f"execute_tool {QUESTION}", "") | {"traceId": "other"}
     spans["code"] |= {"status": {"code": 2, "message": private["error"]}}
     sent = []
     for span in spans.values():
@@ -202,7 +226,7 @@ def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys)
     text = report.read_text()
     assert "no input tokens" in text and "content is off" in text and "1 x POST /stream" in text, text
     for shown in (text, capsys.readouterr().out):  # the log of the job is public too
-        for value in (*private.values(), *ANSWER.splitlines(), QUESTION, "sk-KEY"):
+        for value in (*private.values(), *ANSWER.splitlines(), QUESTION, "sk-KEY", "MODELNAME"):
             assert value not in shown, value
 
 

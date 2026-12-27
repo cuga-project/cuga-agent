@@ -2,7 +2,7 @@
 
 The check is a step of its own: the stability tests may fail a few times because of the model, a trace may not.
 The job uploads the logs of these tests, for everybody to read. So the traces stay out of that folder: only a report
-goes there, with names of spans, counts and problems, and no value of an attribute.
+goes there, with known operations, counts and problems, and no name of a span or value of an attribute.
 
     python tests/e2e/otel/stability_traces.py start env-file
     set -a; . ./env-file; set +a; pytest src/system_tests/e2e -m stability -n0
@@ -21,7 +21,7 @@ from collections import Counter
 from pathlib import Path
 
 from collector import OtelCollector
-from trace_rules import REGISTRY, Turn, check_content, check_tools, check_turns, read_spans
+from trace_rules import REGISTRY, Turn, check_content, check_tools, check_turns, counts, read_spans
 
 LOGS = Path(__file__).resolve().parents[3] / "src" / "system_tests" / "e2e" / "logs"
 FOLDER = Path(tempfile.gettempdir()) / "cuga-stability-traces"
@@ -95,7 +95,7 @@ def check() -> int:
                 f"{name}: the registry ran {sum(ran.values())} tools, but recorded {requests}"
             )
         lines.append(f"{name}: {len(some)} turns, {len(of_class)} spans, tools of the registry: {dict(ran)}")
-        lines += [f"    {n} x {span}" for span, n in Counter(s["name"] for s in of_class).items()]
+        lines += [f"    {n} x {operation}" for operation, n in counts(of_class).items()]
     received = [request for signal in ("traces", "metrics", "logs") for request in collector.requests(signal)]
     report.broken += check_content([text for turn in turns for text in turn.private], received)
 
