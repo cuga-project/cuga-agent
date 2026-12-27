@@ -19,6 +19,7 @@ import time
 
 import psutil
 import pytest
+import typer
 
 from cuga.cli import app_manager
 from cuga.cli import main as cli_main
@@ -350,11 +351,37 @@ def test_the_demo_server_is_started_with_a_limit_for_replies_that_are_still_open
 
     assert name == "demo" and "cuga.backend.server.main:app" in command
     limit = command[command.index("--timeout-graceful-shutdown") + 1]
-    assert float(limit) == app_manager.DEMO_GRACEFUL_SHUTDOWN_SECONDS > 0
+    assert float(limit) == app_manager.GRACEFUL_SHUTDOWN_SECONDS > 0
 
 
-def test_the_demo_server_is_given_longer_to_end_than_it_gives_its_open_replies():
-    # Its own shutdown runs after the replies' limit, and may take seconds.
+def test_the_registry_is_started_with_a_limit_for_requests_that_are_still_open():
+    # Without the limit a tool call that is still running holds the registry until it is killed, and the
+    # demo server, which is stopped after it, is told only then.
+    ((name, command),) = _started_by(lambda manager: manager.start_registry("127.0.0.1"))
+
+    assert (
+        name == "registry" and "cuga.backend.tools_env.registry.registry.api_registry_server:app" in command
+    )
+    limit = command[command.index("--timeout-graceful-shutdown") + 1]
+    assert float(limit) == app_manager.GRACEFUL_SHUTDOWN_SECONDS
+
+
+def test_the_registry_of_evaluate_is_started_with_the_limit_as_well(monkeypatch):
+    started = []
+    monkeypatch.setattr(cli_main, "run_direct_service", lambda name, command: started.append((name, command)))
+    monkeypatch.setattr(cli_main, "direct_processes", {})
+
+    with pytest.raises(typer.Exit):  # nothing was started, so there is no evaluation to wait for
+        cli_main.evaluate("cases.json", "results.json")
+
+    ((name, command),) = started
+    assert name == "registry"
+    limit = command[command.index("--timeout-graceful-shutdown") + 1]
+    assert float(limit) == app_manager.GRACEFUL_SHUTDOWN_SECONDS
+
+
+def test_a_server_is_given_longer_to_end_than_it_gives_its_open_requests():
+    # Its own shutdown runs after the limit of its open requests, and may take seconds.
     # A container is given ten seconds for its whole stop unless its deployment says otherwise: a server
     # that hangs is given up within that, so that the stop ends in `cuga start`'s own hands.
-    assert app_manager.DEMO_GRACEFUL_SHUTDOWN_SECONDS + 5 <= cli_main.PROCESS_STOP_TIMEOUT < 10
+    assert app_manager.GRACEFUL_SHUTDOWN_SECONDS + 5 <= cli_main.PROCESS_STOP_TIMEOUT < 10

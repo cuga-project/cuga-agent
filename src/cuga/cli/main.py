@@ -29,7 +29,7 @@ from cuga.backend.server.demo_manage_setup import (
     setup_demo_manage_config,
 )
 from cuga.backend.server.managed_mcp import ensure_managed_mcp_file_exists, get_managed_mcp_path
-from cuga.cli.app_manager import AppManager
+from cuga.cli.app_manager import GRACEFUL_SHUTDOWN_SECONDS, AppManager
 from cuga.cli.knowledge_cmds import knowledge_app
 
 instructions_manager = InstructionsManager()
@@ -414,7 +414,7 @@ def wait_for_registry_server(port: int, max_retries: int = None, retry_interval:
 
 
 # How long a service gets to shut down by itself once it is told to stop. The demo server's shutdown
-# runs in this time: uvicorn gives open connections DEMO_GRACEFUL_SHUTDOWN_SECONDS (app_manager.py),
+# runs in this time: uvicorn gives open connections GRACEFUL_SHUTDOWN_SECONDS (app_manager.py),
 # then the server closes what it holds, which may take seconds. A container gets ten seconds for its
 # whole stop unless its deployment says otherwise.
 PROCESS_STOP_TIMEOUT = 8.0
@@ -2543,6 +2543,8 @@ def evaluate(
                 "127.0.0.1",
                 "--port",
                 str(settings.server_ports.registry),
+                "--timeout-graceful-shutdown",
+                str(GRACEFUL_SHUTDOWN_SECONDS),
             ],
         )
 
