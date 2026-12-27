@@ -418,8 +418,15 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 
 [observability]
 # Experimental: native OpenTelemetry. "off" (default) or "otel" (requires: pip install cuga[otel]).
-# CUGA records no spans or metrics of its own yet; spans of libraries such as FastMCP are exported.
-# The registry process does not start native OTel yet, so the spans of the MCP tools called there are missing for now.
+# One turn is one trace: the HTTP request, agents, graph steps, model calls, code runs and tool calls, also those in
+# the registry process. After a pause for the user, the next turn is a new trace. Spans of libraries such as FastMCP
+# are exported too.
+# The server and the registry continue the trace of a caller that sends a W3C traceparent header.
+# E2B: nothing is recorded inside the sandbox; the registry records the tools that the code calls through it.
+# Not recorded: shell and file tools that run inside an execd sandbox, model calls that do not go through LangChain,
+# and a tool error that the tool returns as ordinary text (that call looks successful).
+# CugaAgent.stream() runs the agent in an asyncio task of its own while tracing is on (as with Langfuse): a context
+# variable that a tool sets is then not visible in the loop of the caller.
 # Spans of other tracing products (Langfuse, LangSmith, litellm) in the same process are exported too, so a
 # model call can appear twice. Unless capture_message_content (below) is on, CUGA's exporter removes from spans
 # the known attributes for prompts, answers, tool data and exception text, and the user data that these products
@@ -456,7 +463,10 @@ litellm_local_model_cost_map = true
 [observability.otel]
 service_name = "cuga"  # Wins over OTEL_SERVICE_NAME; a tracer provider set by the host application keeps its own
 metrics = true  # Set up metrics export. Metrics are not filtered (see tracing above)
-# Export prompts, answers, tool data and exception text. They can hold personal data.
+# Export prompts, answers, tool data, code and its output, and exception text. They can hold personal data.
+# In CUGA's own spans, values under a short list of credential names (such as api_key, password, authorization),
+# bearer tokens and passwords in URLs become "***". This is best effort: a credential under another name, or as
+# plain text, is sent.
 # Spans of libraries are then sent as the library wrote them. They can hold credentials that a caller passes in
 # the headers of a model call (seen with litellm's extra_headers).
 # Env: DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT

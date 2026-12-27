@@ -15,8 +15,16 @@ Four principles:
 
 1. CUGA does not change the code, the settings or the behavior of another library.
 2. With `capture_message_content` off, private text must not leave through CUGA's exporter, also not on the spans of libraries. The accepted exceptions are the known gaps below.
-3. With `capture_message_content` on, the spans of libraries leave as the library wrote them. CUGA is responsible for its own spans only.
+3. With `capture_message_content` on, the spans of libraries leave as the library wrote them. CUGA is responsible for its own spans only: it drops the content that a library adds to a span of CUGA, such as the response headers that LiteLLM writes on the active span.
 4. The metrics of a library belong to the developer of the application. CUGA does not filter them.
+
+## CUGA's own spans
+
+All tracing logic is in `src/cuga/backend/observability/otel/`. Other code imports only `hooks.py` (and `init_otel` and `flush_otel` to start and stop) and holds at most a decorator, a `with` line, one call, or a one-line fact such as "this code failed". It never asks whether tracing is on, and nothing is patched. `tests/unit/otel/test_hooks.py` checks the imports.
+
+- A new tool needs nothing: `counted_tool_call` records every tool.
+- A graph step that is an agent: add it to `AGENT_STEPS` in `langchain_handler.py`.
+- A new attribute with content (prompts, answers, tool data): add it to the content attributes in `export.py`, and write it only through the helpers in `spans.py`, which check `capture_message_content` and hide credentials.
 
 ## What to do
 
