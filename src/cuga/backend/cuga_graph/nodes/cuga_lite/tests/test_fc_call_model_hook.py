@@ -419,6 +419,61 @@ async def test_an_approval_message_names_the_arguments_of_a_call_made_under_an_a
 
 
 @pytest.mark.asyncio
+async def test_an_approval_message_names_only_a_call_that_the_block_runs(monkeypatch):
+    """With one tool per step the first call of a turn runs and the others are put off. The person who
+    approves the block reads the arguments of a call that it runs, never those of a call that was put off."""
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.policy, "enabled", True, raising=False)
+
+    async def send(note: str) -> str:
+        return note
+
+    async def send_report(to: str) -> str:
+        return to
+
+    match = _approval_match()
+    match.policy.required_tools = ["send"]
+    match.policy.approval_message = "Send {note}?"
+
+    async def asked(*calls):
+        response = AIMessage(
+            content="",
+            tool_calls=[
+                {"name": name, "args": args, "id": f"c{number}", "type": "tool_call"}
+                for number, (name, args) in enumerate(calls)
+            ],
+        )
+        with (
+            patch(
+                "cuga.backend.cuga_graph.policy.configurable.PolicyConfigurable.from_config",
+                return_value=_policy_system(match),
+            ),
+            patch(
+                "cuga.backend.cuga_graph.policy.configurable.PolicyConfigurable.create_context_from_state",
+                return_value=SimpleNamespace(user_input="q"),
+            ),
+        ):
+            cmd = await _turn(
+                _adapter(tools={"send": send, "send_report": send_report}),
+                _Model(response),
+                _state(),
+                {**FC, "cuga_lite_step_discipline": "one_tool_per_step"},
+            )
+        return cmd.update["script"], cmd.update["final_answer"]
+
+    # The check looks for a policy's tool in the text of the block, and finds "send" in "send_report".
+    # The call to `send` itself was put off: its note is not what the person approves.
+    script, text = await asked(("send_report", {"to": "dana"}), ("send", {"note": "hello"}))
+    assert "send" in script and "await send(" not in script
+    assert "Send {note}?" in text and "hello" not in text
+
+    # Two calls to the tool: the block runs the first, and that is the one the person is asked about.
+    script, text = await asked(("send", {"note": "first"}), ("send", {"note": "second"}))
+    assert "Send first?" in text and "second" not in text
+
+
+@pytest.mark.asyncio
 async def test_no_matching_policy_routes_to_the_sandbox(monkeypatch):
     from cuga.config import settings
 

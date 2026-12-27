@@ -35,6 +35,7 @@ from cuga.backend.cuga_graph.utils.surrogates import repair_message
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     FC_PENDING_KEY,
     plan_tool_calls,
+    planned_calls,
     replies_without_execution,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.prepare_node import create_prepare_tools_and_apps_node
@@ -867,8 +868,10 @@ class AgentGraphAdapter(CoreGraphAdapter):
                     content,
                     config,
                     ai_message=response,
-                    # The reply names an aliased tool by its alias, and a policy names the real tool.
-                    resolve_name=lambda issued: resolve_tool_names(issued, tools),
+                    # The person is asked about what the block runs, under the real tool names of the
+                    # plan. A call that was answered at planning time, such as one that step discipline
+                    # put off, is not shown.
+                    calls=planned_calls(tool_calls, plan),
                 )
                 if approval_cmd is not None:
                     approval_cmd.update[self.metadata_key] = {

@@ -33,6 +33,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     _tool_call_parts,
     fc_context_overlay,
     plan_tool_calls,
+    planned_calls,
     replies_from_execution,
     replies_without_execution,
 )
@@ -594,6 +595,42 @@ def test_a_name_the_resolver_cannot_place_is_answered_not_raised():
         plan[0]["reply"]["content"]
         == "Tool name 'x_deadbeef' could not be resolved: Tool name 'x' is ambiguous"
     )
+
+
+# ── the calls that a block makes ─────────────────────────────────────────────
+
+
+def test_the_calls_of_a_block_leave_out_what_was_answered_at_planning_time():
+    calls = [
+        _call("add", {"a": 1, "b": 2}, "c1"),
+        _call("nowhere", {"x": 1}, "c2"),
+        _call("add", '{"a": 3, "b": 4}', "c3"),  # the arguments as a provider's JSON text
+    ]
+
+    _, plan = plan_tool_calls(calls, [], _tools(add), one_per_step=False)
+    assert planned_calls(calls, plan) == [("add", {"a": 1, "b": 2}), ("add", {"a": 3, "b": 4})]
+
+    _, plan = plan_tool_calls(calls, [], _tools(add), one_per_step=True)
+    assert planned_calls(calls, plan) == [("add", {"a": 1, "b": 2})], "step discipline put the others off"
+
+
+def test_the_calls_of_a_block_carry_the_real_name_of_a_tool_called_under_an_alias():
+    from cuga.backend.cuga_graph.nodes.cuga_lite.bind_tools.tool_names import (
+        provider_safe_tool_name,
+        resolve_tool_names,
+    )
+
+    async def long_tool(n: int) -> int:
+        return n * 2
+
+    tools = _tools(**{LONG_NAME: long_tool})
+    calls = [_call(provider_safe_tool_name(LONG_NAME), {"n": 5}, "c1")]
+
+    _, plan = plan_tool_calls(
+        calls, [], tools, one_per_step=False, resolve_name=lambda issued: resolve_tool_names(issued, tools)
+    )
+
+    assert planned_calls(calls, plan) == [(LONG_NAME, {"n": 5})]
 
 
 @pytest.mark.asyncio

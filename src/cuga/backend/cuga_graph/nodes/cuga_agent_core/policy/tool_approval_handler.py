@@ -5,7 +5,7 @@ Shared by CugaLite and CugaSupervisor via :class:`CoreGraphAdapter` seams.
 
 import re
 import traceback
-from typing import Any, Callable, List, Optional, Sequence
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from langchain_core.messages import AIMessage
 from langgraph.graph import END
@@ -31,40 +31,22 @@ APPROVAL_CHECK_FAILED_MESSAGE = (
 )
 
 
-_ARGUMENT = re.compile(r"\{(\w+)\}")
+# Whatever stands between one pair of braces. Whether it is an argument's name is asked of the call, so a
+# name that is not a word, such as ``customer-id``, is found as well.
+_ARGUMENT = re.compile(r"\{([^{}]+)\}")
 
 
-def approval_text(
-    message: str,
-    ai_message: Optional[AIMessage],
-    tools: Sequence[str],
-    resolve_name: Optional[Callable[[str], str]] = None,
-) -> str:
-    """The policy's message for one call. A name in braces that is an argument of the one call the policy
-    names stands for that argument's value, so that a person reads what this very call will do. Any other
-    text in braces stays as it is, and so does the whole message when the turn holds no such call, or more
-    than one. A CodeAct turn holds none: its code is checked as text.
-
-    ``resolve_name`` gives the real tool for the name that the model issued. A tool whose name providers
-    reject is called under an alias, and a policy names the real tool."""
-
-    def real(name: Any) -> Any:
-        if resolve_name is None or not isinstance(name, str):
-            return name
-        try:
-            return resolve_name(name) or name
-        except Exception:  # an alias that could mean two tools: the turn answers that call itself
-            return name
-
-    calls = [
-        call
-        for call in (getattr(ai_message, "tool_calls", None) or [])
-        if "*" in tools or real(call.get("name")) in tools
-    ]
-    if len(calls) != 1:
+def approval_text(message: str, calls: Sequence[Tuple[str, Mapping[str, Any]]], tools: Sequence[str]) -> str:
+    """The policy's message for one call. ``calls`` are the calls that the code makes, each as the real
+    tool's name and its arguments. A name in braces that is an argument of the one call the policy names
+    stands for that argument's value, so that a person reads what this very call will do. Any other text
+    in braces stays as it is, and so does the whole message when the code makes no such call, or more than
+    one. A CodeAct turn gives no calls: its code is checked as text."""
+    named = [args for name, args in calls if "*" in tools or name in tools]
+    if len(named) != 1:
         return message
-    args = calls[0].get("args") or {}
-    return _ARGUMENT.sub(lambda named: str(args.get(named.group(1), named.group(0))), message)
+    args = named[0]
+    return _ARGUMENT.sub(lambda braces: str(args.get(braces.group(1), braces.group(0))), message)
 
 
 class ToolApprovalHandler:
@@ -166,7 +148,7 @@ class ToolApprovalHandler:
         config: dict = None,
         *,
         ai_message: Optional[AIMessage] = None,
-        resolve_name: Optional[Callable[[str], str]] = None,
+        calls: Sequence[Tuple[str, Mapping[str, Any]]] = (),
     ) -> Optional[Command]:
         """Check if code requires approval and create an interrupt if needed.
 
@@ -174,9 +156,10 @@ class ToolApprovalHandler:
         default is a text message carrying ``content``. A function-calling turn
         passes its own ``AIMessage`` so the ``tool_calls`` survive the pause.
 
-        ``resolve_name`` gives the real tool for the name of a call in ``ai_message``,
-        which may be a provider-safe alias. The approval message needs it to find
-        the call that the policy names.
+        ``calls`` are the calls that ``code`` makes, each as the real tool's name
+        and its arguments. A function-calling turn knows them from its plan, and
+        the approval message names the arguments of the one that the policy names.
+        A call of the turn that does not run is not among them.
 
         Fails closed: when the check itself fails (the policy store errors, or the
         check raises) the code is not run unapproved; the run pauses for approval
@@ -249,9 +232,8 @@ class ToolApprovalHandler:
                 "required_apps": policy.required_apps,
                 "approval_message": approval_text(
                     policy.approval_message or "This tool requires your approval before execution.",
-                    ai_message,
+                    calls,
                     policy.required_tools,
-                    resolve_name,
                 ),
                 "show_code_preview": policy.show_code_preview,
             },
