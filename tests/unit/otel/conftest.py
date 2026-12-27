@@ -141,7 +141,9 @@ while line := requests.readline():
         os.chdir(request["cwd"])
         set_env(request["env"])
         signal.alarm(180)
-        exec(request["code"], {"__name__": "__main__"})  # its own names only: a missing import must fail
+        # A new __main__, as that of ``python -c``: a name that only this loop has must be missing in the code.
+        sys.modules["__main__"] = main = type(sys)("__main__")
+        exec(request["code"], main.__dict__)
         break
 """
 
