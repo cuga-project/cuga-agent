@@ -309,6 +309,9 @@ def test_the_cut_comes_after_the_redaction():
         ('token: typing.Optional[str]="SECRET"', 'token: typing.Optional[str]="***"'),
         ('password: Password = "SECRET"', "password: ***"),
         ("password: str = None", "password: str = None"),
+        ("password: SECRET=None", "password: ***"),
+        ("token: SECRET = true", "token: ***"),
+        ("api_key: SECRET=null&x=1", "api_key: ***&x=1"),
     ],
 )
 def test_a_value_that_looks_like_a_type(text, expected):
@@ -325,3 +328,8 @@ def test_a_text_that_another_library_cut_is_cleaned():
                 marker if not size else "...[truncated]"
             )
             assert not size or len(found) <= size
+        # As in any other text: a cut login, a character that cannot be exported, and the limit.
+        assert clean_again("see https://user:SECRET" + marker) == "see https://***" + marker
+        assert clean_again("a\ud800" + marker) == "a?" + marker
+        found = clean_again("y" * 3 * MAX_WORK + marker)
+        assert len(found) < 2 * MAX_WORK + 50 and found.endswith(TOO_LARGE)

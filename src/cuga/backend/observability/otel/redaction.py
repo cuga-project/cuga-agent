@@ -82,10 +82,10 @@ def is_credential_name(name: Any) -> bool:
 
 def _hide_value(match: re.Match[str]) -> str:
     value = match["value"]
-    if _NOT_A_SECRET.fullmatch(value):
-        return match[0]
     if (hint := match["type"]) and not _TYPE_WORDS.issuperset(re.findall(r"\w+", hint)):
         return match[0][: match.start("type") - match.start()] + REDACTED
+    if _NOT_A_SECRET.fullmatch(value):
+        return match[0]
     # Keep the quotes: the text stays readable as JSON or Python.
     quote = re.match(r"""\\*["']+""", value)
     closed = quote and len(value) >= 2 * len(quote[0]) and value.endswith(quote[0])
@@ -112,17 +112,17 @@ class _Cleaner:
         self.parents: set[int] = set()
 
     def text(self, text: str) -> str:
-        for marker in (TOO_LARGE, TRUNCATION_MARKER) if self.again else ():
-            if text.endswith(
-                marker
-            ):  # the marker would look like a part of a value that is cut in the middle
-                self.left -= len(text)
-                return truncate(redact_text(text.removesuffix(marker)) + marker, self.max_length)
+        marker = ""
+        if self.again:  # the marker would look like a part of a value that is cut in the middle
+            marker = next((m for m in (TOO_LARGE, TRUNCATION_MARKER) if text.endswith(m)), "")
+            text = text.removesuffix(marker)
         left, self.left = max(self.left, 0), self.left - len(text)
         # A character that UTF-8 cannot encode (a lone surrogate) would make the exporter drop the whole batch.
         start = redact_text(text[:left].encode("utf-8", "replace").decode("utf-8"))
         if len(text) > left:
-            start = _CUT_SECRET.sub(REDACTED, start) + TOO_LARGE
+            marker = TOO_LARGE
+        if marker:
+            start = _CUT_SECRET.sub(REDACTED, start) + marker
         return truncate(start, self.max_length)
 
     def value(self, value: Any, name: Any = None) -> Any:
