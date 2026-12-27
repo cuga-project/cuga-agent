@@ -17,6 +17,8 @@ from typing import Any, Callable, Optional
 
 from pydantic import BaseModel
 
+from cuga.backend.observability.otel.hooks import keep_trace
+
 BACKTICK_PATTERN = r"```python(.*?)```"
 
 
@@ -148,7 +150,7 @@ def make_tool_awaitable(func: Callable[..., Any]) -> Callable[..., Any]:
 
     async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
         loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(None, lambda: func(*args, **kwargs))
+        result = await loop.run_in_executor(None, keep_trace(lambda: func(*args, **kwargs)))
 
         if isinstance(result, BaseModel):
             return result.model_dump()

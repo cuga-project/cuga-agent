@@ -28,6 +28,8 @@ _REPAUSED = object()
 class ACPPermissionPause(BaseException):
     """Typed control signal carrying only checkpoint-safe permission metadata."""
 
+    traced_as_pause = True  # not an error
+
     def __init__(self, pending_id: str, agent_name: str, request: SafePermissionRequest) -> None:
         super().__init__("ACP delegation is waiting for permission")
         self.pending_id = pending_id

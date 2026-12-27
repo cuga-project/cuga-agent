@@ -17,6 +17,7 @@ from .native import NativeSandboxExecutor
 from .base_executor import BaseExecutor, BlockPause, CodeExecutionTimeout, RemoteExecutor
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import ExecutionPlan
 from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import ToolCallTracker, counted_tool_call
+from cuga.backend.observability.otel.hooks import code_failed, code_runs_in, traced_code
 
 
 def _skills_enabled_for_run(state: AgentState | None) -> bool:
@@ -114,6 +115,7 @@ class CodeExecutor:
         return cls._native_executor
 
     @classmethod
+    @traced_code
     async def eval_with_tools_async(
         cls,
         code: str,
@@ -165,7 +167,7 @@ class CodeExecutor:
         # are variables from earlier blocks and must not be counted or made
         # awaitable. Names starting with '_' are internal injections.
         _locals = {
-            key: counted_tool_call(value)
+            key: counted_tool_call(value, key)
             if inspect.iscoroutinefunction(value) and not key.startswith('_')
             else value
             for key, value in _locals.items()
@@ -236,6 +238,7 @@ class CodeExecutor:
                 mode = 'local'
                 forced_local = True
 
+        code_runs_in(mode)
         # INFO only under execd, where the route is worth seeing; every local block would flood the log.
         logger.log(
             "INFO" if mode == 'execd' else "DEBUG",
@@ -251,6 +254,7 @@ class CodeExecutor:
         try:
             SecurityValidator.validate_imports(code)
         except CodeSyntaxError as e:
+            code_failed(e)
             executor = cls._get_local_executor()
             return executor.format_error(e), {}
 
@@ -314,6 +318,7 @@ class CodeExecutor:
         except Exception as e:
             if isinstance(e, CodeExecutionTimeout):
                 raise
+            code_failed(e)
             executor = cls._get_local_executor()
             available_tools = [
                 name for name, value in _locals.items() if callable(value) and not name.startswith('_')

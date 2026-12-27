@@ -340,7 +340,7 @@ def fc_context_overlay(
 
     overlay: Dict[str, Any] = {FC_KEEP_KEY: fc_keep, FC_OK_KEY: _ok, FC_FAILED_KEY: _failed}
     lookup = {
-        e["target"]: counted_tool_call(tools_context[e["target"]])
+        e["target"]: counted_tool_call(tools_context[e["target"]], e["target"])
         for e in plan
         if e.get("lookup") and e.get("target") in tools_context
     }

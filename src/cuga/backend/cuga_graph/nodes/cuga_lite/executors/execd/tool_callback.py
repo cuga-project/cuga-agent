@@ -275,7 +275,7 @@ async def _run_tool_call(
 
     t0 = time.monotonic()
     try:
-        result = await asyncio.create_task(_invoke(), context=block.context)
+        result = await asyncio.create_task(_invoke(), context=block.context.copy())
     except asyncio.CancelledError:
         raise
     except Exception as exc:

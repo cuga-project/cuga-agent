@@ -26,6 +26,7 @@ from loguru import logger
 
 from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.arguments import merge_tool_call_args
 from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.pagination_audit import describe_pagination
+from cuga.backend.observability.otel.hooks import call_tool
 
 _tool_calls_context: contextvars.ContextVar[List[Dict[str, Any]]] = contextvars.ContextVar(
     "tool_calls", default=None
@@ -540,7 +541,7 @@ def thread_budget_exhausted(used: int) -> bool:
     return bool(max_per_thread) and used >= max_per_thread
 
 
-def counted_tool_call(awaitable_func: Callable[..., Any]) -> Callable[..., Any]:
+def counted_tool_call(awaitable_func: Callable[..., Any], name: Optional[str] = None) -> Callable[..., Any]:
     """Charge one budget unit per call of an already-awaitable tool function.
 
     ``call_api`` is only the choke point for registry-routed calls. Tools the
@@ -579,7 +580,7 @@ def counted_tool_call(awaitable_func: Callable[..., Any]) -> Callable[..., Any]:
             ToolCallTracker.enforce_call_budget()
             # Suppress only the body's own inner call_api, nothing deeper.
             _counting_tool_call_context.set(True)
-            return await awaitable_func(*args, **kwargs)
+            return await call_tool(name, awaitable_func, args, kwargs)
         finally:
             _counting_tool_call_context.set(outer_nested)
 

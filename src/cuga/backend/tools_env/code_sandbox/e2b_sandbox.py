@@ -16,6 +16,7 @@ import langfuse as langfuse_api
 from loguru import logger
 
 from cuga.backend.observability.langfuse_sdk import setting_on as langfuse_setting_on
+from cuga.backend.observability.otel.hooks import code_failed
 from cuga.config import settings
 
 
@@ -867,6 +868,7 @@ async def execute_code_in_e2b(
 
         # Check for execution errors
         if execution.error:
+            code_failed(execution.error.name)
             error_msg = f"E2B execution error: {execution.error.name} - {execution.error.value}"
             logger.error(error_msg)
             # Include stderr if available
@@ -892,6 +894,7 @@ async def execute_code_in_e2b(
         return stdout_output
 
     except Exception as e:
+        code_failed(e)
         error_msg = f"E2B sandbox execution failed: {e}"
         logger.error(error_msg)
         import traceback
