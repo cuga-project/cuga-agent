@@ -631,6 +631,29 @@ async def main():
             await run_.identify(name, stored)
         assert (found := seen()) == [expected], found
 
+    # Nothing in a stored configuration can break a turn.
+    for number, config in enumerate(({"agent": "Sales"}, {"agent": ["x"]}, {"agent": {"name": {"x": 1}}}, ["x"], "x")):
+        await draft(config, f"bad-{number}")
+        await run(f"bad-{number}", graph(None))
+        ((name, agent_name, agent_id, _),) = seen()
+        assert (name, agent_name, agent_id) == ("invoke_agent", None, f"bad-{number}"), config
+
+    # The server records the agent before its checks, and again when they replaced the graph.
+    loads, load = [], config_store.load_config
+    async def counted(*args):
+        loads.append(args)
+        return await load(*args)
+    config_store.load_config = counted
+    @hooks.traced_stream
+    async def refreshed(query, thread_id):
+        for version in ("1", "1", "2"):
+            await hooks.server_agent("sales", graph(version))
+        yield "x"
+    async for _ in refreshed("x", "t"):
+        pass
+    assert (found := seen()) == [("invoke_agent Sales two", "Sales two", "sales", "2")], found
+    assert loads == [("1", "sales"), ("2", "sales")], loads
+
     async def broken(*args):
         raise OSError("SECRET")
     config_store.load_config = broken
@@ -784,11 +807,13 @@ def post(app, path="/stream"):
 def ours():
     return {s.name for s in recorded() if s.instrumentation_scope.name == "cuga"}
 
-def around(app, *, kind=SpanKind.INTERNAL, ended=False):  # a host with a span of its own around the call
+HTTP = {"http.request.method": "POST"}
+
+def around(app, *, kind=SpanKind.INTERNAL, ended=False, attributes=None):  # a host with a span of its own around the call
     async def call(scope, receive, send):
         if scope["type"] != "http":
             return await app(scope, receive, send)
-        with host.start_as_current_span("host", kind=kind) as span:
+        with host.start_as_current_span("host", kind=kind, attributes=attributes) as span:
             if ended:
                 span.end()
             await app(scope, receive, send)
@@ -813,7 +838,7 @@ for app, path, name in (
     (instrumented(cuga()), "/stream", "POST /stream"),
     (instrumented(mounted(cuga())), "/api/cuga/stream", "POST /api/cuga"),
     (instrumented(both), "/api/cuga/stream", None),
-    (around(cuga(), kind=SpanKind.SERVER), "/stream", "host"),
+    (around(cuga(), kind=SpanKind.SERVER, attributes=HTTP), "/stream", "host"),
 ):
     post(app, path)
     assert ours() == {"invoke_agent"}, (ours(), path, name)
@@ -821,7 +846,7 @@ for app, path, name in (
     assert above.instrumentation_scope.name != "cuga" and name in (None, above.name), above.name
     assert not [k for s in recorded() if s.instrumentation_scope.name != "cuga" for k in s.attributes if "cuga" in k]
     if name == "host":
-        assert not above.attributes and not above.events and above.status.status_code.name == "UNSET"
+        assert dict(above.attributes) == HTTP and not above.events and above.status.status_code.name == "UNSET"
     else:  # the instrumentation continues the trace of the caller, and so does the agent
         servers = [s for s in recorded() if s.kind.name == "SERVER"]
         assert [f"{s.parent.span_id:016x}" for s in servers] == [CALLER[1]]
@@ -846,7 +871,10 @@ post(mounted(cuga()), "/api/cuga/stream")
 assert f"{request().parent.span_id:016x}" == CALLER[1]
 post(around(cuga()))
 assert request().parent.span_id == one("host").context.span_id
-post(around(cuga(), kind=SpanKind.SERVER, ended=True))  # nobody records the request any more
+# A server span for something else: FastMCP opens one for "tools/call" and can call the application in the process.
+post(around(cuga(), kind=SpanKind.SERVER, attributes={"rpc.system": "mcp"}))
+assert request().parent.span_id == one("host").context.span_id and request().attributes["http.response.status_code"] == 200
+post(around(cuga(), kind=SpanKind.SERVER, ended=True, attributes=HTTP))  # nobody records the request any more
 request()
 
 def extracted(app):  # a host that only takes over the header: its span is that of the caller

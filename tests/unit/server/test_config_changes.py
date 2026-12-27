@@ -776,3 +776,24 @@ async def test_failed_read_after_legitimate_cancellation_does_not_overwrite_memo
     assert any("Could not read conversation state" in chunk for chunk in chunks)
     assert saved == {}
     assert seen == []
+
+
+# --- event_stream: which agent the trace shows -----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_trace_shows_the_agent_before_the_checks_and_the_graph_that_runs(monkeypatch):
+    recorded = AsyncMock()
+    monkeypatch.setattr(main_mod, "server_agent", recorded)
+    graph = MagicMock()
+    graph.aget_state = AsyncMock(return_value=_completed_checkpoint(OLD))
+    old, new = _event_stream_agent(graph, OLD), _event_stream_agent(graph, NEW)
+    await _run_event_stream(
+        monkeypatch, old, saved={}, stored_config={"tools": []}, stored_version="5", refreshed_agent=new
+    )
+    assert [call.args for call in recorded.await_args_list] == [("sales-east", old), ("sales-east", new)]
+
+    recorded.reset_mock()  # a turn that ends in the checks
+    chunks = await _run_event_stream(monkeypatch, old, saved={}, store_error=OSError("x"))
+    assert "Could not verify" in "".join(chunks)
+    assert [call.args for call in recorded.await_args_list] == [("sales-east", old)]

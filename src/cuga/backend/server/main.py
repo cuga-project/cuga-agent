@@ -2162,6 +2162,7 @@ async def event_stream(
 
     retain_runtime(run_agent)
     runtime_agent_id = agent_id or app_state.agent_id
+    await server_agent(runtime_agent_id, run_agent)
     thread_id = _canonical_thread_id(thread_id or str(uuid.uuid4()))
     try:
         await _assert_run_thread_access(thread_id, user_id, runtime_agent_id, create=claim_owner)
@@ -2277,7 +2278,7 @@ async def event_stream(
     for notice in config_notices:
         yield notice
 
-    await server_agent(runtime_agent_id, run_agent)
+    await server_agent(runtime_agent_id, run_agent)  # the checks above can replace the graph
     if local_state:
         config_version = getattr(run_agent, "_checkpoint_config_version", None)
         fingerprint = getattr(run_agent, "_config_fingerprint", None)

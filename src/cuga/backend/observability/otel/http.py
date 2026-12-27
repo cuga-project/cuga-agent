@@ -42,10 +42,12 @@ def _is_of_this_request(span: Any) -> bool:
     """
     if not span.is_recording():
         return False
-    kind, attributes = getattr(span, "kind", None), getattr(span, "attributes", None) or {}
-    # The instrumentation of a mounted app has the kind INTERNAL when that of the host is around it.
-    described = "http.request.method" in attributes or "http.method" in attributes
-    return kind is SpanKind.SERVER or (kind is SpanKind.INTERNAL and described)
+    attributes = getattr(span, "attributes", None) or {}
+    # The instrumentation of a mounted app has the kind INTERNAL when that of the host is around it. The kind SERVER
+    # is not enough: FastMCP opens such a span for a tool, and can call the application in the same process.
+    return getattr(span, "kind", None) in (SpanKind.SERVER, SpanKind.INTERNAL) and (
+        "http.request.method" in attributes or "http.method" in attributes
+    )
 
 
 @safe

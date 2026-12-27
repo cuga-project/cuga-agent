@@ -141,7 +141,7 @@ while line := requests.readline():
         os.chdir(request["cwd"])
         set_env(request["env"])
         signal.alarm(180)
-        exec(request["code"])
+        exec(request["code"], {"__name__": "__main__"})  # its own names only: a missing import must fail
         break
 """
 

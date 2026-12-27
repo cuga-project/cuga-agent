@@ -61,6 +61,7 @@ class Run:
     thread_id: str | None = None  # an agent: its own thread
     metric: dict[str, Any] = field(default_factory=dict)
     entry: str | None = None  # an agent: how the run was started
+    stored: tuple[str, str | None] | None = None  # an agent of the server: its ID and configuration version
     failure: BaseException | str | None = None  # reported by the code itself, without raising
     failure_message: Any = None
     started: float = field(default_factory=time.perf_counter)
@@ -559,9 +560,12 @@ async def _identify(run: Run, agent_id: str, version: str | None) -> None:
     """The ID of an agent of the server, and the name and version in its stored configuration.
 
     The only place that reads these values. ``version``: the one that the running agent was built from, also while a
-    newer one is published. None: a draft.
+    newer one is published. None: a draft. Whatever the configuration holds, the turn goes on.
     """
     agent_id = agent_id.removesuffix("--draft")
+    if run.stored == (agent_id, version):
+        return
+    run.stored = agent_id, version
     run.span.set_attribute(semconv.CUGA_AGENT_ID, agent_id)
     try:
         from cuga.backend.server.config_store import load_config, load_draft
@@ -569,12 +573,11 @@ async def _identify(run: Run, agent_id: str, version: str | None) -> None:
         config = await load_draft(agent_id) if version is None else None
         if not config:  # a draft that is not saved yet runs the published configuration
             config, _ = await load_config(version, agent_id)
+        if config:
+            run.span.set_attribute(semconv.CUGA_AGENT_CONFIG_VERSION, version or "draft")
+            _set_agent_name(run, (config.get("agent") or {}).get("name"))
     except Exception as e:
         logger.warning(f"Native OTel: the configuration of the agent is not known: {type(e).__name__}")
-        return
-    if config:
-        run.span.set_attribute(semconv.CUGA_AGENT_CONFIG_VERSION, version or "draft")
-        _set_agent_name(run, (config.get("agent") or {}).get("name"))
 
 
 async def server_agent(agent_id: str, graph: Any) -> None:
