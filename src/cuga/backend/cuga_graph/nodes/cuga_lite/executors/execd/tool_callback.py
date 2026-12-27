@@ -41,6 +41,7 @@ from typing import Any, AsyncIterator, Optional
 
 from loguru import logger
 
+from cuga.backend.observability.otel.hooks import tool_call_context
 from cuga.config import settings
 
 from ..common.pause_gate import BlockStopping, PauseGate, can_pause
@@ -275,7 +276,7 @@ async def _run_tool_call(
 
     t0 = time.monotonic()
     try:
-        result = await asyncio.create_task(_invoke(), context=block.context.copy())
+        result = await asyncio.create_task(_invoke(), context=tool_call_context(block.context))
     except asyncio.CancelledError:
         raise
     except Exception as exc:

@@ -380,6 +380,122 @@ for name in ("get_tracer", "_reported_error", "_record_duration"):
     )
 
 
+@pytest.mark.parametrize("capture", [False, True])
+def test_odd_values_do_not_lose_a_span(run_traced, capture):
+    run_traced(
+        """
+import pandas
+
+class NoText:
+    def __repr__(self):
+        raise RuntimeError("no text")
+class NoAttributes:
+    def __getattr__(self, name):
+        raise RuntimeError("no attributes")
+class OddError(Exception):
+    def __str__(self):
+        raise RuntimeError("no text")
+    def __getattr__(self, name):
+        raise RuntimeError("no attributes")
+
+table = pandas.DataFrame({"a": [1, 2]})
+loop = {}
+loop["loop"] = loop
+values = {
+    "NoText": NoText(), "attributes": NoAttributes(), "loop": loop, "nested": {"x": [NoText()]},
+    "keys": {NoText(): 1}, "surrogate": "\\ud800", "number": 10**400, "generator": (i for i in "x"),
+    "nan": float("nan"), "table": table, "class": NoText, "status": {"status": table},
+}
+errors = {"table": {"error": table}, "text": {"error": NoText()}, "message": {"status": "exception", "message": NoText()}}
+
+async def call(value, *args):
+    async def tool(argument=None):
+        return value
+    memory.clear()
+    assert await hooks.call_tool("tool", tool, args, {}) is value
+    return one("execute_tool tool").status.status_code.name
+
+async def main():
+    for label, value in values.items():
+        assert await call(value) == "UNSET" and await call(1, value) == "UNSET", label
+    for label, value in errors.items():
+        assert await call(value) == "ERROR", label
+
+    async def fail():
+        raise OddError()
+    memory.clear()
+    try:
+        await hooks.call_tool("fails", fail, (), {})
+    except OddError:
+        pass
+    failed = one("execute_tool fails")
+    assert failed.status.status_code.name == "ERROR" and failed.attributes["error.type"] == "OddError"
+
+asyncio.run(main())
+assert [p.count for p in points("gen_ai.execute_tool.duration") if p.attributes["gen_ai.tool.name"] == "fails"] == [1]
+""",
+        capture=capture,
+    )
+
+
+def test_a_broken_log_pipeline_of_the_host_does_not_change_the_span(run_executor):
+    run_executor(
+        """
+from opentelemetry._logs import set_logger_provider
+from opentelemetry.sdk._logs import LoggerProvider
+
+logger_provider = LoggerProvider()
+class Broken:
+    def on_emit(self, record):
+        raise RuntimeError("the log pipeline is broken")
+    def shutdown(self): pass
+    def force_flush(self, timeout_millis=0): return True
+logger_provider.add_log_record_processor(Broken())
+set_logger_provider(logger_provider)
+
+async def fail():
+    raise ValueError()
+asyncio.run(execute("await fail()", fail=fail))
+assert status("execute_tool fail") == ("ERROR", "ValueError")
+assert one("execute_tool fail").events[0].name == "exception"
+counts = {p.attributes["gen_ai.tool.name"]: p.attributes["error.type"] for p in points("gen_ai.execute_tool.duration")}
+assert counts == {"fail": "ValueError", "execute_code": "ValueError"}, counts
+"""
+    )
+
+
+@pytest.mark.parametrize("tracing", ["off", "otel"])
+def test_the_context_of_tool_calls_from_a_sandbox(run_python, otel_on, tracing):
+    run_python(
+        f"tracing = {tracing!r}"
+        + """
+import asyncio, contextvars
+from cuga.backend.cuga_graph.nodes.cuga_lite.executors.execd import tool_callback
+from cuga.backend.observability.otel.bootstrap import init_otel
+
+assert init_otel() is (tracing == "otel")
+variable = contextvars.ContextVar("variable", default="unset")
+
+async def set_it():
+    variable.set("set")
+async def read_it():
+    return variable.get()
+
+async def main():
+    async with tool_callback.registered_block({"set_it": set_it, "read_it": read_it}, "thread", 60) as block:
+        async def call(name):
+            _, payload = await tool_callback.handle_call({"block": block.block_id, "token": block.token, "name": name})
+            return payload["result"]
+        await call("set_it")
+        return await call("read_it")
+
+# Off: one tool sees what another one set, as before tracing existed.
+assert asyncio.run(main()) == ("set" if tracing == "off" else "unset")
+""",
+        {**otel_on, "DYNACONF_OBSERVABILITY__TRACING": tracing},
+    )
+
+
 def test_a_failed_tool_is_also_a_log_record(run_executor):
     run_executor(
         """

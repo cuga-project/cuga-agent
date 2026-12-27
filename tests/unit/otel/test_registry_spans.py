@@ -14,6 +14,7 @@ from cuga.backend.tools_env.registry.registry import api_registry_server
 from cuga.backend.tools_env.registry.utils import api_utils
 
 class Tools:
+    server_by_tool, trm_tools = {"app_lookup": "app"}, {}
     result = [TextContent(type="text", text='{"found": 1}')]
 
     async def call_tool(self, *args, **kwargs):
@@ -61,7 +62,7 @@ async def main():
 asyncio.run(main())
 ids = [f"{one(n).context.span_id:016x}" for n in ("execute_tool lookup", "invoke_agent CugaAgent")]
 assert "traceparent" not in sent[0] and "x-cuga-tool-span" not in sent[0]
-assert sent[1]["traceparent"].split("-")[2] == ids[0] and sent[1]["x-cuga-tool-span"] == "1"
+assert sent[1]["traceparent"].split("-")[2] == ids[0] and sent[1]["x-cuga-tool-span"] == "lookup"
 assert sent[2]["traceparent"].split("-")[2] == ids[1] and "x-cuga-tool-span" not in sent[2]
 assert api_utils._CALL_HEADERS == {"accept": "application/json", "Content-Type": "application/json"}
 """
@@ -156,10 +157,43 @@ async def endpoint(request):
 (middleware,) = [m for m in api_registry_server.app.user_middleware if m.cls is hooks.RequestSpans]
 app = Starlette(routes=[Route("/functions/call", endpoint, methods=["POST"])], middleware=[middleware])
 client = TestClient(app)
-client.post("/functions/call", headers={"x-cuga-tool-span": "1"})
-assert tree() == {"POST /functions/call": None}, tree()
-memory.clear()
-client.post("/functions/call", headers={"x-cuga-tool-span": "x"})
-assert tree() == {"execute_tool app_lookup": "POST /functions/call", "POST /functions/call": None}, tree()
+state = {"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", "tracestate": "a=SECRET"}
+client.post("/functions/call", headers={"x-cuga-tool-span": "app_lookup", **state})
+request = one("POST /functions/call")
+assert set(tree()) == {"POST /functions/call"} and request.parent.trace_id == request.context.trace_id
+assert not request.context.trace_state  # code in a sandbox can write any text there
+# A tool of CUGA that calls another tool of the registry: that is a second tool call.
+for other in ("some_tool", ""):
+    memory.clear()
+    client.post("/functions/call", headers={"x-cuga-tool-span": other})
+    assert tree() == {"execute_tool app_lookup": "POST /functions/call", "POST /functions/call": None}, tree()
 """
+    )
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_a_name_that_the_registry_does_not_have_is_not_recorded(run_traced, capture):
+    run_traced(
+        REGISTRY
+        + """
+Tools.result = Exception("not found")
+for call_result in (
+    registry.call_function("SECRET", "SECRET text", {}), registry.call_function("SECRET", function_name="SECRET", arguments={})
+):
+    try:
+        asyncio.run(call_result)
+    except Exception:
+        pass
+Tools.server_by_tool = None  # a registry that is not ready
+try:
+    asyncio.run(call())
+except Exception:
+    pass
+unknown = [s for s in recorded() if s.name == "execute_tool unknown_tool"]
+assert len(unknown) == 3 and unknown[0].attributes["gen_ai.tool.name"] == "unknown_tool"
+assert {p.attributes["gen_ai.tool.name"] for p in points("gen_ai.execute_tool.duration")} == {"unknown_tool"}
+names = [(s.name, s.attributes.get("gen_ai.tool.name")) for s in recorded()]
+assert "SECRET" not in str(names)
+""",
+        capture=capture,
     )

@@ -264,8 +264,48 @@ async def main():
     await asyncio.gather(task, return_exceptions=True)
 
 asyncio.run(main())
-for name in ("chat c", "cuga.node step"):  # LangChain reports no end for this model call
-    assert one(name).attributes["cuga.cancelled"] is True and one(name).status.status_code.name == "UNSET", name
+step, chat = one("cuga.node step"), one("chat c")
+assert step.attributes["cuga.cancelled"] is True and step.status.status_code.name == "UNSET"
+assert chat.attributes["cuga.end_unknown"] is True and "cuga.cancelled" not in chat.attributes
+"""
+    )
+
+
+def test_a_model_call_whose_end_nobody_reports(run_graph):
+    run_graph(
+        """
+class Slow(Model):
+    async def _agenerate(self, *args, **kwargs):
+        await asyncio.sleep(60)
+
+late = []
+class Background(Model):
+    async def _agenerate(self, *args, **kwargs):
+        await asyncio.sleep(0.3)
+        return self._generate(None)
+
+async def step(state):
+    try:
+        await asyncio.wait_for(Slow(model="timeout").ainvoke("x"), 0.05)
+    except TimeoutError:
+        pass
+    late.append(asyncio.create_task(Background(model="background").ainvoke("x")))
+    await asyncio.sleep(0.1)
+    return {}
+
+async def main():
+    with hooks.agent_run("cuga.invoke", "x", "t"):
+        await graph(step=step).ainvoke({"log": []})
+    (answer,) = await asyncio.gather(*late)
+    assert "TEXT-ANSWER" in answer.content
+
+asyncio.run(main())
+for name in ("chat timeout", "chat background"):
+    attributes = one(name).attributes
+    assert attributes["cuga.end_unknown"] is True and "cuga.cancelled" not in attributes, name
+    assert "gen_ai.usage.output_tokens" not in attributes
+assert not points("gen_ai.client.inference.duration") and not points("gen_ai.client.inference.operation.output_tokens")
+assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 """
     )
 

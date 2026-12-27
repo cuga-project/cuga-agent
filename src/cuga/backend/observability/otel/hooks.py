@@ -10,32 +10,17 @@ import functools
 import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
+from contextvars import Context
 from typing import Any
 
 from cuga.backend.observability.otel.facade import is_enabled
-from cuga.backend.observability.otel.http import REGISTRY_ROUTES, SERVER_ROUTES, RequestSpans
-
-__all__ = [
-    "NO_AGENT_RUN",
-    "REGISTRY_ROUTES",
-    "RequestSpans",
-    "SERVER_ROUTES",
-    "agent_run",
-    "call_tool",
-    "code_failed",
-    "code_outcome",
-    "code_runs_in",
-    "is_enabled",
-    "keep_trace",
-    "sandbox_trace_header",
-    "trace_headers",
-    "traced_code",
-    "traced_registry_call",
-    "traced_stream",
-]
 
 # The namespace that function calling builds for its own block (see fc_actions.py).
 _FUNCTION_CALLING_KEY = "_fc_ok"
+
+# Only these requests get a span: they start agent work or call a tool.
+SERVER_ROUTES = frozenset({"/stream", "/run", "/extension/agent_query", "/a2a", "/"})  # the last two: A2A
+REGISTRY_ROUTES = frozenset({"/functions/call"})
 
 
 def call_tool(
@@ -44,9 +29,9 @@ def call_tool(
     """Call a tool, as one ``execute_tool`` span. Without a name it is not a tool call, and gets no span."""
     if name is None or not is_enabled():
         return call(*args, **kwargs)
-    from cuga.backend.observability.otel.spans import run_tool
+    from cuga.backend.observability.otel.spans import named_arguments, run_tool
 
-    return run_tool(name, call, args, kwargs)
+    return run_tool(name, lambda: call(*args, **kwargs), lambda: named_arguments(call, args, kwargs))
 
 
 def traced_code(function: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -63,9 +48,15 @@ def traced_code(function: Callable[..., Awaitable[Any]]) -> Callable[..., Awaita
         arguments = signature.bind(*args, **kwargs).arguments
         if _FUNCTION_CALLING_KEY in arguments["_locals"]:
             return await function(*args, **kwargs)
-        from cuga.backend.observability.otel.spans import run_code
+        from cuga.backend.observability.otel.spans import run_tool
 
-        return await run_code(lambda: function(*args, **kwargs), arguments["code"])
+        return await run_tool(
+            "execute_code",
+            lambda: function(*args, **kwargs),
+            lambda: {"code": arguments["code"]},
+            kind="code",
+            tool_type="extension",
+        )
 
     return wrapped
 
@@ -98,7 +89,7 @@ def code_outcome(outcome: dict[str, Any]) -> None:
 class _NoAgentRun:
     """Stands for an agent run that is not recorded."""
 
-    def end(self, output: Any = None, error: str | None = None) -> None:
+    def end(self, output: Any = None, error: str | None = None, cancelled: bool = False) -> None:
         pass
 
     def close(self) -> None:
@@ -110,7 +101,8 @@ NO_AGENT_RUN = _NoAgentRun()
 
 def agent_run(entry: str, message: Any, thread_id: str | None) -> AbstractContextManager[Any]:
     """One agent run of the SDK as an ``invoke_agent`` span; ``entry`` is ``cuga.invoke``, ``cuga.stream`` or
-    ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``end(output, error)`` and ``close()``.
+    ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``end(output, error, cancelled)``
+    and ``close()``.
     """
     if not is_enabled():
         return nullcontext(NO_AGENT_RUN)
@@ -136,31 +128,73 @@ def traced_stream(function: Callable[..., AsyncIterator[str]]) -> Callable[..., 
     return wrapped
 
 
-def traced_registry_call(function: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-    """Decorator for the registry's tool call: one ``execute_tool`` span, unless the caller already has it."""
-    signature = inspect.signature(function)
+def traced_registry_call(tool_names: Callable[[Any], set[str]]) -> Callable[..., Any]:
+    """Decorator for the registry's tool call: one ``execute_tool`` span, unless the caller already has it.
 
-    @functools.wraps(function)
-    async def wrapped(*args: Any, **kwargs: Any) -> Any:
-        if not is_enabled():
-            return await function(*args, **kwargs)
-        from cuga.backend.observability.otel.spans import run_registry_call
+    ``tool_names(registry)``: the tools that the registry has. Any other name in a call is not recorded.
+    """
 
-        arguments = signature.bind(*args, **kwargs).arguments  # never record the credentials among them
-        return await run_registry_call(
-            lambda: function(*args, **kwargs), arguments["function_name"], arguments["arguments"]
-        )
+    def decorate(function: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        signature = inspect.signature(function)
 
-    return wrapped
+        @functools.wraps(function)
+        async def wrapped(*args: Any, **kwargs: Any) -> Any:
+            if not is_enabled():
+                return await function(*args, **kwargs)
+            from cuga.backend.observability.otel.http import run_registry_call
+
+            arguments = signature.bind(*args, **kwargs).arguments  # never record the credentials among them
+            name = arguments["function_name"]
+            return await run_registry_call(
+                lambda: function(*args, **kwargs),
+                name,
+                arguments["arguments"],
+                lambda: name in tool_names(arguments["self"]),
+            )
+
+        return wrapped
+
+    return decorate
+
+
+class RequestSpans:
+    """ASGI middleware: a span for each POST request to ``routes``. While native OTel is off, it only passes on."""
+
+    def __init__(self, app: Callable[..., Awaitable[None]], routes: frozenset[str]) -> None:
+        self.app = app
+        self.routes = routes
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or scope["path"] not in self.routes
+            or not is_enabled()
+        ):
+            await self.app(scope, receive, send)
+            return
+        from cuga.backend.observability.otel.http import run_request
+
+        # Model-written code in a sandbox calls the registry too, and could put any text in a tracestate.
+        trust_state = self.routes is not REGISTRY_ROUTES
+        await run_request(self.app, scope, receive, send, trust_state=trust_state)
+
+
+def tool_call_context(context: Context) -> Context:
+    """The context for a tool call from a sandbox, given that of its code block.
+
+    Parallel calls need one each to have the right parent. While native OTel is off, all calls share that of the block.
+    """
+    return context.copy() if is_enabled() else context
 
 
 def trace_headers(headers: dict[str, str]) -> dict[str, str]:
     """A copy of ``headers`` for a call to the registry, with the current trace."""
     if not is_enabled():
         return dict(headers)
-    from cuga.backend.observability.otel.spans import registry_headers
+    from cuga.backend.observability.otel.http import registry_headers
 
-    return {**headers, **registry_headers()}
+    return {**headers, **(registry_headers() or {})}
 
 
 def sandbox_trace_header() -> str:

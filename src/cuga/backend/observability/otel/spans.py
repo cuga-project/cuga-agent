@@ -1,7 +1,7 @@
 """Creates and ends CUGA's own spans: names, parents, errors, content and tool metrics.
 
 ``hooks.py`` imports this module only while native OTel is on. No function here may break the code that it
-records: ``_safe`` turns a failure into a log line.
+records: ``safe`` turns a failure into a log line.
 
 A ``Run`` is an open span with what CUGA knows about it. It travels in the OpenTelemetry context, so it follows
 the span through tasks, and tells later spans their agent, their conversation and whether a tool is already recorded.
@@ -14,6 +14,7 @@ import contextvars
 import functools
 import inspect
 import json
+import re
 import sys
 import time
 import traceback
@@ -37,12 +38,8 @@ ERROR_TYPE = "error.type"
 OTHER_ERROR = "_OTHER"
 
 _RUN = otel_context.create_key("cuga-run")
-# Sent with a call to the registry from inside a tool span: the registry must not record the same tool again.
-# A forged one only hides a span.
-_TOOL_SPAN_HEADER = "x-cuga-tool-span"
-_CALLER_HAS_TOOL_SPAN = otel_context.create_key("cuga-caller-has-tool-span")
-_EXECUTE_CODE = "execute_code"
 _DELEGATE = "delegate_to_"
+_MAX_ERROR_LENGTH = 100_000  # a longer JSON result is data, and is not parsed to look for an error
 # CUGA's own words for a failure without an exception: a tool that returned an error, a code block that did not end.
 _TOOL_ERROR, _AGENT_ERROR = "tool_error", "agent_error"
 _FAILURES = frozenset({_TOOL_ERROR, _AGENT_ERROR, "timeout", "budget", "unfinished"})
@@ -61,17 +58,19 @@ class Run:
     agent_steps: bool = False  # some steps of this run's graph are agents (langchain_handler.AGENT_STEPS)
     conversation_id: str | None = None
     metric: dict[str, Any] = field(default_factory=dict)
+    entry: str | None = None  # an agent: how the run was started
     failure: BaseException | str | None = None  # reported by the code itself, without raising
-    failure_message: str | None = None
+    failure_message: Any = None
     started: float = field(default_factory=time.perf_counter)
     ended: bool = False
     # Opened by the LangChain handler, which cannot detach it: after its end it can still be the current one.
     from_callback: bool = False
-    claimed: bool = False  # a tool: LangChain already reported the same call
+    seen_by_langchain: bool = False  # a tool: LangChain already reported the same call
+    streaming: bool = False  # a model call: its first chunk arrived
     unfinished: set[Run] = field(default_factory=set)  # callback runs below this one that have not ended
 
 
-def _safe(function: Callable[..., Any]) -> Callable[..., Any]:
+def safe(function: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(function)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         try:
@@ -86,7 +85,7 @@ def _safe(function: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
-def _live_context() -> Any:
+def live_context() -> Any:
     """The current context, without the ended spans that LangChain callbacks left in it."""
     context = otel_context.get_current()
     while (run := context.get(_RUN)) and run.ended and run.from_callback:
@@ -96,8 +95,12 @@ def _live_context() -> Any:
     return context
 
 
+def run_in(context: Any) -> Run | None:
+    return context.get(_RUN)
+
+
 def current_run() -> Run | None:
-    return _live_context().get(_RUN)
+    return run_in(live_context())
 
 
 # --- Start and end
@@ -114,7 +117,7 @@ def open_run(
     conversation_id: str | None = None,
 ) -> Run:
     """Start a span under the current one. The caller attaches it (``attach``) and ends it (``end_run``)."""
-    context = _live_context()
+    context = live_context()
     parent = context.get(_RUN)
     run = Run(kind, None, context, name=name, parent=parent, from_callback=from_callback)
     if parent:
@@ -140,17 +143,19 @@ def attach(run: Run) -> Any:
 detach = otel_context.detach
 
 
-@_safe
-def set_content(run: Run, name: str, value: Any) -> None:
+@safe
+def set_content(run: Run, name: str, value: Callable[[], Any], *, schemas: bool = False) -> None:
     """Record prompts, answers, tool data or code: only with ``capture_message_content``, without credentials.
 
     Checked here and not only at export, because CUGA does not filter the export of a host's own provider.
+    ``value`` is a function, so its work is done only when it is needed, and a failure in it cannot lose the span.
     """
     policy = bootstrap.content()
-    if policy.capture and run.span.is_recording():
-        run.span.set_attribute(name, clean(value, policy.max_length))
+    if policy.capture and run.span.is_recording() and (content := value()) is not None:
+        run.span.set_attribute(name, clean(content, policy.max_length, schemas=schemas))
 
 
+@safe
 def _error_type(error: BaseException | str) -> str:
     """A word from a small set. Model-written code can invent class names, and they can hold private text."""
     if isinstance(error, str):
@@ -162,27 +167,98 @@ def _error_type(error: BaseException | str) -> str:
     return cls.__name__ if getattr(module, cls.__qualname__, None) is cls else OTHER_ERROR
 
 
+def error_name(error: BaseException | str) -> str:
+    return _error_type(error) or OTHER_ERROR
+
+
 def _is_pause(error: BaseException) -> bool:
-    if getattr(error, "traced_as_pause", False):
+    if getattr(type(error), "traced_as_pause", False):
         return True
     langgraph = sys.modules.get("langgraph.errors")  # not loaded: it cannot be one of its signals
     return langgraph is not None and isinstance(error, langgraph.GraphBubbleUp)
 
 
-def _record_exception(run: Run, error: BaseException, error_type: str) -> None:
-    attributes = {"exception.type": error_type}
+def is_cancelled(error: Any) -> bool:
+    return isinstance(error, (asyncio.CancelledError, GeneratorExit))
+
+
+@safe
+def _settle_unfinished(run: Run, error: Any) -> None:
+    """LangChain reports no end for some calls, for example a model call that is cancelled.
+
+    When the run around such a call is cancelled, or the agent run ends, its span ends too, marked as "end not known":
+    without a duration, a status or token counts, and a later report changes nothing. In any other run, hand the
+    call to the next run outside, because it may still be working.
+    """
+    if run.parent:
+        run.parent.unfinished.discard(run)
+    unfinished, run.unfinished = run.unfinished, set()
+    for child in unfinished:
+        if is_cancelled(error) or run.kind == "agent":
+            child.ended = True
+            child.span.set_attribute(semconv.CUGA_END_UNKNOWN, True)
+            child.span.end()
+            _settle_unfinished(child, asyncio.CancelledError())
+        elif run.parent:
+            run.parent.unfinished.add(child)
+
+
+@safe
+def end_run(run: Run, error: BaseException | str | None = None, message: Any = None) -> None:
+    """End the span once. A cancelled or paused run is not an error."""
+    if run.ended:
+        return
+    run.ended = True
+    try:
+        _settle_unfinished(run, error)
+        failure = _set_outcome(run, error, message)
+        _record_duration(run)
+        if isinstance(failure, BaseException):  # last: it runs the host's log pipeline
+            _record_exception(run, failure)
+    finally:
+        run.span.end()
+
+
+@safe
+def _set_outcome(run: Run, error: BaseException | str | None, message: Any) -> BaseException | str | None:
+    """Set the status, and return the failure if there is one."""
+    if is_cancelled(error):
+        run.span.set_attribute(semconv.CUGA_CANCELLED, True)
+        return None
+    if isinstance(error, BaseException) and _is_pause(error):
+        if run.kind in ("tool", "code"):
+            run.span.set_attribute(semconv.CUGA_TOOL_PAUSED, True)
+        return None
+    failure = error if run.failure is None else run.failure
+    if failure is not None:
+        run.metric[ERROR_TYPE] = error_name(failure)
+        run.span.set_attribute(ERROR_TYPE, run.metric[ERROR_TYPE])
+        if isinstance(failure, BaseException):
+            message = failure
+        elif message is None:
+            message = run.failure_message
+        run.span.set_status(Status(StatusCode.ERROR, _error_text(message)))
+    return failure
+
+
+@safe
+def _error_text(message: Any) -> str | None:
+    policy = bootstrap.content()
+    return clean(str(message), policy.max_length) or None if policy.capture and message is not None else None
+
+
+@safe
+def _record_exception(run: Run, error: BaseException) -> None:
+    attributes = {"exception.type": error_name(error)}
     policy = bootstrap.content()
     if policy.capture:
         text = "".join(traceback.format_exception(error))
-        attributes["exception.message"] = clean(str(error), policy.max_length)
+        attributes["exception.message"] = _error_text(error) or ""
         attributes["exception.stacktrace"] = clean(text, policy.max_length)
     run.span.add_event("exception", attributes)
-    if run.kind in ("tool", "code"):
-        _log_tool_exception(run, attributes)
-
-
-def _log_tool_exception(run: Run, attributes: dict[str, Any]) -> None:
-    """The same exception as a log record. CUGA sets up no log export: only a host's own logger provider sends it."""
+    if run.kind not in ("tool", "code"):
+        return
+    # The same as a log record. CUGA sets up no log export: only a host's own logger provider sends it.
     from opentelemetry._logs import LogRecord, SeverityNumber, get_logger  # still private in the API
 
     get_logger("cuga").emit(
@@ -195,49 +271,6 @@ def _log_tool_exception(run: Run, attributes: dict[str, Any]) -> None:
             event_name=semconv.GEN_AI_EXECUTE_TOOL_EXCEPTION,
         )
     )
-
-
-def _settle_unfinished(run: Run, error: BaseException | str | None) -> None:
-    """LangChain reports no end for some calls that are cancelled. End them with the agent run, or with the
-    cancelled run around them. Otherwise hand them to the next run outside: they may still be working."""
-    if run.parent:
-        run.parent.unfinished.discard(run)
-    unfinished, run.unfinished = run.unfinished, set()
-    cancelled = isinstance(error, (asyncio.CancelledError, GeneratorExit))
-    for child in unfinished:
-        if cancelled or run.kind == "agent":
-            end_run(child, asyncio.CancelledError())
-        elif run.parent:
-            run.parent.unfinished.add(child)
-
-
-@_safe
-def end_run(run: Run, error: BaseException | str | None = None, message: str | None = None) -> None:
-    """End the span once. A cancelled or paused run is not an error."""
-    if run.ended:
-        return
-    run.ended = True
-    try:
-        _settle_unfinished(run, error)
-        if isinstance(error, (asyncio.CancelledError, GeneratorExit)):
-            run.span.set_attribute(semconv.CUGA_CANCELLED, True)
-        elif isinstance(error, BaseException) and _is_pause(error):
-            if run.kind in ("tool", "code"):
-                run.span.set_attribute(semconv.CUGA_TOOL_PAUSED, True)
-        elif (error := run.failure or error) is not None:
-            error_type = _error_type(error)
-            run.metric[ERROR_TYPE] = error_type
-            run.span.set_attribute(ERROR_TYPE, error_type)
-            if isinstance(error, BaseException):
-                _record_exception(run, error, error_type)
-                message = str(error)
-            message = message or run.failure_message
-            policy = bootstrap.content()
-            text = clean(message, policy.max_length) if policy.capture and message else None
-            run.span.set_status(Status(StatusCode.ERROR, text))
-        _record_duration(run)
-    finally:
-        run.span.end()
 
 
 # --- Metrics
@@ -254,6 +287,7 @@ def record_metric(run: Run, name: str, value: float) -> None:
         _histogram(name).record(value, run.metric)
 
 
+@safe
 def _record_duration(run: Run) -> None:
     if run.kind == "chat":
         name = semconv.GEN_AI_CLIENT_INFERENCE_DURATION
@@ -269,7 +303,7 @@ def _record_duration(run: Run) -> None:
 # --- Tools and code
 
 
-def _named_arguments(call: Callable[..., Any], args: tuple, kwargs: dict[str, Any]) -> dict[str, Any]:
+def named_arguments(call: Callable[..., Any], args: tuple, kwargs: dict[str, Any]) -> dict[str, Any]:
     if not args:
         return kwargs
     try:
@@ -286,7 +320,7 @@ def _named_arguments(call: Callable[..., Any], args: tuple, kwargs: dict[str, An
     return named
 
 
-@_safe
+@safe
 def open_tool(
     name: str,
     arguments: Callable[[], Any],
@@ -299,56 +333,61 @@ def open_tool(
     if tool_type:
         attributes[semconv.GEN_AI_TOOL_TYPE] = tool_type
     metric = {k: v for k, v in attributes.items() if k != semconv.GEN_AI_OPERATION_NAME}
+    if name.startswith(_DELEGATE):
+        attributes[semconv.GEN_AI_TRANSFER_MODE] = "return_to_caller"
+        attributes[semconv.GEN_AI_TRANSFER_TARGET_NAME] = name.removeprefix(_DELEGATE)
     if (parent := current_run()) and parent.agent_name:
         attributes[semconv.GEN_AI_AGENT_NAME] = parent.agent_name
     run = open_run(kind, f"execute_tool {name}", attributes, name=name, from_callback=from_callback)
     run.metric = metric
-    if bootstrap.content().capture:
-        set_content(run, semconv.GEN_AI_TOOL_CALL_ARGUMENTS, arguments())
+    set_content(run, semconv.GEN_AI_TOOL_CALL_ARGUMENTS, arguments)
     return run
 
 
-def _reported_error(result: Any) -> tuple[bool, str | None]:
-    """Whether a tool returned an error as data: ``{"error": ...}`` or ``{"status": "exception"}``."""
+@safe
+def _reported_error(result: Any) -> tuple[bool, Any]:
+    """Whether a tool returned an error as data (``{"error": ...}`` or ``{"status": "exception"}``), and its text."""
     if isinstance(result, list) and len(result) == 1:  # MCP: the data is JSON text
         text = getattr(result[0], "text", None)
-        if isinstance(text, str) and text.startswith("{") and ('"error"' in text or '"exception"' in text):
+        if isinstance(text, str) and len(text) < _MAX_ERROR_LENGTH and re.match(r"\s*\{", text):
             try:
                 result = json.loads(text)
             except ValueError:
                 pass
     if isinstance(result, dict):
-        if result.get("status") == "exception":
-            return True, str(result.get("message") or "")
-        if result.get("error"):
-            return True, str(result["error"])
+        status, error = result.get("status"), result.get("error")
+        if isinstance(status, str) and status == "exception":
+            return True, result.get("message")
+        try:
+            return bool(error), error
+        except Exception:  # a table, for example: it cannot say whether it is empty
+            return True, error
     return False, None
 
 
-@_safe
+@safe
 def end_tool(run: Run, result: Any) -> None:
-    set_content(run, semconv.GEN_AI_TOOL_CALL_RESULT, result)
-    failed, message = _reported_error(result)
+    if run.kind == "code" and isinstance(result, tuple):
+        result = result[0]  # the rest are the new variables
+    set_content(run, semconv.GEN_AI_TOOL_CALL_RESULT, lambda: result)
+    failed, message = _reported_error(result) or (False, None)
     end_run(run, _TOOL_ERROR if failed else None, message)
 
 
 async def run_tool(
     name: str,
-    call: Callable[..., Any],
-    args: tuple,
-    kwargs: dict[str, Any],
+    call: Callable[[], Any],
+    arguments: Callable[[], Any],
     *,
-    arguments: Any = None,
+    kind: str = "tool",
     tool_type: str | None = None,
 ) -> Any:
-    """``arguments``: what to record instead of ``args`` and ``kwargs``."""
-    recorded = (lambda: _named_arguments(call, args, kwargs)) if arguments is None else (lambda: arguments)
-    run = open_tool(name, recorded, tool_type=tool_type)
+    run = open_tool(name, arguments, kind=kind, tool_type=tool_type)
     if run is None:
-        return await call(*args, **kwargs)
+        return await call()
     token = attach(run)
     try:
-        result = await call(*args, **kwargs)
+        result = await call()
     except BaseException as e:
         end_run(run, e)
         raise
@@ -358,36 +397,19 @@ async def run_tool(
     return result
 
 
-async def run_code(call: Callable[..., Any], code: str) -> Any:
-    """``call`` runs a code block and returns ``(output, new variables)``."""
-    run = open_tool(_EXECUTE_CODE, lambda: {"code": code}, kind="code", tool_type="extension")
-    if run is None:
-        return await call()
-    token = attach(run)
-    try:
-        output, new_vars = await call()
-    except BaseException as e:
-        end_run(run, e)
-        raise
-    finally:
-        detach(token)
-    end_tool(run, output)
-    return output, new_vars
-
-
 def _code_run() -> Run | None:
     # Only the innermost run: a fact about a block of a sub-agent must not reach the block that called it.
     run = current_run()
     return run if run and run.kind == "code" else None
 
 
-@_safe
+@safe
 def code_runs_in(sandbox: str) -> None:
     if run := _code_run():
         run.span.set_attribute(semconv.CUGA_SANDBOX_KIND, sandbox)
 
 
-@_safe
+@safe
 def code_failed(error: BaseException | str) -> None:
     run = _code_run()
     if run and run.failure is None:  # the first report is the most precise one
@@ -410,7 +432,7 @@ def _agent_name(entry: str, parent: Run | None) -> str | None:
 def _user_turn(message: Any) -> Any:
     if isinstance(message, (list, tuple)):  # the history: only its last message is the turn
         message = message[-1] if message else None
-    return getattr(message, "content", message)
+    return message.get("content") if isinstance(message, dict) else getattr(message, "content", message)
 
 
 def _text_message(role: str, text: Any, **more: str) -> list[dict[str, Any]]:
@@ -432,15 +454,14 @@ class AgentRun:
     def __init__(self, run: Run) -> None:
         self._run = run
 
-    @_safe
-    def end(self, output: Any = None, error: str | None = None) -> None:
+    def end(self, output: Any = None, error: str | None = None, cancelled: bool = False) -> None:
         """What the run returned; the span stays open until ``close``. The last call counts."""
         if self._run.ended:
             return
         if output and isinstance(output, str):
             answer = _text_message("assistant", output, finish_reason="stop")
-            set_content(self._run, semconv.GEN_AI_OUTPUT_MESSAGES, answer)
-        if error and error.startswith("cancelled"):  # as the SDK words it
+            set_content(self._run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: answer)
+        if cancelled:
             self.close(asyncio.CancelledError())
         elif error:
             self._run.failure, self._run.failure_message = _AGENT_ERROR, error
@@ -449,7 +470,7 @@ class AgentRun:
         end_run(self._run, error)
 
 
-@_safe
+@safe
 def start_agent(
     entry: str, message: Any, thread_id: str | None, *, agent_steps: bool = False
 ) -> AgentRun | None:
@@ -460,19 +481,26 @@ def start_agent(
     from cuga.backend.observability.otel.langchain_handler import CugaTracingHandler, active_handler
 
     parent = current_run()
-    if parent and parent.kind == "agent" and not parent.ended:
+    if (
+        parent
+        and not parent.ended
+        and parent.entry == entry
+        and (not thread_id or parent.conversation_id in (None, thread_id))
+    ):
         return None
     name = _agent_name(entry, parent)
     attributes = {semconv.GEN_AI_OPERATION_NAME: "invoke_agent"}
     if name:
         attributes[semconv.GEN_AI_AGENT_NAME] = name
-    if parent is None:
-        attributes[semconv.CUGA_AGENT_VERSION] = bootstrap.cuga_version()
     span_name = f"invoke_agent {name}" if name else "invoke_agent"
     run = open_run("agent", span_name, attributes, conversation_id=thread_id)
-    run.agent_name, run.agent_steps = name, agent_steps
-    if turn := _user_turn(message):
-        set_content(run, semconv.GEN_AI_INPUT_MESSAGES, _text_message("user", turn))
+    run.entry, run.agent_name, run.agent_steps = entry, name, agent_steps
+
+    def question() -> Any:
+        turn = _user_turn(message)
+        return _text_message("user", turn) if turn is not None else None
+
+    set_content(run, semconv.GEN_AI_INPUT_MESSAGES, question)
     attach(run)
     if active_handler.get() is None:  # a sub-agent inherits the handler: a second one would record all twice
         active_handler.set(CugaTracingHandler())
@@ -501,25 +529,31 @@ def agent_run(entry: str, message: Any, thread_id: str | None) -> Iterator[Any]:
         otel_context.detach(token)
 
 
-@_safe
-def _read_event(run: AgentRun, event: Any) -> None:
-    """The answer or the error in an event of the server's stream (``event: <name>``, then ``data: <data>``)."""
-    if not isinstance(event, str) or not event.startswith(
-        ("event: Answer", "event: Error", "event: Stopped")
-    ):
-        return
+@safe
+def _read_event(run: AgentRun, event: str) -> bool:
+    """Read an event of the server's stream (``event: <name>``, then ``data: <data>``). True for an answer or error."""
     name, _, rest = event.partition("\n")
+    if name not in ("event: Answer", "event: Error", "event: Stopped"):
+        return False
     data = "\n".join(line.removeprefix("data: ") for line in rest.strip().split("\n"))
-    if name == "event: Error":
+    if name == "event: Stopped":
+        run.end(cancelled=True)
+    elif name == "event: Error":
         run.end(error=data)
-    elif name == "event: Stopped":
-        run.close(asyncio.CancelledError())
-    elif name == "event: Answer":
+    else:
         try:
             answer = json.loads(data)
         except ValueError:
             answer = data
         run.end(answer.get("data") if isinstance(answer, dict) else data)
+    return name != "event: Stopped"
+
+
+@safe
+def _read_last_wxo_event(run: AgentRun, event: str) -> None:
+    """In the WXO format events have no names (``data: <message>``): the last one of a whole stream is the answer."""
+    if event.startswith("data: "):
+        run.end(json.loads(event.removeprefix("data: "))["choices"][0]["delta"]["content"])
 
 
 @types.coroutine
@@ -546,113 +580,32 @@ async def trace_stream(stream: Any, message: Any, thread_id: str | None) -> Any:
     """
     context = contextvars.copy_context()
     run = context.run(start_agent, "cuga.stream", message, thread_id, agent_steps=True)
-    error = None
+    error, answered, event = None, False, ""
     try:
         while True:
             try:
                 event = await _in_context(context, stream.__anext__())
             except StopAsyncIteration:
+                if run:
+                    _read_last_wxo_event(run, event)
                 return
             if run:
-                _read_event(run, event)
+                answered = _read_event(run, event) or answered
             yield event
     except BaseException as e:
-        error = e
+        # Some callers stop reading at the answer or the error: then the turn is complete, not cancelled.
+        error = None if answered and is_cancelled(e) else e
         raise
     finally:
         try:
             await _in_context(context, stream.aclose())
+        except BaseException as e:
+            if error is None or is_cancelled(error):
+                error = e
+            raise
         finally:
             if run:
                 run.close(error)
-
-
-# --- HTTP
-
-
-@_safe
-def _open_request(scope: dict[str, Any]) -> Any:
-    """Continue the caller's trace. A missing or malformed ``traceparent`` starts a new one."""
-    from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-
-    headers = {name.decode("latin-1").lower(): value.decode("latin-1") for name, value in scope["headers"]}
-    context = otel_context.get_current()
-    if (
-        not trace.get_current_span(context).get_span_context().is_valid
-    ):  # else a host's own server span is open
-        context = TraceContextTextMapPropagator().extract(headers, context)
-    attributes = {
-        "http.request.method": scope["method"],
-        "http.route": scope["path"],
-        "url.path": scope["path"],
-        "url.scheme": scope.get("scheme", "http"),
-    }
-    name = f"{scope['method']} {scope['path']}"
-    span = get_tracer().start_span(name, context, kind=SpanKind.SERVER, attributes=attributes)
-    context = otel_context.set_value(_CALLER_HAS_TOOL_SPAN, headers.get(_TOOL_SPAN_HEADER) == "1", context)
-    return span, trace.set_span_in_context(span, context)
-
-
-@_safe
-def _end_request(span: Any, status: int | None, error: BaseException | None) -> None:
-    if isinstance(error, asyncio.CancelledError):
-        span.set_attribute(semconv.CUGA_CANCELLED, True)
-    elif error is not None:
-        span.set_attribute(ERROR_TYPE, _error_type(error))
-        span.set_status(Status(StatusCode.ERROR))
-    elif status is not None and status >= 500:
-        span.set_attribute(ERROR_TYPE, str(status))
-        span.set_status(Status(StatusCode.ERROR))
-    if status is not None:
-        span.set_attribute("http.response.status_code", status)
-    span.end()
-
-
-async def run_request(app: Callable[..., Any], scope: dict[str, Any], receive: Any, send: Any) -> None:
-    opened = _open_request(scope)
-    if opened is None:
-        return await app(scope, receive, send)
-    span, context = opened
-    status = error = None
-
-    async def send_and_note(message: dict[str, Any]) -> None:
-        nonlocal status
-        if message["type"] == "http.response.start":
-            status = message["status"]
-        await send(message)
-
-    token = otel_context.attach(context)
-    try:
-        await app(scope, receive, send_and_note)
-    except BaseException as e:
-        error = e
-        raise
-    finally:
-        otel_context.detach(token)
-        _end_request(span, status, error)
-
-
-@_safe
-def _registry_headers() -> dict[str, str]:
-    from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-
-    headers: dict[str, str] = {}
-    context = _live_context()
-    TraceContextTextMapPropagator().inject(headers, context)
-    run = context.get(_RUN)
-    if run and run.kind == "tool":
-        headers[_TOOL_SPAN_HEADER] = "1"
-    return headers
-
-
-def registry_headers() -> dict[str, str]:
-    return _registry_headers() or {}
-
-
-async def run_registry_call(call: Callable[[], Any], name: str, arguments: Any) -> Any:
-    if otel_context.get_value(_CALLER_HAS_TOOL_SPAN):
-        return await call()
-    return await run_tool(name, call, (), {}, arguments=arguments, tool_type="extension")
 
 
 def in_this_context(function: Callable[..., Any]) -> Callable[..., Any]:

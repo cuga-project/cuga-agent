@@ -3991,7 +3991,10 @@ class CugaAgent:
                 driver.add_done_callback(_DETACHED_STREAM_DRIVERS.discard)
                 # End the root observation now; the detached cleanup may run for much longer.
                 for trace in traces:
-                    trace.end(error="cancelled: stream cleanup was still running when the caller left")
+                    trace.end(
+                        error="cancelled: stream cleanup was still running when the caller left",
+                        cancelled=True,
+                    )
                     trace.close()
 
             if not driver.done():

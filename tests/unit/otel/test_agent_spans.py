@@ -98,7 +98,7 @@ assert {s.attributes.get("gen_ai.conversation.id") for s in own} == {"thread-1"}
 assert one("execute_tool lookup").attributes["gen_ai.agent.name"] == "CugaAgent"
 
 run = json.loads(one("invoke_agent CugaAgent").to_json())["attributes"]
-assert run["gen_ai.operation.name"] == "invoke_agent" and run["cuga.agent.version"]
+assert run["gen_ai.operation.name"] == "invoke_agent"
 if capture:
     assert run["gen_ai.input.messages"] == [
         {"role": "user", "parts": [{"type": "text", "content": "TEXT-QUESTION"}]}
@@ -155,6 +155,10 @@ assert sorted(agents()) == [
     ("invoke_agent mail", "execute_tool delegate_to_mail"),
 ], agents()
 assert set(tree()["execute_tool lookup"]) == {"execute_tool execute_code"}
+for name in ("crm", "mail"):
+    delegation = one(f"execute_tool delegate_to_{name}").attributes
+    assert delegation["gen_ai.transfer.mode"] == "return_to_caller"
+    assert delegation["gen_ai.transfer.target.name"] == name
 assert len(tree()["execute_tool lookup"]) == 2  # one per sub-agent: recorded once although the handlers nest
 # The thread ID is created inside the run.
 assert one("invoke_agent CugaSupervisor").attributes["gen_ai.conversation.id"] == result.thread_id
@@ -193,13 +197,23 @@ assert "SECRET" not in "".join(s.to_json() for s in recorded() if s.name != "cal
 memory.clear()
 
 async def cancel():
-    task = asyncio.create_task(agent("x", pause=60).invoke("x", thread_id="t"))
-    await asyncio.sleep(3)
+    slow = agent("x", pause=60)
+    asked = asyncio.Event()
+    wait = asyncio.sleep
+    async def sleep(seconds, *args):
+        if seconds == 60:
+            asked.set()
+        await wait(seconds, *args)
+    asyncio.sleep = sleep
+    task = asyncio.create_task(slow.invoke("x", thread_id="t"))
+    await asyncio.wait_for(asked.wait(), 60)
+    asyncio.sleep = wait
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 traced(cancel())
-for name in ("invoke_agent CugaAgent", "cuga.node call_model", "chat m"):
+for name in ("invoke_agent CugaAgent", "cuga.node call_model"):
     assert one(name).attributes["cuga.cancelled"] is True, name
+assert one("chat m").attributes["cuga.end_unknown"] is True  # LangChain does not report its end
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 """
     )
@@ -215,6 +229,24 @@ with hooks.agent_run("cuga.invoke", "x", "t") as outer:
         inner.close()
     outer.end("answer")
 assert agents() == [("invoke_agent CugaAgent", None)], agents()
+
+# Cancelled is a fact, not a word in the text of an error.
+for given, status, cancelled in (({}, "ERROR", None), ({"cancelled": True}, "UNSET", True)):
+    memory.clear()
+    with hooks.agent_run("cuga.invoke", "x", "t") as run:
+        run.end(error="cancelled by the policy", **given)
+    (run,) = recorded()
+    assert (run.status.status_code.name, run.attributes.get("cuga.cancelled")) == (status, cancelled)
+
+# Another conversation or another kind of agent is a run of its own.
+memory.clear()
+with hooks.agent_run("cuga.invoke", "x", "t"):
+    with hooks.agent_run("cuga.invoke", "x", "t2"):
+        pass
+    with hooks.agent_run("cuga.supervisor", "x", "t"):
+        pass
+top = "invoke_agent CugaAgent"
+assert agents() == [(top, top), ("invoke_agent CugaSupervisor", top), (top, None)], agents()
 """
     )
 
@@ -274,6 +306,50 @@ async def main():
     run = one("invoke_agent CugaAgent")
     assert run.status.status_code.name == "ERROR" and run.attributes["error.type"] == "agent_error"
 
+    # A caller that stops reading at the answer or the error (`/run`, A2A) got a complete turn.
+    tail = ["event: Answer\\ndata: TEXT\\n\\n", "event: Error\\ndata: SECRET\\n\\n"]
+    for last, expected in zip(tail, (("UNSET", None), ("ERROR", "agent_error"))):
+        for how in ("break", "aclose"):
+            memory.clear()
+            events[:] = ["event: CugaLite\\ndata: x\\n\\n", last, "event: Late\\ndata: x\\n\\n"]
+            async def read():
+                updates = stream("x")
+                async for event in updates:
+                    if event == last:
+                        break
+                if how == "aclose":
+                    await updates.aclose()
+            await read()
+            for _ in range(5):
+                await asyncio.sleep(0)  # after a break, the event loop closes the generator
+            run = one("invoke_agent CugaAgent")
+            assert (run.status.status_code.name, run.attributes.get("error.type")) == expected, (last, how)
+            assert "cuga.cancelled" not in run.attributes, (last, how)
+
+    # In the WXO format an event has no name.
+    from cuga.backend.cuga_graph.utils.agent_loop import OutputFormat, StreamEvent
+    memory.clear()
+    events[:] = [StreamEvent(name=n, data=d).format(OutputFormat.WXO) for n, d in (("CugaLite", "step"), ("Answer", "TEXT-WXO"))]
+    async for _ in stream("x"):
+        pass
+    (answer,) = json.loads(one("invoke_agent CugaAgent").to_json())["attributes"]["gen_ai.output.messages"]
+    assert "TEXT-WXO" in answer["parts"][0]["content"] and "step" not in answer["parts"][0]["content"]
+
+    # An error while the stream closes.
+    async def fails():
+        try:
+            yield "x"
+        finally:
+            raise OSError("SECRET")
+    memory.clear()
+    updates = hooks.traced_stream(lambda: fails())()
+    await updates.__anext__()
+    try:
+        await updates.aclose()
+    except OSError:
+        pass
+    assert one("invoke_agent CugaAgent").attributes["error.type"] == "OSError"
+
     memory.clear()
     events[:] = ["event: Stopped\\ndata: x\\n\\n"]
     async for _ in stream("x"):
@@ -281,6 +357,26 @@ async def main():
     assert one("invoke_agent CugaAgent").attributes["cuga.cancelled"] is True
 
 asyncio.run(main())
+""",
+        capture=True,
+    )
+
+
+def test_the_turn_in_a_history_is_its_last_message(run_traced):
+    run_traced(
+        """
+from langchain_core.messages import HumanMessage
+
+histories = [
+    [{"role": "user", "content": "OLD"}, {"role": "user", "content": "NEW"}],
+    [HumanMessage("OLD"), HumanMessage("NEW")],
+]
+for history in histories:
+    memory.clear()
+    with hooks.agent_run("cuga.invoke", history, "t"):
+        pass
+    (question,) = json.loads(one("invoke_agent CugaAgent").to_json())["attributes"]["gen_ai.input.messages"]
+    assert question == {"role": "user", "parts": [{"type": "text", "content": "NEW"}]}, question
 """,
         capture=True,
     )

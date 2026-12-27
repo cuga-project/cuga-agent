@@ -1,36 +1,116 @@
-"""The span of an HTTP request that starts agent work or a tool call, as a child of the caller's span.
+"""Traces across processes: the span of an HTTP request, and the headers that carry the trace to the registry.
 
-Only the routes below get a span: the server also answers many small requests of its UI. The span holds the
-method, the route and the status, never headers, a query string or a body.
+A request span is a child of the caller's span. It holds the method, the route and the status, never headers, a query
+string or a body.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
-from cuga.backend.observability.otel.facade import is_enabled
+from opentelemetry import context as otel_context
+from opentelemetry import trace
+from opentelemetry.trace import SpanKind, Status, StatusCode
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-SERVER_ROUTES = frozenset({"/stream", "/run", "/extension/agent_query", "/a2a", "/"})  # the last two: A2A
-REGISTRY_ROUTES = frozenset({"/functions/call"})
+from cuga.backend.observability.otel import semconv
+from cuga.backend.observability.otel.facade import get_tracer
+from cuga.backend.observability.otel.spans import (
+    ERROR_TYPE,
+    error_name,
+    is_cancelled,
+    live_context,
+    run_in,
+    run_tool,
+    safe,
+)
+
+# The tool whose span the caller already has: the registry must not record it again. A forged one only hides a span.
+_TOOL_SPAN_HEADER = "x-cuga-tool-span"
+_TOOL_OF_CALLER = otel_context.create_key("cuga-tool-of-caller")
+# Recorded for a tool that the registry does not have: the name in the request can be any text.
+UNKNOWN_TOOL = "unknown_tool"
 
 
-class RequestSpans:
-    """ASGI middleware. While native OTel is off, it only passes the request on."""
+@safe
+def _open_request(scope: dict[str, Any], trust_state: bool) -> Any:
+    """Continue the caller's trace. A missing or malformed ``traceparent`` starts a new one."""
+    headers = {name.decode("latin-1").lower(): value.decode("latin-1") for name, value in scope["headers"]}
+    if not trust_state:
+        headers.pop("tracestate", None)
+    context = otel_context.get_current()
+    if (
+        not trace.get_current_span(context).get_span_context().is_valid
+    ):  # else a host's own server span is open
+        context = TraceContextTextMapPropagator().extract(headers, context)
+    attributes = {
+        "http.request.method": scope["method"],
+        "http.route": scope["path"],
+        "url.path": scope["path"],
+        "url.scheme": scope.get("scheme", "http"),
+    }
+    name = f"{scope['method']} {scope['path']}"
+    span = get_tracer().start_span(name, context, kind=SpanKind.SERVER, attributes=attributes)
+    context = otel_context.set_value(_TOOL_OF_CALLER, headers.get(_TOOL_SPAN_HEADER), context)
+    return span, trace.set_span_in_context(span, context)
 
-    def __init__(self, app: Callable[..., Awaitable[None]], routes: frozenset[str]) -> None:
-        self.app = app
-        self.routes = routes
 
-    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
-        if (
-            scope["type"] != "http"
-            or scope["method"] != "POST"
-            or scope["path"] not in self.routes
-            or not is_enabled()
-        ):
-            await self.app(scope, receive, send)
-            return
-        from cuga.backend.observability.otel.spans import run_request
+@safe
+def _end_request(span: Any, status: int | None, error: BaseException | None) -> None:
+    if is_cancelled(error):
+        span.set_attribute(semconv.CUGA_CANCELLED, True)
+    elif error is not None or (status or 0) >= 500:
+        span.set_attribute(ERROR_TYPE, str(status) if error is None else error_name(error))
+        span.set_status(Status(StatusCode.ERROR))
+    if status is not None:
+        span.set_attribute("http.response.status_code", status)
+    span.end()
 
-        await run_request(self.app, scope, receive, send)
+
+async def run_request(
+    app: Callable[..., Any], scope: dict[str, Any], receive: Any, send: Any, *, trust_state: bool
+) -> None:
+    """``trust_state``: also continue the caller's ``tracestate``, a text that goes to the collector."""
+    opened = _open_request(scope, trust_state)
+    if opened is None:
+        return await app(scope, receive, send)
+    span, context = opened
+    status = error = None
+
+    async def send_and_note(message: dict[str, Any]) -> None:
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = message["status"]
+        await send(message)
+
+    token = otel_context.attach(context)
+    try:
+        await app(scope, receive, send_and_note)
+    except BaseException as e:
+        error = e
+        raise
+    finally:
+        otel_context.detach(token)
+        _end_request(span, status, error)
+
+
+@safe
+def registry_headers() -> dict[str, str]:
+    headers: dict[str, str] = {}
+    context = live_context()
+    TraceContextTextMapPropagator().inject(headers, context)
+    run = run_in(context)
+    if run and run.kind == "tool":
+        headers[_TOOL_SPAN_HEADER] = quote(run.name)
+    return headers
+
+
+async def run_registry_call(
+    call: Callable[[], Any], name: str, arguments: Any, is_known: Callable[[], bool]
+) -> Any:
+    if otel_context.get_value(_TOOL_OF_CALLER) == quote(name):
+        return await call()
+    recorded_name = name if safe(is_known)() else UNKNOWN_TOOL
+    return await run_tool(recorded_name, call, lambda: arguments, tool_type="extension")

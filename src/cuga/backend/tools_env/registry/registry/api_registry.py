@@ -232,7 +232,7 @@ class ApiRegistry:
             logger.error(f"Error calling Tavily search: {e}")
             raise
 
-    @traced_registry_call
+    @traced_registry_call(lambda r: {"search_web", *r.mcp_client.server_by_tool, *r.mcp_client.trm_tools})
     async def call_function(
         self,
         app_name: str,

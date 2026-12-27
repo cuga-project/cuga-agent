@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 import pytest
@@ -115,7 +116,7 @@ def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capt
     env = _env(collector, service_name, capture=capture)
     process, port = registry(env)
     env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
-    run_cuga("turn.py", f"00-{TRACE_ID}-{CALLER}-01", env=env)
+    run_cuga("turn.py", f"00-{TRACE_ID}-{CALLER}-01", "/stream", env=env)
     _stop(process)
     spans = _wait_for(collector, service_name, "POST /stream", "POST /functions/call")
 
@@ -144,6 +145,19 @@ def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capt
     assert "gen_ai.client.inference.duration" in received and "gen_ai.execute_tool.duration" in received
     for text in ("TEXT-QUESTION", "TEXT-RESULT", "There are 50 accounts", "await digital_sales_my_accounts"):
         assert (text in received) == capture, text
+
+
+def test_a_turn_through_run_is_complete(collector, run_cuga, registry, service_name):
+    # /run stops reading the stream at the answer: that is not a cancelled turn.
+    env = _env(collector, service_name, capture=True)
+    process, port = registry(env)
+    env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
+    run_cuga("turn.py", f"00-{TRACE_ID}-{CALLER}-01", "/run", env=env)
+    _stop(process)
+    spans = _wait_for(collector, service_name, "POST /run", "invoke_agent CugaAgent")
+    assert _path(spans, "invoke_agent CugaAgent") == ["invoke_agent CugaAgent", "POST /run"]
+    (run,) = [json.dumps(span) for span in spans if span["name"] == "invoke_agent CugaAgent"]
+    assert "cuga.cancelled" not in run and "There are 50 accounts" in run, run
 
 
 @pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])
@@ -182,8 +196,19 @@ def test_a_registry_that_stops_right_after_a_call_sends_its_span(collector, regi
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         assert len(json.loads(response.read())["accounts"]) == 50
+    body["function_name"] = "SECRET text of the model"  # a tool that the registry does not have
+    unknown = urllib.request.Request(
+        request.full_url, json.dumps(body).encode(), {"Content-Type": "application/json"}
+    )
+    try:
+        urllib.request.urlopen(unknown, timeout=30).close()
+    except urllib.error.HTTPError:
+        pass
     started = time.monotonic()
     _stop(process)
     assert time.monotonic() - started < 3
     spans = _wait_for(collector, service_name, "POST /functions/call")
-    assert _path(spans, "execute_tool digital_sales_my_accounts")[1:] == ["POST /functions/call"]
+    for name in ("digital_sales_my_accounts", "unknown_tool"):
+        assert _path(spans, f"execute_tool {name}")[1:] == ["POST /functions/call"]
+    received = [r for data in ("traces", "metrics", "logs") for r in collector.requests(data, service_name)]
+    assert "SECRET" not in "".join(received)

@@ -32,6 +32,8 @@ GEN_AI_CONVERSATION_ID = "gen_ai.conversation.id"
 GEN_AI_AGENT_NAME = "gen_ai.agent.name"
 GEN_AI_TOOL_NAME = "gen_ai.tool.name"
 GEN_AI_TOOL_TYPE = "gen_ai.tool.type"
+GEN_AI_TRANSFER_MODE = "gen_ai.transfer.mode"
+GEN_AI_TRANSFER_TARGET_NAME = "gen_ai.transfer.target.name"
 GEN_AI_PROVIDER_NAME = "gen_ai.provider.name"
 GEN_AI_REQUEST_MODEL = "gen_ai.request.model"
 GEN_AI_REQUEST_STREAM = "gen_ai.request.stream"
@@ -60,7 +62,9 @@ GEN_AI_CLIENT_INFERENCE_OUTPUT_TOKENS = "gen_ai.client.inference.operation.outpu
 # CUGA's own names, for what the conventions do not cover
 CUGA_SANDBOX_KIND = "cuga.sandbox.kind"  # where a code block ran: local, e2b or execd
 CUGA_CANCELLED = "cuga.cancelled"
+CUGA_END_UNKNOWN = (
+    "cuga.end_unknown"  # nobody reported the end: the duration of the span is not that of the call
+)
 CUGA_TOOL_PAUSED = "cuga.tool.paused"  # the tool waits for the user: not an error
-CUGA_AGENT_VERSION = "cuga.agent.version"  # on the top-level agent span
 CUGA_NODE_NAME = "cuga.node.name"
 CUGA_TOOLS_BOUND_COUNT = "cuga.tools.bound_count"  # tools offered to the model in this call

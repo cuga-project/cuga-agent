@@ -14,11 +14,11 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, ToolMessage
 from langchain_core.tracers.context import register_configure_hook
 from opentelemetry.trace import SpanKind
 
-from cuga.backend.observability.otel import bootstrap, semconv
+from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.spans import (
     Run,
     attach,
@@ -29,6 +29,7 @@ from cuga.backend.observability.otel.spans import (
     open_run,
     open_tool,
     record_metric,
+    safe,
     set_content,
 )
 
@@ -160,6 +161,7 @@ def _usage(message: Any, llm_output: dict[str, Any]) -> dict[str, int]:
     return {name: count for name, count in counts.items() if isinstance(count, int)}
 
 
+@safe
 def _answered(run: Run, response: Any) -> None:
     generation = response.generations[0][0] if response.generations and response.generations[0] else None
     answer = getattr(generation, "message", None)
@@ -185,8 +187,8 @@ def _answered(run: Run, response: Any) -> None:
     ):
         if count in counts:
             record_metric(run, metric, counts[count])
-    if bootstrap.content().capture and answer is not None:
-        set_content(run, semconv.GEN_AI_OUTPUT_MESSAGES, [message(answer, str(reason or "stop"))])
+    if answer is not None:
+        set_content(run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: [message(answer, str(reason or "stop"))])
 
 
 # --- The handler
@@ -256,12 +258,17 @@ class CugaTracingHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         run = self._open_model_call("chat", serialized, run_id, metadata or {}, invocation_params or {})
-        if bootstrap.content().capture and messages:
-            system = [part for item in messages[0] if item.type == "system" for part in _parts(item.content)]
-            if system:
-                set_content(run, semconv.GEN_AI_SYSTEM_INSTRUCTIONS, system)
-            others = [message(item) for item in messages[0] if item.type != "system"]
-            set_content(run, semconv.GEN_AI_INPUT_MESSAGES, others)
+        sent = messages[0] if messages else []
+
+        def instructions() -> list[dict[str, Any]] | None:
+            return [part for item in sent if item.type == "system" for part in _parts(item.content)] or None
+
+        set_content(run, semconv.GEN_AI_SYSTEM_INSTRUCTIONS, instructions)
+        set_content(
+            run,
+            semconv.GEN_AI_INPUT_MESSAGES,
+            lambda: [message(item) for item in sent if item.type != "system"],
+        )
 
     def on_llm_start(
         self,
@@ -279,7 +286,9 @@ class CugaTracingHandler(BaseCallbackHandler):
             "text_completion", serialized, run_id, metadata or {}, invocation_params or {}
         )
         set_content(
-            run, semconv.GEN_AI_INPUT_MESSAGES, [{"role": "user", "parts": [_text_part(p)]} for p in prompts]
+            run,
+            semconv.GEN_AI_INPUT_MESSAGES,
+            lambda: [{"role": "user", "parts": [_text_part(p)]} for p in prompts],
         )
 
     def _open_model_call(
@@ -297,24 +306,23 @@ class CugaTracingHandler(BaseCallbackHandler):
         run.span.set_attributes(extra)
         if tools := params.get("tools"):
             run.span.set_attribute(semconv.CUGA_TOOLS_BOUND_COUNT, len(tools))
-            set_content(run, semconv.GEN_AI_TOOL_DEFINITIONS, tools)
+            set_content(run, semconv.GEN_AI_TOOL_DEFINITIONS, lambda: tools, schemas=True)
         return run
 
     def on_llm_new_token(self, token: Any, *, run_id: UUID, **kwargs: Any) -> None:
         run = self._runs.get(run_id)
-        if run and not run.claimed:
-            run.claimed = True  # only the first chunk counts
+        if run and not run.ended and not run.streaming:
+            run.streaming = True  # only the first chunk counts
             run.span.set_attribute(semconv.GEN_AI_REQUEST_STREAM, True)
             run.span.set_attribute(
                 semconv.GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK, time.perf_counter() - run.started
             )
 
     def on_llm_end(self, response: Any, *, run_id: UUID, **kwargs: Any) -> None:
-        if run := self._runs.pop(run_id, None):
-            try:
-                _answered(run, response)
-            finally:
-                end_run(run)
+        run = self._runs.pop(run_id, None)
+        if run and not run.ended:
+            _answered(run, response)
+            end_run(run)
 
     def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
         if run := self._runs.pop(run_id, None):
@@ -337,17 +345,17 @@ class CugaTracingHandler(BaseCallbackHandler):
     ) -> None:
         tool = name or (serialized or {}).get("name") or "unknown"
         outer = current_run()
-        if outer and outer.kind == "tool" and outer.name == tool and not outer.claimed:
-            outer.claimed = True  # CUGA's wrapper already recorded this call
+        if outer and outer.kind == "tool" and outer.name == tool and not outer.seen_by_langchain:
+            outer.seen_by_langchain = True  # CUGA's wrapper already recorded this call
             return
         arguments = inputs if inputs is not None else input_str
         if run := self._open(run_id, open_tool(tool, lambda: arguments, from_callback=True)):
-            run.claimed = True
+            run.seen_by_langchain = True
             attach(run)
 
     def on_tool_end(self, output: Any, *, run_id: UUID, **kwargs: Any) -> None:
         if run := self._runs.pop(run_id, None):
-            if getattr(output, "type", None) == "tool":  # a ToolMessage
+            if isinstance(output, ToolMessage):
                 output = {"error": output.content} if output.status == "error" else output.content
             end_tool(run, output)
 

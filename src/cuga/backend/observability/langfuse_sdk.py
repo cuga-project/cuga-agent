@@ -237,9 +237,14 @@ class RunTrace:
         self.agent_run = NO_AGENT_RUN
 
     def end(
-        self, output: Any = _UNSET, *, error: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None
+        self,
+        output: Any = _UNSET,
+        *,
+        error: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        cancelled: bool = False,
     ) -> None:
-        self.agent_run.end(None if output is _UNSET else output, error)
+        self.agent_run.end(None if output is _UNSET else output, error, cancelled)
         if self.span is None or self.closed:
             return
         try:
@@ -360,7 +365,7 @@ async def _run_trace(
         try:
             yield trace
         except asyncio.CancelledError:
-            trace.end(error="cancelled")
+            trace.end(error="cancelled", cancelled=True)
             raise
         except Exception as e:
             trace.end(error=f"{type(e).__name__}: {e}")
