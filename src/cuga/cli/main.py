@@ -418,7 +418,8 @@ def wait_for_registry_server(port: int, max_retries: int = None, retry_interval:
 # then the server closes what it holds, which may take seconds. A container gets ten seconds for its
 # whole stop unless its deployment says otherwise.
 PROCESS_STOP_TIMEOUT = 8.0
-# How long its children get after that, before whatever is left is killed.
+# How long its children get after that, before whatever is left is killed. It counts inside the time
+# above: the children of a service that ended late get only what is left of it.
 CHILDREN_STOP_TIMEOUT = 3.0
 
 
@@ -463,9 +464,10 @@ def kill_process_tree(pid):
 
     The process itself is told first and given time to end, because its own shutdown may still need
     its children: a server that has something to finish in a browser needs the browser, and the browser
-    is one of its children. Then the children are told, and whatever is still there is killed. A process
-    that did not end in its time is killed with its children at once: they get no time of their own on
-    top of it. A step that fails does not skip the steps after it.
+    is one of its children. Then the children are told, and whatever is still there is killed. The process
+    and its children have one time together, PROCESS_STOP_TIMEOUT: the children get what the process
+    left of it, and a process that did not end in its time is killed with its children at once. A step
+    that fails does not skip the steps after it.
 
     Note: No logging in this function to avoid deadlock when called from signal handler.
     """
@@ -479,12 +481,13 @@ def kill_process_tree(pid):
     except Exception:
         children = []
 
+    deadline = time.monotonic() + PROCESS_STOP_TIMEOUT
     _terminate([parent])
     if _wait_until_ended([parent], PROCESS_STOP_TIMEOUT):
         left = children
     else:
         _terminate(children)
-        left = _wait_until_ended(children, CHILDREN_STOP_TIMEOUT)
+        left = _wait_until_ended(children, min(CHILDREN_STOP_TIMEOUT, max(0.0, deadline - time.monotonic())))
     for process in left + [parent]:
         try:
             if not _has_ended(process):

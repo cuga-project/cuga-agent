@@ -63,8 +63,15 @@ def shut_down(*_):
     child.wait()
     sys.exit(0)
 
+def end_late(*_):
+    # It ends by itself, late, and ends nobody.
+    time.sleep(0.7)
+    sys.exit(0)
+
 if told in ("answers", "slowly"):
     signal.signal(signal.SIGTERM, shut_down)
+elif told == "late":
+    signal.signal(signal.SIGTERM, end_late)
 elif told == "ignores":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 while not os.path.exists(ready + ".child"):
@@ -215,6 +222,21 @@ def test_the_children_of_a_service_that_had_to_be_given_up_get_no_time_of_their_
 
     assert one.process.wait(timeout=5) == -signal.SIGKILL and all_ended(one.below)
     assert took < cli_main.CHILDREN_STOP_TIMEOUT, f"the children were waited for as well: {took:.2f} s"
+
+
+def test_the_children_of_a_service_that_ended_late_get_only_what_is_left_of_its_time(service, monkeypatch):
+    # One time for a service and its children together. A service that ends by itself near the end of
+    # that time does not add the whole time of its children to the stop.
+    monkeypatch.setattr(cli_main, "PROCESS_STOP_TIMEOUT", 1.0)
+    one = service("late", ignores="child")  # it ends by itself after 0.7 s, and its child does not end
+
+    began = time.monotonic()
+    cli_main.kill_process_tree(one.pid)
+    took = time.monotonic() - began
+
+    assert one.process.wait(timeout=5) == 0, "it ended by itself"
+    assert all_ended(one.below)
+    assert took < 2, f"the children were given their whole time on top of the service's: {took:.2f} s"
 
 
 def test_a_service_whose_shutdown_takes_a_while_is_given_the_time(service):
