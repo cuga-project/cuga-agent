@@ -12,6 +12,7 @@ from cuga.backend.observability.otel.redaction import (
     MAX_WORK,
     TOO_LARGE,
     clean,
+    clean_again,
     clean_newest,
     is_credential_name,
     redact_text,
@@ -61,6 +62,13 @@ def test_names_that_only_look_alike_stay(name):
         "Authorization: Bearer SECRET",
         '"authorization": "Basic SECRET=="',
         "curl -H 'x: Bearer SECRET12345'",
+        "curl -H 'x: Bearer SECRETLETTERS'",
+        'curl -H "x: bearer SECRET" https://host',
+        "GET /\r\nx: Bearer SECRET \r\nHost: h",
+        json.dumps({"body": json.dumps({"x": "Bearer SECRET"})}),
+        'x = "Bearer SECRET"',
+        "Bearer SECRET",
+        "use Bearer SECRET12345 here",
         "postgres://user:SECRET@host/db",
         "https://host/path?page_token=1&access_token=SECRET&q=1",
         "OPENAI_API_KEY=SECRET",
@@ -80,6 +88,7 @@ def test_names_that_only_look_alike_stay(name):
 def test_credentials_in_text(text):
     hidden = redact_text(text)
     assert "SECRET" not in hidden and "***" in hidden, hidden
+    assert redact_text(hidden) == hidden  # CUGA's exporter cleans once more
 
 
 @pytest.mark.parametrize(
@@ -87,6 +96,8 @@ def test_credentials_in_text(text):
     [
         "password=None",
         "the bearer certificates",
+        "the bearer of this letter",
+        "Note: bearer of this letter",
         "https://host:80/a@b",
         "time: 10:30",
         "token_count=3",
@@ -95,6 +106,16 @@ def test_credentials_in_text(text):
 )
 def test_other_text_stays(text):
     assert redact_text(text) == text
+
+
+def test_cleaning_large_values_twice_changes_nothing():
+    message = {"role": "user", "parts": [{"type": "text", "content": "password=x " * MAX_WORK}]}
+    schema = [{"parameters": {"properties": {"password": {"type": "string"}}}}]
+    large = [clean(message), clean_newest([message] * 3), clean({str(i): "pwd=x" for i in range(100_000)})]
+    cut = [clean("y" * i + " api_key='SECRET'", 256) for i in range(220, 256)]
+    for once in large + [clean("x" * 2 * MAX_WORK), clean(["y" * 300], 256), *cut]:
+        assert clean_again(once) == once
+    assert clean_again(clean(schema, schemas=True), schemas=True) == schema
 
 
 def test_what_follows_a_hidden_value_stays():
@@ -115,6 +136,9 @@ def test_long_text_is_redacted_in_linear_time():
         "x_",
         "://",
         "Bearer a",
+        ": Bearer a",
+        "= Bearer ",
+        ":  ",
         "token: ",
         "secret",
         "\\",

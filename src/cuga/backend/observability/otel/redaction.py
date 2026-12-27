@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from cuga.backend.observability.otel.content import truncate
+from cuga.backend.observability.otel.content import TRUNCATION_MARKER, truncate
 
 REDACTED = "***"
 MAX_DEPTH = 20
@@ -59,6 +59,11 @@ _COOKIE = re.compile(
     r"(?<![A-Za-z0-9_\-])((?:set-)?cookie[ \t]*:[ \t]*)(?:(?!\\[rn])[^\r\n])+", re.IGNORECASE
 )
 _BEARER = re.compile(r"\b(Bearer\s+)(?=[A-Za-z0-9._~+/=\-]*\d)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE)
+# After a name (``x: Bearer abc``) or as the whole text, any token to the end of the header. "note: bearer of this
+# letter" goes on after the word, so it stays.
+_BEARER_HEADER = re.compile(
+    r"""((?:[:=]\s*\\*["']?|\A)Bearer[ \t]+)[^\s"'\\]+(?=[ \t]*(?:["'\\\r\n]|\Z))""", re.IGNORECASE
+)
 _URL_LOGIN = re.compile(r"(?<=://)[^/\s:@\"']*:[^/\s@\"']+(?=@)")
 # At the end of a text that was cut: the start of a login or a token that the two patterns above need as a whole.
 _CUT_SECRET = re.compile(r"(?:(?<=://)[^/\s:@\"']*:[^/\s@\"']*|(?<=\bBearer\s)\s*[^\s\"']*)\Z", re.IGNORECASE)
@@ -84,19 +89,25 @@ def redact_text(text: str) -> str:
     text = _URL_LOGIN.sub(REDACTED, text)
     text = _COOKIE.sub(rf"\g<1>{REDACTED}", text)
     text = _BEARER.sub(rf"\g<1>{REDACTED}", text)
+    text = _BEARER_HEADER.sub(rf"\g<1>{REDACTED}", text)
     return _NAMED_VALUE.sub(_hide_value, text)
 
 
 class _Cleaner:
     """Cleans one value, with a limit for the work in total: see ``MAX_WORK``."""
 
-    def __init__(self, max_length: int, *, schemas: bool) -> None:
+    def __init__(self, max_length: int, *, schemas: bool, again: bool = False) -> None:
         self.max_length = max_length
         self.schemas = schemas
-        self.left = MAX_WORK
+        self.again = again
+        self.left = 2 * MAX_WORK if again else MAX_WORK  # what the first time wrote counts too
         self.parents: set[int] = set()
 
     def text(self, text: str) -> str:
+        if self.again and text.endswith((TOO_LARGE, TRUNCATION_MARKER)):
+            return truncate(
+                text, self.max_length
+            )  # cut in the middle, so its end would look like something else
         left, self.left = max(self.left, 0), self.left - len(text)
         # A character that UTF-8 cannot encode (a lone surrogate) would make the exporter drop the whole batch.
         start = redact_text(text[:left].encode("utf-8", "replace").decode("utf-8"))
@@ -180,3 +191,8 @@ def clean(value: Any, max_length: int = 0, *, schemas: bool = False) -> Any:
     ``schemas``: the value holds JSON schemas, where a parameter named ``password`` is not a password.
     """
     return _Cleaner(max_length, schemas=schemas).value(value)
+
+
+def clean_again(value: Any, max_length: int = 0, *, schemas: bool = False) -> Any:
+    """``clean`` for a value that can be clean already: that one stays as it is."""
+    return _Cleaner(max_length, schemas=schemas, again=True).value(value)

@@ -865,7 +865,7 @@ def test_what_a_library_adds_to_a_span_of_cuga_never_leaves():
     assert spans == {"cuga": {**own, "llm.model": "m"}, "a-library": {**own, **foreign, "llm.model": "m"}}
 
 
-def test_headers_that_litellm_writes_on_a_span_of_cuga_never_leave_on_it(run_python, otel_on):
+def test_what_litellm_writes_on_a_span_of_cuga_is_cleaned(run_python, otel_on):
     # litellm's own span for the raw request keeps the request headers with capture on.
     run_python(
         RECEIVER
@@ -875,17 +875,20 @@ import litellm
 from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
 
 litellm.callbacks = [OpenTelemetry(config=OpenTelemetryConfig(exporter="in_memory"))]
+question = [{"role": "user", "content": "login with api_key='SECRET-IN-TEXT' now"}]
 with facade.get_tracer().start_as_current_span("active") as span:
     litellm.completion(
-        model="openai/gpt-4o", messages=MESSAGES, api_base=MODEL_URL, api_key="SECRET-KEY", extra_headers=HEADERS
+        model="openai/gpt-4o", messages=question, api_base=MODEL_URL, api_key="SECRET-KEY", extra_headers=HEADERS
     )
     deadline = time.monotonic() + 20  # litellm writes in the background
     while "gen_ai.output.messages" not in span.attributes and time.monotonic() < deadline:
         time.sleep(0.05)
     assert "SECRET-HEADER" in span.attributes["hidden_params"]
+    assert "SECRET-IN-TEXT" in str(span.attributes["gen_ai.input.messages"])
 provider.force_flush()
 (sent,) = [s for s in scopes()["cuga"] if s.name == "active"]
 assert "SECRET-HEADER" not in str(sent) and "SECRET-TOKEN" not in str(sent), sent
+assert "SECRET-IN-TEXT" not in str(sent) and "login with api_key=" in str(sent), sent
 """,
         {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": "true"},
     )

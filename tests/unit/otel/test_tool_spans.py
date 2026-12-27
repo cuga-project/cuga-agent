@@ -192,7 +192,7 @@ for code, error in cases.items():
     output, _ = asyncio.run(execute("await tool()\\n" + code, tool=tool))
     assert "rror" in output, output
     assert status("execute_tool execute_code") == ("ERROR", error), (code, status("execute_tool execute_code"))
-assert "SecretName" not in text()
+    assert "SecretName" not in text()
 """,
         env={"DYNACONF_ADVANCED_FEATURES__SANDBOX_EXECUTION_TIMEOUT": "1"},
     )

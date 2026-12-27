@@ -11,7 +11,8 @@ spans.
 
 CUGA is responsible for its own spans only: with ``capture_message_content``, spans of libraries leave
 as the library wrote them, apart from the cut. What a library adds to CUGA's own spans is different: litellm
-writes the response headers of the model provider there. So these spans keep private text only under the names that CUGA itself uses.
+writes the response headers of the model provider there, and the messages under the names that CUGA uses. So these
+spans keep private text only under those names, and it is cleaned of credentials here once more.
 
 The policy covers spans only. CUGA's meter provider is global too, and metrics of other libraries leave as
 the library wrote them, also without ``capture_message_content``. litellm's, when the application turns
@@ -27,6 +28,7 @@ from typing import Any
 from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.content import ContentPolicy, truncate
 from cuga.backend.observability.otel.facade import INSTRUMENTATION_SCOPE
+from cuga.backend.observability.otel.redaction import clean_again
 
 # The private text that CUGA itself writes on its spans, or will write.
 _OWN_CONTENT = frozenset(
@@ -223,7 +225,13 @@ def _exportable(attributes: Any, policy: ContentPolicy, scope: str) -> dict[str,
         content |= {"user.id", "session.id"}
     if policy.capture:
         if scope == INSTRUMENTATION_SCOPE:
-            attributes = {k: v for k, v in attributes.items() if k not in content or k in _OWN_CONTENT}
+            return {
+                k: clean_again(v, policy.max_length, schemas=k == semconv.GEN_AI_TOOL_DEFINITIONS)
+                if k in content
+                else v
+                for k, v in attributes.items()
+                if k not in content or k in _OWN_CONTENT
+            }
         return {k: _cut(v, policy.max_length) if k in content else v for k, v in attributes.items()}
     return {k: v for k, v in attributes.items() if k not in content}
 

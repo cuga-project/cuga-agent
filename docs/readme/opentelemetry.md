@@ -25,7 +25,7 @@ One turn is one trace: the HTTP request, agents, graph steps, model calls, code 
 
 They are sent only with `capture_message_content = true`, and can hold personal data.
 
-- **Credentials.** In CUGA's own spans, values under a list of credential names (such as `api_key`, `password`, `authorization`, `cookie`), bearer tokens and passwords in URLs become `***`. After a `Cookie:` or `Set-Cookie:` header in a text, the rest of that line is hidden too. This is best effort: a credential under another name, or as plain text, is sent.
+- **Credentials.** In CUGA's own spans, values under a list of credential names (such as `api_key`, `password`, `authorization`, `cookie`), bearer tokens and passwords in URLs become `***`. That includes messages that a LiteLLM callback of your application writes on these spans. In running text, a bearer token is found only when it has at least 8 characters and a digit; as the value of a header, always. After a `Cookie:` or `Set-Cookie:` header in a text, the rest of that line is hidden too. This is best effort: a credential under another name, or as plain text, is sent.
 - **Large values.** For one value (a result, a parameter list, the messages of one model call), CUGA records at most 500,000 characters, less when it has many entries. The start stays, and `...[too large to record]` shows where something is missing. Of a long conversation the newest messages stay; one message gets at most half of what is left. `max_content_length` is a second, optional limit for each text.
 - **Spans of libraries** are sent as the library wrote them. They can hold credentials that a caller passes in the headers of a model call (seen with LiteLLM's `extra_headers`).
 
