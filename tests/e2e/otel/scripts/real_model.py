@@ -78,7 +78,9 @@ def _final_answer(update) -> str | None:
 async def supervisor() -> list[dict]:
     orders = CugaAgent(tools=[get_order_status])
     orders.description = "Knows the delivery status of every order"
-    return [await turn("supervisor", invoke(CugaSupervisor(agents={"orders": orders}), "supervisor"))]
+    return [
+        await turn("supervisor", invoke(CugaSupervisor(agents={"orders": orders}, name="desk"), "supervisor"))
+    ]
 
 
 if __name__ == "__main__":

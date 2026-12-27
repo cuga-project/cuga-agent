@@ -15,6 +15,17 @@ The settings are in `[observability]` and `[observability.otel]` of `src/cuga/se
 One turn is one trace: the HTTP request, agents, graph steps, model calls, code runs and tool calls, also those in the registry process. After a pause for the user, the next turn is a new trace.
 
 - **The caller's trace.** The server and the registry continue the trace of a caller that sends a W3C `traceparent` header. If that header says "not sampled" (it ends with `-00`), CUGA records no spans for the whole turn. The metrics still count it.
+- **Agents.** Each agent that runs is one `invoke_agent <name>` span, whether the server or the SDK started it: the agent that the user asked, and each delegated or spawned sub-agent. The steps of its graph are `cuga.node` spans below it.
+- **Name, ID and version of an agent.** CUGA never makes up a name. Without one, the span is called `invoke_agent` and there is no `gen_ai.agent.name`.
+
+  | Agent | `gen_ai.agent.name` | `cuga.agent.id` | `cuga.agent.config.version` |
+  |---|---|---|---|
+  | On the server | The name on the Manage page (`agent.name` in the stored configuration) | Its ID, the same for the draft | The published version that answered, or `draft` |
+  | Sub-agent of a supervisor | Its key in the roster | - | - |
+  | `CugaSupervisor(name="...")` | That name | - | - |
+  | `CugaAgent` in your code, spawned agent | None | - | - |
+
+  The spans of an agent's tools and `gen_ai.execute_tool.duration` have the name too. CUGA's own version is `service.version`.
 - **Conversations.** All spans of the agents in a conversation have the same `gen_ai.conversation.id`: the thread ID of the outermost agent. Search for it to find all turns. Agents that this agent starts (delegated, spawned, or run by a tool) keep it, and have their own thread ID in `cuga.thread.id` on their `invoke_agent` span. The spans of HTTP requests and of the registry process do not have the ID; they are in the same trace.
 - **Metrics.** `gen_ai.execute_tool.duration` (tools and code runs), `gen_ai.client.inference.duration` (model calls), and the tokens of model calls: `gen_ai.client.inference.operation.input_tokens` and `gen_ai.client.inference.operation.output_tokens`. `metrics = false` turns them off.
 - **`unknown_tool`.** The registry was asked for a tool that it does not have, often because the model invented a name. The requested name is not recorded, because it can be any text.
@@ -33,6 +44,7 @@ With `capture_message_content = false`, CUGA's exporter removes the known attrib
 
 - Span names. One can hold a resource address, when an application reads a resource through a mounted FastMCP server.
 - On spans of FastMCP, the MCP SDK and the A2A SDK, an allowed list: names of tools and methods, error types, the MCP session ID.
+- The name, the ID and the version of an agent, and the names of tools. The operator chooses them.
 - On CUGA's own spans, the thread IDs (`gen_ai.conversation.id`, `cuga.thread.id`). The caller can choose their values, so put no private text in them.
 - On spans of other libraries, the thread ID (the caller chooses its value), and the `user.id` or `session.id` that Langfuse's `propagate_attributes` puts there alone.
 - Metrics. They are not filtered, whatever the setting says. LiteLLM's OTel metrics, if your application turns them on, hold the response headers of the model provider and can hold user data and tool data.
@@ -43,6 +55,7 @@ A tracer provider that the host application or a library (such as LangSmith) set
 
 - Code inside an E2B sandbox. The registry records the tools that the code calls through it.
 - A run of the graph itself (`agent.graph.ainvoke`) instead of `CugaAgent.invoke()` or `stream()`.
+- The stored name, ID and version of the supervisor with the ID `cuga` when it answers `/run`: its span is `invoke_agent cuga`.
 - Shell and file tools that run inside an execd sandbox.
 - Model calls that do not go through a LangChain chat model.
 - A tool error that the tool returns as ordinary text: that call looks successful.

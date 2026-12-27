@@ -93,6 +93,9 @@ class Cancelled(str):
 class _NoAgentRun:
     """Stands for an agent run that is not recorded."""
 
+    def named(self, name: str | None) -> None:
+        pass
+
     def end(self, output: Any = None, error: str | None = None) -> None:
         pass
 
@@ -105,7 +108,8 @@ NO_AGENT_RUN = _NoAgentRun()
 
 def agent_run(entry: str, message: Any, thread_id: str | None) -> AbstractContextManager[Any]:
     """One agent run of the SDK as an ``invoke_agent`` span; ``entry`` is ``cuga.invoke``, ``cuga.stream`` or
-    ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``end(output, error)`` and ``close()``.
+    ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``named(name)``,
+    ``end(output, error)`` and ``close()``.
     """
     if not is_enabled():
         return nullcontext(NO_AGENT_RUN)
@@ -129,6 +133,14 @@ def traced_stream(function: Callable[..., AsyncIterator[str]]) -> Callable[..., 
         return trace_stream(stream, arguments.get("query"), arguments.get("thread_id"))
 
     return wrapped
+
+
+async def server_agent(agent_id: str, graph: Any) -> None:
+    """Fact about the current turn of the server: this agent answers it, with this graph."""
+    if is_enabled():
+        from cuga.backend.observability.otel import spans
+
+        await spans.server_agent(agent_id, graph)
 
 
 def server_event(name: str, data: str) -> None:

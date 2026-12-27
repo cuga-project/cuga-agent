@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-AGENT, CHAT, TOOL = "invoke_agent ", "chat ", "execute_tool "
+CHAT, TOOL = "chat ", "execute_tool "
 CODE, REGISTRY = "execute_tool execute_code", "POST /functions/call"
 
 
@@ -45,6 +45,10 @@ def read_spans(requests: Iterable[str]) -> list[dict[str, Any]]:
     return found
 
 
+def is_agent(span: dict) -> bool:
+    return span["name"].split(" ")[0] == "invoke_agent"  # without a name when the agent has none
+
+
 def _failed(span: dict) -> bool:
     return span.get("status", {}).get("code") == 2
 
@@ -76,9 +80,9 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
         broken(f"one root expected: {roots}")
 
     top = []
-    for agent in _of(spans, AGENT):
+    for agent in filter(is_agent, spans):
         above = parent(agent)
-        while above and not above["name"].startswith(AGENT):
+        while above and not is_agent(above):
             above = parent(above)
         if not above:
             top.append(agent["name"])
@@ -121,7 +125,7 @@ def check_turns(turns: list[Turn], spans: list[dict]) -> Report:
     """All turns, and no trace besides theirs."""
     total = Report()
     # Not every request is a turn: GET requests and the start of the server have no agent, model or tool.
-    traces = {s["traceId"] for s in spans if s["name"].startswith((AGENT, CHAT, TOOL, REGISTRY))}
+    traces = {s["traceId"] for s in spans if is_agent(s) or s["name"].startswith((CHAT, TOOL, REGISTRY))}
     if len(turns) == 1 and turns[0].trace_id is None and traces:
         turns[0].trace_id = min(traces)
     known = {turn.trace_id for turn in turns}

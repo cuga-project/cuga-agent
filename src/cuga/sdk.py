@@ -4418,6 +4418,7 @@ class CugaSupervisor:
         from cuga.backend.cuga_graph.nodes.cuga_supervisor.child_checkpoint import supervisor_instance_id
 
         self._name = supervisor_instance_id(name)
+        self._given_name = name
 
         if tool_provider is not None:
             from cuga.backend.cuga_graph.nodes.cuga_lite.providers.toolguard import ensure_toolguard_provider
@@ -4659,6 +4660,7 @@ class CugaSupervisor:
 
         trace_config: Dict[str, Any] = {"callbacks": list(self._callbacks or [])}
         async with run_trace("cuga.supervisor", message, thread_id, trace_config) as trace:
+            trace.agent_run.named(self._given_name)
             result = await self._invoke_untraced(
                 message,
                 thread_id=thread_id,

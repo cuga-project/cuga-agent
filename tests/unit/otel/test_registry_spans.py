@@ -60,7 +60,7 @@ async def main():
         await post()  # code that calls the registry without a tool of CUGA
 
 asyncio.run(main())
-ids = [f"{one(n).context.span_id:016x}" for n in ("execute_tool lookup", "invoke_agent CugaAgent")]
+ids = [f"{one(n).context.span_id:016x}" for n in ("execute_tool lookup", "invoke_agent")]
 assert "traceparent" not in sent[0] and "x-cuga-tool-span" not in sent[0]
 assert sent[1]["traceparent"].split("-")[2] == ids[0] and sent[1]["x-cuga-tool-span"] == "lookup"
 assert sent[2]["traceparent"].split("-")[2] == ids[1] and "x-cuga-tool-span" not in sent[2]

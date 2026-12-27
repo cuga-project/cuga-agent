@@ -14,7 +14,7 @@ from collections import Counter
 import pytest
 
 from .conftest import REPO_ROOT
-from .trace_rules import AGENT, TOOL, Turn, check_content, check_tools, check_turns, read_spans
+from .trace_rules import TOOL, Turn, check_content, check_tools, check_turns, is_agent, read_spans
 
 pytestmark = [pytest.mark.e2e, pytest.mark.otel_collector]
 
@@ -114,6 +114,6 @@ def test_a_supervisor_with_a_sub_agent(run_turns):
     (tool, *_) = [span for span in spans if span["name"] == TOOL + "get_order_status"]
     agents, above = [], tool
     while above := by_id.get(above.get("parentSpanId", "")):
-        if above["name"].startswith(AGENT):
+        if is_agent(above):
             agents.append(above["name"])
-    assert len(agents) >= 2, f"the tool of the sub-agent is not under both agents: {agents}"
+    assert agents == ["invoke_agent orders", "invoke_agent desk"]

@@ -15,6 +15,7 @@ from collections import Counter
 import pytest
 
 from .conftest import SCRIPTS_DIR, child_env
+from .trace_rules import Turn, check_turns, is_agent, read_spans
 
 pytestmark = [pytest.mark.e2e, pytest.mark.otel_collector]
 
@@ -131,8 +132,8 @@ def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capt
         "execute_tool digital_sales_my_accounts",
         "execute_tool execute_code",
         "cuga.node sandbox",
-        "invoke_agent CugaLite",
-        "invoke_agent CugaAgent",
+        "cuga.node CugaLiteSubgraph",
+        "invoke_agent",
         "POST /stream",
     ]
     chats = [span for span in turn if span["name"].startswith("chat ")]
@@ -149,6 +150,52 @@ def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capt
         assert (text in received) == capture, text
 
 
+def test_which_agent_answered(collector, run_cuga, registry, service_name):
+    env = _env(collector, service_name) | {"DYNACONF_SUPERVISOR__REGISTRY_ENABLED": "true"}
+    process, port = registry(env)
+    env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
+    run_cuga("agents.py", env=env)
+    _stop(process)
+    _wait_for(collector, service_name, "POST /functions/call")
+    spans = read_spans(collector.requests("traces", service_name))
+    agents = {}
+    for span in filter(is_agent, spans):
+        names = ("gen_ai.agent.name", "cuga.agent.id", "cuga.agent.config.version")
+        found = (span["name"], *(span["attributes"].get(name) for name in names))
+        agents.setdefault(span["traceId"], []).append(found)
+
+    server = [f"{number:032x}" for number in range(1, 8)]
+    (sdk,) = set(agents) - set(server)
+    assert {trace_id: sorted(found) for trace_id, found in agents.items()} == {
+        server[0]: [("invoke_agent", None, "cuga-default", None)],
+        server[1]: [("invoke_agent Sales two", "Sales two", "sales", "2")],
+        server[2]: [("invoke_agent Support", "Support", "support", "1")],
+        server[3]: [("invoke_agent Sales three", "Sales three", "sales", "3")],
+        server[4]: [("invoke_agent Sales three", "Sales three", "sales", "draft")],
+        server[5]: [("invoke_agent Desk", "Desk", "desk", "1"), ("invoke_agent sales", "sales", None, None)],
+        server[6]: [("invoke_agent Main", "Main", "cuga-default", "1")],
+        # The same turn through the SDK: also one agent span.
+        sdk: [("invoke_agent", None, None, None)],
+    }
+    turns = [Turn(trace_id, [], trace_id=trace_id, parent=CALLER) for trace_id in server]
+    report = check_turns([*turns, Turn("sdk", [], trace_id=sdk)], spans)
+    assert not report.broken and not report.model, report
+
+    # Every tool has the name of the agent that called it.
+    for trace_id, names in (
+        (server[1], {"Sales two"}),
+        (server[2], {"Support"}),
+        (server[5], {"Desk", "sales"}),
+    ):
+        tools = [s for s in spans if s["traceId"] == trace_id and s["name"].startswith("execute_tool ")]
+        assert {tool["attributes"].get("gen_ai.agent.name") for tool in tools} == names
+
+    received = "".join(
+        r for signal in ("traces", "metrics", "logs") for r in collector.requests(signal, service_name)
+    )
+    assert "TEXT-QUESTION" not in received
+
+
 @pytest.mark.parametrize("path", ["/run", "/a2a"])
 def test_a_turn_whose_reader_stops_at_the_answer_is_complete(
     collector, run_cuga, registry, service_name, path
@@ -160,9 +207,9 @@ def test_a_turn_whose_reader_stops_at_the_answer_is_complete(
     env |= {"CUGA_EVENTS_ENABLED": "true", "CUGA_RUN_ALLOW_UNAUTHENTICATED": "1"}  # /run is off by default
     run_cuga("turn.py", f"00-{TRACE_ID}-{CALLER}-01", path, env=env)
     _stop(process)
-    spans = _wait_for(collector, service_name, f"POST {path}", "invoke_agent CugaAgent")
-    assert _path(spans, "invoke_agent CugaAgent") == ["invoke_agent CugaAgent", f"POST {path}"]
-    (run,) = [json.dumps(span) for span in spans if span["name"] == "invoke_agent CugaAgent"]
+    spans = _wait_for(collector, service_name, f"POST {path}", "invoke_agent")
+    assert _path(spans, "invoke_agent") == ["invoke_agent", f"POST {path}"]
+    (run,) = [json.dumps(span) for span in spans if span["name"] == "invoke_agent"]
     assert "cuga.cancelled" not in run and "There are 50 accounts" in run, run
 
 
@@ -183,7 +230,7 @@ def test_a_tool_call_from_a_sandbox_is_in_the_trace_of_the_agent(
         "execute_tool digital_sales_my_accounts",
         "POST /functions/call",
         "execute_tool execute_code",
-        "invoke_agent CugaAgent",
+        "invoke_agent",
     ]
     received = "".join(collector.requests("traces", service_name))
     assert "SECRET" not in received

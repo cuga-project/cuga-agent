@@ -40,6 +40,7 @@ OTHER_ERROR = "_OTHER"
 
 _RUN = otel_context.create_key("cuga-run")
 _DELEGATE = "delegate_to_"
+_SERVER = "cuga.server"  # the entry of a turn of the server; the SDK has its own ones
 _MAX_ERROR_LENGTH = 100_000  # a longer JSON result is data, and is not parsed to look for an error
 # CUGA's own words for a failure without an exception: a tool that returned an error, a code block that did not end.
 _TOOL_ERROR, _AGENT_ERROR = "tool_error", "agent_error"
@@ -56,7 +57,6 @@ class Run:
     name: str | None = None
     parent: Run | None = None
     agent_name: str | None = None
-    agent_steps: bool = False  # some steps of this run's graph are agents (langchain_handler.AGENT_STEPS)
     conversation_id: str | None = None  # that of the outermost agent run
     thread_id: str | None = None  # an agent: its own thread
     metric: dict[str, Any] = field(default_factory=dict)
@@ -123,7 +123,7 @@ def open_run(
     parent = context.get(_RUN)
     run = Run(kind, None, context, name=name, parent=parent, from_callback=from_callback)
     if parent:
-        run.agent_name, run.agent_steps = parent.agent_name, parent.agent_steps
+        run.agent_name = parent.agent_name
         run.conversation_id = parent.conversation_id
     if run.conversation_id:
         attributes = {**attributes, semconv.GEN_AI_CONVERSATION_ID: run.conversation_id}
@@ -410,14 +410,13 @@ def code_failed(error: BaseException | str) -> None:
 # --- Agents
 
 
-def _agent_name(entry: str, parent: Run | None) -> str | None:
-    """The name of a sub-agent is known only from the tool that started it. A spawned agent has none."""
-    if parent and parent.kind == "tool" and parent.name:
-        if parent.name.startswith(_DELEGATE):
-            return parent.name.removeprefix(_DELEGATE)
-        if parent.name == "spawn_agent":
-            return None
-    return "CugaSupervisor" if entry == "cuga.supervisor" else "CugaAgent"
+@safe
+def _set_agent_name(run: Run, name: Any) -> None:
+    """The name that the operator gave the agent. Without one, the span has no name: never a made-up one."""
+    if name := name.strip() if isinstance(name, str) else None:
+        run.agent_name = name
+        run.span.update_name(f"invoke_agent {name}")
+        run.span.set_attribute(semconv.GEN_AI_AGENT_NAME, name)
 
 
 def _user_turn(message: Any) -> Any:
@@ -463,6 +462,11 @@ class AgentRun:
     def answered(self) -> bool:
         return self._run.answered
 
+    def named(self, name: str | None) -> None:
+        """The agent's own name. A sub-agent keeps the one that its supervisor uses."""
+        if not self._run.agent_name:
+            _set_agent_name(self._run, name)
+
     def end(self, output: Any = None, error: str | None = None) -> None:
         """What the run returned; the span stays open until ``close``.
 
@@ -483,9 +487,7 @@ class AgentRun:
 
 
 @safe
-def start_agent(
-    entry: str, message: Any, thread_id: str | None, *, agent_steps: bool = False
-) -> AgentRun | None:
+def start_agent(entry: str, message: Any, thread_id: str | None) -> AgentRun | None:
     """Open the span of an agent run, and record its graph. Changes the current context.
 
     None when this call is already part of a run: ``invoke`` calls itself again when a hook sends an answer back.
@@ -500,15 +502,12 @@ def start_agent(
         and (not thread_id or parent.thread_id in (None, thread_id))
     ):
         return None
-    name = _agent_name(entry, parent)
-    attributes = {semconv.GEN_AI_OPERATION_NAME: "invoke_agent"}
-    if name:
-        attributes[semconv.GEN_AI_AGENT_NAME] = name
-    span_name = f"invoke_agent {name}" if name else "invoke_agent"
-    run = open_run("agent", span_name, attributes)
+    run = open_run("agent", "invoke_agent", {semconv.GEN_AI_OPERATION_NAME: "invoke_agent"})
+    run.entry, run.agent_name = entry, None  # not that of the agent around it
+    if parent and parent.kind == "tool" and parent.name and parent.name.startswith(_DELEGATE):
+        _set_agent_name(run, parent.name.removeprefix(_DELEGATE))
     if thread_id:
         _set_thread(run, thread_id)
-    run.entry, run.agent_name, run.agent_steps = entry, name, agent_steps
 
     def question() -> Any:
         turn = _user_turn(message)
@@ -542,13 +541,43 @@ def agent_run(entry: str, message: Any, thread_id: str | None) -> Iterator[Any]:
         otel_context.detach(token)
 
 
+def _server_turn() -> Run | None:
+    run = current_run()
+    while run and run.entry != _SERVER:  # an SDK agent inside the turn is not the turn
+        run = run.parent
+    return run
+
+
+async def server_agent(agent_id: str, graph: Any) -> None:
+    """Which agent answers the current turn: its ID, and the name and version in its stored configuration.
+
+    The only place that reads these values. ``graph`` knows the version it was built from, also while another
+    agent runs or a newer version is published. A draft graph has none.
+    """
+    if (run := _server_turn()) is None:
+        return
+    agent_id = agent_id.removesuffix("--draft")
+    run.span.set_attribute(semconv.CUGA_AGENT_ID, agent_id)
+    try:
+        from cuga.backend.server.config_store import load_config, load_draft
+
+        version = getattr(graph, "_checkpoint_config_version", None)
+        config = await load_draft(agent_id) if version is None else None
+        config = (
+            config or (await load_config(version, agent_id))[0]
+        )  # no draft yet: it runs the published one
+    except Exception as e:
+        logger.warning(f"Native OTel: the configuration of the agent is not known: {type(e).__name__}")
+        return
+    if config:
+        run.span.set_attribute(semconv.CUGA_AGENT_CONFIG_VERSION, version or "draft")
+        _set_agent_name(run, (config.get("agent") or {}).get("name"))
+
+
 @safe
 def server_event(name: str, data: str) -> None:
     """The server sends an event to its client: how the turn ended, for the run that ``trace_stream`` opened."""
-    run = current_run()
-    # An SDK agent inside the turn is not the turn: its steps are no agents.
-    while run and not (run.kind == "agent" and run.agent_steps):
-        run = run.parent
+    run = _server_turn()
     if run is None:
         return
     if name == "Stopped":
@@ -588,7 +617,7 @@ async def trace_stream(stream: Any, message: Any, thread_id: str | None) -> Any:
     can come from another task. So all its steps run in one saved context.
     """
     context = contextvars.copy_context()
-    run = context.run(start_agent, "cuga.stream", message, thread_id, agent_steps=True)
+    run = context.run(start_agent, _SERVER, message, thread_id)
     error = None
     try:
         while True:

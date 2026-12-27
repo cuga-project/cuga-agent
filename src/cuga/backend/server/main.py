@@ -43,7 +43,7 @@ import cuga.backend.observability.openlit_init as _openlit_init  # noqa: F401
 
 from loguru import logger
 
-from cuga.backend.observability.otel.hooks import SERVER_ROUTES, RequestSpans, traced_stream
+from cuga.backend.observability.otel.hooks import SERVER_ROUTES, RequestSpans, server_agent, traced_stream
 from cuga.backend.server.error_responses import (
     log_error_ref,
     safe_error_payload,
@@ -2277,6 +2277,7 @@ async def event_stream(
     for notice in config_notices:
         yield notice
 
+    await server_agent(runtime_agent_id, run_agent)
     if local_state:
         config_version = getattr(run_agent, "_checkpoint_config_version", None)
         fingerprint = getattr(run_agent, "_config_fingerprint", None)

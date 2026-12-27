@@ -26,9 +26,9 @@ def _good() -> dict[str, dict]:
     }
     spans = [
         _span("root", "POST /stream", "caller"),
-        _span("agent", "invoke_agent CugaAgent", "root"),
+        _span("agent", "invoke_agent", "root"),
         _span("node", "cuga.node sandbox", "agent"),
-        _span("inner", "invoke_agent CugaLite", "node"),
+        _span("inner", "invoke_agent crm", "node"),
         _span("chat", "chat m", "inner", attributes=usage),
         _span("code", "execute_tool execute_code", "inner"),
         _span("tool", "execute_tool lookup", "code"),

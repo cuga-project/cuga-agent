@@ -33,14 +33,6 @@ from cuga.backend.observability.otel.spans import (
     set_content,
 )
 
-# The graph steps that are agents, with the name that their span gets. Every other step is a ``cuga.node`` span.
-# In an SDK run these steps are nodes too, because the run itself is the agent.
-AGENT_STEPS = {
-    "ChatAgent": "ChatAgent",
-    "CugaLiteSubgraph": "CugaLite",
-    "CugaSupervisor": "CugaSupervisor",
-}
-
 # The names of LangChain -> the names of the conventions. Any other name is recorded as it is; "litellm" and
 # "openrouter" mean that CUGA calls a gateway and does not know the provider behind it.
 _PROVIDERS = {
@@ -231,14 +223,9 @@ class CugaTracingHandler(BaseCallbackHandler):
         parent = current_run()
         if parent:
             note_conversation(parent, metadata.get("thread_id"))
-        agent = AGENT_STEPS.get(node) if parent and parent.agent_steps else None
         attributes = {semconv.CUGA_NODE_NAME: node}
-        if agent:
-            attributes |= {semconv.GEN_AI_OPERATION_NAME: "invoke_agent", semconv.GEN_AI_AGENT_NAME: agent}
-        name = f"invoke_agent {agent}" if agent else f"cuga.node {node}"
-        run = self._open(run_id, open_run("step", name, attributes, name=node, from_callback=True))
-        run.agent_name = agent or run.agent_name
-        attach(run)
+        run = open_run("step", f"cuga.node {node}", attributes, name=node, from_callback=True)
+        attach(self._open(run_id, run))
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
         if run := self._runs.pop(run_id, None):

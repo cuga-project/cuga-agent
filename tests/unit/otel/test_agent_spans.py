@@ -97,17 +97,17 @@ def test_invoke(run_sdk, capture):
         + """
 result = traced(agent().invoke("TEXT-QUESTION", thread_id="thread-1"))
 assert result.answer == "TEXT-ANSWER", result
-assert agents() == [("invoke_agent CugaAgent", "caller")], agents()  # the loop itself is a step here
+assert agents() == [("invoke_agent", "caller")], agents()  # the loop itself is a step here
 found = tree()
-assert found["cuga.node CugaLiteSubgraph"] == "invoke_agent CugaAgent"
+assert found["cuga.node CugaLiteSubgraph"] == "invoke_agent"
 assert found["execute_tool execute_code"] == "cuga.node sandbox"
 assert found["execute_tool lookup"] == "execute_tool execute_code"
 assert set(found["chat m"]) == {"cuga.node call_model"}
 own = [s for s in recorded() if s.instrumentation_scope.name == "cuga"]
 assert {s.attributes.get("gen_ai.conversation.id") for s in own} == {"thread-1"}
-assert one("execute_tool lookup").attributes["gen_ai.agent.name"] == "CugaAgent"
+assert not [s.name for s in recorded() if "gen_ai.agent.name" in s.attributes]  # it has none: never made up
 
-run = json.loads(one("invoke_agent CugaAgent").to_json())["attributes"]
+run = json.loads(one("invoke_agent").to_json())["attributes"]
 assert run["gen_ai.operation.name"] == "invoke_agent"
 if capture:
     assert run["gen_ai.input.messages"] == [
@@ -135,13 +135,13 @@ async def stream(steps, thread_id):
     await updates.aclose()
 
 traced(stream(-1, "all"))
-assert agents() == [("invoke_agent CugaAgent", "caller")], agents()
+assert agents() == [("invoke_agent", "caller")], agents()
 assert "execute_tool lookup" in tree()
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 memory.clear()
 
 traced(stream(1, "early"))
-assert agents() == [("invoke_agent CugaAgent", "caller")], agents()
+assert agents() == [("invoke_agent", "caller")], agents()
 assert "execute_tool lookup" not in tree()
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 """
@@ -155,25 +155,29 @@ delegate = '''```python
 print(await asyncio.gather(delegate_to_crm(task="a"), delegate_to_mail(task="b")))
 ```'''
 supervisor = CugaSupervisor(
-    agents={"crm": agent(), "mail": agent()}, model=Model(answers=[delegate, "TEXT-ANSWER"])
+    agents={"crm": agent(), "mail": agent()}, model=Model(answers=[delegate, "TEXT-ANSWER"]), name=" desk "
 )
 result = traced(supervisor.invoke("x"))
 assert result.answer == "TEXT-ANSWER", result
 assert sorted(agents()) == [
-    ("invoke_agent CugaSupervisor", "caller"),
     ("invoke_agent crm", "execute_tool delegate_to_crm"),
+    ("invoke_agent desk", "caller"),
     ("invoke_agent mail", "execute_tool delegate_to_mail"),
 ], agents()
 assert set(tree()["execute_tool lookup"]) == {"execute_tool execute_code"}
 for name in ("crm", "mail"):
     delegation = one(f"execute_tool delegate_to_{name}").attributes
     assert delegation["gen_ai.transfer.mode"] == "return_to_caller"
-    assert delegation["gen_ai.transfer.target.name"] == name
+    assert delegation["gen_ai.transfer.target.name"] == name and delegation["gen_ai.agent.name"] == "desk"
+# Each tool, also in the metrics, has the name of the agent that called it.
+by_agent = {s.attributes["gen_ai.agent.name"] for s in recorded() if s.name == "execute_tool lookup"}
+measured = {(p.attributes["gen_ai.tool.name"], p.attributes["gen_ai.agent.name"]) for p in points("gen_ai.execute_tool.duration")}
+assert by_agent == {"crm", "mail"} and {("lookup", "crm"), ("delegate_to_mail", "desk")} <= measured, measured
 assert len(tree()["execute_tool lookup"]) == 2  # one per sub-agent: recorded once although the handlers nest
 # The thread ID is created inside the run. The sub-agents are part of the conversation, each in a thread of its own.
 found = threads()
 assert {conversation for conversation, _ in found.values()} == {result.thread_id}, found
-assert found["invoke_agent CugaSupervisor"][1] is None
+assert found["invoke_agent desk"][1] is None
 assert found["invoke_agent crm"][1] and found["invoke_agent crm"][1] != found["invoke_agent mail"][1], found
 """
     )
@@ -219,24 +223,25 @@ spawn, _ = create_spawn_tools({})
 code = f"```python\\nprint(await spawn_agent(task='x', mode='{mode}'))\\n```"
 crm = CugaAgent(model=Model(answers=[code, "x"]), tools=[spawn])
 delegate = "```python\\nprint(await delegate_to_crm(task='a'))\\n```"
-supervisor = CugaSupervisor(agents={"crm": crm}, model=Model(answers=[delegate, "x"]))
+supervisor = CugaSupervisor(agents={"crm": crm}, model=Model(answers=[delegate, "x"]), name="desk")
 
 async def main():
     await supervisor.invoke("x", thread_id="t")
     if mode == "async":  # it outlives the turn that started it
-        assert "invoke_agent CugaSupervisor" in tree() and "invoke_agent" not in tree()
+        assert "invoke_agent desk" in tree() and "invoke_agent" not in tree()
         release.set()
         await asyncio.gather(*[t for tasks in list(runtime._tasks_by_thread.values()) for t in tasks])
 
 asyncio.run(main())
 assert sorted(agents()) == [
     ("invoke_agent", "execute_tool spawn_agent"),
-    ("invoke_agent CugaSupervisor", None),
     ("invoke_agent crm", "execute_tool delegate_to_crm"),
+    ("invoke_agent desk", None),
 ], agents()
 found = threads()
 assert "execute_tool lookup" in tree() and {conversation for conversation, _ in found.values()} == {"t"}, found
 assert found["invoke_agent"][1].startswith("sub_cuga_"), found
+assert "gen_ai.agent.name" not in one("execute_tool lookup").attributes  # not the name of the agent around it
 assert found["invoke_agent crm"][1] not in (None, "t", found["invoke_agent"][1]), found
 """
     )
@@ -250,7 +255,7 @@ try:
     result = traced(agent(ConnectionError("SECRET")).invoke("x", thread_id="t"))
 except ConnectionError:
     pass
-failed = one("invoke_agent CugaAgent")
+failed = one("invoke_agent")
 assert failed.status.status_code.name == "ERROR" and failed.attributes["error.type"], result
 assert "SECRET" not in "".join(s.to_json() for s in recorded() if s.name != "caller")
 memory.clear()
@@ -270,7 +275,7 @@ async def cancel():
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 traced(cancel())
-for name in ("invoke_agent CugaAgent", "cuga.node call_model"):
+for name in ("invoke_agent", "cuga.node call_model"):
     assert one(name).attributes["cuga.cancelled"] is True, name
 assert one("chat m").attributes["cuga.end_unknown"] is True  # LangChain does not report its end
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
@@ -299,7 +304,7 @@ async def main():
     await asyncio.wait_for(asked.wait(), 60)
     pull.cancel()
     await asyncio.gather(pull, return_exceptions=True)
-    run = one("invoke_agent CugaAgent")  # ended, although the model call still runs
+    run = one("invoke_agent")  # ended, although the model call still runs
     assert not tasks[0].done()
     assert run.attributes["cuga.cancelled"] is True and run.status.status_code.name == "UNSET", run.to_json()
     release.set()
@@ -318,7 +323,7 @@ with hooks.agent_run("cuga.invoke", "x", "t") as outer:
         inner.end("ignored")
         inner.close()
     outer.end("answer")
-assert agents() == [("invoke_agent CugaAgent", None)], agents()
+assert agents() == [("invoke_agent", None)], agents()
 
 # Cancelled is a fact, not a word in the text of an error.
 for kind, status, cancelled in ((str, "ERROR", None), (hooks.Cancelled, "UNSET", True)):
@@ -355,8 +360,8 @@ with hooks.agent_run("cuga.invoke", "x", "t"):
         pass
     with hooks.agent_run("cuga.supervisor", "x", "t"):
         pass
-top = "invoke_agent CugaAgent"
-assert agents() == [(top, top), ("invoke_agent CugaSupervisor", top), (top, None)], agents()
+top = "invoke_agent"
+assert agents() == [(top, top), (top, top), (top, None)], agents()
 """
     )
 
@@ -402,9 +407,9 @@ async def main():
     found = [event async for event in stream("TEXT-QUESTION", thread_id="t")]
     assert found == ["event: ChatAgent\\ndata: x\\n\\n", 'event: Answer\\ndata: {"data": "TEXT-ANSWER"}\\n\\n']
     assert variable.get() is None
-    run = one("invoke_agent CugaAgent")
+    run = one("invoke_agent")
     assert run.attributes["gen_ai.conversation.id"] == "t" and closed == [run.context.span_id]
-    assert set(tree()["in stream"]) == {"invoke_agent CugaAgent"}
+    assert set(tree()["in stream"]) == {"invoke_agent"}
     assert "TEXT-QUESTION" in text() and "TEXT-ANSWER" in text()
 
     # Closed early, and by another task: the generator still finishes in its own context.
@@ -412,7 +417,7 @@ async def main():
     updates = stream("x", thread_id="t")
     await updates.__anext__()
     await asyncio.create_task(updates.aclose())
-    run = one("invoke_agent CugaAgent")
+    run = one("invoke_agent")
     assert closed[-1] == run.context.span_id and run.attributes["cuga.cancelled"] is True
     assert run.status.status_code.name == "UNSET"
 
@@ -421,7 +426,7 @@ async def main():
     events[:] = [("Error", "SECRET-REF")]
     async for _ in stream("x"):
         pass
-    run = one("invoke_agent CugaAgent")
+    run = one("invoke_agent")
     assert run.status.status_code.name == "ERROR" and run.attributes["error.type"] == "agent_error"
 
     # A caller that stops reading at the answer or the error (`/run`, A2A) got a complete turn.
@@ -440,7 +445,7 @@ async def main():
             await read()
             for _ in range(5):
                 await asyncio.sleep(0)  # after a break, the event loop closes the generator
-            run = one("invoke_agent CugaAgent")
+            run = one("invoke_agent")
             assert (run.status.status_code.name, run.attributes.get("error.type")) == expected, (last, how)
             assert "cuga.cancelled" not in run.attributes, (last, how)
 
@@ -455,7 +460,7 @@ async def main():
         events[:] = [("CugaLite", "step"), last]
         async for _ in stream("x"):
             pass
-        run = one("invoke_agent CugaAgent")
+        run = one("invoke_agent")
         messages = json.loads(run.to_json())["attributes"].get("gen_ai.output.messages")
         answer = messages and messages[0]["parts"][0]["content"]
         assert (run.status.status_code.name, answer) == expected, (last, answer)
@@ -484,13 +489,13 @@ async def main():
         await updates.aclose()
     except OSError:
         pass
-    assert one("invoke_agent CugaAgent").attributes["error.type"] == "OSError"
+    assert one("invoke_agent").attributes["error.type"] == "OSError"
 
     memory.clear()
     events[:] = [("Stopped", "x")]
     async for _ in stream("x"):
         pass
-    assert one("invoke_agent CugaAgent").attributes["cuga.cancelled"] is True
+    assert one("invoke_agent").attributes["cuga.cancelled"] is True
 
 asyncio.run(main())
 """,
@@ -511,18 +516,17 @@ for history in histories:
     memory.clear()
     with hooks.agent_run("cuga.invoke", history, "t"):
         pass
-    (question,) = json.loads(one("invoke_agent CugaAgent").to_json())["attributes"]["gen_ai.input.messages"]
+    (question,) = json.loads(one("invoke_agent").to_json())["attributes"]["gen_ai.input.messages"]
     assert question == {"role": "user", "parts": [{"type": "text", "content": "NEW"}]}, question
 """,
         capture=True,
     )
 
 
-def test_steps_that_are_agents_in_the_graph_of_the_server(run_traced):
+def test_every_step_of_the_graph_is_a_node(run_traced):
     run_traced(
         """
 from langgraph.graph import END, START, StateGraph
-from cuga.backend.observability.otel.langchain_handler import AGENT_STEPS
 
 def graph(**nodes):
     built = StateGraph(dict)
@@ -537,7 +541,7 @@ async def step(state):
     return {}
 
 async def turn(query, thread_id=None):
-    await graph(ChatAgent=step, CugaLiteSubgraph=graph(prepare=step), Other=step).ainvoke({})
+    await graph(ChatAgent=step, CugaLiteSubgraph=graph(prepare=step), CugaSupervisor=step).ainvoke({})
     yield "event: Answer\\ndata: x\\n\\n"
 
 async def main():
@@ -545,20 +549,88 @@ async def main():
         pass
 
 asyncio.run(main())
-top = "invoke_agent CugaAgent"
+top = "invoke_agent"
 assert tree() == {
-    top: None, "invoke_agent ChatAgent": top, "invoke_agent CugaLite": top,
-    "cuga.node prepare": "invoke_agent CugaLite", "cuga.node Other": top,
+    top: None, "cuga.node ChatAgent": top, "cuga.node CugaLiteSubgraph": top, "cuga.node CugaSupervisor": top,
+    "cuga.node prepare": "cuga.node CugaLiteSubgraph",
 }, tree()
-
-# The names in the table are those of the real graph.
-import inspect
-from cuga.backend.cuga_graph import entry_graph
-from cuga.backend.cuga_graph.nodes.chat.chat_agent import chat_agent
-from cuga.backend.cuga_graph.nodes.cuga_supervisor import cuga_supervisor_node
-sources = "".join(inspect.getsource(m) for m in (entry_graph, chat_agent, cuga_supervisor_node))
-assert all(f'"{name}"' in sources for name in AGENT_STEPS)
 """
+    )
+
+
+def test_the_name_id_and_version_of_an_agent_of_the_server(run_traced):
+    run_traced(
+        """
+from types import SimpleNamespace
+from cuga.backend.server import config_store
+
+@hooks.traced_stream
+async def turn(query, thread_id, agent_id, graph, wait=None):
+    await hooks.server_agent(agent_id, graph)
+    if wait:
+        await wait()  # another agent of the same server answers at the same time
+    await hooks.call_tool("lookup", lookup, (), {})
+    yield "x"
+
+async def lookup():
+    return 1
+
+def graph(version):  # as the server builds it: a draft has no version
+    return SimpleNamespace(**({"_checkpoint_config_version": version} if version else {}))
+
+async def run(*args, **kwargs):
+    async for _ in turn("x", "t", *args, **kwargs):
+        pass
+
+def seen():
+    result = sorted(
+        (s.name, *(s.attributes.get(k) for k in ("gen_ai.agent.name", "cuga.agent.id", "cuga.agent.config.version")))
+        for s in recorded() if s.name.startswith("invoke_agent")
+    )
+    memory.clear()
+    return result
+
+async def main():
+    save, draft = config_store.save_config, config_store.save_draft
+    assert await save({"agent": {"name": "Sales"}}, "sales") == "1"
+    assert await save({"agent": {"name": "Sales two"}}, "sales") == "2"
+    await save({"agent": {"name": " Support "}}, "support")
+    await save({"agent": {"name": " ", "kind": "single"}}, "nameless")
+    await save({"tools": []}, "cuga-default")
+    await draft({"agent": {"name": "Sales draft"}}, "sales")
+
+    both = asyncio.Barrier(2)
+    await asyncio.gather(run("sales", graph("2"), both.wait), run("support", graph("1"), both.wait))
+    tools = sorted(s.attributes["gen_ai.agent.name"] for s in recorded() if s.name == "execute_tool lookup")
+    assert tools == ["Sales two", "Support"], tools
+    assert seen() == [
+        ("invoke_agent Sales two", "Sales two", "sales", "2"), ("invoke_agent Support", "Support", "support", "1"),
+    ]
+    measured = {p.attributes.get("gen_ai.agent.name") for p in points("gen_ai.execute_tool.duration")}
+    assert measured == {"Sales two", "Support"}, measured
+
+    # The version of the graph that runs, not the newest one. Version "0": nothing was stored when it was built.
+    for agent_id, version, expected in (
+        ("sales", "1", ("invoke_agent Sales", "Sales", "sales", "1")),
+        ("sales--draft", None, ("invoke_agent Sales draft", "Sales draft", "sales", "draft")),
+        ("support", None, ("invoke_agent Support", "Support", "support", "draft")),  # no draft yet
+        ("nameless", "1", ("invoke_agent", None, "nameless", "1")),
+        ("cuga-default", "1", ("invoke_agent", None, "cuga-default", "1")),
+        ("cuga-default", "0", ("invoke_agent", None, "cuga-default", None)),
+    ):
+        await run(agent_id, graph(version))
+        assert (found := seen()) == [expected], found
+
+    async def broken(*args):
+        raise OSError("SECRET")
+    config_store.load_config = broken
+    await run("sales", graph("1"))
+    assert (found := seen()) == [("invoke_agent", None, "sales", None)], found
+    await hooks.server_agent("sales", graph("1"))  # not in a turn: nothing to record
+
+asyncio.run(main())
+""",
+        env={"CUGA_DBS_DIR": "."},
     )
 
 
