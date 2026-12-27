@@ -997,9 +997,10 @@ class PoliciesManager:
             required_tools: List of tool names requiring approval (use ["*"] for all tools)
             description: Policy description
             required_apps: Optional list of app names whose tools require approval
-            approval_message: Custom message shown when requesting approval. A name in braces that is
-                an argument of the call, such as ``{order_id}``, is replaced by that argument's value
-                when the turn holds exactly one call that the policy names
+            approval_message: Custom message shown when requesting approval. In function-calling mode
+                a name in braces that is an argument of the call, such as ``{order_id}``, is replaced
+                by that argument's value when the turn holds exactly one call that the policy names.
+                In CodeAct mode the message is shown as it is
             show_code_preview: Whether to show code preview in approval request
             auto_approve_after: Auto-approve after N seconds (None = no auto-approve)
             priority: Priority (higher = checked first)

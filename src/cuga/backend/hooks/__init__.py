@@ -20,7 +20,8 @@ Each method may return ``None``, a string (the message), or a ``HookResult`` wit
 add a listener with ``agent.hooks.add_listener(fn)`` to stream events.
 
 ``before_llm_call`` may also return ``HookResult(after_history=text)``: the text is then sent as the last message of
-that model call, after the history, and is not kept. It is for what is new on every call, such as the state of
+that model call, after the history, and is not kept. Only the instruction that ends a run whose tool budget is spent
+is sent after it. It is for what is new on every call, such as the state of
 something the agent works on: the system prompt then stays the same from call to call, and what is new stands where
 the conversation ends. A graph that has no place after the history puts the text at the end of the system prompt.
 

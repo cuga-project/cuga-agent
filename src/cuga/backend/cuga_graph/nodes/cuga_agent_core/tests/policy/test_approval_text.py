@@ -52,3 +52,22 @@ def test_without_exactly_one_call_that_the_policy_names_the_message_stays_as_it_
 
 def test_a_policy_for_every_tool_takes_the_one_call():
     assert approval_text("Sends {note}.", called(("send", {"note": "hello"})), ["*"]) == "Sends hello."
+
+
+def test_a_call_under_an_alias_is_the_call_of_the_real_tool_that_the_policy_names():
+    reply = called(("send_note_1a2b3c4d", {"note": "hello"}))
+    real = {"send_note_1a2b3c4d": "send.note"}
+
+    # Without the real name the alias is no tool that the policy names.
+    assert approval_text("Sends {note}.", reply, ["send.note"]) == "Sends {note}."
+    assert approval_text("Sends {note}.", reply, ["send.note"], real.get) == "Sends hello."
+
+
+def test_a_name_that_cannot_be_resolved_stays_the_name_that_was_issued():
+    def two_tools(_issued):
+        raise RuntimeError("the alias could mean two tools")
+
+    reply = called(("send", {"note": "hello"}))
+
+    assert approval_text("Sends {note}.", reply, ["send"], two_tools) == "Sends hello."
+    assert approval_text("Sends {note}.", reply, ["other"], two_tools) == "Sends {note}."

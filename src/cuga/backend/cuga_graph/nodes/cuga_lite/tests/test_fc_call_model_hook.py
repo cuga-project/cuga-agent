@@ -380,6 +380,45 @@ async def test_a_matching_tool_approval_policy_interrupts_before_the_sandbox(mon
 
 
 @pytest.mark.asyncio
+async def test_an_approval_message_names_the_arguments_of_a_call_made_under_an_alias(monkeypatch):
+    """A tool whose name providers reject is called under an alias, and the policy names the real tool.
+    The message still shows the values of this call, and the reply keeps the alias."""
+    from cuga.backend.cuga_graph.nodes.cuga_lite.bind_tools.tool_names import provider_safe_tool_name
+    from cuga.config import settings
+
+    monkeypatch.setattr(settings.policy, "enabled", True, raising=False)
+    real = "public_review_platform_get_reviews_with_user_details_and_metadata_v2"  # 68 characters, limit 64
+    alias = provider_safe_tool_name(real)
+    assert alias != real
+
+    async def reviews(user: str) -> str:
+        return user
+
+    match = _approval_match()
+    match.policy.required_tools = [real]
+    match.policy.approval_message = "Read the reviews of {user}?"
+    response = AIMessage(
+        content="", tool_calls=[{"name": alias, "args": {"user": "dana"}, "id": "c1", "type": "tool_call"}]
+    )
+
+    with (
+        patch(
+            "cuga.backend.cuga_graph.policy.configurable.PolicyConfigurable.from_config",
+            return_value=_policy_system(match),
+        ),
+        patch(
+            "cuga.backend.cuga_graph.policy.configurable.PolicyConfigurable.create_context_from_state",
+            return_value=SimpleNamespace(user_input="q"),
+        ),
+    ):
+        cmd = await _turn(_adapter(tools={real: reviews}), _Model(response), _state(), FC)
+
+    assert "Read the reviews of dana?" in cmd.update["final_answer"]
+    assert f"await {real}(" in cmd.update["script"], "the block calls the real tool"
+    assert cmd.update["chat_messages"][-1] is response, "the reply keeps the alias that the provider knows"
+
+
+@pytest.mark.asyncio
 async def test_no_matching_policy_routes_to_the_sandbox(monkeypatch):
     from cuga.config import settings
 

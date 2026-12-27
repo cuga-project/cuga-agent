@@ -228,7 +228,8 @@ def create_call_model_node(
 
         if after_history:
             # Outbound only, like the variables addendum: it is said anew for every
-            # call, so it must not accumulate in persisted history.
+            # call, so it must not accumulate in persisted history. The instruction of
+            # a spent tool budget, below, is the one message that is sent after it.
             messages_for_model.append({"role": "user", "content": after_history})
 
         logger.info(

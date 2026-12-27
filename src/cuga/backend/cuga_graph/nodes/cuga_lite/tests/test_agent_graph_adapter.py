@@ -474,6 +474,7 @@ def _hooked(*said):
     return {"cuga_hooks": HookRegistry([_Says(text) for text in said]), "thread_id": "t1"}
 
 
+@pytest.mark.unit
 def test_prepare_call_content_keeps_what_a_hook_wants_after_the_history_apart():
     from cuga.backend.hooks import HookResult
 
@@ -492,6 +493,7 @@ def test_prepare_call_content_keeps_what_a_hook_wants_after_the_history_apart():
     )
 
 
+@pytest.mark.unit
 def test_prepare_system_content_puts_it_last_for_a_caller_with_no_place_after_the_history():
     from cuga.backend.hooks import HookResult
 

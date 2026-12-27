@@ -861,7 +861,14 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 # the block text, so a policy on them interrupts here; the approved
                 # block resumes into the sandbox with the plan still in metadata.
                 approval_cmd = await ToolApprovalHandler.check_and_create_approval_interrupt(
-                    self, state, block, content, config, ai_message=response
+                    self,
+                    state,
+                    block,
+                    content,
+                    config,
+                    ai_message=response,
+                    # The reply names an aliased tool by its alias, and a policy names the real tool.
+                    resolve_name=lambda issued: resolve_tool_names(issued, tools),
                 )
                 if approval_cmd is not None:
                     approval_cmd.update[self.metadata_key] = {
