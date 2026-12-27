@@ -92,7 +92,7 @@ CAPTURE = {"DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": "true"}
 # only HOME, the (empty) working directory and the OTEL_ variables can differ. cuga.config does not read the latter.
 # ``imports``: what else that process loads.
 _WARM_PYTHON = """
-import gc, importlib, json, os, signal, sys, threading
+import gc, importlib, inspect, json, os, signal, sys, threading
 import asyncpg, dynaconf.vendor.dotenv.cli, fastapi, fastmcp.server.auth, ibm_watsonx_ai, langchain_ibm, langchain_openai
 import langfuse, langgraph.graph, litellm, nltk, openai, pandas, playwright.async_api, transformers
 import opentelemetry.exporter.otlp.proto.http.trace_exporter, opentelemetry.sdk.metrics
@@ -107,6 +107,8 @@ def ready_to_fork():
 def set_env(env):
     os.environ.clear()
     os.environ.update(env)
+
+inspect.stack()  # dynaconf calls it. The first call looks up the files of all these modules, in 0.3 s.
 
 assert not [name for name in sys.modules if name.split(".")[0] == "cuga"]
 ready_to_fork()

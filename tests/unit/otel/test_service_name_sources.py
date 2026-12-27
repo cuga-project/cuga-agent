@@ -27,17 +27,20 @@ def _line(result, prefix: str) -> str:
     return line.removeprefix(prefix)
 
 
+OPENLIT = {"DYNACONF_OBSERVABILITY__OPENLIT": "true"}
+
+
 @pytest.mark.parametrize(
-    "mode", [{}, {"DYNACONF_OBSERVABILITY__OPENLIT": "true"}], ids=["default", "openlit"]
-)
-@pytest.mark.parametrize(
-    ("source", "expected"),
+    ("mode", "source", "expected"),
     [
-        ("shell", "from-shell"),
-        ("ENV_FILE", "from-env-file"),
-        (".env", "from-dotenv"),
-        ("shell and .env", "from-shell"),
-        ("none", "cuga"),
+        ({}, "shell", "from-shell"),
+        ({}, "ENV_FILE", "from-env-file"),
+        ({}, ".env", "from-dotenv"),
+        ({}, "shell and .env", "from-shell"),
+        ({}, "none", "cuga"),
+        # The variables are set before OpenLit starts, so not every source again.
+        (OPENLIT, "shell and .env", "from-shell"),
+        (OPENLIT, "none", "cuga"),
     ],
 )
 def test_default_and_openlit_modes(run_python, tmp_path, mode, source, expected):

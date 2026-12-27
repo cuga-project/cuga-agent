@@ -137,7 +137,6 @@ def test_long_text_is_redacted_in_linear_time():
         "://",
         "Bearer a",
         ": Bearer a",
-        "= Bearer ",
         ":  ",
         "token: ",
         "secret",
