@@ -131,6 +131,14 @@ def traced_stream(function: Callable[..., AsyncIterator[str]]) -> Callable[..., 
     return wrapped
 
 
+def server_event(name: str, data: str) -> None:
+    """Fact about the current turn of the server: this event goes to the client."""
+    if name in ("Answer", "Error", "Stopped") and is_enabled():
+        from cuga.backend.observability.otel import spans
+
+        spans.server_event(name, data)
+
+
 def traced_registry_call(tool_names: Callable[[Any], set[str]]) -> Callable[..., Any]:
     """Decorator for the registry's tool call: one ``execute_tool`` span, unless the caller already has it.
 
@@ -161,26 +169,33 @@ def traced_registry_call(tool_names: Callable[[Any], set[str]]) -> Callable[...,
 
 
 class RequestSpans:
-    """ASGI middleware: a span for each POST request to ``routes``. While native OTel is off, it only passes on."""
+    """ASGI middleware: a span for each POST request to ``routes``. While native OTel is off, it only passes on.
 
-    def __init__(self, app: Callable[..., Awaitable[None]], routes: frozenset[str]) -> None:
+    ``trust_state``: also continue the caller's ``tracestate``, a text that goes to the collector.
+    """
+
+    def __init__(
+        self, app: Callable[..., Awaitable[None]], routes: frozenset[str], trust_state: bool = True
+    ) -> None:
         self.app = app
         self.routes = routes
+        self.trust_state = trust_state
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        route = scope.get("path", "")
+        if route not in self.routes:  # behind a proxy or a mount, the path can start with that prefix
+            route = route.removeprefix(scope.get("root_path", ""))
         if (
             scope["type"] != "http"
             or scope["method"] != "POST"
-            or scope["path"] not in self.routes
+            or route not in self.routes
             or not is_enabled()
         ):
             await self.app(scope, receive, send)
             return
         from cuga.backend.observability.otel.http import run_request
 
-        # Model-written code in a sandbox calls the registry too, and could put any text in a tracestate.
-        trust_state = self.routes is not REGISTRY_ROUTES
-        await run_request(self.app, scope, receive, send, trust_state=trust_state)
+        await run_request(self.app, scope, receive, send, route=route, trust_state=self.trust_state)
 
 
 def tool_call_context(context: Context) -> Context:

@@ -162,6 +162,18 @@ client.post("/functions/call", headers={"x-cuga-tool-span": "app_lookup", **stat
 request = one("POST /functions/call")
 assert set(tree()) == {"POST /functions/call"} and request.parent.trace_id == request.context.trace_id
 assert not request.context.trace_state  # code in a sandbox can write any text there
+# An unusual name survives the header.
+async def odd():
+    return dict(hooks.trace_headers({}))
+odd_name = "tool a/\\u00fc"
+Tools.server_by_tool = {**Tools.server_by_tool, odd_name: "app"}
+headers = asyncio.run(hooks.call_tool(odd_name, odd, (), {}))
+async def odd_endpoint(request):
+    await registry.call_function("app", odd_name, {})
+    return PlainTextResponse("ok")
+memory.clear()
+TestClient(Starlette(routes=[Route("/functions/call", odd_endpoint, methods=["POST"])], middleware=[middleware])).post("/functions/call", headers=headers)
+assert set(tree()) == {"POST /functions/call"}, tree()
 # A tool of CUGA that calls another tool of the registry: that is a second tool call.
 for other in ("some_tool", ""):
     memory.clear()

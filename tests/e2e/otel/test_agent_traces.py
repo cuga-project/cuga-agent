@@ -10,6 +10,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 
 import pytest
 
@@ -33,20 +34,21 @@ def _env(collector, service_name: str, *, capture: bool = False) -> dict[str, st
 
 @pytest.fixture
 def registry(tmp_path):
-    """Start the registry with one MCP server; gives ``(process, port)``."""
+    """Start the registry with an MCP server under each name; gives ``(process, port)``."""
     processes = []
 
-    def _start(env: dict[str, str]) -> tuple[subprocess.Popen, int]:
+    def _start(env: dict[str, str], *servers: str) -> tuple[subprocess.Popen, int]:
         directory = tmp_path / "registry"
         directory.mkdir()
         config = {
             "mcpServers": {
-                "digital_sales": {
+                name: {
                     "command": sys.executable,
                     "args": [str(SCRIPTS_DIR / "accounts_mcp.py")],
                     "transport": "stdio",
                     "description": "Accounts",
                 }
+                for name in servers or ("digital_sales",)
             }
         }
         (directory / "mcp.yaml").write_text(json.dumps(config))
@@ -147,16 +149,19 @@ def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capt
         assert (text in received) == capture, text
 
 
-def test_a_turn_through_run_is_complete(collector, run_cuga, registry, service_name):
-    # /run stops reading the stream at the answer: that is not a cancelled turn.
+@pytest.mark.parametrize("path", ["/run", "/a2a"])
+def test_a_turn_whose_reader_stops_at_the_answer_is_complete(
+    collector, run_cuga, registry, service_name, path
+):
+    # These routes stop reading the stream at the answer: that is not a cancelled turn.
     env = _env(collector, service_name, capture=True)
     process, port = registry(env)
     env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
     env |= {"CUGA_EVENTS_ENABLED": "true", "CUGA_RUN_ALLOW_UNAUTHENTICATED": "1"}  # /run is off by default
-    run_cuga("turn.py", f"00-{TRACE_ID}-{CALLER}-01", "/run", env=env)
+    run_cuga("turn.py", f"00-{TRACE_ID}-{CALLER}-01", path, env=env)
     _stop(process)
-    spans = _wait_for(collector, service_name, "POST /run", "invoke_agent CugaAgent")
-    assert _path(spans, "invoke_agent CugaAgent") == ["invoke_agent CugaAgent", "POST /run"]
+    spans = _wait_for(collector, service_name, f"POST {path}", "invoke_agent CugaAgent")
+    assert _path(spans, "invoke_agent CugaAgent") == ["invoke_agent CugaAgent", f"POST {path}"]
     (run,) = [json.dumps(span) for span in spans if span["name"] == "invoke_agent CugaAgent"]
     assert "cuga.cancelled" not in run and "There are 50 accounts" in run, run
 
@@ -213,3 +218,32 @@ def test_a_registry_that_stops_right_after_a_call_sends_its_span(collector, regi
         assert _path(spans, f"execute_tool {name}")[1:] == ["POST /functions/call"]
     received = [r for data in ("traces", "metrics", "logs") for r in collector.requests(data, service_name)]
     assert "SECRET" not in "".join(received)
+
+
+def test_every_tool_of_the_registry_is_recorded_by_name(collector, registry, service_name):
+    process, port = registry(_env(collector, service_name), "digital_sales", "second")
+    url = f"http://127.0.0.1:{port}"
+
+    def call(app: str, name: str) -> None:
+        body = json.dumps({"app_name": app, "function_name": name, "args": {}}).encode()
+        request = urllib.request.Request(f"{url}/functions/call", body, {"Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(request, timeout=30).close()
+        except urllib.error.HTTPError:
+            pass
+
+    known = []
+    for app in ("digital_sales", "second"):
+        with urllib.request.urlopen(f"{url}/applications/{app}/apis", timeout=30) as response:
+            names = list(json.loads(response.read()))
+        for name in names:
+            call(app, name)
+        known += names
+    assert len(known) == 4
+    unknown = [known[0].upper(), f"{known[0]} ", known[0].removeprefix("digital_sales_")]
+    for name in unknown:
+        call("digital_sales", name)
+    _stop(process)
+    spans = _wait_for(collector, service_name, "execute_tool unknown_tool")
+    recorded = Counter(span["name"] for span in spans if span["name"].startswith("execute_tool"))
+    assert recorded == Counter([f"execute_tool {name}" for name in known + ["unknown_tool"] * 3])

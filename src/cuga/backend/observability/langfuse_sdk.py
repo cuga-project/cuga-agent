@@ -39,7 +39,7 @@ from typing import Any, AsyncIterator, Dict, Iterator, Optional
 
 from loguru import logger
 
-from cuga.backend.observability.otel.hooks import NO_AGENT_RUN, Cancelled, agent_run, is_enabled
+from cuga.backend.observability.otel.hooks import NO_AGENT_RUN, agent_run, is_enabled
 
 _owned_trace: ContextVar[bool] = ContextVar('cuga_owned_langfuse_trace', default=False)
 
@@ -360,7 +360,7 @@ async def _run_trace(
         try:
             yield trace
         except asyncio.CancelledError:
-            trace.end(error=Cancelled("cancelled"))
+            trace.end(error="cancelled")
             raise
         except Exception as e:
             trace.end(error=f"{type(e).__name__}: {e}")

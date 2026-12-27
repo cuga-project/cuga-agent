@@ -438,32 +438,6 @@ assert [p.count for p in points("gen_ai.execute_tool.duration") if p.attributes[
     )
 
 
-def test_a_broken_log_pipeline_of_the_host_does_not_change_the_span(run_executor):
-    run_executor(
-        """
-from opentelemetry._logs import set_logger_provider
-from opentelemetry.sdk._logs import LoggerProvider
-
-logger_provider = LoggerProvider()
-class Broken:
-    def on_emit(self, record):
-        raise RuntimeError("the log pipeline is broken")
-    def shutdown(self): pass
-    def force_flush(self, timeout_millis=0): return True
-logger_provider.add_log_record_processor(Broken())
-set_logger_provider(logger_provider)
-
-async def fail():
-    raise ValueError()
-asyncio.run(execute("await fail()", fail=fail))
-assert status("execute_tool fail") == ("ERROR", "ValueError")
-assert one("execute_tool fail").events[0].name == "exception"
-counts = {p.attributes["gen_ai.tool.name"]: p.attributes["error.type"] for p in points("gen_ai.execute_tool.duration")}
-assert counts == {"fail": "ValueError", "execute_code": "ValueError"}, counts
-"""
-    )
-
-
 @pytest.mark.parametrize("tracing", ["off", "otel"])
 def test_the_context_of_tool_calls_from_a_sandbox(run_python, otel_on, tracing):
     run_python(
@@ -493,27 +467,4 @@ async def main():
 assert asyncio.run(main()) == ("set" if tracing == "off" else "unset")
 """,
         {**otel_on, "DYNACONF_OBSERVABILITY__TRACING": tracing},
-    )
-
-
-def test_a_failed_tool_is_also_a_log_record(run_executor):
-    run_executor(
-        """
-from opentelemetry._logs import set_logger_provider
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
-
-logs, logger_provider = InMemoryLogRecordExporter(), LoggerProvider()
-logger_provider.add_log_record_processor(SimpleLogRecordProcessor(logs))
-set_logger_provider(logger_provider)
-
-async def fail():
-    raise ValueError("SECRET")
-
-asyncio.run(execute("await fail()", fail=fail))
-record = logs.get_finished_logs()[0].log_record
-assert record.event_name == "gen_ai.execute_tool.exception" and record.severity_number.value == 13
-assert dict(record.attributes) == {"exception.type": "ValueError"}
-assert record.span_id == one("execute_tool fail").context.span_id
-"""
     )

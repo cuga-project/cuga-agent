@@ -32,7 +32,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 from cuga.backend.observability.otel import bootstrap, semconv
 from cuga.backend.observability.otel.facade import get_meter, get_tracer
 from cuga.backend.observability.otel.hooks import NO_AGENT_RUN, Cancelled
-from cuga.backend.observability.otel.redaction import clean
+from cuga.backend.observability.otel.redaction import clean, clean_newest
 
 # From the core conventions, which semconv.py does not pin.
 ERROR_TYPE = "error.type"
@@ -64,6 +64,7 @@ class Run:
     failure_message: Any = None
     started: float = field(default_factory=time.perf_counter)
     ended: bool = False
+    answered: bool = False  # a turn of the server: its answer or its error was sent
     # Opened by the LangChain handler, which cannot detach it: after its end it can still be the current one.
     from_callback: bool = False
     seen_by_langchain: bool = False  # a tool: LangChain already reported the same call
@@ -145,15 +146,22 @@ detach = otel_context.detach
 
 
 @safe
-def set_content(run: Run, name: str, value: Callable[[], Any], *, schemas: bool = False) -> None:
+def set_content(
+    run: Run, name: str, value: Callable[[], Any], *, schemas: bool = False, newest: bool = False
+) -> None:
     """Record prompts, answers, tool data or code: only with ``capture_message_content``, without credentials.
 
     Checked here and not only at export, because CUGA does not filter the export of a host's own provider.
     ``value`` is a function, so its work is done only when it is needed, and a failure in it cannot lose the span.
+    ``newest``: a conversation. When it is too large, its newest messages stay.
     """
     policy = bootstrap.content()
     if policy.capture and run.span.is_recording() and (content := value()) is not None:
-        run.span.set_attribute(name, clean(content, policy.max_length, schemas=schemas))
+        if newest:
+            content = clean_newest(content, policy.max_length)
+        else:
+            content = clean(content, policy.max_length, schemas=schemas)
+        run.span.set_attribute(name, content)
 
 
 @safe
@@ -214,7 +222,7 @@ def end_run(run: Run, error: BaseException | str | None = None, message: Any = N
         _settle_unfinished(run, error)
         failure = _set_outcome(run, error, message)
         _record_duration(run)
-        if isinstance(failure, BaseException):  # last: it runs the host's log pipeline
+        if isinstance(failure, BaseException):
             _record_exception(run, failure)
     finally:
         run.span.end()
@@ -257,21 +265,6 @@ def _record_exception(run: Run, error: BaseException) -> None:
         attributes["exception.message"] = _error_text(error) or ""
         attributes["exception.stacktrace"] = clean(text, policy.max_length)
     run.span.add_event("exception", attributes)
-    if run.kind not in ("tool", "code"):
-        return
-    # The same as a log record. CUGA sets up no log export: only a host's own logger provider sends it.
-    from opentelemetry._logs import LogRecord, SeverityNumber, get_logger  # still private in the API
-
-    get_logger("cuga").emit(
-        LogRecord(
-            timestamp=time.time_ns(),
-            context=trace.set_span_in_context(run.span, run.outer),
-            severity_number=SeverityNumber.WARN,
-            severity_text="WARN",
-            attributes=attributes,
-            event_name=semconv.GEN_AI_EXECUTE_TOOL_EXCEPTION,
-        )
-    )
 
 
 # --- Metrics
@@ -412,8 +405,7 @@ def code_runs_in(sandbox: str) -> None:
 
 @safe
 def code_failed(error: BaseException | str) -> None:
-    run = _code_run()
-    if run and run.failure is None:  # the first report is the most precise one
+    if run := _code_run():
         run.failure = error
 
 
@@ -455,6 +447,10 @@ class AgentRun:
     def __init__(self, run: Run) -> None:
         self._run = run
 
+    @property
+    def answered(self) -> bool:
+        return self._run.answered
+
     def end(self, output: Any = None, error: str | None = None) -> None:
         """What the run returned; the span stays open until ``close``. The last call counts."""
         if self._run.ended:
@@ -462,7 +458,7 @@ class AgentRun:
         if output and isinstance(output, str):
             answer = _text_message("assistant", output, finish_reason="stop")
             set_content(self._run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: answer)
-        if isinstance(error, Cancelled):
+        if isinstance(error, Cancelled):  # ends the span now: ``close`` does not know why the run ended
             self.close(asyncio.CancelledError())
         elif error:
             self._run.failure, self._run.failure_message = _AGENT_ERROR, error
@@ -530,30 +526,26 @@ def agent_run(entry: str, message: Any, thread_id: str | None) -> Iterator[Any]:
 
 
 @safe
-def _read_event(run: AgentRun, event: str) -> bool:
-    """Read an event of the server's stream (``event: <name>``, then ``data: <data>``). True for an answer or error."""
-    name, _, rest = event.partition("\n")
-    if name not in ("event: Answer", "event: Error", "event: Stopped"):
-        return False
-    data = "\n".join(line.removeprefix("data: ") for line in rest.strip().split("\n"))
-    if name == "event: Stopped":
-        run.close(asyncio.CancelledError())
-    elif name == "event: Error":
-        run.end(error=data)
-    else:
-        try:
-            answer = json.loads(data)
-        except ValueError:
-            answer = data
-        run.end(answer.get("data") if isinstance(answer, dict) else data)
-    return name != "event: Stopped"
-
-
-@safe
-def _read_last_wxo_event(run: AgentRun, event: str) -> None:
-    """In the WXO format events have no names (``data: <message>``): the last one of a whole stream is the answer."""
-    if event.startswith("data: "):
-        run.end(json.loads(event.removeprefix("data: "))["choices"][0]["delta"]["content"])
+def server_event(name: str, data: str) -> None:
+    """The server sends an event to its client: how the turn ended, for the run that ``trace_stream`` opened."""
+    run = current_run()
+    # An SDK agent inside the turn is not the turn: its steps are no agents.
+    while run and not (run.kind == "agent" and run.agent_steps):
+        run = run.parent
+    if run is None:
+        return
+    if name == "Stopped":
+        end_run(run, asyncio.CancelledError())
+        return
+    run.answered = True
+    if name == "Error":
+        AgentRun(run).end(error=data)
+        return
+    try:
+        answer = json.loads(data)
+    except ValueError:
+        answer = None
+    AgentRun(run).end(answer["data"] if isinstance(answer, dict) and "data" in answer else data)
 
 
 @types.coroutine
@@ -580,21 +572,17 @@ async def trace_stream(stream: Any, message: Any, thread_id: str | None) -> Any:
     """
     context = contextvars.copy_context()
     run = context.run(start_agent, "cuga.stream", message, thread_id, agent_steps=True)
-    error, answered, event = None, False, ""
+    error = None
     try:
         while True:
             try:
                 event = await _in_context(context, stream.__anext__())
             except StopAsyncIteration:
-                if run:
-                    _read_last_wxo_event(run, event)
                 return
-            if run:
-                answered = _read_event(run, event) or answered
             yield event
     except BaseException as e:
         # Some callers stop reading at the answer or the error: then the turn is complete, not cancelled.
-        error = None if answered and is_cancelled(e) else e
+        error = None if run and run.answered and is_cancelled(e) else e
         raise
     finally:
         try:

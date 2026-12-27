@@ -11,4 +11,10 @@ def my_accounts(note: str = "", api_key: str = "") -> dict:
     return {"accounts": [{"id": i} for i in range(50)], "note": "TEXT-RESULT", "api_key": "SECRET-RESULT"}
 
 
+@server.tool(name="list-things.v2")
+def list_things() -> dict:
+    """List things."""
+    return {}
+
+
 server.run(show_banner=False)

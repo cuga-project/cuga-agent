@@ -35,7 +35,7 @@ UNKNOWN_TOOL = "unknown_tool"
 
 
 @safe
-def _open_request(scope: dict[str, Any], trust_state: bool) -> Any:
+def _open_request(scope: dict[str, Any], route: str, trust_state: bool) -> Any:
     """Continue the caller's trace. A missing or malformed ``traceparent`` starts a new one."""
     headers = {name.decode("latin-1").lower(): value.decode("latin-1") for name, value in scope["headers"]}
     if not trust_state:
@@ -47,12 +47,13 @@ def _open_request(scope: dict[str, Any], trust_state: bool) -> Any:
         context = TraceContextTextMapPropagator().extract(headers, context)
     attributes = {
         "http.request.method": scope["method"],
-        "http.route": scope["path"],
+        "http.route": route,
         "url.path": scope["path"],
         "url.scheme": scope.get("scheme", "http"),
     }
-    name = f"{scope['method']} {scope['path']}"
-    span = get_tracer().start_span(name, context, kind=SpanKind.SERVER, attributes=attributes)
+    span = get_tracer().start_span(
+        f"{scope['method']} {route}", context, kind=SpanKind.SERVER, attributes=attributes
+    )
     context = otel_context.set_value(_TOOL_OF_CALLER, headers.get(_TOOL_SPAN_HEADER), context)
     return span, trace.set_span_in_context(span, context)
 
@@ -70,10 +71,9 @@ def _end_request(span: Any, status: int | None, error: BaseException | None) -> 
 
 
 async def run_request(
-    app: Callable[..., Any], scope: dict[str, Any], receive: Any, send: Any, *, trust_state: bool
+    app: Callable[..., Any], scope: dict[str, Any], receive: Any, send: Any, *, route: str, trust_state: bool
 ) -> None:
-    """``trust_state``: also continue the caller's ``tracestate``, a text that goes to the collector."""
-    opened = _open_request(scope, trust_state)
+    opened = _open_request(scope, route, trust_state)
     if opened is None:
         return await app(scope, receive, send)
     span, context = opened

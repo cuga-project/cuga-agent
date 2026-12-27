@@ -310,6 +310,36 @@ assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
     )
 
 
+def test_everything_in_a_tool_whose_end_nobody_reports_ends(run_graph):
+    # LangChain reports no end for a tool that is cancelled, and none for the model call inside it.
+    run_graph(
+        """
+class Slow(Model):
+    async def _agenerate(self, *args, **kwargs):
+        await asyncio.sleep(60)
+async def asks():
+    "Ask."
+    return await Slow(model="inner").ainvoke("x")
+
+async def step(state):
+    try:
+        await asyncio.wait_for(StructuredTool.from_function(coroutine=asks, name="asks").ainvoke({}), 0.1)
+    except TimeoutError:
+        pass
+    return {}
+
+async def main():
+    with hooks.agent_run("cuga.invoke", "x", "t"):
+        await graph(step=step).ainvoke({"log": []})
+
+asyncio.run(main())
+assert tree()["chat inner"] == "execute_tool asks"
+for name in ("chat inner", "execute_tool asks"):
+    assert one(name).attributes["cuga.end_unknown"] is True, name
+"""
+    )
+
+
 def test_a_tool_of_cuga_that_langchain_also_reports_is_one_span(run_graph):
     run_graph(
         """
@@ -369,7 +399,7 @@ def test_the_provider_and_the_address(run_graph):
 from cuga.backend.observability.otel.langchain_handler import _request_attributes
 
 def attributes(provider, **settings):
-    return _request_attributes("chat", {"kwargs": settings}, {"ls_provider": provider}, {})
+    return _request_attributes({"kwargs": settings}, {"ls_provider": provider}, {})
 
 found = attributes("openai", openai_api_base="https://user:SECRET@openrouter.ai/api/v1")
 assert found["gen_ai.provider.name"] == "openrouter"

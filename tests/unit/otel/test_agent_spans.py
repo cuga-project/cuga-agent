@@ -219,6 +219,37 @@ assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
     )
 
 
+def test_a_stream_that_the_caller_leaves_while_its_cleanup_hangs(run_sdk):
+    run_sdk(
+        """
+async def main():
+    asked, release, tasks = asyncio.Event(), asyncio.Event(), []
+    class Stuck(Model):
+        async def _agenerate(self, *args, **kwargs):
+            tasks.append(asyncio.current_task())
+            asked.set()
+            try:
+                await asyncio.Future()
+            finally:
+                await release.wait()
+    updates = CugaAgent(model=Stuck(answers=["x"]), tools=[lookup]).stream("x", thread_id="t")
+    async def read():
+        async for _ in updates:
+            pass
+    pull = asyncio.create_task(read())
+    await asyncio.wait_for(asked.wait(), 60)
+    pull.cancel()
+    await asyncio.gather(pull, return_exceptions=True)
+    run = one("invoke_agent CugaAgent")  # ended, although the model call still runs
+    assert not tasks[0].done()
+    assert run.attributes["cuga.cancelled"] is True and run.status.status_code.name == "UNSET", run.to_json()
+    release.set()
+    await asyncio.gather(*tasks, return_exceptions=True)
+asyncio.run(main())
+"""
+    )
+
+
 def test_a_run_inside_the_same_run_is_the_same_agent(run_sdk):
     # invoke() calls itself again when a hook sends the answer back.
     run_sdk(
@@ -255,17 +286,24 @@ STREAM = """
 from contextvars import ContextVar
 from cuga.backend.server.main import event_stream
 from cuga.backend.server import main
+from cuga.backend.cuga_graph.utils.agent_loop import OutputFormat, StreamEvent
 
 variable = ContextVar("variable", default=None)
-events = ["event: ChatAgent\\ndata: x\\n\\n", 'event: Answer\\ndata: {"data": "TEXT-ANSWER"}\\n\\n']
+events = [("ChatAgent", "x"), ("Answer", '{"data": "TEXT-ANSWER"}')]
 closed = []
+output_format = OutputFormat.DEFAULT
+
+async def agent_inside():
+    # An SDK agent that a tool of the turn starts: the turn ends, not this agent.
+    with hooks.agent_run("cuga.stream", "x", "inside"):
+        return StreamEvent(name=events[-1][0], data=events[-1][1]).format(output_format)
 
 async def body(query, thread_id=None):
     token = variable.set(1)
     try:
-        for event in events:
+        for name, data in events:
             with host.start_as_current_span("in stream"):
-                yield event
+                yield StreamEvent(name=name, data=data).format(output_format)
     finally:
         await asyncio.sleep(0)
         closed.append(trace.get_current_span().get_span_context().span_id)
@@ -283,7 +321,8 @@ assert event_stream.__wrapped__.__name__ == "event_stream"  # the production fun
 
 async def main():
     found = [event async for event in stream("TEXT-QUESTION", thread_id="t")]
-    assert found == events and variable.get() is None
+    assert found == ["event: ChatAgent\\ndata: x\\n\\n", 'event: Answer\\ndata: {"data": "TEXT-ANSWER"}\\n\\n']
+    assert variable.get() is None
     run = one("invoke_agent CugaAgent")
     assert run.attributes["gen_ai.conversation.id"] == "t" and closed == [run.context.span_id]
     assert set(tree()["in stream"]) == {"invoke_agent CugaAgent"}
@@ -300,22 +339,22 @@ async def main():
 
     # An error reaches the client as an event.
     memory.clear()
-    events[:] = ["event: Error\\ndata: SECRET-REF\\n\\n"]
+    events[:] = [("Error", "SECRET-REF")]
     async for _ in stream("x"):
         pass
     run = one("invoke_agent CugaAgent")
     assert run.status.status_code.name == "ERROR" and run.attributes["error.type"] == "agent_error"
 
     # A caller that stops reading at the answer or the error (`/run`, A2A) got a complete turn.
-    tail = ["event: Answer\\ndata: TEXT\\n\\n", "event: Error\\ndata: SECRET\\n\\n"]
+    tail = [("Answer", "TEXT"), ("Error", "SECRET")]
     for last, expected in zip(tail, (("UNSET", None), ("ERROR", "agent_error"))):
         for how in ("break", "aclose"):
             memory.clear()
-            events[:] = ["event: CugaLite\\ndata: x\\n\\n", last, "event: Late\\ndata: x\\n\\n"]
+            events[:] = [("CugaLite", "x"), last, ("Late", "x")]
             async def read():
                 updates = stream("x")
                 async for event in updates:
-                    if event == last:
+                    if event.startswith(f"event: {last[0]}"):
                         break
                 if how == "aclose":
                     await updates.aclose()
@@ -326,14 +365,32 @@ async def main():
             assert (run.status.status_code.name, run.attributes.get("error.type")) == expected, (last, how)
             assert "cuga.cancelled" not in run.attributes, (last, how)
 
-    # In the WXO format an event has no name.
-    from cuga.backend.cuga_graph.utils.agent_loop import OutputFormat, StreamEvent
+    # In the WXO format an event has no name for the client. A pause is not an answer, and an error is an error.
+    global output_format
+    output_format = OutputFormat.WXO
+    for last, expected in (
+        (("Answer", "TEXT-WXO"), ("UNSET", "TEXT-WXO")), (("Answer", '{"rows": 1}'), ("UNSET", '{"rows": 1}')),
+        (("Error", "SECRET"), ("ERROR", None)), (("SuggestHumanActions", "TEXT-PAUSE"), ("UNSET", None)),
+    ):
+        memory.clear()
+        events[:] = [("CugaLite", "step"), last]
+        async for _ in stream("x"):
+            pass
+        run = one("invoke_agent CugaAgent")
+        messages = json.loads(run.to_json())["attributes"].get("gen_ai.output.messages")
+        answer = messages and messages[0]["parts"][0]["content"]
+        assert (run.status.status_code.name, answer) == expected, (last, answer)
+    output_format = OutputFormat.DEFAULT
+
     memory.clear()
-    events[:] = [StreamEvent(name=n, data=d).format(OutputFormat.WXO) for n, d in (("CugaLite", "step"), ("Answer", "TEXT-WXO"))]
-    async for _ in stream("x"):
+    events[:] = [("Answer", '{"data": "TEXT-ANSWER"}')]
+    async def nested(query, thread_id):
+        yield await asyncio.create_task(agent_inside())
+    async for _ in hooks.traced_stream(nested)("x", "t"):
         pass
-    (answer,) = json.loads(one("invoke_agent CugaAgent").to_json())["attributes"]["gen_ai.output.messages"]
-    assert "TEXT-WXO" in answer["parts"][0]["content"] and "step" not in answer["parts"][0]["content"]
+    assert len(recorded()) == 2
+    for run in recorded():
+        assert ("TEXT-ANSWER" in run.to_json()) == (run.parent is None), run.to_json()
 
     # An error while the stream closes.
     async def fails():
@@ -351,7 +408,7 @@ async def main():
     assert one("invoke_agent CugaAgent").attributes["error.type"] == "OSError"
 
     memory.clear()
-    events[:] = ["event: Stopped\\ndata: x\\n\\n"]
+    events[:] = [("Stopped", "x")]
     async for _ in stream("x"):
         pass
     assert one("invoke_agent CugaAgent").attributes["cuga.cancelled"] is True
@@ -502,8 +559,66 @@ span = one("POST /fails")
 assert span.status.status_code.name == "ERROR" and span.attributes["error.type"] == "ValueError"
 assert "SECRET" not in text()
 
+# Behind a proxy or a mount: the path starts with the prefix of the application, or the server already removed it.
+memory.clear()
+for path, root in (("/cuga/work", "/cuga"), ("/work", "/cuga"), ("/work", "/w"), ("/cuga/other", "/cuga")):
+    TestClient(app, root_path=root).post(path)
+assert [s.name for s in recorded() if s.name != "in body"] == ["POST /work"] * 3
+assert {s.attributes["http.route"] for s in recorded() if s.name != "in body"} == {"/work"}
+
 from cuga.backend.server.main import app as server
 (middleware,) = [m for m in server.user_middleware if m.cls is RequestSpans]
 assert {"/stream", "/run", "/a2a"} <= middleware.kwargs["routes"]
 """
+    )
+
+
+def test_unknown_names_that_the_model_calls(run_sdk):
+    run_sdk(
+        """
+calls = AIMessage("", tool_calls=[{"id": "a", "name": "SECRETNAME bank 12", "args": {}}, {"id": "b", "name": "lookup", "args": {}}])
+class Calls(Model):
+    def bind_tools(self, tools, **kwargs):
+        return self.bind(tools=[{"type": "function", "function": {"name": t.name}} for t in tools])
+
+    def _generate(self, messages, **kwargs):
+        if self.answers[0] == "call" and self.turn is None:
+            self.turn = 0
+            return ChatResult(generations=[ChatGeneration(message=calls)])
+        return super()._generate(messages)
+
+for mode, answers in (("codeact", ["```python\\nawait lookup()\\nprint(await SECRETNAME(q='a'))\\n```", "done"]), ("function_calling", ["call", "done"])):
+    memory.clear()
+    run = CugaAgent(model=Calls(answers=answers), tools=[lookup]).invoke("x", thread_id=mode, execution_mode=mode)
+    assert asyncio.run(run).answer == "done"
+    assert "execute_tool lookup" in tree(), tree()
+    assert "SECRETNAME" not in text() + reader.get_metrics_data().to_json(), mode
+"""
+    )
+
+
+def test_a_large_history_keeps_the_question_and_the_users_data(run_sdk):
+    run_sdk(
+        """
+import copy
+from langchain_core.messages import HumanMessage
+big = {"stdout": "TEXT-BIG " * 100_000, "password": "SECRET", "rows": [{"token": "SECRET", "i": i} for i in range(500)]}
+@tool
+async def huge() -> dict:
+    'Huge.'
+    return big
+before = copy.deepcopy(big)
+code = "```python\\nx = await huge()\\nprint(len(x['stdout']), x['password'], len(x['rows']))\\n```"
+one_agent = CugaAgent(model=Model(answers=[code, "done"]), tools=[huge])
+history = [HumanMessage("TEXT-OLD " * 80_000), HumanMessage("TEXT-NEWEST question")]
+assert asyncio.run(one_agent.invoke(history, thread_id="big")).answer == "done"
+assert big == before
+chats = [json.loads(s.to_json())["attributes"]["gen_ai.input.messages"] for s in recorded() if s.name == "chat m"]
+assert len(chats) == 2
+for messages in chats:
+    assert "TEXT-NEWEST question" in json.dumps(messages) and "too large to record" in json.dumps(messages)
+result = json.loads(one("execute_tool huge").to_json())["attributes"]["gen_ai.tool.call.result"]
+assert "TEXT-BIG" in json.dumps(result) and "SECRET" not in json.dumps(result)
+""",
+        capture=True,
     )

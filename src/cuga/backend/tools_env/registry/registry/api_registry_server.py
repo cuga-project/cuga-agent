@@ -237,7 +237,8 @@ app = FastAPI(
     version="0.1.1",  # Incremented version
     lifespan=lifespan,
 )
-app.add_middleware(RequestSpans, routes=REGISTRY_ROUTES)
+# Model-written code in a sandbox calls the registry too, and could put any text in a tracestate.
+app.add_middleware(RequestSpans, routes=REGISTRY_ROUTES, trust_state=False)
 
 
 # --- API Endpoints ---

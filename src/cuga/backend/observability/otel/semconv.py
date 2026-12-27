@@ -52,8 +52,7 @@ GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
 GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS = "gen_ai.usage.cache_write.input_tokens"
 GEN_AI_USAGE_REASONING_OUTPUT_TOKENS = "gen_ai.usage.reasoning.output_tokens"
 
-# Events and metrics
-GEN_AI_EXECUTE_TOOL_EXCEPTION = "gen_ai.execute_tool.exception"
+# Metrics
 GEN_AI_EXECUTE_TOOL_DURATION = "gen_ai.execute_tool.duration"
 GEN_AI_CLIENT_INFERENCE_DURATION = "gen_ai.client.inference.duration"
 GEN_AI_CLIENT_INFERENCE_INPUT_TOKENS = "gen_ai.client.inference.operation.input_tokens"

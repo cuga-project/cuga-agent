@@ -3872,12 +3872,12 @@ class CugaAgent:
         from contextlib import aclosing
 
         from cuga.backend.observability.langfuse_sdk import (
-            Cancelled,
             check_tool_ownership,
             cuga_owns_trace,
             final_answer,
             run_trace,
         )
+        from cuga.backend.observability.otel.hooks import Cancelled
 
         config = self._trace_run_config(config)
         thread_id = self._trace_thread_id(message, thread_id, action_response, config)

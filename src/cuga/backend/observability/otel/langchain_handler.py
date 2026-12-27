@@ -127,15 +127,13 @@ def _server(serialized: dict[str, Any] | None) -> tuple[str | None, int | None]:
         return None, None
 
 
-def _request_attributes(
-    operation: str, serialized: Any, metadata: dict[str, Any], params: dict[str, Any]
-) -> dict[str, Any]:
+def _request_attributes(serialized: Any, metadata: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     host, port = _server(serialized)
     provider = str(metadata.get("ls_provider") or "unknown")
     if host and (host == "openrouter.ai" or host.endswith(".openrouter.ai")):
         provider = "openrouter"
     attributes = {
-        semconv.GEN_AI_OPERATION_NAME: operation,
+        semconv.GEN_AI_OPERATION_NAME: "chat",
         semconv.GEN_AI_PROVIDER_NAME: _PROVIDERS.get(provider, provider),
     }
     if model := metadata.get("ls_model_name") or _first(params, "model", "model_name", "model_id"):
@@ -257,7 +255,7 @@ class CugaTracingHandler(BaseCallbackHandler):
         invocation_params: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        run = self._open_model_call("chat", serialized, run_id, metadata or {}, invocation_params or {})
+        run = self._open_model_call(serialized, run_id, metadata or {}, invocation_params or {})
         sent = messages[0] if messages else []
 
         def instructions() -> list[dict[str, Any]] | None:
@@ -268,34 +266,14 @@ class CugaTracingHandler(BaseCallbackHandler):
             run,
             semconv.GEN_AI_INPUT_MESSAGES,
             lambda: [message(item) for item in sent if item.type != "system"],
-        )
-
-    def on_llm_start(
-        self,
-        serialized: Any,
-        prompts: list[str],
-        *,
-        run_id: UUID,
-        parent_run_id: UUID | None = None,
-        tags: list[str] | None = None,
-        metadata: dict[str, Any] | None = None,
-        invocation_params: dict[str, Any] | None = None,
-        **kwargs: Any,
-    ) -> None:
-        run = self._open_model_call(
-            "text_completion", serialized, run_id, metadata or {}, invocation_params or {}
-        )
-        set_content(
-            run,
-            semconv.GEN_AI_INPUT_MESSAGES,
-            lambda: [{"role": "user", "parts": [_text_part(p)]} for p in prompts],
+            newest=True,
         )
 
     def _open_model_call(
-        self, operation: str, serialized: Any, run_id: UUID, metadata: dict[str, Any], params: dict[str, Any]
+        self, serialized: Any, run_id: UUID, metadata: dict[str, Any], params: dict[str, Any]
     ) -> Run:
-        attributes = _request_attributes(operation, serialized, metadata, params)
-        name = f"{operation} {attributes.get(semconv.GEN_AI_REQUEST_MODEL, '')}".strip()
+        attributes = _request_attributes(serialized, metadata, params)
+        name = f"chat {attributes.get(semconv.GEN_AI_REQUEST_MODEL, '')}".strip()
         run = open_run("chat", name, attributes, span_kind=SpanKind.CLIENT, from_callback=True)
         run.metric = attributes
         self._open(run_id, run)
