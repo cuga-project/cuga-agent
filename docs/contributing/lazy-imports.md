@@ -33,7 +33,7 @@ Heavy imports (graph, policy, provider, observability) were moved from module-to
 Native OpenTelemetry (`[observability] tracing = "otel"`) is off by default, and its packages (`cuga[otel]`) are optional.
 
 - Import `opentelemetry.sdk` and `opentelemetry.exporter` only inside `init_otel()` in `bootstrap.py`.
-- Instrumented code uses `facade.py`, which imports only the standard library at module top.
+- Instrumented code uses `hooks.py`, which imports only the standard library at module top.
 
 ## Patching lazy-loaded classes in tests
 

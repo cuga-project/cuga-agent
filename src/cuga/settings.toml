@@ -423,10 +423,14 @@ budget_tokens = 0  # Token budget for Anthropic-style extended thinking (e.g. 10
 # are exported too.
 # The server and the registry continue the trace of a caller that sends a W3C traceparent header.
 # E2B: nothing is recorded inside the sandbox; the registry records the tools that the code calls through it.
-# Not recorded: shell and file tools that run inside an execd sandbox, model calls that do not go through LangChain,
+# Not recorded: a run of the graph itself (agent.graph.ainvoke) instead of CugaAgent.invoke() or stream(), shell and
+# file tools that run inside an execd sandbox, model calls that do not go through LangChain,
 # and a tool error that the tool returns as ordinary text (that call looks successful).
 # CugaAgent.stream() runs the agent in an asyncio task of its own while tracing is on (as with Langfuse): a context
-# variable that a tool sets is then not visible in the loop of the caller.
+# variable that a tool sets is then not visible in the loop of the caller. In an execd sandbox, a context variable
+# that one tool sets is then not visible to the next tool of the same code block.
+# cuga.end_unknown = true on a span: nobody reported the end of that call (often a model call that timed out or was
+# cancelled), so its duration is not that of the call, and the metrics do not count it.
 # Spans of other tracing products (Langfuse, LangSmith, litellm) in the same process are exported too, so a
 # model call can appear twice. Unless capture_message_content (below) is on, CUGA's exporter removes from spans
 # the known attributes for prompts, answers, tool data and exception text, and the user data that these products
@@ -466,7 +470,8 @@ metrics = true  # Set up metrics export. Metrics are not filtered (see tracing a
 # Export prompts, answers, tool data, code and its output, and exception text. They can hold personal data.
 # In CUGA's own spans, values under a short list of credential names (such as api_key, password, authorization),
 # bearer tokens and passwords in URLs become "***". This is best effort: a credential under another name, or as
-# plain text, is sent.
+# plain text, is sent. For one value (a result, a parameter list, the messages of one model call), CUGA records at
+# most 500,000 characters, and counts each entry of a list or dict as 10 more. "...[too large to record]" marks the rest.
 # Spans of libraries are then sent as the library wrote them. They can hold credentials that a caller passes in
 # the headers of a model call (seen with litellm's extra_headers).
 # Env: DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT
