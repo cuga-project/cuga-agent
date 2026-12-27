@@ -25,3 +25,19 @@ GEN_AI_EVALUATION_EXPLANATION = "gen_ai.evaluation.explanation"
 # Prompt templates
 GEN_AI_PROMPT_NAME = "gen_ai.prompt.name"
 GEN_AI_PROMPT_VERSION = "gen_ai.prompt.version"
+
+# Spans of agents, tools and model calls
+GEN_AI_OPERATION_NAME = "gen_ai.operation.name"
+GEN_AI_CONVERSATION_ID = "gen_ai.conversation.id"
+GEN_AI_AGENT_NAME = "gen_ai.agent.name"
+GEN_AI_TOOL_NAME = "gen_ai.tool.name"
+GEN_AI_TOOL_TYPE = "gen_ai.tool.type"
+
+# Events and metrics
+GEN_AI_EXECUTE_TOOL_EXCEPTION = "gen_ai.execute_tool.exception"
+GEN_AI_EXECUTE_TOOL_DURATION = "gen_ai.execute_tool.duration"
+
+# CUGA's own names, for what the conventions do not cover
+CUGA_SANDBOX_KIND = "cuga.sandbox.kind"  # where a code block ran: local, e2b or execd
+CUGA_CANCELLED = "cuga.cancelled"
+CUGA_TOOL_PAUSED = "cuga.tool.paused"  # the tool waits for the user: not an error

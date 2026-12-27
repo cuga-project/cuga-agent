@@ -108,6 +108,9 @@ def test_content_arrives_only_with_capture_on(collector, run_cuga, service_name,
             assert "SECRET" in json.dumps(collector.spans(service_name)[name]), (name, received)
     else:
         assert "SECRET" not in received, received
+    if case == "litellm_active_span":
+        active = json.dumps(collector.spans(service_name)["active"])
+        assert "hidden_params" not in active, active  # a span of CUGA, also with capture on
     if case == "manual":
         span = json.dumps(collector.spans(service_name)["manual"])
         assert '"exception.type"' in span and '"code": 2' in span

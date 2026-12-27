@@ -1,0 +1,333 @@
+"""Creates and ends CUGA's own spans: names, parents, errors, content and tool metrics.
+
+``hooks.py`` imports this module only while native OTel is on. No function here may break the code that it
+records: ``_safe`` turns a failure into a log line.
+
+A ``Run`` is an open span with what CUGA knows about it. It travels in the OpenTelemetry context, so it follows
+the span through tasks, and tells later spans their agent, their conversation and whether a tool is already recorded.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import inspect
+import sys
+import time
+import traceback
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from loguru import logger
+from opentelemetry import context as otel_context
+from opentelemetry import trace
+from opentelemetry.trace import SpanKind, Status, StatusCode
+
+from cuga.backend.observability.otel import bootstrap, semconv
+from cuga.backend.observability.otel.facade import get_meter, get_tracer
+from cuga.backend.observability.otel.redaction import clean
+
+# From the core conventions, which semconv.py does not pin.
+ERROR_TYPE = "error.type"
+OTHER_ERROR = "_OTHER"
+
+_RUN = otel_context.create_key("cuga-run")
+_EXECUTE_CODE = "execute_code"
+# CUGA's own words for a failure without an exception: a tool that returned an error, a code block that did not end.
+_TOOL_ERROR = "tool_error"
+_FAILURES = frozenset({_TOOL_ERROR, "timeout", "budget", "unfinished"})
+_DURATION_BUCKETS = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+
+
+@dataclass(eq=False)
+class Run:
+    kind: str  # "tool" or "code"
+    span: Any
+    outer: Any  # the context in which the span was opened
+    name: str | None = None
+    parent: Run | None = None
+    agent_name: str | None = None
+    conversation_id: str | None = None
+    metric: dict[str, Any] = field(default_factory=dict)
+    failure: BaseException | str | None = None  # reported by the code itself, without raising
+    started: float = field(default_factory=time.perf_counter)
+    ended: bool = False
+
+
+def _safe(function: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(function)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return function(*args, **kwargs)
+        except Exception as e:
+            logger.warning(
+                f"Native OTel: {function.__name__} failed, a span is incomplete: {type(e).__name__}"
+            )
+            logger.opt(exception=e).debug("Native OTel failure")
+            return None
+
+    return wrapped
+
+
+def current_run() -> Run | None:
+    return otel_context.get_current().get(_RUN)
+
+
+# --- Start and end
+
+
+def open_run(
+    kind: str,
+    span_name: str,
+    attributes: dict[str, Any],
+    *,
+    name: str | None = None,
+    span_kind: SpanKind = SpanKind.INTERNAL,
+) -> Run:
+    """Start a span under the current one. The caller attaches it (``attach``) and ends it (``end_run``)."""
+    context = otel_context.get_current()
+    parent = context.get(_RUN)
+    run = Run(kind, None, context, name=name, parent=parent)
+    if parent:
+        run.agent_name, run.conversation_id = parent.agent_name, parent.conversation_id
+    if run.conversation_id:
+        attributes = {**attributes, semconv.GEN_AI_CONVERSATION_ID: run.conversation_id}
+    run.span = get_tracer().start_span(span_name, context, kind=span_kind, attributes=attributes)
+    return run
+
+
+def attach(run: Run) -> Any:
+    """Make the span current for the code that runs now. Returns the token for ``detach``."""
+    return otel_context.attach(
+        otel_context.set_value(_RUN, run, trace.set_span_in_context(run.span, run.outer))
+    )
+
+
+detach = otel_context.detach
+
+
+@_safe
+def set_content(run: Run, name: str, value: Any) -> None:
+    """Record prompts, answers, tool data or code: only with ``capture_message_content``, without credentials.
+
+    Checked here and not only at export, because CUGA does not filter the export of a host's own provider.
+    """
+    policy = bootstrap.content()
+    if policy.capture and run.span.is_recording():
+        run.span.set_attribute(name, clean(value, policy.max_length))
+
+
+def _error_type(error: BaseException | str) -> str:
+    """A word from a small set. Model-written code can invent class names, and they can hold private text."""
+    if isinstance(error, str):
+        builtin = getattr(sys.modules["builtins"], error, None)
+        known = isinstance(builtin, type) and issubclass(builtin, BaseException)
+        return error if known or error in _FAILURES else OTHER_ERROR
+    cls = type(error)
+    module = sys.modules.get(cls.__module__)
+    return cls.__name__ if getattr(module, cls.__qualname__, None) is cls else OTHER_ERROR
+
+
+def _is_pause(error: BaseException) -> bool:
+    if getattr(error, "traced_as_pause", False):
+        return True
+    langgraph = sys.modules.get("langgraph.errors")  # not loaded: it cannot be one of its signals
+    return langgraph is not None and isinstance(error, langgraph.GraphBubbleUp)
+
+
+def _record_exception(run: Run, error: BaseException, error_type: str) -> None:
+    attributes = {"exception.type": error_type}
+    policy = bootstrap.content()
+    if policy.capture:
+        text = "".join(traceback.format_exception(error))
+        attributes["exception.message"] = clean(str(error), policy.max_length)
+        attributes["exception.stacktrace"] = clean(text, policy.max_length)
+    run.span.add_event("exception", attributes)
+    if run.kind in ("tool", "code"):
+        _log_tool_exception(run, attributes)
+
+
+def _log_tool_exception(run: Run, attributes: dict[str, Any]) -> None:
+    """The same exception as a log record. CUGA sets up no log export: only a host's own logger provider sends it."""
+    from opentelemetry._logs import LogRecord, SeverityNumber, get_logger  # still private in the API
+
+    get_logger("cuga").emit(
+        LogRecord(
+            timestamp=time.time_ns(),
+            context=trace.set_span_in_context(run.span, run.outer),
+            severity_number=SeverityNumber.WARN,
+            severity_text="WARN",
+            attributes=attributes,
+            event_name=semconv.GEN_AI_EXECUTE_TOOL_EXCEPTION,
+        )
+    )
+
+
+@_safe
+def end_run(run: Run, error: BaseException | str | None = None, message: str | None = None) -> None:
+    """End the span once. A cancelled or paused run is not an error."""
+    if run.ended:
+        return
+    run.ended = True
+    try:
+        if isinstance(error, (asyncio.CancelledError, GeneratorExit)):
+            run.span.set_attribute(semconv.CUGA_CANCELLED, True)
+        elif isinstance(error, BaseException) and _is_pause(error):
+            if run.kind in ("tool", "code"):
+                run.span.set_attribute(semconv.CUGA_TOOL_PAUSED, True)
+        elif (error := run.failure or error) is not None:
+            error_type = _error_type(error)
+            run.metric[ERROR_TYPE] = error_type
+            run.span.set_attribute(ERROR_TYPE, error_type)
+            if isinstance(error, BaseException):
+                _record_exception(run, error, error_type)
+                message = str(error)
+            policy = bootstrap.content()
+            text = clean(message, policy.max_length) if policy.capture and message else None
+            run.span.set_status(Status(StatusCode.ERROR, text))
+        if run.kind in ("tool", "code"):
+            _record_duration(run)
+    finally:
+        run.span.end()
+
+
+# --- Metrics
+
+
+@functools.lru_cache(maxsize=None)
+def _tool_duration() -> Any:
+    return get_meter().create_histogram(
+        semconv.GEN_AI_EXECUTE_TOOL_DURATION,
+        unit="s",
+        description="The duration of a single tool execution.",
+        explicit_bucket_boundaries_advisory=_DURATION_BUCKETS,
+    )
+
+
+def _record_duration(run: Run) -> None:
+    if not bootstrap.metrics_enabled():
+        return
+    if run.agent_name:
+        run.metric[semconv.GEN_AI_AGENT_NAME] = run.agent_name
+    _tool_duration().record(time.perf_counter() - run.started, run.metric)
+
+
+# --- Tools and code
+
+
+def _named_arguments(call: Callable[..., Any], args: tuple, kwargs: dict[str, Any]) -> dict[str, Any]:
+    if not args:
+        return kwargs
+    try:
+        signature = inspect.signature(call)
+        bound = signature.bind(*args, **kwargs).arguments
+    except (TypeError, ValueError):  # the call itself reports wrong arguments
+        return {"args": list(args), **kwargs}
+    named: dict[str, Any] = {}
+    for name, value in bound.items():
+        if signature.parameters[name].kind is inspect.Parameter.VAR_KEYWORD:
+            named.update(value)
+        else:
+            named[name] = value
+    return named
+
+
+@_safe
+def open_tool(
+    name: str, arguments: Callable[[], Any], *, kind: str = "tool", tool_type: str | None = None
+) -> Run:
+    attributes = {semconv.GEN_AI_OPERATION_NAME: "execute_tool", semconv.GEN_AI_TOOL_NAME: name}
+    if tool_type:
+        attributes[semconv.GEN_AI_TOOL_TYPE] = tool_type
+    metric = {k: v for k, v in attributes.items() if k != semconv.GEN_AI_OPERATION_NAME}
+    if (parent := current_run()) and parent.agent_name:
+        attributes[semconv.GEN_AI_AGENT_NAME] = parent.agent_name
+    run = open_run(kind, f"execute_tool {name}", attributes, name=name)
+    run.metric = metric
+    if bootstrap.content().capture:
+        set_content(run, semconv.GEN_AI_TOOL_CALL_ARGUMENTS, arguments())
+    return run
+
+
+def _reported_error(result: Any) -> tuple[bool, str | None]:
+    """Whether a tool returned an error as data: ``{"error": ...}`` or ``{"status": "exception"}``."""
+    if isinstance(result, dict):
+        if result.get("status") == "exception":
+            return True, str(result.get("message") or "")
+        if result.get("error"):
+            return True, str(result["error"])
+    return False, None
+
+
+@_safe
+def end_tool(run: Run, result: Any) -> None:
+    set_content(run, semconv.GEN_AI_TOOL_CALL_RESULT, result)
+    failed, message = _reported_error(result)
+    end_run(run, _TOOL_ERROR if failed else None, message)
+
+
+async def run_tool(name: str, call: Callable[..., Any], args: tuple, kwargs: dict[str, Any]) -> Any:
+    run = open_tool(name, lambda: _named_arguments(call, args, kwargs))
+    if run is None:
+        return await call(*args, **kwargs)
+    token = attach(run)
+    try:
+        result = await call(*args, **kwargs)
+    except BaseException as e:
+        end_run(run, e)
+        raise
+    finally:
+        detach(token)
+    end_tool(run, result)
+    return result
+
+
+async def run_code(call: Callable[..., Any], code: str) -> Any:
+    """``call`` runs a code block and returns ``(output, new variables)``."""
+    run = open_tool(_EXECUTE_CODE, lambda: {"code": code}, kind="code", tool_type="extension")
+    if run is None:
+        return await call()
+    token = attach(run)
+    try:
+        output, new_vars = await call()
+    except BaseException as e:
+        end_run(run, e)
+        raise
+    finally:
+        detach(token)
+    end_tool(run, output)
+    return output, new_vars
+
+
+def _code_run() -> Run | None:
+    # Only the innermost run: a fact about a block of a sub-agent must not reach the block that called it.
+    run = current_run()
+    return run if run and run.kind == "code" else None
+
+
+@_safe
+def code_runs_in(sandbox: str) -> None:
+    if run := _code_run():
+        run.span.set_attribute(semconv.CUGA_SANDBOX_KIND, sandbox)
+
+
+@_safe
+def code_failed(error: BaseException | str) -> None:
+    run = _code_run()
+    if run and run.failure is None:  # the first report is the most precise one
+        run.failure = error
+
+
+def in_this_context(function: Callable[..., Any]) -> Callable[..., Any]:
+    context = otel_context.get_current()
+
+    @functools.wraps(function)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        token = otel_context.attach(context)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            otel_context.detach(token)
+
+    return wrapped

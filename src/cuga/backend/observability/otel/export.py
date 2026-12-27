@@ -10,7 +10,8 @@ of an allowed list. The filter works at export, on copies: other span processors
 spans.
 
 CUGA is responsible for its own spans only: with ``capture_message_content``, spans of libraries leave
-as the library wrote them, apart from the cut.
+as the library wrote them, apart from the cut. What a library adds to CUGA's own spans is different: litellm
+writes the response headers of the model provider there. So these spans keep private text only under the names that CUGA itself uses.
 
 The policy covers spans only. CUGA's meter provider is global too, and metrics of other libraries leave as
 the library wrote them, also without ``capture_message_content``. litellm's, when the application turns
@@ -25,18 +26,13 @@ from typing import Any
 
 from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.content import ContentPolicy, truncate
+from cuga.backend.observability.otel.facade import INSTRUMENTATION_SCOPE
 
-# Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
-_CONTENT = frozenset(
+# The private text that CUGA itself writes on its spans, or will write.
+_OWN_CONTENT = frozenset(
     {
-        # Exceptions: record_exception(), litellm
-        "error",
-        "exception",
         "exception.message",
         "exception.stacktrace",
-        "error.message",
-        "error.stack_trace",
-        # GenAI conventions
         semconv.GEN_AI_INPUT_MESSAGES,
         semconv.GEN_AI_OUTPUT_MESSAGES,
         semconv.GEN_AI_SYSTEM_INSTRUCTIONS,
@@ -49,6 +45,16 @@ _CONTENT = frozenset(
         semconv.GEN_AI_MEMORY_RECORDS,
         # The release does not mark this one as sensitive, but it is free text about the answer.
         semconv.GEN_AI_EVALUATION_EXPLANATION,
+    }
+)
+# Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
+_CONTENT = _OWN_CONTENT | frozenset(
+    {
+        # litellm's exceptions
+        "error",
+        "exception",
+        "error.message",
+        "error.stack_trace",
         # Older GenAI names
         "gen_ai.prompt",
         "gen_ai.completion",
@@ -216,6 +222,8 @@ def _exportable(attributes: Any, policy: ContentPolicy, scope: str) -> dict[str,
         # content too, because the writer cannot be told apart. On other spans, both always stay.
         content |= {"user.id", "session.id"}
     if policy.capture:
+        if scope == INSTRUMENTATION_SCOPE:
+            attributes = {k: v for k, v in attributes.items() if k not in content or k in _OWN_CONTENT}
         return {k: _cut(v, policy.max_length) if k in content else v for k, v in attributes.items()}
     return {k: v for k, v in attributes.items() if k not in content}
 

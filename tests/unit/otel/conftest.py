@@ -35,6 +35,54 @@ _SCRUBBED_NAMES = (
 )
 
 
+# For ``run_traced``: the host sets its own providers, so nothing is filtered at export and the test sees all that
+# CUGA writes.
+RECORDER = """
+import asyncio, json
+from opentelemetry import metrics, trace
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+memory, reader = InMemorySpanExporter(), InMemoryMetricReader()
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(memory))
+trace.set_tracer_provider(provider)
+metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
+host = trace.get_tracer("host")
+
+from cuga.backend.observability.otel import hooks, spans
+from cuga.backend.observability.otel.bootstrap import init_otel
+assert init_otel() is True
+
+def recorded():
+    return [s for s in memory.get_finished_spans()]
+
+def one(name):
+    (span,) = [s for s in recorded() if s.name == name]
+    return span
+
+def tree():
+    # name -> name of the parent, or a list of them when several spans have the name
+    names = {s.context.span_id: s.name for s in recorded()}
+    found = {}
+    for s in recorded():
+        found.setdefault(s.name, []).append(names.get(s.parent.span_id, "?") if s.parent else None)
+    return {name: parents[0] if len(parents) == 1 else parents for name, parents in found.items()}
+
+def text():
+    return "".join(s.to_json() for s in recorded())
+
+def points(name):
+    data = reader.get_metrics_data()
+    all_metrics = [m for r in data.resource_metrics for s in r.scope_metrics for m in s.metrics] if data else []
+    return [p for m in all_metrics if m.name == name for p in m.data.data_points]
+"""
+CAPTURE = {"DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": "true"}
+
+
 @pytest.fixture
 def otel_on() -> dict[str, str]:
     return dict(OTEL_ON)
@@ -82,5 +130,16 @@ def run_python(tmp_path):
         )
         assert result.returncode == exit_code, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         return result
+
+    return _run
+
+
+@pytest.fixture
+def run_traced(run_python, otel_on):
+    """Run code in a fresh interpreter with native OTel on; ``recorded()``, ``one()`` and ``tree()`` read the spans."""
+
+    def _run(code: str, *, capture: bool = False, env: dict[str, str] | None = None) -> str:
+        extra = {**(CAPTURE if capture else {}), **(env or {})}
+        return run_python(RECORDER + textwrap.dedent(code), {**otel_on, **extra}).stdout
 
     return _run

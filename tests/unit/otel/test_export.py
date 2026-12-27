@@ -848,6 +848,47 @@ def test_captured_attributes_of_other_products_are_cut_too():
     assert span.attributes["llm.model"] == "gpt-4o" and span.attributes["llm.is_streaming"] is False
 
 
+def test_what_a_library_adds_to_a_span_of_cuga_never_leaves():
+    # CUGA records messages and tool data under its own names; everything else with content is of a library.
+    own = {"gen_ai.input.messages": "text", "gen_ai.tool.call.arguments": "text", "cuga.node.name": "n"}
+    foreign = {"llm.openai.extra_headers": "SECRET", "hidden_params": "SECRET", "metadata.headers": "SECRET"}
+
+    def record(provider):
+        for scope in ("cuga", "a-library"):
+            provider.get_tracer(scope).start_span(
+                scope, attributes={**own, **foreign, "llm.model": "m"}
+            ).end()
+
+    spans = {span.name: span.attributes for span in _export(record, capture=True)}
+    assert spans == {"cuga": {**own, "llm.model": "m"}, "a-library": {**own, **foreign, "llm.model": "m"}}
+
+
+def test_headers_that_litellm_writes_on_a_span_of_cuga_never_leave_on_it(run_python, otel_on):
+    # litellm's own span for the raw request keeps the request headers with capture on.
+    run_python(
+        RECEIVER
+        + MODEL_SERVER
+        + """
+import litellm
+from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
+
+litellm.callbacks = [OpenTelemetry(config=OpenTelemetryConfig(exporter="in_memory"))]
+with facade.get_tracer().start_as_current_span("active") as span:
+    litellm.completion(
+        model="openai/gpt-4o", messages=MESSAGES, api_base=MODEL_URL, api_key="SECRET-KEY", extra_headers=HEADERS
+    )
+    deadline = time.monotonic() + 20  # litellm writes in the background
+    while "gen_ai.output.messages" not in span.attributes and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert "SECRET-HEADER" in span.attributes["hidden_params"]
+provider.force_flush()
+(sent,) = [s for s in scopes()["cuga"] if s.name == "active"]
+assert "SECRET-HEADER" not in str(sent) and "SECRET-TOKEN" not in str(sent), sent
+""",
+        {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": "true"},
+    )
+
+
 @pytest.mark.parametrize(("capture", "sent"), [(None, False), ("false", False), ("true", True)])
 def test_the_setting_reaches_the_exporter(run_python, otel_on, capture, sent):
     env = {"DYNACONF_OBSERVABILITY__OTEL__MAX_CONTENT_LENGTH": "300"}

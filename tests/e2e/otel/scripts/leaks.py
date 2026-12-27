@@ -168,6 +168,7 @@ def litellm_active_span() -> None:
         deadline = time.monotonic() + 20  # litellm writes in the background
         while "gen_ai.output.messages" not in span.attributes and time.monotonic() < deadline:
             time.sleep(0.05)
+        assert "hidden_params" in span.attributes, dict(span.attributes)  # holds the response headers
 
 
 def litellm_own_span() -> None:
