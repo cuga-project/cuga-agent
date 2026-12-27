@@ -39,7 +39,7 @@ code{font:500 .88em ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
 .xor{display:flex;width:100%;border:1.5px solid var(--line)}.xor span{flex:1 1 auto;padding:13px 4px;text-align:center;font-size:14px;border-left:1.5px solid var(--line)}.xor span:first-child{border:0}.xor .on{background:var(--ink);color:var(--bg)}
 .ver{font-size:68px;font-weight:500;letter-spacing:-.04em;line-height:1}
 .gap{width:100%;display:grid;gap:4px;font-size:14px}.gap div{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center}.gap code{background:var(--mid);padding:1px 7px}
-ol{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px}ol b{display:block;font-weight:600;line-height:1.25;margin-bottom:4px}ol li{border-top:1.5px solid var(--line);padding-top:12px;font-size:15px}
+ol{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}ol b{display:block;font-weight:600;line-height:1.25;margin-bottom:4px}ol li{border-top:1.5px solid var(--line);padding-top:12px;font-size:15px}
 table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.4}th,td{text-align:left;vertical-align:top;padding:9px 20px 9px 0;border-top:1px solid var(--line);width:50%}th{font-weight:600;border-top:0}td:first-child{font-weight:500}
 .app{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(28px,4vw,64px)}
 .full{display:inline-block;margin-top:4px;font-weight:600;color:var(--ink)}
@@ -50,7 +50,7 @@ table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.4}th,td{t
 <header class="band" style="padding-bottom:22px"><div class="in top">
 <div><h1>What CUGA will trace</h1>
 <p>One user turn becomes one OpenTelemetry trace that any compatible tool can show. It is off by default.</p></div>
-<p>Proposal for team review, 24 December 2026. Covers epic <a href="https://github.com/cuga-project/cuga-agent/issues/1188">#1188</a>.<br>
+<p>Proposal for team review, 27 December 2026. Covers epic <a href="https://github.com/cuga-project/cuga-agent/issues/1188">#1188</a>.<br>
 <a class="full" href="https://github.com/cuga-project/cuga-agent/blob/chore/native-otel-design-doc/docs/design/native-otel.md">Read the full design document</a></p>
 </div></header>
 
@@ -58,27 +58,27 @@ table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.4}th,td{t
 <section class="band field" style="padding-top:24px"><div class="in">
 <div class="key"><span><i></i>Defined by the standard</span><span><i class="y"></i>CUGA’s own name</span><span>Each box is a span, and the <code style="font-weight:700;font-size:15px">bold code</code> is its name. <code>{…}</code> is filled in at run time.</span><span>The prefixes <code>gen_ai.</code>, <code>mcp.</code> and <code>http.</code> show the source here; the trace itself shows these names without them.</span><span>A box inside a box runs as part of it. P1–P8 is the delivery phase.</span></div>
 
-<div class="w http"><div class="lab"><code>http.<wbr>POST /stream</code><b>Web request</b><small>P4 · SDK and ACP runs start at the agent run instead</small></div>
-<div class="w agent"><div class="lab"><code>gen_ai.<wbr>invoke_agent {agent}</code><b>Agent run</b><small>P4 · conversation ID and outcome: answered, blocked, paused, failed or cancelled</small></div>
+<div class="w http"><div class="lab"><code>http.<wbr>POST /stream</code><b>Web request</b><small>P2 · SDK and ACP runs start at the agent run instead</small></div>
+<div class="w agent"><div class="lab"><code>gen_ai.<wbr>invoke_agent {agent}</code><b>Agent run</b><small>P2 · conversation ID; from P5 the outcome: answered, blocked, paused, failed or cancelled</small></div>
 
-<div class="w steps"><div class="lab"><code class="c" style="padding:2px 8px">cuga.node {step}</code><b>Graph steps</b><small>P3 · one per step</small></div>
+<div class="w steps"><div class="lab"><code class="c" style="padding:2px 8px">cuga.node {step}</code><b>Graph steps</b><small>P2 · one per step</small></div>
 <div class="s"><span>Check the request</span><div class="r"><div class="b c"><code>cuga.guard {kind}</code><b>Guard</b><small>P5 · policy, intent, tool approval: allowed or blocked</small></div></div></div>
 <div class="s"><span>Gather context</span><div class="r">
 <div class="b"><code>gen_ai.<wbr>search_memory</code><b>Memory</b><small>P8 · also create, update, delete</small></div>
 <div class="b g2"><code>gen_ai.<wbr>retrieval</code><b>Document search</b><small>P8</small><div class="r"><div class="b"><code>gen_ai.<wbr>embeddings {model}</code><b>Embedding call</b><small>P8</small></div></div></div></div></div>
 <div class="s"><span>Think</span><div class="r">
-<div class="b g2"><code>gen_ai.<wbr>chat {model}</code><b>Model call</b><small>P3 · model, tokens, finish reason</small></div>
-<div class="b"><code>gen_ai.<wbr>plan {agent}</code><b>Browser plan</b><small>P4 · browser planner only</small></div></div></div>
+<div class="b g2"><code>gen_ai.<wbr>chat {model}</code><b>Model call</b><small>P2 · model, tokens, finish reason</small></div>
+<div class="b"><code>gen_ai.<wbr>plan {agent}</code><b>Browser plan</b><small>Later · browser planner only</small></div></div></div>
 <div class="s"><span>Act</span><div class="r">
 <div class="b g"><code>gen_ai.<wbr>execute_tool execute_code</code><b>Code sandbox</b><small>P2 · only for code the model wrote</small><div class="r">
-<div class="b"><code>gen_ai.<wbr>execute_tool find_tools</code><b>Find tools</b><small>P2 · number of results</small></div>
-<div class="b g2"><code>gen_ai.<wbr>execute_tool {tool}</code><b>Tool call</b><small>P2 · success or error</small><div class="r"><div class="b c"><code>cuga.hook {name}</code><b>Hook</b><small>P5 · before and after</small></div><div class="b"><code>mcp.<wbr>tools/call {tool}</code><b>MCP call</b><small>P7 · client and server</small></div></div></div></div></div>
-<div class="b g2"><code>gen_ai.<wbr>execute_tool spawn_agent</code><b>Create an ad-hoc agent</b><small>P2</small><div class="r"><div class="b"><code>gen_ai.<wbr>create_agent</code><b>Build it</b><small>P4 · no name</small></div><div class="b"><code>gen_ai.<wbr>invoke_agent</code><b>Run it</b><small>P4</small></div></div></div></div></div>
+<div class="b"><code>gen_ai.<wbr>execute_tool find_tools</code><b>Find tools</b><small>P2 · success or error</small></div>
+<div class="b g2"><code>gen_ai.<wbr>execute_tool {tool}</code><b>Tool call</b><small>P2 · success or error</small><div class="r"><div class="b c"><code>cuga.hook {name}</code><b>Hook</b><small>P5 · before and after</small></div><div class="b"><code>mcp.<wbr>tools/call {tool}</code><b>MCP call</b><small>P2 · client and server</small></div></div></div></div></div>
+<div class="b g2"><code>gen_ai.<wbr>execute_tool spawn_agent</code><b>Create an ad-hoc agent</b><small>P2</small><div class="r"><div class="b"><code>gen_ai.<wbr>create_agent</code><b>Build it</b><small>Later · no name</small></div><div class="b"><code>gen_ai.<wbr>invoke_agent</code><b>Run it</b><small>P2</small></div></div></div></div></div>
 <div class="s"><span>Check the answer</span><div class="r"><div class="b c"><code>cuga.guard {kind}</code><b>Grading</b><small>P5 · with the standard <span style="white-space:nowrap">gen_ai.evaluation</span> score</small></div></div></div>
 </div>
 
 <div class="s" style="border:0;padding-bottom:0"><span>Other agents</span><div class="r">
-<div class="b"><code>gen_ai.<wbr>invoke_agent {agent}</code><b>Sub-agent</b><small>P4 · same conversation ID</small></div>
+<div class="b"><code>gen_ai.<wbr>invoke_agent {agent}</code><b>Sub-agent</b><small>P2 · same conversation ID</small></div>
 <div class="b"><code>gen_ai.<wbr>invoke_agent {agent}</code><b>External agent</b><small>P6 · over A2A or ACP; the trace continues there</small></div></div></div>
 </div></div>
 
@@ -86,7 +86,7 @@ table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.4}th,td{t
 <div><b>Metrics</b>Durations and token counts for models, tools, embeddings and MCP.</div>
 <div><b>Errors</b>The error type is always recorded. The message and stack trace are recorded only when private text is switched on.</div>
 <div><b>Private text</b>Prompts, answers and tool data are left out unless <code>capture_message_content</code> is on.</div>
-<div><b>Pauses</b>If a tool stops to ask the user, the resumed run joins the same trace.</div>
+<div><b>Pauses</b>If a run stops to ask the user, the resumed run joins the same trace (from P4b).</div>
 </div>
 <p style="margin:18px 0 0;font-size:14px">Simplified example: a real turn uses only some of these, in varying order. Phase 1 is setup and adds no CUGA spans.</p>
 </div></section>
@@ -100,12 +100,11 @@ table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.4}th,td{t
 <h2>Gaps get a cuga.* name</h2><p>The standard has no span for these. <code>gen_ai.*</code> is reserved for the standard, so our own prefix avoids a clash later.</p><p>If the standard adds a name, we can switch.</p></div>
 </div></section>
 
-<section class="band field"><div class="in"><h2 style="margin-bottom:20px">Four questions for this review</h2>
+<section class="band field"><div class="in"><h2 style="margin-bottom:20px">Three questions for this review</h2>
 <ol>
-<li><b>Is one tracer at a time fine for today’s Langfuse users?</b>Or must both run together later?</li>
-<li><b>Should agents carry an origin label?</b>Main, delegated, spawned or remote, as <code>cuga.agent.origin</code>.</li>
-<li><b>Is a duplicate tool span acceptable?</b>Registry tools in local mode are recorded twice.</li>
-<li><b>Should we add the standard’s A2A span inside each external agent call?</b>It shows the actual request, but carries A2A’s conversation ID, not CUGA’s. Proposed: yes, and the outer span keeps CUGA’s ID.</li>
+<li><b>Is <code>cuga.agent.config.version</code> the right name for the version of an agent’s configuration?</b>It lets users compare results before and after a change.</li>
+<li><b>After a pause, is the same trace easier to use than a new, linked one?</b>Proposed for now: the same trace, also after a tool approval.</li>
+<li><b>Who tests the remaining phases before they merge?</b>They are built now, on top of the first traces, and merge after a test with real users of the traces.</li>
 </ol></div></section>
 
 <section class="band"><div class="in app">
@@ -116,11 +115,11 @@ table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.4}th,td{t
 <tr><td>One span per tool call, whatever the tool type</td><td>Same view for MCP, OpenAPI, Python and shell tools</td></tr>
 <tr><td>Hooks get their own span</td><td>They stay visible apart from the tool</td></tr>
 <tr><td>Grading results on the grading span, on the run and in the logs</td><td>Many tools read only traces</td></tr>
-<tr><td>Agents that CUGA creates on the fly have no name</td><td>The standard forbids made-up names by default</td></tr>
+<tr><td>Agents without a configured name have no name in the trace</td><td>The standard forbids made-up names by default</td></tr>
 <tr><td>With private text on, the run shows the request and the answer</td><td>Tools that analyze runs need them</td></tr>
 <tr><td><code>create_agent</code> only when CUGA creates an agent itself</td><td>Shows that CUGA made that choice</td></tr>
 <tr><td>All agents in a turn share one conversation ID</td><td>One search finds everything</td></tr>
-<tr><td>CUGA’s version only on the top-level run</td><td>The standard dropped it from internal runs</td></tr>
+<tr><td>The version of an agent’s configuration on its run; CUGA’s own version only in <code>service.version</code></td><td>Shows which configuration ran</td></tr>
 <tr><td>Export over HTTP only, no gRPC</td><td>No extra dependency</td></tr>
 <tr><td>Names kept in one CUGA file</td><td>The official Python names can change in any release</td></tr>
 <tr><td>Automatic tests use a real collector</td><td>Proves that data arrives</td></tr>
