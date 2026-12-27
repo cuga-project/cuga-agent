@@ -15,6 +15,7 @@ The settings are in `[observability]` and `[observability.otel]` of `src/cuga/se
 One turn is one trace: the HTTP request, agents, graph steps, model calls, code runs and tool calls, also those in the registry process. After a pause for the user, the next turn is a new trace.
 
 - **The caller's trace.** The server and the registry continue the trace of a caller that sends a W3C `traceparent` header. If that header says "not sampled" (it ends with `-00`), CUGA records no spans for the whole turn. The metrics still count it.
+- **Requests.** When your application already records the request (OpenTelemetry's FastAPI or ASGI instrumentation, or an application that mounts CUGA), the agent is directly below that span, and CUGA adds no span for the request.
 - **Agents.** Each agent that runs is one `invoke_agent <name>` span, whether the server or the SDK started it: the agent that the user asked, and each delegated or spawned sub-agent. The steps of its graph are `cuga.node` spans below it.
 - **Name, ID and version of an agent.** CUGA never makes up a name. Without one, the span is called `invoke_agent` and there is no `gen_ai.agent.name`.
 

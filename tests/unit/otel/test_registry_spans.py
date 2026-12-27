@@ -179,6 +179,14 @@ for other in ("some_tool", ""):
     memory.clear()
     client.post("/functions/call", headers={"x-cuga-tool-span": other})
     assert tree() == {"execute_tool app_lookup": "POST /functions/call", "POST /functions/call": None}, tree()
+# The same in an application that already records the request.
+from opentelemetry.instrumentation.asgi import OpenTelemetryMiddleware
+client = TestClient(OpenTelemetryMiddleware(app, exclude_spans=["receive", "send"]))
+for header, expected in (("app_lookup", {}), ("some_tool", {"execute_tool app_lookup": "POST /functions/call"})):
+    memory.clear()
+    client.post("/functions/call", headers={"x-cuga-tool-span": header})
+    assert tree() == {**expected, "POST /functions/call": None}, tree()
+    assert one("POST /functions/call").instrumentation_scope.name != "cuga"
 """
     )
 

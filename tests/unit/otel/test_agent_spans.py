@@ -740,6 +740,122 @@ assert {"/stream", "/run", "/a2a"} <= middleware.kwargs["routes"]
     )
 
 
+INSTRUMENTED = """
+from fastapi import FastAPI
+from opentelemetry.context import attach
+from opentelemetry.instrumentation.asgi import OpenTelemetryMiddleware
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
+from opentelemetry.trace import NonRecordingSpan, SpanContext, SpanKind, TraceFlags, set_span_in_context
+
+@hooks.traced_stream
+async def turn(query, thread_id=None):
+    yield "ok"
+
+def cuga():  # the middleware and an agent run behind it, as in the server
+    app = FastAPI()
+    app.add_middleware(RequestSpans, routes=frozenset({"/stream"}))
+    @app.post("/stream")
+    async def stream():
+        return StreamingResponse(turn("x"))
+    return app
+
+def mounted(app):
+    outer = FastAPI()
+    outer.mount("/api/cuga", app)
+    return outer
+
+def post(app, path="/stream"):
+    memory.clear()
+    response = TestClient(app).post(path, headers={"traceparent": f"00-{CALLER[0]}-{CALLER[1]}-01"})
+    assert response.text == "ok", response.text
+
+def ours():
+    return {s.name for s in recorded() if s.instrumentation_scope.name == "cuga"}
+
+def around(app, *, kind=SpanKind.INTERNAL, ended=False):  # a host with a span of its own around the call
+    async def call(scope, receive, send):
+        if scope["type"] != "http":
+            return await app(scope, receive, send)
+        with host.start_as_current_span("host", kind=kind) as span:
+            if ended:
+                span.end()
+            await app(scope, receive, send)
+    return call
+
+CALLER = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
+"""
+
+
+def test_a_request_that_the_host_records_gets_no_second_span(run_traced):
+    run_traced(
+        REQUESTS
+        + INSTRUMENTED
+        + """
+def instrumented(app):
+    FastAPIInstrumentor.instrument_app(app)
+    return app
+
+both = mounted(instrumented(cuga()))  # the span of the inner one has the kind INTERNAL
+for app, path, name in (
+    (OpenTelemetryMiddleware(cuga()), "/stream", "POST /stream"),
+    (instrumented(cuga()), "/stream", "POST /stream"),
+    (instrumented(mounted(cuga())), "/api/cuga/stream", "POST /api/cuga"),
+    (instrumented(both), "/api/cuga/stream", None),
+    (around(cuga(), kind=SpanKind.SERVER), "/stream", "host"),
+):
+    post(app, path)
+    assert ours() == {"invoke_agent"}, (ours(), path, name)
+    above = {s.context.span_id: s for s in recorded()}[one("invoke_agent").parent.span_id]
+    assert above.instrumentation_scope.name != "cuga" and name in (None, above.name), above.name
+    assert not [k for s in recorded() if s.instrumentation_scope.name != "cuga" for k in s.attributes if "cuga" in k]
+    if name == "host":
+        assert not above.attributes and not above.events and above.status.status_code.name == "UNSET"
+    else:  # the instrumentation continues the trace of the caller, and so does the agent
+        servers = [s for s in recorded() if s.kind.name == "SERVER"]
+        assert [f"{s.parent.span_id:016x}" for s in servers] == [CALLER[1]]
+        assert f"{one('invoke_agent').context.trace_id:032x}" == CALLER[0]
+"""
+    )
+
+
+def test_a_request_that_the_host_does_not_record_gets_its_span(run_traced):
+    run_traced(
+        REQUESTS
+        + INSTRUMENTED
+        + """
+def request():
+    span = one("POST /stream")
+    assert span.kind.name == "SERVER" and tree()["invoke_agent"] == "POST /stream"
+    return span
+
+post(cuga())  # a caller in another process
+assert f"{request().parent.span_id:016x}" == CALLER[1]
+post(mounted(cuga()), "/api/cuga/stream")
+assert f"{request().parent.span_id:016x}" == CALLER[1]
+post(around(cuga()))
+assert request().parent.span_id == one("host").context.span_id
+post(around(cuga(), kind=SpanKind.SERVER, ended=True))  # nobody records the request any more
+request()
+
+def extracted(app):  # a host that only takes over the header: its span is that of the caller
+    async def call(scope, receive, send):
+        context = SpanContext(int(CALLER[0], 16), int(CALLER[1], 16), is_remote=True, trace_flags=TraceFlags(1))
+        attach(set_span_in_context(NonRecordingSpan(context)))
+        await app(scope, receive, send)
+    return call
+post(extracted(cuga()))
+assert f"{request().parent.span_id:016x}" == CALLER[1]
+
+# The host sampled its span out: the whole turn is not recorded.
+off = TracerProvider(sampler=ALWAYS_OFF)
+post(OpenTelemetryMiddleware(cuga(), tracer_provider=off))
+assert not recorded(), tree()
+"""
+    )
+
+
 def test_unknown_names_that_the_model_calls(run_sdk):
     run_sdk(
         """

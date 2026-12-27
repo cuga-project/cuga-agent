@@ -1,7 +1,7 @@
 """Traces across processes: the span of an HTTP request, and the headers that carry the trace to the registry.
 
 A request span is a child of the caller's span. It holds the method, the route and the status, never headers, a query
-string or a body.
+string or a body. When the host application already has a span for the request, there is no second one.
 """
 
 from __future__ import annotations
@@ -34,16 +34,34 @@ _TOOL_OF_CALLER = otel_context.create_key("cuga-tool-of-caller")
 UNKNOWN_TOOL = "unknown_tool"
 
 
+def _is_of_this_request(span: Any) -> bool:
+    """Whether instrumentation around CUGA's app, or a host that mounts it, already records the request.
+
+    Not a span of the caller, one that ended, one that is sampled out (what is below it is not recorded either), or
+    one that a host opened for something else.
+    """
+    if not span.is_recording():
+        return False
+    kind, attributes = getattr(span, "kind", None), getattr(span, "attributes", None) or {}
+    # The instrumentation of a mounted app has the kind INTERNAL when that of the host is around it.
+    described = "http.request.method" in attributes or "http.method" in attributes
+    return kind is SpanKind.SERVER or (kind is SpanKind.INTERNAL and described)
+
+
 @safe
 def _open_request(scope: dict[str, Any], route: str, trust_state: bool) -> Any:
-    """Continue the caller's trace. A missing or malformed ``traceparent`` starts a new one."""
+    """Continue the caller's trace. A missing or malformed ``traceparent`` starts a new one.
+
+    The span is None when the request already has one. Nothing is written on that.
+    """
     headers = {name.decode("latin-1").lower(): value.decode("latin-1") for name, value in scope["headers"]}
     if not trust_state:
         headers.pop("tracestate", None)
-    context = otel_context.get_current()
-    if (
-        not trace.get_current_span(context).get_span_context().is_valid
-    ):  # else a host's own server span is open
+    current = trace.get_current_span()
+    context = otel_context.set_value(_TOOL_OF_CALLER, headers.get(_TOOL_SPAN_HEADER))
+    if _is_of_this_request(current):
+        return None, context
+    if not current.get_span_context().is_valid:
         context = TraceContextTextMapPropagator().extract(headers, context)
     attributes = {
         "http.request.method": scope["method"],
@@ -54,7 +72,6 @@ def _open_request(scope: dict[str, Any], route: str, trust_state: bool) -> Any:
     span = get_tracer().start_span(
         f"{scope['method']} {route}", context, kind=SpanKind.SERVER, attributes=attributes
     )
-    context = otel_context.set_value(_TOOL_OF_CALLER, headers.get(_TOOL_SPAN_HEADER), context)
     return span, trace.set_span_in_context(span, context)
 
 
@@ -93,7 +110,8 @@ async def run_request(
         raise
     finally:
         otel_context.detach(token)
-        _end_request(span, status, error)
+        if span:
+            _end_request(span, status, error)
 
 
 @safe
