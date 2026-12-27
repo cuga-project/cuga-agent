@@ -1002,6 +1002,7 @@ class PoliciesManager:
                 by that argument's value when the turn runs exactly one call to a tool in
                 ``required_tools``. The value is written on one line as plain text: a sign that Markdown
                 reads as formatting gets a backslash, and a value of more than 1,000 characters is cut.
+                Write the name in running text: inside a code span the backslashes are shown.
                 In CodeAct mode the message is shown as it is
             show_code_preview: Whether to show code preview in approval request
             auto_approve_after: Auto-approve after N seconds (None = no auto-approve)

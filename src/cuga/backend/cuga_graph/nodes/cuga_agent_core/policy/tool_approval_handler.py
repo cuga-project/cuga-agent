@@ -39,18 +39,25 @@ _ARGUMENT = re.compile(r"\{([^{}]+)\}")
 VALUE_LIMIT = 1000
 # The signs that Markdown reads as formatting inside a line, and the start of a character reference.
 _MARKDOWN_SIGN = re.compile(r"[\\`*_\[\]<>#|~]|&(?=#?\w+;)")
+# What Markdown reads as formatting only where a line begins: the number of a list item, the hyphen or
+# the plus of one, and a value that is nothing but hyphens or equals signs, which is a rule or makes a
+# heading of the line above it. The backslash goes before the sign, which for a number is after its digits.
+_LINE_START = re.compile(r"^(?:(\d{1,9})(?=[.)](?:\s|$))|(?=[-+](?:\s|$)|-+$|=+$))")
 
 
 def _shown(value: Any) -> str:
     """One argument's value as a message shows it. The model wrote the value, and the person who approves
     reads the message as the policy's own words, as Markdown. So the value stays on one line, a sign that
     cannot be printed becomes a space, what is longer than VALUE_LIMIT is cut, and a sign that Markdown
-    reads as formatting is written with a backslash. A value can then add no line, no heading, no code
-    block and no tag of its own to what the person reads."""
+    reads as formatting is written with a backslash, also one that is formatting only where a line begins.
+    A value can then add no line, no heading, no list, no rule, no code block and no tag of its own to
+    what the person reads. A name inside a code span of the message is filled the same way, and Markdown
+    reads no backslash there: the backslashes are shown."""
     text = " ".join("".join(sign if sign.isprintable() else " " for sign in str(value)).split())
     if len(text) > VALUE_LIMIT:
         text = text[:VALUE_LIMIT].rstrip() + "…"
-    return _MARKDOWN_SIGN.sub(lambda sign: "\\" + sign.group(0), text)
+    text = _MARKDOWN_SIGN.sub(lambda sign: "\\" + sign.group(0), text)
+    return _LINE_START.sub(lambda start: (start.group(1) or "") + "\\", text, count=1)
 
 
 def approval_text(message: str, calls: Sequence[Tuple[str, Mapping[str, Any]]], tools: Sequence[str]) -> str:

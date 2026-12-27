@@ -84,3 +84,35 @@ def test_a_long_value_is_cut_and_the_cut_is_shown():
 
     assert text == "Send " + "x" * VALUE_LIMIT + "…."
     assert approval_text("Send {note}.", [("send", {"note": "x" * VALUE_LIMIT})], ["send"]).endswith("x.")
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("---", "\\---"),
+        ("===", "\\==="),
+        ("-", "\\-"),
+        ("- one", "\\- one"),
+        ("+ one", "\\+ one"),
+        ("1. one", "1\\. one"),
+        ("2) two", "2\\) two"),
+    ],
+)
+def test_a_value_that_begins_a_line_starts_no_list_no_rule_and_no_heading(value, shown):
+    # Under a line of the policy's own, three hyphens would make that line a heading.
+    text = approval_text("Send this note:\n{note}", [("send", {"note": value})], ["send"])
+
+    assert text == "Send this note:\n" + shown
+
+
+@pytest.mark.parametrize("value", ["-5", "129.00", "--force", "+3 items", "3.14 kg", "a - b", "1.5", "= 4"])
+def test_a_number_or_a_hyphen_that_begins_nothing_stays_as_it_is(value):
+    assert approval_text("{amount}", [("send", {"amount": value})], ["send"]) == value
+
+
+def test_a_name_inside_a_code_span_is_filled_the_same_way():
+    # Markdown reads no backslash inside a code span, so the backslash is shown there. The description of
+    # approval_message says to write the name in running text.
+    text = approval_text("Delete `{path}`?", [("delete", {"path": "notes/to_do.txt"})], ["delete"])
+
+    assert text == "Delete `notes/to\\_do.txt`?"
