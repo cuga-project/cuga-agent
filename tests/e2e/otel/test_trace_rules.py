@@ -127,10 +127,14 @@ def test_private_text_is_found_anywhere():
     for text in (f'say "{QUESTION}"', ANSWER, "x\nof the city of Rotterdam."):
         values = {"arrayValue": {"values": [{"stringValue": text}]}}
         assert check_content(private, [request({"stringValue": "x"}), request(values)]), text
-    # The name of the attribute, not that of something inside it: a key can be private too.
+    # Only a known name of an attribute is shown: any other key, also one inside an attribute or a log, can be private.
     nested = {"kvlistValue": {"values": [{"key": QUESTION, "value": {"stringValue": ANSWER}}]}}
-    assert "'k'" in str(check_content(private, [request(nested)]))
-    assert QUESTION not in str(check_content(private, [request(nested)]))
+    known = request(nested).replace('"k"', '"gen_ai.tool.name"')
+    assert "'gen_ai.tool.name'" in str(check_content(private, [known]))
+    log = json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [{"body": nested}]}]}]})
+    for sent in (known, log, request(nested), request(nested).replace('"k"', json.dumps(QUESTION))):
+        (*_, leak) = check_content(private, [sent])
+        assert leak and QUESTION not in str(check_content(private, [sent]))
     assert read_spans([request({"stringValue": "x"})])[0]["attributes"] == {"k": "x", "n": "4711"}
 
 
@@ -177,6 +181,14 @@ def test_a_model_call_without_an_end_is_not_a_broken_trace():
     spans["chat"]["attributes"]["cuga.end_unknown"] = True
     assert "no model call that ended" in str(_check(spans).broken)
     assert not _check(spans, answered=False).broken
+    # When the model failed, the application can answer with the text of the error.
+    spans["chat"] = {**spans["chat"], **FAILED, "attributes": {"error.type": "RateLimitError"}}
+    assert not _check(spans).broken
+    # A delegation that was cancelled before its agent started.
+    spans = _good()
+    del spans["inner"], spans["chat"], spans["code"], spans["tool"], spans["registry"]
+    spans["delegate"]["attributes"] = {"cuga.cancelled": True}
+    assert "ran no agent" not in str(_check(spans, answered=False).broken)
 
 
 def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys):
@@ -197,6 +209,7 @@ def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys)
     private |= {"error": "cannot reach https://model.internal with sk-KEY", "answer": ANSWER}
     spans = _good()
     spans["agent"]["name"] = "invoke_agent CRM Agent"
+    private[QUESTION] = QUESTION
     for name in ("agent", "chat", "code"):
         spans[name]["attributes"] = {**spans[name]["attributes"], **private}
     del spans["chat"]["attributes"]["gen_ai.usage.input_tokens"]

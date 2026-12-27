@@ -13,12 +13,21 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.hooks import REGISTRY_ROUTES, SERVER_ROUTES
 
 CHAT, TOOL = "chat ", "execute_tool "
 DELEGATE, SPAWN = "execute_tool delegate_to_", "execute_tool spawn_agent"
 CODE, REGISTRY = "execute_tool execute_code", "POST /functions/call"
 ROUTES = frozenset(f"POST {route}" for route in SERVER_ROUTES | REGISTRY_ROUTES)
+# Where private text may be reported to be: any other key can be private itself.
+PLACES = {
+    "resourceSpans",
+    "resourceMetrics",
+    "resourceLogs",
+}  # not in an attribute: a name, a status or a body
+PLACES |= {"service.name", "service.version", "service.instance.id", "tenant.id"}
+PLACES |= {name for key, name in vars(semconv).items() if key.startswith(("GEN_AI_", "CUGA_"))}
 
 
 @dataclass
@@ -72,6 +81,11 @@ def _failed(span: dict) -> bool:
     return span.get("status", {}).get("code") == 2
 
 
+def _did_not_run(tool: dict) -> bool:
+    """Failed or cancelled, maybe before it started, for example with wrong arguments."""
+    return _failed(tool) or bool(tool["attributes"].get("cuga.cancelled"))
+
+
 def _of(spans: list[dict], prefix: str | tuple[str, ...]) -> list[dict]:
     return [span for span in spans if span["name"].startswith(prefix)]
 
@@ -99,7 +113,7 @@ def _check_agents(turn: Turn, spans: list[dict], broken: Callable[[str], None]) 
             broken(f"an agent span has {rule}")
     for tool in _of(spans, (DELEGATE, SPAWN)):
         count = started[tool["spanId"]]
-        if count > 1 or (count == 0 and not _failed(tool)):
+        if count > 1 or (count == 0 and not _did_not_run(tool)):
             kind = "spawn" if tool["name"] == SPAWN else "delegation"
             broken(f"a {kind} ran {count or 'no'} agent{'s' if count else ''}, expected one")
 
@@ -156,7 +170,7 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
                 broken(f"a model call has no {kind} tokens")
     if not turn.answered:
         report.model.append(f"{turn.name}: no answer")
-    elif not ended:
+    elif not ended and not any(map(_failed, chats)):  # after a failed call, the answer can be the error text
         broken("answered, but there is no model call that ended")
 
     for request in _of(spans, REGISTRY):
@@ -195,13 +209,11 @@ def check_turns(turns: list[Turn], spans: list[dict]) -> Report:
 def check_tools(ran: Counter, spans: list[dict]) -> list[str]:
     """``ran``: name -> how often, as the tools or their server logged it.
 
-    A failed or cancelled call without a request to the registry did not run, for example with wrong arguments.
+    A failed or cancelled call without a request to the registry did not run.
     """
     asked = {s.get("parentSpanId") for s in spans if s["name"] == REGISTRY}
     recorded = Counter(
-        s["name"].removeprefix(TOOL)
-        for s in _of(spans, TOOL)
-        if s["spanId"] in asked or not (_failed(s) or s["attributes"].get("cuga.cancelled"))
+        s["name"].removeprefix(TOOL) for s in _of(spans, TOOL) if s["spanId"] in asked or not _did_not_run(s)
     )
     return [
         f"tool {name!r} ran {count} times, but {recorded[name]} spans arrived"
@@ -235,5 +247,10 @@ def check_content(private: Iterable[str], requests: Iterable[str]) -> list[str]:
     """With content off: no line of a private text in anything received, traces, metrics and logs."""
     received = {found for request in requests for found in _texts(json.loads(request))}
     lines = _fragments(private)
-    leaks = Counter(key for key, text in received for line in lines if line in text)
-    return [f"content is off, but {count} private lines arrived in {key!r}" for key, count in leaks.items()]
+    leaks = Counter(
+        repr(key) if key in PLACES else "another field"
+        for key, text in received
+        for line in lines
+        if line in text
+    )
+    return [f"content is off, but {count} private lines arrived in {place}" for place, count in leaks.items()]
