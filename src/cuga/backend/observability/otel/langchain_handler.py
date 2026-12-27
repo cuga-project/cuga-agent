@@ -153,7 +153,10 @@ def _usage(message: Any, llm_output: dict[str, Any]) -> dict[str, int]:
 
 
 def _provider_id(answer: Any) -> str | None:
-    """The ID of the message: for a streamed answer, some libraries put the ID of the response only there."""
+    """The ID of the message: for a streamed answer, some libraries put the ID of the response only there.
+
+    For a streamed chat completion, ``langchain-openai`` puts it nowhere: then the span has none.
+    """
     found = getattr(answer, "id", None)
     return found if isinstance(found, str) and not found.startswith(_LANGCHAIN_IDS) else None
 

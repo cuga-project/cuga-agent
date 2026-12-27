@@ -312,6 +312,13 @@ body = "".join(f"data: {json.dumps(c)}\\n\\n" for c in chunks) + "data: [DONE]\\
 answers = httpx.MockTransport(lambda _: httpx.Response(200, text=body, headers={"content-type": "text/event-stream"}))
 ChatOpenAI(model="m", streaming=True, http_client=httpx.Client(transport=answers)).invoke("x")
 assert response("m") == [None, "model-1-2026", ("length",)]
+
+# Without streaming, the client passes the ID on.
+choice = {"index": 0, "message": {"role": "assistant", "content": "a"}, "finish_reason": "stop"}
+whole = {"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "model-1-2026", "choices": [choice]}
+answers = httpx.MockTransport(lambda _: httpx.Response(200, json=whole))
+ChatOpenAI(model="m", http_client=httpx.Client(transport=answers)).invoke("x")
+assert response("m") == ["chatcmpl-1", "model-1-2026", ("stop",)]
 """
     )
 
