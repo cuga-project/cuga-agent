@@ -137,6 +137,9 @@ def test_long_text_is_redacted_in_linear_time():
         "://",
         "Bearer a",
         ": Bearer a",
+        "password: a",
+        "token: a | ",
+        "password: a[  ",
         ":  ",
         "token: ",
         "secret",
@@ -288,3 +291,37 @@ def test_the_cut_comes_after_the_redaction():
     text = 'x api_key="' + "SECRET" * 100 + '"'
     assert clean([text], 256) == ['x api_key="***"']
     assert clean(["y" * 300], 256) == ["y" * 242 + "...[truncated]"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Authorization: Basic SECRET=\r\nHost: h", "Authorization: ***\r\nHost: h"),
+        ("Authorization: SECRET=\r\nHost: h", "Authorization: ***\r\nHost: h"),
+        ("Authorization: SECRET==\nHost: h", "Authorization: ***\nHost: h"),
+        ("password: SECRET user=bob", "password: *** user=bob"),
+        ("password: SECRET\nuser = bob", "password: ***\nuser = bob"),
+        ("Authorization: Bearer SECRET api_key=SECRET", "Authorization: *** api_key=***"),
+        ("token: SECRET=SECRET, q=1", "token: ***, q=1"),
+        # Python: the type stays when it is one.
+        ('password: str = "SECRET"', 'password: str = "***"'),
+        ('api_key: str | None = "SECRET"', 'api_key: str | None = "***"'),
+        ('token: typing.Optional[str]="SECRET"', 'token: typing.Optional[str]="***"'),
+        ('password: Password = "SECRET"', "password: ***"),
+        ("password: str = None", "password: str = None"),
+    ],
+)
+def test_a_value_that_looks_like_a_type(text, expected):
+    assert redact_text(text) == expected
+    assert redact_text(expected) == expected
+
+
+def test_a_text_that_another_library_cut_is_cleaned():
+    # It ends like a text that CUGA cut, but it was never cleaned.
+    for marker in (TOO_LARGE, "...[truncated]"):
+        for size in (0, 300):
+            found = clean_again("password=SECRET x " + "y" * 400 + marker, size)
+            assert found.startswith("password=*** x ") and found.endswith(
+                marker if not size else "...[truncated]"
+            )
+            assert not size or len(found) <= size

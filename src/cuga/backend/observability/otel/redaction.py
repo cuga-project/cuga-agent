@@ -45,8 +45,14 @@ def _object(depth: int) -> str:
     return rf"""[\[{{](?:[^\[\]{{}}"'\\]|\\[\s\S]|{_STRING}{inner})*+(?:[\]}}]|[\s\S]*)"""
 
 
+# ``name: X = value``. X is a type only when all its words are: else it can be the credential ("token: abc= Host").
+_TYPE = r"[A-Za-z_][\w.]{0,40}(?:\[[\w.,|\[\] ]{0,40}\])?(?:[ \t]?\|[ \t]?[A-Za-z_][\w.]{0,40}){0,3}"
+_TYPE_WORDS = frozenset(
+    "str bytes int None Any Optional Union SecretStr SecretBytes typing t pydantic list dict".split()
+)
 _NAMED_VALUE = re.compile(
-    rf"""(?<![A-Za-z0-9_\-])(?P<name>{_NAME}\\*["']?\s*(?::\s*[\w.\[\]| ]{{1,40}}=(?!=)|={{1,2}}|:)\s*)"""
+    rf"""(?<![A-Za-z0-9_\-])(?P<name>{_NAME}\\*["']?\s*"""
+    rf"""(?::[ \t]*(?P<type>{_TYPE})[ \t]*=(?!=)[ \t]*|={{1,2}}\s*|:\s*))"""
     r'''(?P<value>(?P<triple>"{3}|'{3})(?:(?!(?P=triple))[\s\S])*+(?:(?P=triple)|\Z)'''
     r'''|[rbfu]{0,2}"(?:[^"\\]|\\[\s\S])*+(?:"|\\?\Z)|[rbfu]{0,2}'(?:[^'\\]|\\[\s\S])*+(?:'|\\?\Z)'''
     r'''|(?P<escaped>\\++["'])(?:(?!(?P=escaped))(?:[^\\]|\\++(?:[^\\]|\Z)))*+(?:(?P=escaped)|\Z)'''
@@ -78,6 +84,8 @@ def _hide_value(match: re.Match[str]) -> str:
     value = match["value"]
     if _NOT_A_SECRET.fullmatch(value):
         return match[0]
+    if (hint := match["type"]) and not _TYPE_WORDS.issuperset(re.findall(r"\w+", hint)):
+        return match[0][: match.start("type") - match.start()] + REDACTED
     # Keep the quotes: the text stays readable as JSON or Python.
     quote = re.match(r"""\\*["']+""", value)
     closed = quote and len(value) >= 2 * len(quote[0]) and value.endswith(quote[0])
@@ -104,10 +112,12 @@ class _Cleaner:
         self.parents: set[int] = set()
 
     def text(self, text: str) -> str:
-        if self.again and text.endswith((TOO_LARGE, TRUNCATION_MARKER)):
-            return truncate(
-                text, self.max_length
-            )  # cut in the middle, so its end would look like something else
+        for marker in (TOO_LARGE, TRUNCATION_MARKER) if self.again else ():
+            if text.endswith(
+                marker
+            ):  # the marker would look like a part of a value that is cut in the middle
+                self.left -= len(text)
+                return truncate(redact_text(text.removesuffix(marker)) + marker, self.max_length)
         left, self.left = max(self.left, 0), self.left - len(text)
         # A character that UTF-8 cannot encode (a lone surrogate) would make the exporter drop the whole batch.
         start = redact_text(text[:left].encode("utf-8", "replace").decode("utf-8"))
