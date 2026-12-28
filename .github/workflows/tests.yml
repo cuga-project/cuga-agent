@@ -105,6 +105,27 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
 
+  browser:
+    name: Browser (computer use)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-cuga
+      # The computer-use agent on the web: a local test application in headless Chromium, with a
+      # scripted model. No model service and no outside site is contacted. The browser is the one
+      # thing this job needs that the other jobs do not have, which is why it is a job of its own.
+      - name: Install Chromium for Playwright
+        run: uv run playwright install --with-deps chromium
+      # Without a browser these tests skip. Here a missing browser has to fail instead.
+      - name: Run tests/browser
+        run: uv run pytest tests/browser -q
+        env:
+          CUGA_REQUIRE_BROWSER: "1"
+
   policy-a:
     name: Policy (e2e)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository

@@ -74,6 +74,8 @@ jobs:
           uv run pytest tests/system src/system_tests/load/tests/
           uv run pytest src/system_tests/load/load_test_with_mocked_llm.py -m load --load-test-users 5
           uv run pytest tests/e2e/otel -m otel_collector --maxfail=3
+          uv run playwright install --with-deps chromium
+          CUGA_REQUIRE_BROWSER=1 uv run pytest tests/browser -q
 
   smoke-pip-isolated:
     name: Wheel install + demo_crm OpenAPI (fork, external-testing)

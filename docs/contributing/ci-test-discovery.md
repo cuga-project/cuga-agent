@@ -13,6 +13,7 @@ CI shards in `.github/workflows/tests.yml` (and the matching commands in `extern
 | `src/cuga/backend/cuga_graph/policy/tests/` | `policy-a` / `policy-b` | `test_e2e_*.py` vs the rest of that directory |
 | `src/cuga/sdk_core/tests/` | `sdk` | CRUD, mocks, supervisor policy invoke tests, and a small live invoke smoke (`-m "not e2e"`). Live-LLM duplicates (summarization, extra invoke variants, JSON utterance matching) are `@pytest.mark.e2e` — same opt-out as `unit-b`. |
 | `tests/system/` or `src/system_tests/load/tests/` | `extras` | |
+| `tests/browser/` | `browser` | Needs a Chromium that Playwright can start; the job installs it. Without a browser these tests skip, and the job sets `CUGA_REQUIRE_BROWSER` so that they fail instead. Not part of the `Unit Tests` aggregator yet |
 | `@pytest.mark.load` mocked load | `load` | |
 | `@pytest.mark.pgvector` | `pgvector-integration` | Needs the pgvector service job |
 | `tests/e2e/otel/` with `@pytest.mark.otel_collector` | `otel-collector` | Starts a real OpenTelemetry Collector in Docker. Without Docker, the tests that need it are skipped locally and fail in CI |
