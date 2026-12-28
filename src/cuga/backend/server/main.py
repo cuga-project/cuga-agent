@@ -5873,11 +5873,15 @@ async def serve_react(full_path: str, request: Request):
         # Resolved outside the static directory: refuse rather than falling through to
         # the index.html SPA route, so the request gets one unambiguous answer.
         raise HTTPException(status_code=404, detail="Frontend files not found.")
+    # The page itself is asked for again every time: a browser keeps a page that says nothing about it for a
+    # while of its own reckoning, and would go on running the build before the last. Its scripts are named
+    # by their content, so a new build has new names and they may be kept.
+    fresh = {"Cache-Control": "no-cache"}
     if file_path.is_file():
-        return FileResponse(str(file_path))
+        return FileResponse(str(file_path), headers=fresh if file_path.name == "index.html" else None)
 
     index_path = os.path.join(app_state.STATIC_DIR_HTML, "index.html")
     if os.path.exists(index_path):
-        return FileResponse(index_path)
+        return FileResponse(index_path, headers=fresh)
 
     raise HTTPException(status_code=404, detail="Frontend files not found. Did you run the build process?")

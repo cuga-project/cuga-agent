@@ -186,3 +186,18 @@ def test_react_route_still_strips_the_manage_prefix(client: TestClient):
     resp = client.get("/manage/app.js")
     assert resp.status_code == 200
     assert "console.log" in resp.text
+
+
+@pytest.mark.parametrize("path", ["/", "/chat", "/index.html", "/manage/index.html"])
+def test_the_page_is_asked_for_again_every_time(client: TestClient, path: str):
+    """A browser keeps a page that says nothing about caching for a while of its own reckoning, and then
+    runs the old build after the server was given a new one."""
+    resp = client.get(path)
+    assert resp.status_code == 200
+    assert "<title>app</title>" in resp.text
+    assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_the_files_of_a_build_may_be_kept(client: TestClient):
+    """A build names its scripts by their content: a new build has new names."""
+    assert "cache-control" not in client.get("/app.js").headers
