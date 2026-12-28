@@ -177,6 +177,23 @@ export async function getAgentState(threadId: string, agentId?: string): Promise
   });
 }
 
+/** The applications whose screen the agent has open in a conversation, which the chat may show. */
+export async function getComputerUseScreens(threadId: string, agentId?: string): Promise<Response> {
+  return apiFetch(`/api/computer-use/screens?thread_id=${encodeURIComponent(threadId)}`, {
+    headers: {
+      "X-Thread-ID": threadId,
+      ...(agentId ? { "X-Agent-ID": agentId } : {}),
+    },
+  });
+}
+
+/** The address of an application's screen as it changes, for an img element: the server sends one
+ * picture after another. `attempt` makes a new address when the view has to connect again. */
+export function computerUseScreenUrl(threadId: string, environment: string, attempt: number): string {
+  return `${getApiBaseUrl()}/api/computer-use/screens/${encodeURIComponent(environment)}`
+    + `?thread_id=${encodeURIComponent(threadId)}&attempt=${attempt}`;
+}
+
 export async function postStop(threadId: string, agentId?: string): Promise<Response> {
   const base = getApiBaseUrl();
   return apiFetch(`${base}/stop`, {

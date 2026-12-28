@@ -38,6 +38,7 @@ import {
 } from "../knowledge/useSessionKnowledgeAttachments";
 import { customSendMessage as customSendMessageImpl, stopCugaAgent, StreamHttpError, type ConfigNotice } from './customSendMessage';
 import { getCurrentThreadId, getThreadGeneration, keepThread, onThreadIssued, showThread } from './threadState';
+import { AgentScreen } from './AgentScreen';
 
 /** Marks a send that replaced a rejected restored draft ID; never a real conversation ID. */
 const REJECTED_DRAFT_ID = "\u0000rejected-draft";
@@ -103,6 +104,10 @@ interface CarbonChatProps {
   onStreamError?: (status: number, error?: string) => void;
   /** Called with a notice when the agent configuration changed, and with null when a new send starts. */
   onConfigNotice?: (notice: ConfigNotice | null) => void;
+  /** Called with true when a turn of the conversation starts, and with false when none is under way. */
+  onSendingChange?: (sending: boolean) => void;
+  /** The chat shows the agent's screen over itself. A host that shows it elsewhere turns this off. */
+  showAgentScreen?: boolean;
 }
 
 interface ConversationMessage {
@@ -249,6 +254,8 @@ const CarbonChat = ({
   onPreviewKnowledgeAttachment,
   onStreamError,
   onConfigNotice,
+  onSendingChange,
+  showAgentScreen = true,
 }: CarbonChatProps) => {
   const hs = homescreen ?? DEFAULT_HOMESCREEN;
   const starterLabels = (hs.starters ?? DEFAULT_HOMESCREEN.starters ?? []).filter(Boolean).slice(0, 4);
@@ -290,6 +297,12 @@ const CarbonChat = ({
   const chatVisible = chatReady && chatInitialized;
   const [transcriptScope, setTranscriptScope] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  // Turns under way: the agent's screen is looked for while one runs.
+  const [sending, setSending] = useState(0);
+  const anySending = sending > 0;
+  useEffect(() => {
+    onSendingChange?.(anySending);
+  }, [anySending, onSendingChange]);
   const dragCounterRef = useRef(0);
   const effectiveAttachmentScope: KnowledgeAttachmentScope = attachmentScope === "agent" ? "agent" : "session";
   const scopeEnabled =
@@ -829,6 +842,7 @@ const CarbonChat = ({
       const startedAt = getThreadGeneration();
       const attachmentSnapshot = createMessageAttachmentSnapshot();
       onConfigNotice?.(null);
+      setSending((n) => n + 1);
       try {
         if (prepareThreadId && !useDraft && !disableHistory) {
           const resolvedId = await prepareThreadId((id) => {
@@ -880,6 +894,8 @@ const CarbonChat = ({
         } else {
           throw err;
         }
+      } finally {
+        setSending((n) => n - 1);
       }
     },
     [agentId, attachmentScope, conversationScope, createMessageAttachmentSnapshot, disableHistory, onConfigNotice, onStreamError, onThreadChange, refreshMessageAttachmentSnapshots, prepareThreadId, useDraft]
@@ -1252,6 +1268,7 @@ const CarbonChat = ({
           portalContainer={wrapperRef.current}
           onReplaceRange={replaceCommandRange}
         />
+        {showAgentScreen && <AgentScreen agentId={agentId} scope={conversationScope} sending={anySending} />}
       </div>
     </>
   );

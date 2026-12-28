@@ -1,0 +1,92 @@
+/* The agent's screen: at the top of the chat page's right column, or, in a chat with no such column, a
+   small window at the top right of the chat, above the transcript. */
+.cuga-agent-screen {
+  position: fixed;
+  top: var(--cds-spacing-10, 4rem);
+  right: var(--cds-spacing-05, 1rem);
+  z-index: 8100; /* above the app header (8000), below an answer's list of sources (9000) and modals */
+  display: flex;
+  flex-direction: column;
+  width: 24rem;
+  max-width: calc(100vw - 2 * var(--cds-spacing-05, 1rem));
+  background: var(--cds-layer-01, #f4f4f4);
+  border: 1px solid var(--cds-border-subtle-01, #c6c6c6);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+/* In a column of the page: as wide as the column, between its heading and what follows. */
+.cuga-agent-screen--docked {
+  position: relative;
+  top: auto;
+  right: auto;
+  z-index: auto;
+  flex-shrink: 0;
+  width: auto;
+  max-width: none;
+  margin: var(--cds-spacing-05, 1rem) var(--cds-spacing-05, 1rem) 0;
+  box-shadow: none;
+}
+
+.cuga-agent-screen--docked .cuga-agent-screen__picture {
+  max-height: 40vh;
+}
+
+/* Larger: over the chat, at its top right, from wherever it stood. */
+.cuga-agent-screen--large,
+.cuga-agent-screen--docked.cuga-agent-screen--large {
+  position: fixed;
+  top: var(--cds-spacing-10, 4rem);
+  right: var(--cds-spacing-05, 1rem);
+  z-index: 8100;
+  width: min(60rem, 70vw);
+  margin: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+.cuga-agent-screen--docked.cuga-agent-screen--large .cuga-agent-screen__picture {
+  max-height: 70vh;
+}
+
+.cuga-agent-screen__header {
+  display: flex;
+  align-items: center;
+  gap: var(--cds-spacing-03, 0.5rem);
+  min-width: 0;
+  padding: var(--cds-spacing-02, 0.25rem) var(--cds-spacing-02, 0.25rem) var(--cds-spacing-02, 0.25rem)
+    var(--cds-spacing-04, 0.75rem);
+  border-bottom: 1px solid var(--cds-border-subtle-01, #c6c6c6);
+}
+
+.cuga-agent-screen__title {
+  flex: 1;
+  min-width: 0;
+}
+
+.cuga-agent-screen__title h3 {
+  margin: 0;
+  font-size: var(--cds-heading-compact-01-font-size, 0.875rem);
+  font-weight: 600;
+  line-height: 1.29;
+  color: var(--cds-text-primary, #161616);
+}
+
+.cuga-agent-screen__name {
+  display: block;
+  overflow: hidden;
+  font-size: var(--cds-label-01-font-size, 0.75rem);
+  color: var(--cds-text-secondary, #525252);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cuga-agent-screen__picture {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 6rem;
+  max-height: 70vh;
+  object-fit: contain;
+  background: var(--cds-layer-02, #fff);
+  pointer-events: none; /* a picture: nothing in it reaches the application */
+  user-select: none;
+}

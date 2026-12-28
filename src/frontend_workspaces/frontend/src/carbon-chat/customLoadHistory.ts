@@ -27,6 +27,7 @@ import {
   buildToolApprovalCard,
   createReasoningStep,
 } from "./carbonChatHelpers";
+import { addEnvironmentStep, readEnvironmentStep, type EnvironmentWork } from "./environmentSteps";
 
 interface StreamEvent {
   event_name: string;
@@ -86,6 +87,8 @@ async function customLoadHistory(
     let currentSteps: ReasoningStep[] = [];
     let currentAnswerText = "";
     const subAgentAccumulators: Map<string, Array<{ title: string; content: string }>> = new Map();
+    // The work on an application that the latest step joined, and where its step stands in currentSteps.
+    const environmentWork: { work: EnvironmentWork | null; index: number } = { work: null, index: -1 };
 
     for (const event of events) {
       console.log(`Processing event: ${event.event_name}`, event);
@@ -130,6 +133,12 @@ async function customLoadHistory(
         case "Thinking":
         case "Planning":
         case "Analyzing": {
+          // A step that acts on an application joins the work on it, as it did while the answer came.
+          const onApplication = event.event_name === "CodeAgent" ? readEnvironmentStep(actualData) : null;
+          if (onApplication) {
+            addEnvironmentStep(currentSteps, onApplication, environmentWork);
+            break;
+          }
           const stepResult = parseReasoningStepContent(
             actualData,
             event.event_name.replace(/_/g, " ")
@@ -258,6 +267,7 @@ async function customLoadHistory(
           currentSteps = [];
           currentAnswerText = "";
           subAgentAccumulators.clear();
+          environmentWork.work = null;
           break;
         }
 

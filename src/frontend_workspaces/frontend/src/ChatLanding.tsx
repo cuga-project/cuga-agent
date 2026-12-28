@@ -8,6 +8,7 @@ import { PersonalKeyStatus } from "./PersonalKeyStatus";
 import { useCarbonFeedback } from "./CarbonFeedback";
 import { ConfigHeader } from "./ConfigHeader";
 import CarbonChat from "./carbon-chat/CarbonChat";
+import { AgentScreen } from "./carbon-chat/AgentScreen";
 import type { ConfigNotice } from "./carbon-chat/customSendMessage";
 import { MemoryWorkspace } from "./memory/MemoryWorkspace";
 import { SupervisorRoster, type SupervisorMember } from "./SupervisorRoster";
@@ -489,6 +490,13 @@ export function ChatLanding() {
   const [windowW, setWindowW] = useState(window.innerWidth);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  // A turn of the chat is under way: the agent's screen at the top of the right column is looked for meanwhile.
+  const [chatSending, setChatSending] = useState(false);
+  // A screen that goes live opens the right column, where it shows, when the window keeps that column beside
+  // the chat. On a narrower window the column would cover the chat, so it stays as the person left it.
+  const showTheAgentsScreen = useCallback(() => {
+    if (window.innerWidth >= BP_HIDE_RIGHT) setRightOpen(true);
+  }, []);
   const [threads, setThreads] = useState<ConversationThread[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
@@ -1598,6 +1606,8 @@ export function ChatLanding() {
             onPreviewKnowledgeAttachment={handlePreviewKnowledgeAttachment}
             onStreamError={handleStreamError}
             onConfigNotice={setConfigNotice}
+            onSendingChange={setChatSending}
+            showAgentScreen={false}
           />
         </div>
 
@@ -1779,6 +1789,15 @@ export function ChatLanding() {
               </IconButton>
             </div>
           </div>
+
+          <AgentScreen
+            docked
+            agentId={effectiveChatAgentId}
+            scope={effectiveChatThreadId ?? ""}
+            sending={chatSending}
+            hidden={!rightOpen}
+            onLive={showTheAgentsScreen}
+          />
 
           <div
             className="agent-info-panel"

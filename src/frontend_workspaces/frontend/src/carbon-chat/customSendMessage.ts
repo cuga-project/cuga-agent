@@ -28,6 +28,7 @@ import {
 import * as api from "../api";
 import { injectCitations, type MessageSource } from "agentic_chat/Citations";
 import type { KnowledgeAttachmentSnapshot } from "../knowledge/useSessionKnowledgeAttachments";
+import { addEnvironmentStep, readEnvironmentStep, type EnvironmentWork } from "./environmentSteps";
 
 // Import thread ID management from CarbonChat
 import { generateUUID } from './CarbonChat';
@@ -244,6 +245,8 @@ export async function customSendMessage(
     const subAgentAccumulators: Map<string, Array<{ title: string; content: string }>> = new Map();
     // Track collectedSteps index per spawnKey so A→B→A interleaving replaces rather than duplicates.
     const subAgentStepIndexes: Map<string, number> = new Map();
+    // The work on an application that the latest step joined, and where its step stands.
+    const environmentWork: { work: EnvironmentWork | null; index: number } = { work: null, index: -1 };
 
     const flushPendingStep = () => {
       if (!currentStepTitle || !currentStepContent) return;
@@ -334,6 +337,24 @@ export async function customSendMessage(
         case "CodeAgent":
           flushPendingStep();
           currentSubAgentName = "";
+
+          // A step that acts on an application joins the work on it: one step with a line for each action.
+          const onApplication = readEnvironmentStep(event.data || "");
+          if (onApplication) {
+            addEnvironmentStep(collectedSteps, onApplication, environmentWork);
+            instance.messaging.addMessageChunk({
+              partial_item: {
+                response_type: MessageResponseTypes.TEXT,
+                text: " ",
+                streaming_metadata: { id: "text-stream", cancellable: true },
+              },
+              partial_response: {
+                message_options: { reasoning: { steps: [...collectedSteps] }, response_user_profile: responseUserProfile },
+              },
+              streaming_metadata: { response_id: responseID },
+            } as StreamChunk);
+            break;
+          }
 
           const codeAgentResult = parseReasoningStepContent(event.data || "", "Code Agent");
           currentStepTitle = codeAgentResult.title;
