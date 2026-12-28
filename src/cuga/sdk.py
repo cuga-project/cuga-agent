@@ -2105,6 +2105,7 @@ class CugaAgent:
         hooks: Optional[List[Any]] = None,
         citation_check: Optional[str] = None,
         citation_strict: Optional[bool] = None,
+        environments: Optional[List[Any]] = None,
     ):
         """
         Initialize the CUGA Agent.
@@ -2157,6 +2158,13 @@ class CugaAgent:
             checkpointer: Keyword-only LangGraph saver for the compiled graph. None = a fresh
                 `MemorySaver` (unchanged behavior). Must be async-capable; a sync-only saver
                 (e.g. `SqliteSaver`) raises `TypeError` on first compile.
+            environments: Keyword-only. Applications that the agent operates through their screens
+                (computer use): each a `cuga.backend.computer_use.adapter.ComputerUse`, or the folder
+                that describes one (its path, or its name under `.cuga/environments`). An environment
+                brings its tools, a hook that shows the current screen, instructions and an approval
+                policy, and sets `execution_mode="function_calling"` and
+                `step_discipline="one_tool_per_step"`. Not together with `tool_provider`. The agent
+                closes its environments' sessions in `aclose()`.
 
         Example with tool approval policy:
             ```python
@@ -2194,6 +2202,30 @@ class CugaAgent:
         from cuga.config import settings
 
         self._model = model
+        # Environments that the agent operates through their screens. Imported here, so that an agent
+        # without one loads nothing of it. Read with getattr everywhere else: an agent that was built
+        # without this constructor, as a stand-in in a test is, operates none.
+        self._environments: List[Any] = []
+        if environments:
+            if tool_provider is not None:
+                raise ValueError(
+                    "an agent that is given environments takes its own tools as tools=, not as a tool_provider"
+                )
+            from cuga.backend.computer_use.adapter import for_an_agent
+
+            self._environments, given = for_an_agent(
+                environments,
+                tools=tools,
+                hooks=hooks,
+                special_instructions=special_instructions,
+                execution_mode=execution_mode,
+                step_discipline=step_discipline,
+                model=model,
+            )
+            # The model that was given, unless an environment is set for one that reads pictures.
+            self._model = given["model"]
+            tools, hooks, special_instructions = given["tools"], given["hooks"], given["special_instructions"]
+            execution_mode, step_discipline = given["execution_mode"], given["step_discipline"]
         from cuga.backend.hooks import HookRegistry
 
         self.hooks = HookRegistry(list(hooks or []))
@@ -2453,6 +2485,9 @@ class CugaAgent:
         ``cuga_lite_execution_mode`` / ``cuga_lite_step_discipline`` keys already
         set by the caller win over both — we ``setdefault`` rather than overwrite.
         No-op when nothing is configured, so settings.toml decides.
+
+        An agent that is given environments keeps the way of calling tools that they need, as its
+        constructor does: a call that asks for another way is refused before it runs.
         """
         configurable = run_config["configurable"]
         mode = execution_mode if execution_mode is not None else self._execution_mode
@@ -2461,6 +2496,16 @@ class CugaAgent:
         discipline = step_discipline if step_discipline is not None else self._step_discipline
         if discipline is not None:
             configurable.setdefault("cuga_lite_step_discipline", discipline)
+        if getattr(self, "_environments", ()):
+            for name, needed in (
+                ("execution_mode", self._execution_mode),
+                ("step_discipline", self._step_discipline),
+            ):
+                asked = configurable[f"cuga_lite_{name}"]
+                if asked != needed:
+                    raise ValueError(
+                        f"an environment needs {name}={needed!r}, and this call asked for {asked!r}"
+                    )
 
     def _apply_callbacks(
         self, run_config: dict, extra_callbacks: Optional[List[BaseCallbackHandler]] = None
@@ -2527,6 +2572,8 @@ class CugaAgent:
         """Ensure tool provider is initialized."""
         if not hasattr(self.tool_provider, 'initialized') or not self.tool_provider.initialized:
             await self.tool_provider.initialize()
+        for environment in getattr(self, "_environments", ()):
+            await environment.attach(self)  # its approval policy; done once, a no-op after that
 
         # Auto-inject knowledge tools (lazy, once, deduplicated)
         if not self._knowledge_auto_injected:
@@ -2842,6 +2889,8 @@ class CugaAgent:
         if self._knowledge_client is not None:
             await self._knowledge_client.close()
             self._knowledge_client = None
+        for environment in getattr(self, "_environments", ()):
+            await environment.aclose()
 
     @property
     def graph(self):
@@ -3568,6 +3617,9 @@ class CugaAgent:
         # in this answer only if the citation check verifies it. Mirrors the
         # server's event_stream hook.
         _begin_citation_turn(thread_id)
+        # A session that the loop opens is there when the model is asked.
+        for environment in getattr(self, "_environments", ()):
+            await environment.ready(thread_id)
 
         from cuga.backend.cuga_graph.state.agent_state import AgentState
 
@@ -4167,6 +4219,9 @@ class CugaAgent:
 
         # New user turn (the resume path returned above), as in invoke().
         _begin_citation_turn(thread_id)
+        # As in invoke(): a session that the loop opens is there when the model is asked.
+        for environment in getattr(self, "_environments", ()):
+            await environment.ready(thread_id)
 
         # Set session.id for OpenLit observability (if enabled)
         set_session_attribute(thread_id)

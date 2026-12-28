@@ -294,6 +294,14 @@ filesystem_sync = true  # Enable filesystem sync (.cuga folder) for policies
 cuga_folder = ".cuga"  # Path to .cuga folder for policy files
 auto_load_policies = true  # Automatically load policies from .cuga folder on startup
 
+[computer_use]
+# Applications that the server's agent operates through their screens. Each entry is a folder of the
+# environment's files (site.yaml, profile.yaml, procedures/): its name under .cuga/environments of the
+# working directory, or its path. Empty: nothing of computer use is loaded.
+# The agent then calls tools natively, one per step, and pauses for approval before an action that changes
+# something. See docs/design/computer-use-agent/12-in-the-server.md.
+environments = []
+
 [service]
 instance_id = ""  # Override with DYNACONF_SERVICE__INSTANCE_ID env var (e.g. K8S pod name, deployment id)
 tenant_id = ""  # Override with DYNACONF_SERVICE__TENANT_ID env var (multi-tenant SaaS)
