@@ -307,6 +307,9 @@ class Fara(Dialect):
         return messages
 
     def read(self, said: str, size: Tuple[int, int]) -> Chosen:
+        # An action that the model weighed while it reasoned is not the one it chose. Only what follows the
+        # reasoning is sent back to it as its answer, so the action is read from that and from nothing else.
+        said = _spoken(said)
         found = re.search(r"<tool_call>\s*(\{.*\})\s*(?:</tool_call>|$)", said, re.DOTALL)
         if found is None:
             raise Unreadable("it holds no action between <tool_call> and </tool_call>")
@@ -321,7 +324,7 @@ class Fara(Dialect):
         if not isinstance(given, dict) or not isinstance(given.get("action"), str):
             raise Unreadable('the call has to be {"name": "computer_use", "arguments": {"action": ...}}')
         name = given["action"]
-        thought = _spoken(said[: found.start()]).strip()
+        thought = said[: found.start()].strip()
 
         def position() -> Tuple[float, float]:
             point = given.get("coordinate")

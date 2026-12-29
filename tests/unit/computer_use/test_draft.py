@@ -250,6 +250,34 @@ def test_a_value_in_the_name_of_an_element_becomes_a_reference():
     assert "These parameters were not found in the run: customer." in draft.notes
 
 
+def test_a_value_that_is_part_of_the_name_of_another_parameter_is_not_put_into_the_reference_to_that_one():
+    """ "ord" is part of "order", and "stat" of "status": each was found in the reference that the value of
+    that parameter had left, and the draft referred to a parameter that there is not."""
+    entries = [
+        *clicked(
+            1,
+            "a",
+            "link",
+            "Order 1182 is late",
+            page("/orders", state="orders"),
+            page("/orders/1182", state="order"),
+        ),
+        *clicked(3, "b", "link", "ord 1182", page("/orders/1182", state="order"), page("/d", state="d")),
+    ]
+
+    draft = draft_procedure(
+        entries,
+        name="open",
+        parameters={"order": "1182", "reason": "ord", "status": "late", "kind": "stat"},
+    )
+
+    assert [s["action"]["target"]["name"] for s in draft.procedure["steps"]] == [
+        "Order ${order} is ${status}",
+        "${reason} ${order}",  # where the value stands in what was recorded, it is a reference as before
+    ]
+    assert "These parameters were not found in the run: kind." in draft.notes
+
+
 def test_a_screen_that_the_profile_does_not_know_gets_a_name_and_a_signature_from_its_address():
     entries = [
         *clicked(1, "a", "link", "1182", page("/orders"), page("/orders/1182")),

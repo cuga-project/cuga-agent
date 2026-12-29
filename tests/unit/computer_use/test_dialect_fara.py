@@ -130,6 +130,20 @@ def test_a_moment_without_a_picture_is_sent_as_words_and_a_long_note_is_cut():
     assert "characters left out] ..." in told and len(told) < 1200
 
 
+def test_a_note_that_is_cut_is_no_longer_than_its_limit_with_the_line_that_says_what_was_left_out():
+    long = "a" * 1000 + "b" * 1000
+    moments: List[Any] = [Shown(said="A task.", image=PNG), Said("."), Shown(note=long)]
+
+    told = words(Fara().request(moments)[3]).removesuffix(f"\n{NEXT}")
+
+    assert len(told) == Fara.note_limit == 1000, "the limit is of what the model is told, not of what is kept"
+    assert told.startswith("aaa") and told.endswith("bbb")
+    assert "a\n... [1036 characters left out] ...\nb" in told
+    assert len(dialect.cut("x" * 1001, 1000)) <= 1000, "a text was longer after it was cut than before"
+    assert dialect.cut("abcdef", 1) == "a", "with no room to say what was left out, the beginning alone"
+    assert dialect.cut("abcdef", 6) == "abcdef" and dialect.cut("abcdef", 0) == "abcdef"
+
+
 def test_a_long_address_is_cut():
     moments = [
         Shown(said="A task.", image=PNG),
@@ -271,6 +285,19 @@ def test_what_the_model_reasoned_to_itself_is_no_part_of_its_thought_and_is_not_
     assert read(ended).text == "The order is cancelled.", (
         "an end without an answer is the thought, not the reasoning"
     )
+
+
+def test_an_action_that_the_model_only_weighed_while_it_reasoned_is_not_the_one_it_chose():
+    """What stands before ``</think>`` is not sent back as the model's answer. An action that was taken from
+    it would be one that the model's own answer does not hold."""
+    weighed = said("I could click the first field.", action="left_click", coordinate=[100, 200])
+    reasoning = f"<think>\n{weighed}\nNo: the order has to be found first.\n</think>\n\n"
+
+    chosen = read(reasoning + said("I type the number.", action="type", text="1182"))
+
+    assert (chosen.kind, chosen.text, chosen.said) == (TYPE, "1182", "I type the number.")
+    with pytest.raises(Unreadable, match="it holds no action between <tool_call> and </tool_call>"):
+        read(reasoning + "Which field do you mean?")
 
 
 # ── A dialect by its name ────────────────────────────────────────────────────

@@ -134,11 +134,16 @@ class Dialect:
 
 
 def cut(text: str, most: int) -> str:
-    """``text`` in ``most`` characters at most: its beginning and its end, and how much stood between."""
+    """``text`` in ``most`` characters at most: its beginning and its end, and how much stood between.
+    Its beginning alone where ``most`` has no room to say how much was left out."""
     if most <= 0 or len(text) <= most:
         return text
-    half = most // 2
-    return f"{text[:half]}\n... [{len(text) - 2 * half} characters left out] ...\n{text[-half:]}"
+    # The line between the two counts as well: it is measured with the longest number that it can hold.
+    between = "\n... [{} characters left out] ...\n"
+    half = (most - len(between.format(len(text)))) // 2
+    if half < 1:
+        return text[:most]
+    return f"{text[:half]}{between.format(len(text) - 2 * half)}{text[-half:]}"
 
 
 class UnknownDialect(LookupError):

@@ -77,11 +77,19 @@ class _References:
             if value == held:
                 self.used.add(name)
                 return "${" + name + "}"
+        # The values are looked for in the text as it was recorded, all in one pass. Looked for one after
+        # another, a value that is part of a parameter's name was found in the reference that the value of
+        # that parameter had left: "ord" in "${order}".
+        names: Dict[str, str] = {}
         for held, name in self._values:
-            if len(held) >= _SHORTEST and held in value:
-                self.used.add(name)
-                value = value.replace(held, "${" + name + "}")
-        return value
+            if len(held) >= _SHORTEST:
+                names.setdefault(held, name)
+
+        def reference(found: re.Match[str]) -> str:
+            self.used.add(names[found.group()])
+            return "${" + names[found.group()] + "}"
+
+        return re.sub("|".join(map(re.escape, names)), reference, value) if names else value
 
     def pattern(self, said: str) -> str:
         """A pattern that this message meets, with the parameters as references and every number left open."""
