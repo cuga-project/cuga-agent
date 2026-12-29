@@ -53,6 +53,8 @@ The project is licensed under Apache-2.0 (`LICENSE`, `NOTICE`). The `Licenses` w
 
 With `observability.tracing = "otel"`, spans of every library in the process leave through CUGA's exporter. When you add or upgrade a library that contains OpenTelemetry code, or `test_reviewed_libraries.py` fails, follow [Telemetry libraries](docs/contributing/telemetry-libraries.md). New library: the full checklist. Upgrade of a library in `REVIEWED`: run the leak cases and read the release notes for telemetry changes. Never change a library's settings to stop a leak.
 
+When you add a step to an agent (a graph node, a check, a review, a hook): record a step if it can change the agent's behavior, information, context or flow, and its result can differ between runs. Do not record a wrapper whose content is already recorded.
+
 ## Lazy imports — rules for new code and tests
 
 Cold-start work (#486) made `import cuga` ~4 ms and cut SDK `import_s` ~66%. An eager import in one of the files below undoes that. [Lazy imports](docs/contributing/lazy-imports.md) has the background, the patch-target table, and test examples.

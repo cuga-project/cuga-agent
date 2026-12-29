@@ -23,7 +23,8 @@ Four principles:
 All tracing logic is in `src/cuga/backend/observability/otel/`. Other code imports only `hooks.py` (and `init_otel` and `flush_otel` to start and stop) and holds at most a decorator, a `with` line, one call, or a one-line fact such as "this code failed". It never asks whether tracing is on, and nothing is patched. `tests/unit/otel/test_hooks.py` checks the imports.
 
 - A new tool needs nothing: `counted_tool_call` records every tool.
-- A new graph step needs nothing: it is a `cuga.node` span. Only a real run of an agent is an `invoke_agent` span.
+- A new graph step gives no span until you list it in `_OPERATIONS` in `langchain_handler.py`. The rule for that is in [AGENTS.md](../../AGENTS.md#libraries-that-send-telemetry). Only a real run of an agent is an `invoke_agent` span.
+- How a run or a call ended is `cuga.outcome`. An exception that is not an error has a class attribute `trace_outcome`, such as `"paused"` or `"blocked"`.
 - The name, ID and version of a server agent are read in one place, `_identify` in `spans.py`. A turn of the server reaches it through `server_agent`, the supervisor of `/run` through `AgentRun.identify`.
 - A new attribute with content (prompts, answers, tool data): add it to the content attributes in `export.py`, and write it only through the helpers in `spans.py`, which check `capture_message_content` and hide credentials.
 
