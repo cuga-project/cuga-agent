@@ -524,6 +524,52 @@ asyncio.run(main())
     )
 
 
+def test_the_outcomes_that_the_supervisor_node_of_the_server_returns_as_an_answer(run_outcomes):
+    run_outcomes(
+        """
+from types import SimpleNamespace
+from langgraph.graph import END, START, StateGraph
+from cuga.backend.cuga_graph.nodes.cuga_supervisor.cuga_supervisor_node import CugaSupervisorNode
+from cuga.backend.cuga_graph.state.agent_state import AgentState
+
+async def fails(state, config=None):
+    raise ConnectionError("SECRET")
+
+def denied():
+    now = datetime.now().isoformat()
+    return {"sender": "WaitForResponse", "hitl_response": ActionResponse(
+        action_id="agent_approval", response_type=ActionType.CONFIRMATION, confirmed=False, timestamp=now)}
+
+async def turn(step, subgraph=SimpleNamespace(ainvoke=fails), **state):
+    node = CugaSupervisorNode()
+    node.set_subgraph(subgraph)
+    graph = StateGraph(AgentState)
+    graph.add_node("CugaSupervisor", getattr(node, step))
+    graph.add_node("FinalAnswerAgent", lambda state: {})
+    graph.add_edge(START, "CugaSupervisor")
+    graph.add_edge("FinalAnswerAgent", END)
+    result = await graph.compile().ainvoke(AgentState(input="x", **state))
+    yield "event: Answer\\ndata: x\\n\\n"
+    hooks.server_event("Answer", json.dumps({"data": result["final_answer"]}))
+
+async def main():
+    failed, blocked = ("failed", "ERROR", "agent_error"), ("blocked", "UNSET", None)
+    for expected, step, options in (
+        (failed, "node", {}),
+        (failed, "node", {"subgraph": None}),
+        (blocked, "node", denied()),
+        (blocked, "callback_node", denied()),
+    ):
+        async for _ in hooks.traced_stream(lambda query: turn(step, **options))("x"):
+            pass
+        assert "SECRET" not in text()
+        assert (found := outcomes()) == {"invoke_agent CugaAgent": expected}, (step, options, found)
+
+asyncio.run(main())
+"""
+    )
+
+
 def test_the_outcome_when_the_caller_leaves_a_stream(run_outcomes):
     run_outcomes(
         """
