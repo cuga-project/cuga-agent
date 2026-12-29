@@ -25,6 +25,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from loguru import logger
+
 from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.content import ContentPolicy, truncate
 from cuga.backend.observability.otel.facade import INSTRUMENTATION_SCOPE
@@ -262,14 +264,28 @@ def _filtered(span: Any, policy: ContentPolicy) -> Any:
 
 
 class SafeSpanExporter:
-    """Filters spans, then passes them to ``exporter``."""
+    """Filters spans, then passes them to ``exporter``. Says when it cannot send them."""
 
     def __init__(self, exporter: Any, policy: ContentPolicy = ContentPolicy()) -> None:
         self._exporter = exporter
         self._policy = policy
+        self._failing = False
 
     def export(self, spans: Sequence[Any]) -> Any:
-        return self._exporter.export([_filtered(span, self._policy) for span in spans])
+        result = self._exporter.export([_filtered(span, self._policy) for span in spans])
+        self._report(failed=getattr(result, "name", None) == "FAILURE")
+        return result
+
+    def _report(self, *, failed: bool) -> None:
+        """Say it once, not for every batch, and without the address: it can hold a login."""
+        if failed and not self._failing:
+            logger.error(
+                "Native OTel could not send spans, so trace data is lost. CUGA continues without it. Check that the "
+                "collector runs, and that OTEL_EXPORTER_OTLP_ENDPOINT is its address."
+            )
+        elif self._failing and not failed:
+            logger.info("Native OTel sends spans again. What it could not send before is lost.")
+        self._failing = failed
 
     def shutdown(self) -> None:
         self._exporter.shutdown()

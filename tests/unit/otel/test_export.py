@@ -1037,3 +1037,82 @@ def test_exporter_calls_and_harmless_spans_pass_through():
     exporter.shutdown()
     assert [name for name, _ in calls] == ["export", "force_flush", "shutdown"] and calls[1][1] == 7
     assert encode_spans(calls[0][1]).SerializeToString() == encode_spans(spans).SerializeToString()
+
+
+def test_a_collector_that_does_not_answer_is_one_error_and_the_turn_works(run_python, otel_on, the_agent):
+    run_python(
+        """
+import asyncio, socket, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from loguru import logger
+from opentelemetry import trace
+import os
+from cuga import CugaAgent
+
+# A port where nothing listens yet. The address has a login, as some hosted collectors need.
+free = socket.socket()
+free.bind(("127.0.0.1", 0))
+port = free.getsockname()[1]
+free.close()
+os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://user:SECRET@127.0.0.1:{port}"
+os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = "api-key=SECRET"
+said = []
+logger.add(lambda m: said.append((m.record["level"].name, m.record["message"])), level="INFO")
+
+def reports():
+    return [(level, text) for level, text in said if "Native OTel" in text and " spans" in text and "private" not in text]
+
+agent = CugaAgent(model=FakeListChatModel(responses=["TEXT-ANSWER"]), tools=[])
+for turn in range(3):
+    result = asyncio.run(agent.invoke("x", thread_id=str(turn)))
+    assert result.answer == "TEXT-ANSWER" and result.error is None, result
+    trace.get_tracer_provider().force_flush()  # a batch for each turn
+((level, text),) = reports()
+assert level == "ERROR" and "OTEL_EXPORTER_OTLP_ENDPOINT" in text and "CUGA continues" in text, text
+assert "SECRET" not in text and str(port) not in text and "127.0.0.1" not in text, text
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+
+server = HTTPServer(("127.0.0.1", port), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+for turn in range(2):
+    trace.get_tracer("x").start_span("probe").end()
+    trace.get_tracer_provider().force_flush()
+assert [level for level, _ in reports()] == ["ERROR", "INFO"], reports()
+""",
+        {
+            **otel_on,
+            "DYNACONF_POLICY__ENABLED": "false",
+            "DYNACONF_EVOLVE__ENABLED": "false",
+            "DYNACONF_OBSERVABILITY__OTEL__METRICS": "false",
+        },
+        imports=the_agent,
+    )
+
+
+def test_each_time_that_the_collector_stops_is_reported_once():
+    from loguru import logger
+    from opentelemetry.sdk.trace.export import SpanExportResult
+
+    from cuga.backend.observability.otel.export import SafeSpanExporter
+
+    class Exporter:
+        def export(self, spans):
+            return next(results)
+
+    failed, sent = SpanExportResult.FAILURE, SpanExportResult.SUCCESS
+    results, levels = iter([sent, failed, failed, failed, sent, sent, failed, sent]), []
+    sink = logger.add(lambda message: levels.append(message.record["level"].name), level="INFO")
+    try:
+        exporter = SafeSpanExporter(Exporter())
+        assert [exporter.export([]) for _ in range(8)].count(failed) == 4  # the result still arrives
+    finally:
+        logger.remove(sink)
+    assert levels == ["ERROR", "INFO", "ERROR", "INFO"]
