@@ -2667,9 +2667,15 @@ class CugaAgent:
                 if state.hitl_response.action_id == ActionIds.USER_INTERACTION:
                     # The host finished the interaction a tool started: its outcome becomes the
                     # paused call's result, and the agent continues.
-                    from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import apply_resume
+                    from cuga.backend.cuga_graph.nodes.human_in_the_loop.hook_question import (
+                        continue_after_answer,
+                    )
 
-                    apply_resume(state, output_limit=settings.advanced_features.execution_output_max_length)
+                    await continue_after_answer(
+                        state,
+                        ((config or {}).get("configurable") or {}).get("cuga_hooks"),
+                        output_limit=settings.advanced_features.execution_output_max_length,
+                    )
                     state.hitl_response = None
                     state.sender = "SDKCallback"
                     return Command(update=state.model_dump(), goto="CugaLiteSubgraph")

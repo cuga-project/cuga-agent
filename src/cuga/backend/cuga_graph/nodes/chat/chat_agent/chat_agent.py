@@ -342,6 +342,9 @@ class ChatAgent(BaseAgent):
         tool_name = tool_call.get("name")
         tool_args = tool_call.get("args", {})
 
+        from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.user_interaction_pause import (
+            UserInteractionPause,
+        )
         from cuga.backend.hooks import HookBlocked, wrap_tools_with_hooks
         from cuga.backend.hooks.server import server_hooks
 
@@ -352,6 +355,8 @@ class ChatAgent(BaseAgent):
                 return await tool.ainvoke(tool_args)
             except HookBlocked as blocked:
                 return str(blocked)  # the model reads why the call did not run
+            except UserInteractionPause:  # this mode has no pause
+                return "Not run: it needs a yes of the user, who cannot be asked here."
 
         for tool_i in self.tools or self.base_tools or []:
             if tool_i.name == tool_name:

@@ -46,6 +46,17 @@ HOOK_NAMES = (
 
 
 @dataclass
+class AskUser:
+    """``before_tool_call`` returns this to ask the user for a yes before the call runs. See the package docstring."""
+
+    text: str  # what the user reads on the card
+    data: Dict[str, Any] = field(
+        default_factory=dict
+    )  # comes back in ``on_user_answer``. The user's page gets it too
+    yes: str = "Yes"  # the text of the button
+
+
+@dataclass
 class HookResult:
     message: Optional[str] = None  # meaning depends on the hook (see the package docstring)
     details: List[Dict[str, Any]] = field(default_factory=list)  # free-form, for observers
@@ -55,6 +66,7 @@ class HookResult:
     # before_llm_call: text sent as a user message at the end of this one model call, after the history.
     # It is sent for that call only and is never saved in the conversation.
     ephemeral_user_message: Optional[str] = None
+    ask: Optional[AskUser] = None  # before_tool_call: ask the user first
 
 
 @dataclass
@@ -62,7 +74,7 @@ class HookEvent:
     hook: str
     thread_id: Optional[str]
     summary: str
-    outcome: str  # observe | inject | block | followup | answer | rewrite
+    outcome: str  # observe | inject | block | ask | followup | answer | rewrite
     message: Optional[str] = None
     details: List[Dict[str, Any]] = field(default_factory=list)
     answer: Optional[str] = None
@@ -86,6 +98,9 @@ class AgentHooks:
     # What happens when ``before_tool_call`` or ``after_plan`` of this hook raises an error, for example a timeout:
     # "continue" runs the call or the code block, "block" does not. A hook that guards calls sets "block".
     on_error: str = "continue"
+    # Set this to True to return ``AskUser``. The tool calls of a code block then run one after the other, so that no
+    # other call runs while the user is asked.
+    asks_user: bool = False
 
     def session_start(self, thread_id: Optional[str]) -> Any:
         return None
@@ -114,6 +129,10 @@ class AgentHooks:
     def on_task_end(self, answer: str) -> Any:
         return None
 
+    def on_user_answer(self, data: Dict[str, Any], yes: bool) -> Any:
+        """The user answered an ``AskUser``. ``data`` is what the hook gave. A returned message goes to the model."""
+        return None
+
     def tool_blocked(self, tool: str, args: Dict[str, Any], message: str) -> None:
         """Observe only: a hook stopped this tool call. A hook's own ``before_tool_call`` cannot know what the others said."""
         return None
@@ -139,6 +158,7 @@ HOOK_ARGS = {
     "after_tool_call": ("tool", "args", "result"),
     "before_reply": ("answer",),
     "on_task_end": ("answer",),
+    "on_user_answer": ("data", "yes"),
 }
 
 
@@ -212,6 +232,8 @@ def _trace_result(span: Any, name: str, res: HookResult) -> None:
     output = {"outcome": _outcome(name, res.message or ephemeral_user_message, answer)}
     if res.message:
         output["message"] = res.message
+    if res.ask:
+        output.update(outcome="ask", message=res.ask.text)
     if ephemeral_user_message:
         # said as well, in another place of the model call
         output["ephemeral_user_message"] = ephemeral_user_message
@@ -222,9 +244,11 @@ def _trace_result(span: Any, name: str, res: HookResult) -> None:
     span.update(output=output)
 
 
-def _norm(value: Union[None, str, HookResult]) -> HookResult:
+def _norm(value: Union[None, str, AskUser, HookResult]) -> HookResult:
     if value is None:
         return HookResult()
+    if isinstance(value, AskUser):
+        return HookResult(ask=value)
     if isinstance(value, str):
         return HookResult(message=value or None)
     return value
@@ -298,7 +322,7 @@ class HookRegistry:
     # What this registry offers beyond the nine hooks, for hosts that need to know (a hook that must hear about a call
     # that another hook stopped, or about a hook that raised, or one whose text is a user message of one call).
     FEATURES = frozenset(
-        {"tool_blocked", "failure_report", "ephemeral_user_message", "async_hooks", "on_error"}
+        {"tool_blocked", "failure_report", "ephemeral_user_message", "async_hooks", "on_error", "ask_user"}
     )
 
     def __init__(self, hooks: Optional[List[AgentHooks]] = None):
@@ -309,6 +333,10 @@ class HookRegistry:
 
     def __bool__(self) -> bool:
         return bool(self.hooks)
+
+    @property
+    def asks_user(self) -> bool:
+        return any(getattr(hook, "asks_user", False) for hook in self.hooks)
 
     def add(self, hook: AgentHooks) -> None:
         self.hooks.append(hook)
@@ -391,6 +419,7 @@ class HookRegistry:
         later: List[str] = []  # before_llm_call: what the hooks want sent after the history
         details: List[Dict[str, Any]] = []
         answer: Optional[str] = None
+        ask: Optional[AskUser] = None
         for hook in self.hooks:
             call_args = (answer, *args[1:]) if name == "before_reply" and answer is not None else args
             with _traced(hook, name, call_args) as span:
@@ -412,6 +441,16 @@ class HookRegistry:
                         continue
                     # the error text stays in the log: it can hold addresses that the model must not see
                     res = HookResult(message=f"Not run: the check of {type(hook).__name__} failed.")
+                if res.ask and name == "before_tool_call":
+                    if getattr(hook, "asks_user", False):
+                        ask = (
+                            ask or res.ask
+                        )  # one question at a time: the call is checked again after the answer
+                    else:
+                        logger.error("hook {} returned AskUser without asks_user = True", type(hook).__name__)
+                        res = HookResult(
+                            message="Not run: it needs a yes of the user, who cannot be asked here."
+                        )
                 _trace_result(span, name, res)
             if res.message:
                 messages.append(res.message)
@@ -424,10 +463,16 @@ class HookRegistry:
         ephemeral_user_message = "\n\n".join(later) if later else None
         # The event tells all that the hooks said, wherever the model is given it.
         said = "\n\n".join(messages + later) or None
-        outcome = _outcome(name, said, answer)
+        ask = None if message else ask  # a call that another hook blocks needs no question
+        outcome = "ask" if ask else _outcome(name, said, answer)
+        said = ask.text if ask else said
         self._emit(HookEvent(name, self._run().thread_id, summary, outcome, said, details, answer=answer))
         return HookResult(
-            message=message, details=details, answer=answer, ephemeral_user_message=ephemeral_user_message
+            message=message,
+            details=details,
+            answer=answer,
+            ephemeral_user_message=ephemeral_user_message,
+            ask=ask,
         )
 
     # -- the nine hooks: ``a...`` awaits async hooks, the other is for synchronous callers ------------------------
@@ -482,6 +527,7 @@ class HookRegistry:
         return _now(self.aafter_plan(code, wait=False))
 
     async def abefore_tool_call(self, tool: str, args: Dict[str, Any], *, wait: bool = True) -> Optional[str]:
+        """The message that blocks the call, or None. Raises the pause of the run when a hook asks the user."""
         try:
             result = await self._call("before_tool_call", _fmt_call(tool, args), tool, args, wait=wait)
         except HookBlocked as exc:  # a hook raised to block: every hook is told, then the block goes on
@@ -489,10 +535,17 @@ class HookRegistry:
             raise
         if result.message:
             await self._tool_blocked(tool, args, result.message, wait)
+        elif result.ask:
+            from cuga.backend.cuga_graph.nodes.human_in_the_loop.hook_question import pause_for
+
+            raise pause_for(result.ask, tool, args)
         return result.message
 
     def before_tool_call(self, tool: str, args: Dict[str, Any]) -> Optional[str]:
         return _now(self.abefore_tool_call(tool, args, wait=False))
+
+    async def aon_user_answer(self, data: Dict[str, Any], yes: bool) -> Optional[str]:
+        return (await self._call("on_user_answer", "yes" if yes else "no", data, yes)).message
 
     async def _tool_blocked(self, tool: str, args: Dict[str, Any], message: str, wait: bool) -> None:
         """Tell every hook, to observe only, that a call was stopped. A broken observer does not change the block."""

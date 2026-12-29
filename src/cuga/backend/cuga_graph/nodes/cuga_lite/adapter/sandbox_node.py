@@ -148,6 +148,7 @@ def _user_interaction_pause_command(
     comes back through ``user_interaction.apply_resume`` as the result of the paused call.
     """
     from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import ToolCallTracker
+    from cuga.backend.cuga_graph.nodes.human_in_the_loop.hook_question import as_card
     from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import (
         assigned_variable,
         interaction_action,
@@ -187,6 +188,7 @@ def _user_interaction_pause_command(
         variable=variable,
         return_to=adapter.sender_name,
     )
+    hitl_action = as_card(hitl_action, pending)
     logger.info(
         f"{pause.tool_name} started the {pending.kind!r} user interaction {pending.id}: pausing the run"
     )

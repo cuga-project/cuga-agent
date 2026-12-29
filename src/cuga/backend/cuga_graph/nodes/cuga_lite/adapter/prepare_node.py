@@ -442,6 +442,8 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         _sdk_tools = _sdk_provider.tools if isinstance(_sdk_provider, DirectLangChainToolsProvider) else []
         _sdk_tool_names = {t.name for t in _sdk_tools}
         _interaction_tool_names = {t.name for t in _sdk_tools if starts_user_interactions(t)}
+        # A hook that may ask the user can pause every tool.
+        _hooks_ask = getattr(configurable.get("cuga_hooks"), "asks_user", False)
 
         for tool in tools_for_execution:
             # Extract tool function - StructuredTool may use .func, .coroutine, or ._run
@@ -481,7 +483,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                         can_pause=tool.name in _interaction_tool_names,
                     )
                 awaitable_tool = make_tool_awaitable(tool_func)
-                if tool.name in _interaction_tool_names:
+                if _hooks_ask or tool.name in _interaction_tool_names:
                     # Calls to this tool run alone in a code block (PauseGate); other calls stay parallel.
                     awaitable_tool._cuga_can_pause = True
                 if tool.name in _direct_tool_names and not _decorator_records:
