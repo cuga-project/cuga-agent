@@ -512,7 +512,8 @@ its network rules.
   on the same record is not built.
 - **A refusal in the server is not passed on to the adapter.** CUGA records it in its own policy
   decisions. The request stays in memory until its session is closed, and can only be taken up
-  through another pause.
+  through another pause. While it stays, the screen is not read anew before the conversation's next
+  request, and its session is not closed to make room for another.
 - **`close_on_task_end` has no effect in the server.** Nothing there tells a hook that a task
   ended. Idle sessions are closed after their time.
 - **What the model adds after an unknown outcome is its own.** It is told that the application

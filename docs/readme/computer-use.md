@@ -97,7 +97,7 @@ uv run python -m cuga.backend.computer_use.check order-desk
 | `name` | The name of the application, as the agent and the user are told it | the folder's name |
 | `prefix` | What the names of the application's tools begin with: `billing` gives `billing_click`. One agent that is given two applications of one kind, such as two on the web, needs it for one of them | the kind's own word: `web`, `terminal` |
 | `rules` | What needs no approval and what is never done: see [What the agent asks before](#what-the-agent-asks-before) | changes ask |
-| `secrets` | Names of stored values that the model may ask to have typed: it writes `secret:NAME` and never sees the value | none | <!-- pragma: allowlist secret -->
+| `secrets` | Names of stored values that the model may ask to have typed: it writes `secret:NAME` and never sees the value. Where the application shows a typed value back, it is taken out of the screen, unless it is shorter than four characters: so short a text would take out half the screen | none | <!-- pragma: allowlist secret -->
 | `settle_seconds` | How long a screen is waited for after an action | 5 |
 | `screen_limit` | The most characters of a screen that the model is shown. A web page that holds more is shown part by part | 6000 |
 | `idle_seconds` | How long a session that nobody uses stays open | 900 |
