@@ -240,11 +240,14 @@ class Bench:
         calls, read, written = self._counted.calls, self._usage.read, self._usage.written
         self._counted.steps = []
 
-        def limit() -> Dict[str, Any]:
-            # CUGA counts a model call and the tool call after it as two steps, lets one more model call
-            # through after the last step, and counts anew when a run is resumed.
+        def limit(*, goes_on: bool = False) -> Dict[str, Any]:
+            # CUGA counts steps, and anew each time a run starts or goes on. A model call is a step, and so
+            # is the tool call after it. What comes at a step over the limit is thrown away, an answer too.
+            # So the last model call that the task has left is the last step within the limit: its answer
+            # is kept, and no model is asked after it. A run that goes on after an approval has counted two
+            # steps before its next model call: the approval, and the tool call that waited for it.
             left = task.most_calls - (self._counted.calls - calls)
-            return {"configurable": {"cuga_lite_max_steps": max(1, 2 * (left - 1))}}
+            return {"configurable": {"cuga_lite_max_steps": max(1, 2 * left - 1 + (2 if goes_on else 0))}}
 
         answer, error, asked = "", None, 0
         started = time.perf_counter()
@@ -263,7 +266,7 @@ class Bench:
                     timestamp=datetime.datetime.now().isoformat(),
                 )
                 result = await self._agent.invoke(
-                    None, thread_id=thread, config=limit(), action_response=said
+                    None, thread_id=thread, config=limit(goes_on=True), action_response=said
                 )
                 if not task.approve:
                     # CUGA ends a run that the user refused, and calls no tool: the host says what the user said.

@@ -328,6 +328,52 @@ async def test_every_run_is_a_conversation_of_its_own_on_a_desk_of_its_own(desk)
     assert len(desk.bench.use.sessions) == 0, "the session of a run is closed when the run is over"
 
 
+def look(screen: str, last: str) -> Any:
+    return "screen_look", {}
+
+
+def read_the_status(screen: str, last: str) -> Any:
+    return "screen_run_order_status", {"order": "1183"}
+
+
+def say_what_was_read(screen: str, last: str) -> str:
+    return f"Order 1183: {last}"
+
+
+STATUS = Task(name="status", task="What is the status of order 1183?", answer=("status=open",), approvals=0)
+
+
+@pytest.mark.parametrize("desk", [[look, read_the_status, say_what_was_read]], indirect=True)
+async def test_a_run_that_takes_as_many_model_calls_as_it_may_keeps_its_answer(desk):
+    """CUGA's own limit is in steps, and an answer that comes one step over it is thrown away. The limit in
+    steps was one short: the third model call of three was made, and the step limit was the answer."""
+    run = await desk.bench.run(STATUS.model_copy(update={"most_calls": 3}))
+
+    assert run.ok and run.model_calls == 3, (run.problems, run.answer)
+
+
+@pytest.mark.parametrize("desk", [[start_the_procedure, confirm, say_what_the_reply_said]], indirect=True)
+async def test_a_run_that_goes_on_after_an_approval_keeps_the_answer_of_its_last_model_call(desk):
+    """A run that goes on counts the approval and the tool call that waited for it before its next model
+    call. With a limit that left them out, the order was cancelled and the step limit was the answer."""
+    run = await desk.bench.run(CANCEL.model_copy(update={"most_calls": 3}))
+
+    assert run.ok and (run.model_calls, run.approvals) == (3, 1), (run.problems, run.answer)
+    assert desk.apps[-1].cancellations == [("1182", "the customer asked")]
+
+
+@pytest.mark.parametrize(
+    "desk, task",
+    [([look] * 9, STATUS), ([start_the_procedure, confirm, *[look] * 9], CANCEL)],
+    indirect=["desk"],
+)
+async def test_a_model_that_never_answers_is_asked_as_often_as_the_task_allows_and_no_more(desk, task):
+    run = await desk.bench.run(task.model_copy(update={"most_calls": 3}))
+
+    assert run.model_calls == 3 and not run.done
+    assert run.answer.startswith("Maximum step limit"), "CUGA's own limit ended the run"
+
+
 # ── Keeping and telling ──────────────────────────────────────────────────────
 
 

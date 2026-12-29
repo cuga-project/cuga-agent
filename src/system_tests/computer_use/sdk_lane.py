@@ -110,10 +110,14 @@ async def _one(
     config = {"configurable": {"thread_id": thread}}
     most = 2 * task.most_calls  # no run gets more than twice its budget, whatever the model does
 
-    def limit() -> Dict[str, Any]:
-        # CUGA counts a model call and the tool call after it as two steps, lets one more model call
-        # through after the last step, and counts anew when a run is resumed.
-        return {"configurable": {"cuga_lite_max_steps": max(1, 2 * (most - watch.calls - 1))}}
+    def limit(*, goes_on: bool = False) -> Dict[str, Any]:
+        # CUGA counts steps, and anew each time a run starts or goes on. A model call is a step, and so is
+        # the tool call after it. What comes at a step over the limit is thrown away, an answer too. So the
+        # last model call that the run has left is the last step within the limit. A run that goes on after
+        # an approval has counted two steps before its next model call: the approval, and the tool call
+        # that waited for it.
+        left = most - watch.calls
+        return {"configurable": {"cuga_lite_max_steps": max(1, 2 * left - 1 + (2 if goes_on else 0))}}
 
     answer, error = "", None
     watch.began = started = time.perf_counter()
@@ -135,7 +139,9 @@ async def _one(
                 confirmed=task.approve,
                 timestamp=datetime.datetime.now().isoformat(),
             )
-            result = await agent.invoke(None, thread_id=thread, config=limit(), action_response=said)
+            result = await agent.invoke(
+                None, thread_id=thread, config=limit(goes_on=True), action_response=said
+            )
             if not task.approve:
                 # CUGA ends a run that the user refused, and calls no tool: the host says what the user said.
                 await use.deny(thread, by="the user of the task")

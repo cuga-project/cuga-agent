@@ -634,12 +634,15 @@ async def run(args: Any, model: Any = None, terminal: Optional[TextIO] = None) -
             show.wrapped("Task:", task)
             config = {"configurable": {"thread_id": thread}}
 
-            def limit() -> Dict[str, Any]:
-                # The demo's limit is in model calls, for the whole task. CUGA's is in steps: a model call and
-                # the tool call after it are two, one more model call fits after the last step, and a resumed
-                # run counts anew. So each time the run starts or goes on, it is handed what is left.
+            def limit(*, goes_on: bool = False) -> Dict[str, Any]:
+                # The demo's limit is in model calls, for the whole task. CUGA's is in steps, and it counts
+                # anew each time a run starts or goes on: a model call is a step, and so is the tool call
+                # after it. What comes at a step over the limit is thrown away, an answer too. So each time
+                # the run is handed what is left, and the last model call that is left is the last step
+                # within the limit. A run that goes on after an approval has counted two steps before its
+                # next model call: the approval, and the tool call that waited for it.
                 left = args.most_calls - show.model_calls
-                return {"configurable": {"cuga_lite_max_steps": max(1, 2 * (left - 1))}}
+                return {"configurable": {"cuga_lite_max_steps": max(1, 2 * left - 1 + (2 if goes_on else 0))}}
 
             stopped = None
             started = time.perf_counter()
@@ -660,7 +663,7 @@ async def run(args: Any, model: Any = None, terminal: Optional[TextIO] = None) -
                 asked = request.summary if request else result.answer
                 approved = await show.ask(asked, stage.picture(), args.yes)
                 result = await agent.invoke(
-                    None, thread_id=thread, config=limit(), action_response=approval(approved)
+                    None, thread_id=thread, config=limit(goes_on=True), action_response=approval(approved)
                 )
                 if not approved:
                     # CUGA ends a run that the user refused, and calls no tool. The host passes the refusal
