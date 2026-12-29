@@ -500,7 +500,12 @@ class SessionRegistry:
                 await _close_quietly(spare.environment)
         return closed
 
-    async def close_all(self, *, within: Optional[float] = None) -> int:
+    async def close_all(
+        self,
+        *,
+        within: Optional[float] = None,
+        under_way: Optional[Dict["asyncio.Task[Any]", str]] = None,
+    ) -> int:
         """Close every session, the spare ones too, and keep no spare session from now on.
 
         They are closed side by side: to close a session is to sign off from its application, and one
@@ -508,6 +513,10 @@ class SessionRegistry:
         is cut off. Its session is dropped as it is, and the application may still count it as signed
         on: that is said in the log. A server that is told to stop has seconds, and what it does after
         its sign-offs has to be done as well. Returns how many closes were cut off.
+
+        ``under_way`` are closes that somebody began before this call, each with the application it
+        signs off from. The registry holds their sessions no longer. They are waited for and cut off
+        with the others, in the same time.
 
         Whoever calls this while it is under way waits until every session is closed: what the sessions
         share, such as a browser, may be ended only then.
@@ -536,6 +545,7 @@ class SessionRegistry:
                 for session in leaving
             }
             closing.update({opening: of[1] for of, opening in openings.items() if not opening.done()})
+            closing.update({close: named for close, named in (under_way or {}).items() if not close.done()})
             if not closing:
                 return 0
             try:

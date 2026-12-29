@@ -288,6 +288,64 @@ async def test_an_adapter_that_is_given_no_time_waits_for_every_close():
     assert slow.state == "signed off"
 
 
+async def test_a_close_that_the_end_of_a_task_began_has_the_time_given_and_takes_none_of_the_others():
+    # The registry holds that session no longer: only the adapter knows that it is still signing off.
+    slow, quick = _Leaving(takes=60), _Leaving(takes=0.1)
+    bench = Bench(close_on_task_end=True)
+    use = bench.use
+    await use.attach(bench.agent)
+    await use.sessions.open(use.key("conversation-1"), lambda: slow)
+    await use.sessions.open(use.key("conversation-2"), lambda: quick)
+    bench.hook.on_task_end("the answer")
+    await a_few_turns()
+    assert slow.state == "signing off" and len(use.sessions) == 1
+
+    began = time.monotonic()
+    await soon(use.aclose(within=0.3))
+
+    assert (slow.state, slow.let_go) == ("cut off", True)
+    assert quick.state == "signed off", "they are closed side by side, and not in the time that is left"
+    assert time.monotonic() - began < 2
+
+
+async def test_what_an_opening_that_the_adapter_ends_held_is_closed_within_the_time_given():
+    never = asyncio.Event()
+
+    class _HalfOpen(_Leaving):
+        async def open(self) -> Any:
+            await never.wait()
+
+    half_open = _HalfOpen(takes=60)
+
+    class _OpenedAhead(Bench):
+        def make(self) -> Any:
+            return half_open
+
+    bench = _OpenedAhead(open_early=True)
+    await bench.use.attach(bench.agent)
+    bench.screen()  # no loop made the session ready, so it is opened ahead of the model's next call
+    await a_few_turns()
+
+    began = time.monotonic()
+    await soon(bench.use.aclose(within=0.3))
+
+    assert (half_open.state, half_open.let_go) == ("cut off", True)
+    assert time.monotonic() - began < 2
+
+
+async def test_an_adapter_that_is_given_no_time_waits_for_a_close_that_the_end_of_a_task_began():
+    slow = _Leaving(takes=0.3)
+    bench = Bench(close_on_task_end=True)
+    await bench.use.attach(bench.agent)
+    await bench.use.sessions.open(bench.use.key("conversation-1"), lambda: slow)
+    bench.hook.on_task_end("the answer")
+    await a_few_turns()
+
+    await soon(bench.use.aclose())
+
+    assert slow.state == "signed off"
+
+
 # ── The environments of a server ─────────────────────────────────────────────
 
 

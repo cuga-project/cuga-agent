@@ -446,14 +446,14 @@ class Stepper:
         if opening is not None:
             await asyncio.wait({opening})
 
-    async def stop_opening(self) -> None:
-        """End every opening that was started ahead, and wait until each has given back what it held."""
+    def stop_opening(self) -> List["asyncio.Task[None]"]:
+        """End every opening that was started ahead, and return them. Each still gives back what it held,
+        which is a close of what was open by then: whoever closes the sessions waits for it with theirs."""
         openings = list(self._opening.values())
         self._opening.clear()
         for opening in openings:
             opening.cancel()
-        if openings:
-            await asyncio.gather(*openings, return_exceptions=True)
+        return openings
 
     async def _opened(self, key: SessionKey) -> Observation:
         with self._rec.span("environment", what="open"):

@@ -893,10 +893,11 @@ class ComputerUse:
             await asyncio.gather(self._reaper, return_exceptions=True)
             self._reaper = None
             self._reaper_started = False  # attached again, it watches again
-        for task in list(self._closing):
-            await asyncio.gather(task, return_exceptions=True)
-        await self.stepper.stop_opening()
-        await self.sessions.close_all(within=within)
+        # A close that the end of a task began, and what an opening that is ended here still held, sign off
+        # as the registry's sessions do. They are closed side by side with those and in the same time: waited
+        # for first, one slow sign-off would use up the seconds of every other one.
+        under_way = {task: self.name for task in (*self._closing, *self.stepper.stop_opening())}
+        await self.sessions.close_all(within=within, under_way=under_way)
         if self._source is not None:
             await self._source.aclose()  # what the sessions shared, such as one browser
 
