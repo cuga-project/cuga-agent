@@ -7,6 +7,7 @@ them are not recorded.
 
 from __future__ import annotations
 
+import os
 import time
 from contextvars import ContextVar
 from typing import Any
@@ -45,8 +46,16 @@ _PROVIDERS = {
     "google_vertexai": "gcp.vertex_ai",
     "ibm": "ibm.watsonx.ai",
     "mistralai": "mistral",
+    "reasoningchatlitellm": "litellm",  # a class of CUGA
     "xai": "x_ai",
 }
+# These clients call their provider when neither the model nor a variable names another address. LangChain does not
+# say so. Its own variables, such as OPENAI_API_BASE, are in the settings of the model.
+_DEFAULT_ADDRESS = {
+    "openai": ("OPENAI_BASE_URL", "https://api.openai.com"),
+    "groq": ("GROQ_BASE_URL", "https://api.groq.com"),
+}
+MODEL_URL = "cuga_model_url"  # in the metadata of a model that shows no address: see llm/models.py
 _REQUEST = {
     "temperature": semconv.GEN_AI_REQUEST_TEMPERATURE,
     "top_p": semconv.GEN_AI_REQUEST_TOP_P,
@@ -152,12 +161,15 @@ def message(item: BaseMessage, finish_reason: str | None = None) -> dict[str, An
 # --- Model calls
 
 
-def _server(serialized: dict[str, Any] | None) -> tuple[str | None, int | None]:
-    """The address of the model service, if the model object shows it. Never a login that is part of the URL."""
+def _server(serialized: dict[str, Any] | None, metadata: dict[str, Any]) -> tuple[str | None, int | None]:
+    """The address of the model service, if it is known. Never a login that is part of the URL."""
     settings = (serialized or {}).get("kwargs") or {}
-    url = _first(
+    url = metadata.get(MODEL_URL) or _first(
         settings, "azure_endpoint", "openai_api_base", "base_url", "api_base", "groq_api_base", "url"
     )
+    # Without any setting, LangChain hides them, and the address can be another one.
+    if not url and settings and (default := _DEFAULT_ADDRESS.get(metadata.get("ls_provider"))):
+        url = os.environ.get(default[0]) or default[1]
     try:
         parts = urlsplit(url if isinstance(url, str) else "")
         return parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
@@ -166,10 +178,12 @@ def _server(serialized: dict[str, Any] | None) -> tuple[str | None, int | None]:
 
 
 def _request_attributes(serialized: Any, metadata: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
-    host, port = _server(serialized)
+    host, port = _server(serialized, metadata)
     provider = str(metadata.get("ls_provider") or "unknown")
     if host and (host == "openrouter.ai" or host.endswith(".openrouter.ai")):
         provider = "openrouter"
+    elif host == "api.minimax.io":
+        provider = "minimax"
     attributes = {
         semconv.GEN_AI_OPERATION_NAME: "chat",
         semconv.GEN_AI_PROVIDER_NAME: _PROVIDERS.get(provider, provider),

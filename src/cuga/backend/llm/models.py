@@ -1553,6 +1553,8 @@ class LLMManager:
             else:
                 raise ValueError("WatsonX requires WATSONX_SPACE_ID or WATSONX_PROJECT_ID to be set.")
 
+            # LangChain masks the address in what it reports, so tell it to native OTel.
+            watsonx_params["metadata"] = {"cuga_model_url": watsonx_url or os.getenv("WATSONX_URL")}
             llm = ChatWatsonx(**watsonx_params)
         elif platform == "rits":
             apikey_name = model_settings.get("apikey_name")

@@ -521,3 +521,53 @@ assert found["gen_ai.provider.name"] == "ibm.watsonx.ai" and found["server.port"
 assert "server.address" not in attributes("openai") | attributes("openai", openai_api_base="http://[bad")
 """
     )
+
+
+def test_the_models_that_cuga_creates(run_graph):
+    run_graph(
+        """
+import os, socket
+import langchain_ibm
+from cuga.backend.llm.models import LLMManager
+
+def no_network(*args, **kwargs):
+    raise AssertionError("a request")
+socket.socket.connect = socket.socket.connect_ex = socket.getaddrinfo = no_network
+
+class Watsonx(Model):  # the real one logs in when it is created
+    def _get_ls_params(self, **kwargs):
+        return {"ls_provider": "ibm", "ls_model_type": "chat"}
+langchain_ibm.ChatWatsonx = Watsonx
+
+def seen(platform, env=(), **settings):
+    memory.clear()
+    added = {"MINIMAX_API_KEY": "SECRET", "OPENROUTER_API_KEY": "SECRET", "GROQ_API_KEY": "SECRET", "WATSONX_PROJECT_ID": "p"}
+    added.update(env)
+    os.environ.update(added)
+    try:
+        model = LLMManager()._create_llm_instance({"platform": platform, "model_name": "m", "max_tokens": 9, **settings})
+        type(model)._generate = lambda *args, **kwargs: ChatResult(generations=[ChatGeneration(message=AIMessage("x"))])
+        with hooks.agent_run("cuga.invoke", "x", "t"):
+            model.invoke("x")
+    finally:
+        for name in added:
+            del os.environ[name]
+    (chat,) = [s.attributes for s in recorded() if s.name.startswith("chat")]
+    assert "SECRET" not in text()
+    return tuple(chat.get(name) for name in ("gen_ai.provider.name", "server.address", "server.port"))
+
+own = "https://user:SECRET@gateway.test:8443/v1"
+for expected, platform, options in (
+    (("openai", "api.openai.com", 443), "openai", {}),
+    (("openai", "gateway.test", 8443), "openai", {"url": own}),
+    (("openai", "gateway.test", 8443), "openai", {"env": {"OPENAI_BASE_URL": own}}),
+    (("groq", "api.groq.com", 443), "groq", {}),
+    (("minimax", "api.minimax.io", 443), "minimax", {}),
+    (("openrouter", "openrouter.ai", 443), "openrouter", {}),
+    (("litellm", None, None), "litellm", {}),
+    (("ibm.watsonx.ai", "gateway.test", 8443), "watsonx", {"url": own, "env": {"WATSONX_URL": "https://other.test"}}),
+    (("ibm.watsonx.ai", "other.test", 443), "watsonx", {"env": {"WATSONX_URL": "https://other.test"}}),
+):
+    assert (found := seen(platform, **options)) == expected, (platform, options, found)
+""",
+    )
