@@ -1203,3 +1203,44 @@ assert "TEXT-BIG" in json.dumps(result) and "SECRET" not in json.dumps(result)
 """,
         capture=True,
     )
+
+
+def test_the_texts_of_a_run_are_cleaned_once(run_traced):
+    run_traced(
+        """
+from cuga.backend.observability.otel import export, redaction, semconv
+from cuga.backend.observability.otel.content import ContentPolicy
+
+count, redact = [0], redaction.redact_text
+def counted(text):
+    count[0] += len(text)
+    return redact(text)
+redaction.redact_text = counted
+
+def chat(messages, overwritten=False):
+    run = spans.open_run("chat", "chat m", {})
+    spans.set_content(run, semconv.GEN_AI_INPUT_MESSAGES, lambda: messages, newest=True)
+    if overwritten:  # as litellm does, with the names that CUGA uses
+        run.span.set_attribute(semconv.GEN_AI_OUTPUT_MESSAGES, "x" * 300 + " api_key='SECRET'")
+    spans.end_run(run)
+
+messages = [{"content": f"{i} " + "word " * 1000 + "api_key='SECRET'"} for i in range(10)]
+total = sum(len(m["content"]) for m in messages)
+with hooks.agent_run("cuga.supervisor", "x", "t") as top:
+    for i in range(1, 11):
+        chat(messages[:i])
+    with hooks.agent_run("cuga.invoke", "x", "own") as inner:  # it uses those of the agent around it
+        chat(messages, overwritten=True)
+    assert inner._run.texts is None and top._run.texts is not None
+assert count[0] < 2.2 * total, (count, total)
+late = top._run
+assert late.texts is None and spans._texts(late) is None  # nothing is kept, also for a span that comes later
+
+count[0] = 0
+sent = [export._filtered(span, ContentPolicy(True, 0)) for span in recorded()]
+assert count[0] < 2_000, count  # only what was written over, and the names of the fields
+everything = str([dict(span.attributes) for span in sent])
+assert everything.count("word word") and everything.count("***") and "SECRET" not in everything
+""",
+        capture=True,
+    )

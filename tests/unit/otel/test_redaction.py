@@ -11,6 +11,8 @@ from cuga.backend.observability.otel import redaction
 from cuga.backend.observability.otel.redaction import (
     MAX_WORK,
     TOO_LARGE,
+    Cleaned,
+    TextCache,
     clean,
     clean_again,
     clean_newest,
@@ -333,3 +335,137 @@ def test_a_text_that_another_library_cut_is_cleaned():
         assert clean_again("a\ud800" + marker) == "a?" + marker
         found = clean_again("y" * 3 * MAX_WORK + marker)
         assert len(found) < 2 * MAX_WORK + 50 and found.endswith(TOO_LARGE)
+
+
+def _without_cache(value, max_length=0):
+    """What the exporter sent before texts were kept: everything cleaned at the record, and again at the export."""
+    plain = json.loads(json.dumps(clean(value, max_length)))
+    return clean_again(plain, max_length)
+
+
+@pytest.fixture
+def cleaned_characters(monkeypatch):
+    count, original = [0], redaction.redact_text
+
+    def counted(text):
+        count[0] += len(text)
+        return original(text)
+
+    monkeypatch.setattr(redaction, "redact_text", counted)
+    return count
+
+
+FILL = "The order 4711 waits at the harbour. " * 8
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "api_key='SECRET'",
+        'api_key=""SECRET"',  # hidden only when it is cleaned twice
+        "token: ''SECRET'",
+        "https://user:SECRET@host/",
+        "Cookie: a=SECRET; b=SECRET",
+        "Authorization: Bearer SECRET",
+        '{"password": "SECRET',  # cut before its end
+        "a\ud800 pwd=SECRET",
+    ],
+)
+@pytest.mark.parametrize("max_length", [0, 300])
+def test_a_kept_text_is_as_clean_as_any_other(text, max_length):
+    cache = TextCache()
+    for place in (text, FILL + text, text + " " + FILL, FILL + text + "\n" + FILL):
+        for _ in range(3):
+            once = clean([{"content": place}], max_length, cache=cache)
+            sent = clean_again(once, max_length)
+            assert sent == _without_cache([{"content": place}], max_length)
+            assert "SECRET" not in json.dumps([once, sent]), place
+
+
+def test_random_texts_are_the_same_with_and_without_the_cache():
+    import random
+
+    pieces = [
+        "api_key=",
+        "password: ",
+        "'SECRET'",
+        '"SECRET"',
+        "SECRET9",
+        " ",
+        "\n",
+        '{"token": ',
+        "}",
+        "[",
+        "]",
+    ]
+    pieces += [
+        "Bearer ",
+        "https://u:SECRET@h/",
+        "https://u:",
+        "Cookie: a=",
+        "note ",
+        '\\"',
+        "'",
+        '"',
+        "=",
+        FILL,
+    ]
+    chosen, cache = random.Random(4711), TextCache()
+    for _ in range(5_000):
+        text = "".join(chosen.choices(pieces, k=chosen.randint(1, 9)))
+        assert clean_again(clean(text, cache=cache)) == _without_cache(text), text
+
+
+def test_only_a_whole_text_that_is_clean_is_not_cleaned_again():
+    long = FILL + "api_key='SECRET'"
+    assert type(clean(long)) is Cleaned
+    # A credential on both sides of a cut: the rest of the text is not known, so it is cleaned as a cut one.
+    cut = clean("x" * (MAX_WORK - 30) + " https://user:SECRETSECRETSECRET@host")
+    assert type(cut) is str and "SECRET" not in cut and cut.endswith(TOO_LARGE)
+    assert type(clean(long, 256)) is str
+    # Whatever is done with a clean text makes another text of it.
+    once = clean(long)
+    changed = [
+        once + " pwd=SECRET",
+        once[:-3] + "SECRET",
+        once.replace("***", "SECRET"),
+        f"{once} pwd=SECRET",
+    ]
+    changed += ["pwd=SECRET ".join([once, once]), str(once).strip() + " pwd=SECRET"]
+    for text in changed:
+        assert type(text) is str and "SECRET" not in clean_again(text), text
+    # The next message can end a credential that this one starts: each is a text of its own, with or without the cache.
+    halves = [{"content": FILL + "see https://user:SEC"}, {"content": "RET@host " + FILL}]
+    cache = TextCache()
+    for _ in range(2):
+        assert clean_again(clean_newest(halves, cache=cache)) == _without_cache(halves)
+
+
+def test_a_kept_text_uses_the_limit_as_any_other():
+    messages = [{"content": f"{i} " + "x" * (MAX_WORK // 4)} for i in range(6)]
+    cache = TextCache()
+    first = clean_newest(messages, cache=cache)
+    assert clean_newest(messages, cache=cache) == first == clean_newest(messages)
+    assert TOO_LARGE in json.dumps(first)
+
+
+def test_a_growing_conversation_is_cleaned_in_linear_time(cleaned_characters):
+    def cleaned(calls):
+        cleaned_characters[0] = 0
+        cache, messages = TextCache(), []
+        for i in range(calls):
+            messages.append({"role": "user", "content": f"{i} " + "word " * 1_000})
+            clean_again(clean_newest(messages, cache=cache))
+        return cleaned_characters[0]
+
+    # The names and the few short texts of a message come again; the long texts do not.
+    assert cleaned(40) < 1.5 * 40 * 5_000 and cleaned(80) < 2.5 * cleaned(40)
+
+
+def test_what_is_kept_has_a_limit():
+    cache = TextCache()
+    cache._room = 1_000
+    for i in range(10):
+        text = f"{i} api_key='SECRET' " + "x" * 400
+        assert cache.clean(text) == redact_text(text)
+    assert sum(map(len, cache._found.values())) <= 1_000 and "SECRET" not in str(cache._found)

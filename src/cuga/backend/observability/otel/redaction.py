@@ -6,6 +6,7 @@ Names that only contain "key" or "token" (``page_token``, ``keywords``, ``max_to
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -20,6 +21,7 @@ MAX_WORK = 500_000
 TOO_LARGE = "...[too large to record]"
 _VALUE_WORK = 10
 _LEAST_WORK = 500  # less is not worth a message
+_LEAST_TO_CACHE = 200  # characters
 _SCHEMA_VALUES = ("default", "examples", "example", "enum", "const")
 _INT64 = 2**63
 
@@ -101,10 +103,46 @@ def redact_text(text: str) -> str:
     return _NAMED_VALUE.sub(_hide_value, text)
 
 
+class Cleaned(str):
+    """A whole text that is clean. Every change, also a cut, makes a plain ``str`` of it."""
+
+
+def _clean_text(text: str) -> Cleaned:
+    found = redact_text(text)
+    # Once more: a value that is hidden can show that the text after it is a value too (api_key=""abc").
+    return Cleaned(found if found == text else redact_text(found))
+
+
+class TextCache:
+    """The cleaned texts of one agent run. Each model call has the conversation so far, so most texts come again.
+
+    It knows an original text only by its digest.
+    """
+
+    def __init__(self) -> None:
+        self._found: dict[bytes, Cleaned] = {}
+        self._room = 10 * MAX_WORK
+
+    def clean(self, text: str) -> Cleaned:
+        if len(text) < _LEAST_TO_CACHE:
+            return _clean_text(text)
+        digest = hashlib.sha256(text.encode("utf-8")).digest()
+        found = self._found.get(digest)
+        if found is None:
+            found = _clean_text(text)
+            if len(found) <= self._room:
+                self._room -= len(found)
+                self._found[digest] = found
+        return found
+
+
 class _Cleaner:
     """Cleans one value, with a limit for the work in total: see ``MAX_WORK``."""
 
-    def __init__(self, max_length: int, *, schemas: bool, again: bool = False) -> None:
+    def __init__(
+        self, max_length: int, *, schemas: bool, again: bool = False, cache: TextCache | None = None
+    ) -> None:
+        self.cache = cache or TextCache()
         self.max_length = max_length
         self.schemas = schemas
         self.again = again
@@ -112,18 +150,22 @@ class _Cleaner:
         self.parents: set[int] = set()
 
     def text(self, text: str) -> str:
+        if type(text) is Cleaned and self.again and len(text) <= self.left:
+            self.left -= len(text)
+            return truncate(text, self.max_length)
         marker = ""
         if self.again:  # the marker would look like a part of a value that is cut in the middle
             marker = next((m for m in (TOO_LARGE, TRUNCATION_MARKER) if text.endswith(m)), "")
             text = text.removesuffix(marker)
         left, self.left = max(self.left, 0), self.left - len(text)
         # A character that UTF-8 cannot encode (a lone surrogate) would make the exporter drop the whole batch.
-        start = redact_text(text[:left].encode("utf-8", "replace").decode("utf-8"))
+        start = text[:left].encode("utf-8", "replace").decode("utf-8")
+        if not marker and len(text) <= left:
+            return truncate(self.cache.clean(start), self.max_length)
+        start = redact_text(start)
         if len(text) > left:
             marker = TOO_LARGE
-        if marker:
-            start = _CUT_SECRET.sub(REDACTED, start) + marker
-        return truncate(start, self.max_length)
+        return truncate(_CUT_SECRET.sub(REDACTED, start) + marker, self.max_length)
 
     def value(self, value: Any, name: Any = None) -> Any:
         self.left -= _VALUE_WORK
@@ -177,12 +219,12 @@ class _Cleaner:
         return found
 
 
-def clean_newest(messages: list[Any], max_length: int = 0) -> list[Any]:
+def clean_newest(messages: list[Any], max_length: int = 0, *, cache: TextCache | None = None) -> list[Any]:
     """``clean`` for a conversation: when it is too large, the newest messages stay.
 
     One message gets at most half of what is left, so a large tool result cannot push out the question before it.
     """
-    cleaner = _Cleaner(max_length, schemas=False)
+    cleaner = _Cleaner(max_length, schemas=False, cache=cache)
     found: list[Any] = []
     for message in reversed(messages):
         half = cleaner.left // 2
@@ -195,14 +237,17 @@ def clean_newest(messages: list[Any], max_length: int = 0) -> list[Any]:
     return found[::-1]
 
 
-def clean(value: Any, max_length: int = 0, *, schemas: bool = False) -> Any:
+def clean(value: Any, max_length: int = 0, *, schemas: bool = False, cache: TextCache | None = None) -> Any:
     """``value`` as plain data for a span attribute: credentials replaced, every text cut to ``max_length``.
 
     ``schemas``: the value holds JSON schemas, where a parameter named ``password`` is not a password.
     """
-    return _Cleaner(max_length, schemas=schemas).value(value)
+    return _Cleaner(max_length, schemas=schemas, cache=cache).value(value)
 
 
 def clean_again(value: Any, max_length: int = 0, *, schemas: bool = False) -> Any:
-    """``clean`` for a value that can be clean already: that one stays as it is."""
+    """``clean`` for a value that can be clean already: that one stays as it is.
+
+    A ``Cleaned`` text is not cleaned a second time. Any other one is: a library can have written it.
+    """
     return _Cleaner(max_length, schemas=schemas, again=True).value(value)

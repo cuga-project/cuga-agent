@@ -32,7 +32,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 from cuga.backend.observability.otel import bootstrap, semconv
 from cuga.backend.observability.otel.facade import get_meter, get_tracer
 from cuga.backend.observability.otel.hooks import NO_AGENT_RUN, Cancelled
-from cuga.backend.observability.otel.redaction import clean, clean_newest
+from cuga.backend.observability.otel.redaction import TextCache, clean, clean_newest
 
 # From the core conventions, which semconv.py does not pin.
 ERROR_TYPE = "error.type"
@@ -85,6 +85,7 @@ class Run:
     # An agent: what its graph reported, as an outcome with the text of the error. The last word has _set_outcome().
     facts: dict[str, Any] = field(default_factory=dict)
     finished: bool = False  # an agent: the last step of its graph is done
+    texts: TextCache | None = None  # the outermost agent
     # Opened by the LangChain handler, which cannot detach it: after its end it can still be the current one.
     from_callback: bool = False
     seen_by_langchain: bool = False  # a tool: LangChain already reported the same call
@@ -162,6 +163,18 @@ def attach(run: Run) -> Any:
 detach = otel_context.detach
 
 
+def _texts(run: Run) -> TextCache | None:
+    """The cleaned texts of the outermost agent run around ``run``. Nothing is kept after its end."""
+    top = None
+    while run:
+        top, run = run if run.kind == "agent" else top, run.parent
+    if top is None or top.ended:
+        return None
+    if top.texts is None:
+        top.texts = TextCache()
+    return top.texts
+
+
 @safe
 def set_content(
     run: Run, name: str, value: Callable[[], Any], *, schemas: bool = False, newest: bool = False
@@ -175,9 +188,9 @@ def set_content(
     policy = bootstrap.content()
     if policy.capture and run.span.is_recording() and (content := value()) is not None:
         if newest:
-            content = clean_newest(content, policy.max_length)
+            content = clean_newest(content, policy.max_length, cache=_texts(run))
         else:
-            content = clean(content, policy.max_length, schemas=schemas)
+            content = clean(content, policy.max_length, schemas=schemas, cache=_texts(run))
         run.span.set_attribute(name, content)
 
 
@@ -235,7 +248,7 @@ def end_run(run: Run, error: BaseException | str | None = None, message: Any = N
     """End the span once."""
     if run.ended:
         return
-    run.ended = True
+    run.ended, run.texts = True, None
     try:
         _set_agent(run)
         _settle_unfinished(run, error)
