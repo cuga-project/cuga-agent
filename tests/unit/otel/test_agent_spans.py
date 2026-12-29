@@ -99,10 +99,12 @@ result = traced(agent().invoke("TEXT-QUESTION", thread_id="thread-1"))
 assert result.answer == "TEXT-ANSWER", result
 assert agents() == [("invoke_agent", "caller")], agents()  # the loop itself is a step here
 found = tree()
-assert found["cuga.node CugaLiteSubgraph"] == "invoke_agent"
-assert found["execute_tool execute_code"] == "cuga.node sandbox"
-assert found["execute_tool lookup"] == "execute_tool execute_code"
-assert set(found["chat m"]) == {"cuga.node call_model"}
+assert found == {
+    "caller": None, "invoke_agent": "caller", "cuga.node CugaLite": "invoke_agent",
+    "prepare_context": "cuga.node CugaLite", "chat m": ["cuga.node CugaLite"] * 2,
+    "execute_tool execute_code": "cuga.node CugaLite", "execute_tool lookup": "execute_tool execute_code",
+    "prepare_final_answer": "invoke_agent",
+}, found
 own = [s for s in recorded() if s.instrumentation_scope.name == "cuga"]
 assert {s.attributes.get("gen_ai.conversation.id") for s in own} == {"thread-1"}
 assert not [s.name for s in recorded() if "gen_ai.agent.name" in s.attributes]  # it has none: never made up
@@ -275,7 +277,7 @@ async def cancel():
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 traced(cancel())
-for name in ("invoke_agent", "cuga.node call_model"):
+for name in ("invoke_agent", "cuga.node CugaLite"):
     assert one(name).attributes["cuga.outcome"] == "cancelled", name
 assert one("chat m").attributes["cuga.outcome"] == "unknown"  # LangChain does not report its end
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
@@ -520,41 +522,6 @@ for history in histories:
     assert question == {"role": "user", "parts": [{"type": "text", "content": "NEW"}]}, question
 """,
         capture=True,
-    )
-
-
-def test_every_step_of_the_graph_is_a_node(run_traced):
-    run_traced(
-        """
-from langgraph.graph import END, START, StateGraph
-
-def graph(**nodes):
-    built = StateGraph(dict)
-    for name, node in nodes.items():
-        built.add_node(name, node)
-    names = [START, *nodes, END]
-    for edge in zip(names, names[1:]):
-        built.add_edge(*edge)
-    return built.compile()
-
-async def step(state):
-    return {}
-
-async def turn(query, thread_id=None):
-    await graph(ChatAgent=step, CugaLiteSubgraph=graph(prepare=step), CugaSupervisor=step).ainvoke({})
-    yield "event: Answer\\ndata: x\\n\\n"
-
-async def main():
-    async for _ in hooks.traced_stream(turn)("x", thread_id="t"):
-        pass
-
-asyncio.run(main())
-top = "invoke_agent"
-assert tree() == {
-    top: None, "cuga.node ChatAgent": top, "cuga.node CugaLiteSubgraph": top, "cuga.node CugaSupervisor": top,
-    "cuga.node prepare": "cuga.node CugaLiteSubgraph",
-}, tree()
-"""
     )
 
 

@@ -451,6 +451,13 @@ def _agent_around(run: Run | None) -> Run | None:
     return run
 
 
+def agent_of_step(run: Run | None) -> Run | None:
+    """The agent whose graph runs now. None below a tool or a code run: a graph there is not the graph of the agent."""
+    while run and run.kind == "step":
+        run = run.parent
+    return run if run and run.kind == "agent" else None
+
+
 def _set_thread(run: Run, thread_id: str) -> None:
     """The thread of the outermost agent is the conversation. An agent inside it stays in that conversation."""
     run.thread_id = thread_id
@@ -461,10 +468,9 @@ def _set_thread(run: Run, thread_id: str) -> None:
         run.span.set_attribute(semconv.GEN_AI_CONVERSATION_ID, thread_id)
 
 
-def note_conversation(run: Run, thread_id: Any) -> None:
+def note_conversation(agent: Run, thread_id: Any) -> None:
     """Complete an agent run that began without a thread ID; the graph always has one."""
-    agent = _agent_around(run)
-    if agent and not agent.thread_id and isinstance(thread_id, str):
+    if not agent.thread_id and isinstance(thread_id, str):
         _set_thread(agent, thread_id)
 
 

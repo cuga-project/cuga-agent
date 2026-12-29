@@ -131,14 +131,18 @@ def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capt
         "POST /functions/call",
         "execute_tool digital_sales_my_accounts",
         "execute_tool execute_code",
-        "cuga.node sandbox",
-        "cuga.node CugaLiteSubgraph",
+        "cuga.node CugaLite",
         "invoke_agent",
         "POST /stream",
     ]
     chats = [span for span in turn if span["name"].startswith("chat ")]
     names = {span["spanId"]: span["name"] for span in turn}
-    assert chats and {names[span["parentSpanId"]] for span in chats} == {"cuga.node call_model"}
+    assert chats and {names[span["parentSpanId"]] for span in chats} == {"cuga.node CugaLite"}
+    steps = {names[s["spanId"]] for s in turn if s["scope"] == "cuga"} - {span["name"] for span in chats}
+    assert steps == {
+        "POST /stream", "invoke_agent", "route", "cuga.node CugaLite", "prepare_context", "prepare_final_answer",
+        "execute_tool execute_code", "execute_tool digital_sales_my_accounts", "POST /functions/call",
+    }  # fmt: skip
     assert not [span["name"] for span in turn if span.get("status", {}).get("code") == 2]
 
     received = "".join(

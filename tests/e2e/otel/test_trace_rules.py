@@ -28,7 +28,7 @@ def _good() -> dict[str, dict]:
     spans = [
         _span("root", "POST /stream", "caller"),
         _span("agent", "invoke_agent", "root"),
-        _span("node", "cuga.node sandbox", "agent"),
+        _span("node", "cuga.node CugaSupervisor", "agent"),
         _span("delegate", "execute_tool delegate_to_crm", "node"),
         _span("inner", "invoke_agent crm", "delegate", attributes={"gen_ai.agent.name": "crm"}),
         _span("chat", "chat m", "inner", attributes=usage),
@@ -63,6 +63,7 @@ FAILED = {"status": {"code": 2}}
         ("chat", {"traceId": "other"}, "belongs to no turn"),
         ("node", None, "orphan"),
         ("agent", {"parentSpanId": ""}, "one root"),
+        ("node", {"name": "cuga.node sandbox"}, "not in the list"),
         ("delegate", {"parentSpanId": "root"}, "one top-level agent"),
         # Agents: the one that was asked, and one for each delegation or spawn. Names are never made up.
         ("node", {"name": "invoke_agent ChatAgent"}, "no agent ran"),

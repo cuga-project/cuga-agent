@@ -19,6 +19,9 @@ from cuga.backend.observability.otel.hooks import REGISTRY_ROUTES, SERVER_ROUTES
 CHAT, TOOL = "chat ", "execute_tool "
 DELEGATE, SPAWN = "execute_tool delegate_to_", "execute_tool spawn_agent"
 CODE, REGISTRY = "execute_tool execute_code", "POST /functions/call"
+# The only graph steps that are recorded (langchain_handler.py).
+STEPS = {"prepare_context", "route", "prepare_final_answer", "plan"}
+LOOPS = {"cuga.node CugaLite", "cuga.node CugaSupervisor"}
 ROUTES = frozenset(f"POST {route}" for route in SERVER_ROUTES | REGISTRY_ROUTES)
 # Where private text may be reported to be: any other key can be private itself.
 PLACES = {
@@ -69,7 +72,7 @@ def is_agent(span: dict) -> bool:
 def shown(span: dict) -> str:
     """What a report may say about a span: its operation."""
     operation = span["name"].split(" ")[0]
-    if operation in ("invoke_agent", "chat", "execute_tool", "cuga.node"):
+    if operation in {"invoke_agent", "chat", "execute_tool", "cuga.node", *STEPS}:
         return operation
     return span["name"] if span["name"] in ROUTES else "other"
 
@@ -137,6 +140,8 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
     for span in spans:
         if not parent(span) and span.get("parentSpanId", "") not in ("", turn.parent):
             broken(f"orphan: the parent of {shown(span)} did not arrive")
+    if any(span["name"] not in LOOPS for span in _of(spans, "cuga.node")):
+        broken("a graph step that is not in the list has a span")
     roots = [span for span in spans if span.get("parentSpanId", "") in ("", turn.parent)]
     if len(roots) != 1:
         broken(f"one root expected: {counts(roots)}")

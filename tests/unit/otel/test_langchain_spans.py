@@ -67,8 +67,12 @@ def graph(edges=None, checkpointer=None, **nodes):
         built.add_edge(*edge)
     return built.compile(checkpointer=checkpointer)
 
+async def turn(graph, config=None):
+    with hooks.agent_run("cuga.invoke", "x", "t"):
+        return await graph.ainvoke({"log": []}, config)
+
 def run(graph, config=None):
-    return asyncio.run(graph.ainvoke({"log": []}, config))
+    return asyncio.run(turn(graph, config))
 """
 
 
@@ -98,25 +102,31 @@ def sync_step(state):
 
 async def main():
     with host.start_as_current_span("caller") as caller:
-        await graph(inner=graph(think=think), sync_step=sync_step).ainvoke({"log": []})
+        await turn(graph(CugaLiteSubgraph=graph(prepare=think, call_model=think), FinalAnswerAgent=sync_step))
         with host.start_as_current_span("in main"):
             pass
 
 asyncio.run(main())
-assert tree() == {
-    "cuga.node inner": "caller",
-    "cuga.node think": "cuga.node inner",
-    "chat model-1": ["cuga.node think", "cuga.node sync_step"],
-    "execute_tool lookup": "cuga.node think",
-    "in lookup": "execute_tool lookup",
-    "cuga.node sync_step": "caller",
-    "in sync_step": "cuga.node sync_step",
+loop, prepare, final = "cuga.node CugaLite", "prepare_context", "prepare_final_answer"
+found = tree()
+assert sorted(found.pop("chat model-1")) == [loop, prepare, final], found
+assert sorted(found.pop("execute_tool lookup")) == [loop, prepare], found  # call_model has no span
+assert found == {
+    "invoke_agent": "caller",
+    loop: "invoke_agent", prepare: loop, final: "invoke_agent",
+    "in lookup": ["execute_tool lookup"] * 2,
+    "in sync_step": final,
     # LangChain gives the handler no way to restore the context after the end of a step or a tool. CUGA's own
-    # spans look past an ended one ("sync_step" above). A span of others gets it as parent, until agent_run ends.
-    "in think": "execute_tool lookup",
-    "in main": "cuga.node sync_step",
+    # spans look past an ended one ("final" above). A span of others gets it as parent, until agent_run ends.
+    "in think": ["execute_tool lookup"] * 2,
+    "in main": "caller",
     "caller": None,
-}, tree()
+}, found
+for name, node in ((loop, "CugaLiteSubgraph"), (prepare, "prepare"), (final, "FinalAnswerAgent")):
+    step = one(name)
+    operation = None if name == loop else name
+    assert step.attributes["cuga.node.name"] == node and step.kind.name == "INTERNAL"
+    assert step.attributes.get("gen_ai.operation.name") == operation, name
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 """
     )
@@ -132,12 +142,61 @@ def node(name):
         return {}
     return step
 
-names = ["a", "b", "c"]
-edges = [(START, n) for n in names] + [(names, "last"), ("last", END)]
-run(graph(edges, **{n: node(n) for n in [*names, "last"]}))
+steps = {"prepare": "prepare_context", "EntryRouter": "route", "CugaLiteSubgraph": "cuga.node CugaLite"}
+edges = [(START, n) for n in steps] + [([*steps], "BrowserPlannerAgent"), ("BrowserPlannerAgent", END)]
+steps["BrowserPlannerAgent"] = "plan"
+run(graph(edges, **{n: node(n) for n in steps}))
 assert tree() == {
-    **{f"cuga.node {n}": None for n in [*names, "last"]},
-    **{f"chat {n}": f"cuga.node {n}" for n in [*names, "last"]},
+    "invoke_agent": None,
+    **{name: "invoke_agent" for name in steps.values()},
+    **{f"chat {node}": name for node, name in steps.items()},
+}, tree()
+"""
+    )
+
+
+def test_only_the_listed_steps_of_the_agents_own_graph(run_graph):
+    run_graph(
+        """
+from cuga.config import settings
+
+async def step(state):
+    return {}
+
+HIDDEN = (
+    "call_model", "sandbox", "execute_agent_tool", "CugaLite", "CugaLiteCallback", "CugaBrowser", "CugaBrowserCallback",
+    "CugaSupervisorCallback", "SDKCallbackNode", "WaitForResponse", "InterruptToolNode", "ActionAgent", "QaAgent",
+    "ChatAgent",
+)
+run(graph(**{name: step for name in HIDDEN}))
+assert set(tree()) == {"invoke_agent"}, tree()
+
+memory.clear()
+settings.features.chat = True  # then ChatAgent decides whether to answer
+run(graph(ChatAgent=step))
+assert tree() == {"route": "invoke_agent", "invoke_agent": None}, tree()
+
+# The three ways into the loop of a supervisor.
+for name in ("SupervisorSubgraph", "CugaSupervisorSubgraph", "CugaSupervisor"):
+    memory.clear()
+    run(graph(**{name: step}))
+    assert one("cuga.node CugaSupervisor").attributes["cuga.node.name"] == name
+
+# A graph of the application inside a tool can have the same names.
+memory.clear()
+async def other():
+    "Other."
+    return await graph(prepare=think).ainvoke({"log": []})
+async def think(state):
+    await Model().ainvoke("x")
+    return {}
+async def calls(state):
+    await StructuredTool.from_function(coroutine=other, name="other").ainvoke({})
+    return {}
+run(graph(prepare=calls))
+assert tree() == {
+    "invoke_agent": None, "prepare_context": "invoke_agent", "execute_tool other": "prepare_context",
+    "chat model-1": "execute_tool other",
 }, tree()
 """
     )
@@ -147,7 +206,7 @@ def test_control_flow_of_the_graph_is_not_an_error(run_graph):
     run_graph(
         """
 async def leave(state):
-    return Command(goto="after", graph=Command.PARENT)
+    return Command(goto="EntryRouter", graph=Command.PARENT)
 
 async def ask(state):
     interrupt("question")
@@ -156,22 +215,22 @@ async def fail(state):
     raise ValueError("SECRET")
 
 built = StateGraph(State)
-built.add_node("sub", graph(leave=leave), destinations=("after",))
-built.add_node("after", ask)
-built.add_edge(START, "sub")
+built.add_node("CugaLiteSubgraph", graph(prepare=leave), destinations=("EntryRouter",))
+built.add_node("EntryRouter", ask)
+built.add_edge(START, "CugaLiteSubgraph")
 built = built.compile(checkpointer=MemorySaver())
 config = {"configurable": {"thread_id": "t"}}
 run(built, config)
-assert set(tree()) == {"cuga.node sub", "cuga.node leave", "cuga.node after"}, tree()
+assert set(tree()) == {"invoke_agent", "cuga.node CugaLite", "prepare_context", "route"}, tree()
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 assert not [e for s in recorded() for e in s.events]
 memory.clear()
 
 try:
-    run(graph(fail=fail))
+    run(graph(prepare=fail))
 except ValueError:
     pass
-failed = one("cuga.node fail")
+failed = one("prepare_context")
 assert failed.status.status_code.name == "ERROR" and failed.attributes["error.type"] == "ValueError"
 assert "SECRET" not in text()
 """
@@ -258,13 +317,13 @@ async def step(state):
     await Slow(model="c").ainvoke("x")
 
 async def main():
-    task = asyncio.create_task(graph(step=step).ainvoke({"log": []}))
+    task = asyncio.create_task(turn(graph(prepare=step)))
     await asyncio.sleep(0.3)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 
 asyncio.run(main())
-step, chat = one("cuga.node step"), one("chat c")
+step, chat = one("prepare_context"), one("chat c")
 assert step.attributes["cuga.outcome"] == "cancelled" and step.status.status_code.name == "UNSET"
 assert chat.attributes["cuga.outcome"] == "unknown"
 """

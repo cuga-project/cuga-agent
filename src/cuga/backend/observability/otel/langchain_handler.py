@@ -1,4 +1,4 @@
-"""Spans for what LangChain and LangGraph report: model calls, graph steps, and tools called through LangChain.
+"""Spans for what LangChain and LangGraph report: model calls, some graph steps, and tools called through LangChain.
 
 LangChain adds the handler to every run while ``active_handler`` is set, through its public
 ``register_configure_hook``. CUGA sets it only for its own agent runs, so model calls of a host application outside
@@ -21,6 +21,7 @@ from opentelemetry.trace import SpanKind
 from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.spans import (
     Run,
+    agent_of_step,
     attach,
     current_run,
     end_run,
@@ -52,6 +53,22 @@ _REQUEST = {
     "seed": semconv.GEN_AI_REQUEST_SEED,
     "reasoning_effort": semconv.GEN_AI_REQUEST_REASONING_LEVEL,
 }
+# The graph steps that are recorded. A step is listed when it can change the behavior, the information, the context or
+# the flow of the agent, and its result can differ between runs. All others give no span: they wrap a model call or a
+# code run that has a span of its own, or hand a result over.
+_OPERATIONS = {  # node -> gen_ai.operation.name
+    "prepare": "prepare_context",
+    "EntryRouter": "route",
+    "ChatAgent": "route",
+    "FinalAnswerAgent": "prepare_final_answer",
+    "BrowserPlannerAgent": "plan",
+}
+_LOOPS = {  # node -> the agent loop that it runs, a "cuga.node" span
+    "CugaLiteSubgraph": "CugaLite",
+    "CugaSupervisor": "CugaSupervisor",
+    "CugaSupervisorSubgraph": "CugaSupervisor",
+    "SupervisorSubgraph": "CugaSupervisor",
+}
 _ROLES = {"human": "user", "ai": "assistant"}
 _HIDDEN = "langsmith:hidden"
 _LANGCHAIN_IDS = ("lc_", "run-")  # a message without an ID of the provider gets the run ID of LangChain
@@ -59,6 +76,30 @@ _LANGCHAIN_IDS = ("lc_", "run-")  # a message without an ID of the provider gets
 
 def _first(source: dict[str, Any], *names: str) -> Any:
     return next((source[name] for name in names if source.get(name)), None)
+
+
+def _open_step(node: str, agent: Run) -> Run | None:
+    attributes = {semconv.CUGA_NODE_NAME: node}
+    if loop := _LOOPS.get(node):
+        name = f"cuga.node {loop}"
+    elif name := _OPERATIONS.get(node):
+        if node == "ChatAgent" and not _chat_is_on():
+            return None
+        attributes[semconv.GEN_AI_OPERATION_NAME] = name
+        if (
+            name == "plan" and agent.agent_name
+        ):  # the conventions have this operation, with this name of the span
+            name = f"plan {agent.agent_name}"
+    else:
+        return None
+    return open_run("step", name, attributes, name=node, from_callback=True)
+
+
+def _chat_is_on() -> bool:
+    """Without this feature, ChatAgent only passes the turn on."""
+    from cuga.config import settings
+
+    return bool(settings.features.chat)
 
 
 # --- Messages, in the form of the conventions
@@ -223,12 +264,12 @@ class CugaTracingHandler(BaseCallbackHandler):
         node = (metadata or {}).get("langgraph_node")
         if not node or _HIDDEN in (tags or []) or not any(t.startswith("graph:step:") for t in tags or []):
             return
-        parent = current_run()
-        if parent:
-            note_conversation(parent, metadata.get("thread_id"))
-        attributes = {semconv.CUGA_NODE_NAME: node}
-        run = open_run("step", f"cuga.node {node}", attributes, name=node, from_callback=True)
-        attach(self._open(run_id, run))
+        agent = agent_of_step(current_run())
+        if agent is None:
+            return
+        note_conversation(agent, metadata.get("thread_id"))
+        if run := self._open(run_id, _open_step(node, agent)):
+            attach(run)
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
         if run := self._runs.pop(run_id, None):
