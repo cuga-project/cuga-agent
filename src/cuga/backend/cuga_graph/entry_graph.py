@@ -194,7 +194,15 @@ class CugaEntryGraph:
         graph.add_node(self.interrupt_tool_node.name, self.interrupt_tool_node.node)
         graph.add_node(self.cuga_lite.name, self.cuga_lite.node)
 
+        from cuga.backend.hooks import wrap_provider_with_hooks
+        from cuga.backend.hooks.registry import has_hooks_layer
+        from cuga.backend.hooks.server import refuse_tools_without_hooks, server_hooks
+
+        hooks = server_hooks()
+        refuse_tools_without_hooks(supervisor=self._supervisor_is_enabled())
         base_provider = self.tool_provider or CombinedToolProvider()
+        if hooks and not has_hooks_layer(base_provider):  # a rebuilt graph keeps its provider
+            base_provider = wrap_provider_with_hooks(base_provider, hooks)
         policy_storage = (
             self.policy_system.storage
             if self.policy_system is not None and hasattr(self.policy_system, "storage")

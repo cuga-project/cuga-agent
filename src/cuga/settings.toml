@@ -294,6 +294,12 @@ filesystem_sync = true  # Enable filesystem sync (.cuga folder) for policies
 cuga_folder = ".cuga"  # Path to .cuga folder for policy files
 auto_load_policies = true  # Automatically load policies from .cuga folder on startup
 
+[hooks]
+# Lifecycle hooks (cuga.backend.hooks) for every agent of the server, as "package.module:name". The name is a function or
+# class that returns one hook or a list. SECURITY: the target is imported and called; point only at trusted code.
+# The server does not start when one cannot be loaded. Env: DYNACONF_HOOKS__LOAD='["my_package.hooks:create"]'
+load = []
+
 [service]
 instance_id = ""  # Override with DYNACONF_SERVICE__INSTANCE_ID env var (e.g. K8S pod name, deployment id)
 tenant_id = ""  # Override with DYNACONF_SERVICE__TENANT_ID env var (multi-tenant SaaS)

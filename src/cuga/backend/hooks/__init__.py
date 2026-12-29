@@ -31,6 +31,15 @@ An async hook cannot run when a tool is called synchronously (``tool.invoke``): 
 When a hook raises an error, CUGA logs it and goes on. With ``on_error = "block"``, an error in ``before_tool_call`` or
 ``after_plan`` stops the tool call or the code block instead.
 
+The CUGA server loads hooks from a setting, for all its agents::
+
+    [hooks]
+    load = ["my_package.hooks:create"]  # a function or class that returns one hook or a list
+
+The server does not start when a hook cannot be loaded. ``current_run()`` gives a hook the conversation, the signed-in
+user and the agent. In the server, only the model, plan and tool hooks run, as in ``stream()``. An agent with a
+supervisor or an E2B sandbox is refused, because hooks do not see its tool calls. Browser actions are not tool calls.
+
 Each method may return ``None``, a string (the message), or a ``HookResult`` with a message, an ``answer``
 (on_user_message, before_reply) and details for observers (e.g. which rule decided). ``HookRegistry`` calls all hooks and emits a ``HookEvent`` per hook call;
 add a listener with ``agent.hooks.add_listener(fn)`` to stream events.
@@ -66,6 +75,8 @@ from .registry import (
     HookRegistry,
     HookResult,
     HooksCallback,
+    RunInfo,
+    current_run,
     wrap_provider_with_hooks,
     wrap_tools_with_hooks,
 )
@@ -78,6 +89,8 @@ __all__ = [
     "HookRegistry",
     "HookResult",
     "HooksCallback",
+    "RunInfo",
+    "current_run",
     "wrap_provider_with_hooks",
     "wrap_tools_with_hooks",
 ]

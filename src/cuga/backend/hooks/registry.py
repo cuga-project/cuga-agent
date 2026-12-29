@@ -24,6 +24,7 @@ from typing import (
     Tuple,
     Union,
 )
+from uuid import uuid4
 
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.tools import BaseTool, StructuredTool
@@ -248,11 +249,31 @@ class _Run:
 
     registry: "HookRegistry"
     thread_id: Optional[str]
+    user_id: Optional[str] = None
+    agent_id: Optional[str] = None
+    id: str = field(default_factory=lambda: uuid4().hex)
     events: List[HookEvent] = field(default_factory=list)
     carried: List[str] = field(default_factory=list)  # tool notes that could not be attached
 
 
 _RUN: ContextVar[Optional[_Run]] = ContextVar("cuga_hooks_run", default=None)
+
+
+@dataclass(frozen=True)
+class RunInfo:
+    """Who and what a hook call belongs to. ``user_id`` is the user who signed in to the CUGA server. It is None in
+    the SDK, and when login is off. It never comes from the chat. ``id`` is new for each message of the user."""
+
+    thread_id: Optional[str] = None
+    user_id: Optional[str] = None
+    agent_id: Optional[str] = None
+    id: Optional[str] = None
+
+
+def current_run() -> RunInfo:
+    """For a hook: the conversation, user and agent of the call that it sees."""
+    run = _RUN.get()
+    return RunInfo(run.thread_id, run.user_id, run.agent_id, run.id) if run else RunInfo()
 
 
 async def _finished(value: Any, wait: bool) -> Any:
@@ -306,14 +327,19 @@ class HookRegistry:
             _RUN.reset(token)
 
     async def run_stream(
-        self, updates: AsyncGenerator[Any, None], thread_id: Optional[str]
+        self,
+        updates: AsyncGenerator[Any, None],
+        thread_id: Optional[str],
+        *,
+        user_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
     ) -> AsyncIterator[Any]:
         """One stream(): ``updates`` is read inside a run of its own, as ``run()`` gives invoke() one.
 
         An async generator runs in the context of the code that reads it, so the run is set only while the next
         update is computed and is reset before the update is yielded. The reading code is never inside the run,
         even when it stops reading early."""
-        run = _Run(self, thread_id)
+        run = _Run(self, thread_id, user_id, agent_id)
         try:
             while True:
                 token = _RUN.set(run)

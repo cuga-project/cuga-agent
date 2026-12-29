@@ -151,6 +151,7 @@ validators = [
     # below). The consumers guard non-str values instead (answer_function.py).
     Validator("final_answer.instructions", default=""),
     Validator("final_answer.function", default=""),
+    Validator("hooks.load", default=[]),
     Validator("advanced_features.tracker_enabled", default=False),
     Validator("advanced_features.run_receipt", default=False),
     Validator("advanced_features.litellm_prompt_caching", default=False),
