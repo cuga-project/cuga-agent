@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import socket
 import subprocess
@@ -283,6 +284,50 @@ def test_a_tool_call_from_a_sandbox_is_in_the_trace_of_the_agent(
     assert "SECRET" not in received
     for text in ("TEXT-ARGUMENT", "TEXT-RESULT"):
         assert (text in received) == capture, text
+
+
+@pytest.mark.skipif(not os.environ.get("CUGA_E2E_EXECD_URL"), reason="No execd sandbox: see README.md")
+def test_a_turn_with_code_in_a_real_execd_sandbox(collector, run_cuga, registry, service_name):
+    env = _env(collector, service_name, capture=True)
+    process, port = registry(env)
+    env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    env |= {
+        "DYNACONF_ADVANCED_FEATURES__SANDBOX_MODE": "execd",
+        "DYNACONF_ADVANCED_FEATURES__EXECD_URL": os.environ["CUGA_E2E_EXECD_URL"],
+        "DYNACONF_ADVANCED_FEATURES__SANDBOX_CALLBACK_URL": f"http://host.docker.internal:{port}",
+    }
+    run_cuga("execd.py", str(port), f"00-{TRACE_ID}-{CALLER}-01", env=env)
+    _stop(process)
+    spans = _wait_for(collector, service_name, "POST /functions/call", "execute_tool delete")
+    turn = [span for span in spans if span["traceId"] == TRACE_ID]
+    assert _path(turn, "POST /functions/call") == [
+        "POST /functions/call",
+        "execute_tool digital_sales_my_accounts",
+        "execute_tool execute_code",
+        "cuga.node CugaLite",
+        "invoke_agent CugaAgent",
+        "POST /stream",
+    ]
+    assert not [span["name"] for span in turn if span.get("status", {}).get("code") == 2]
+    by_name = {span["name"]: span for span in read_spans(collector.requests("traces", service_name))}
+    # The tool that a hook blocks is not an error. The code is: only the text of the error comes back from execd.
+    blocked = [span for span in spans if span["traceId"] == by_name["execute_tool delete"]["traceId"]]
+    assert _path(blocked, "execute_tool delete")[1:] == [
+        "execute_tool execute_code",
+        "invoke_agent CugaAgent",
+    ]
+    codes = {s["name"]: s.get("status", {}).get("code") for s in blocked}
+    assert by_name["execute_tool delete"]["attributes"]["cuga.outcome"] == "blocked"
+    assert (codes["execute_tool delete"], codes["execute_tool execute_code"]) == (None, 2), codes
+    kinds = {
+        span["attributes"].get("cuga.sandbox.kind")
+        for span in read_spans(collector.requests("traces", service_name))
+        if span["name"] == "execute_tool execute_code"
+    }
+    assert kinds == {"execd"}
 
 
 def test_a_registry_that_stops_right_after_a_call_sends_its_span(collector, registry, service_name):
