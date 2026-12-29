@@ -63,7 +63,7 @@ _NAMED_VALUE = re.compile(
     r'''|(?P<escaped>\\++["'])(?:(?!(?P=escaped))(?:[^\\]|\\++(?:[^\\]|\Z)))*+(?:(?P=escaped)|\Z)'''
     rf"""|{_object(5)}"""
     # In the next line, a word is no value when a name in it has its own: "if not api_key:\n    api_key = 'x'".
-    rf"""|(?(below)(?![\w.(]{{0,60}}?{_NAME}[ \t]*[:=][ \t]*[^\s=]))"""
+    rf"""|(?(below)(?![\w.(]{{0,60}}?(?<![A-Za-z0-9_\-]){_NAME}[ \t]*[:=][ \t]*[^\s=]))"""
     r"""(?:(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+))""",
     re.IGNORECASE,
 )
@@ -81,8 +81,13 @@ _VARIABLE = re.compile(
     r"(?:\n(?!\n|## )[^\n]*|\n\n\[\.\.\. \d+ chars of [^\n]* omitted \.\.\.\]\n\n[^\n]*)*+)?",
     re.IGNORECASE | re.MULTILINE,
 )
-# A header in text. A cookie holds several values, so all of the line goes; ``\\n`` ends it too, in JSON text.
-_COOKIE = re.compile(_START + r"((?:set-)?cookie[ \t]*:[ \t]*)(?:(?!\\[rn])[^\r\n])+", re.IGNORECASE)
+# A header in text. A cookie holds several values, so all of the line goes; ``\\n`` ends it too, in JSON text, and
+# so does the quote that ends the text there: the next field must stay as it is.
+_COOKIE = re.compile(
+    _START
+    + r"((?:set-)?cookie[ \t]*:[ \t]*)(?:(?!\\[rn]|(?<!\\)\\*+[\"'][ \t]*(?:[}\]]|,\s*\\*[\"']|\Z))[^\r\n])+",
+    re.IGNORECASE,
+)
 _BEARER = re.compile(
     r"(?:\b|(?<=\\[ntr]))(Bearer\s+)(?=[A-Za-z0-9._~+/=\-]*\d)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE
 )

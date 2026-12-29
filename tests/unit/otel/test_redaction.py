@@ -120,6 +120,8 @@ def test_names_that_only_look_alike_stay(name):
         '{\\"password\\": \\"SECRET',
         "GET /\nCookie: a=1; SECRET=SECRET; b=\"SECRET\"\nHost: h",
         "curl -H 'Set-Cookie: id=1; x=SECRET, y=SECRET'",
+        'Cookie: a="SECRET"; b=SECRET',
+        json.dumps({"r": 'GET\nCookie: a="SECRET"; b=SECRET\nHost: x'}),
         json.dumps({"credentials": {"user": "SECRET", "more": [{"pin": "SECRET}"}, "SECRET"]}, "q": 1}),
         str({"api_key": ["SECRET", "SECRET"]}),
         json.dumps({"body": json.dumps({"credentials": {"pin": "SECRET"}})}),
@@ -131,6 +133,22 @@ def test_credentials_in_text(text):
     hidden = redact_text(text)
     assert "SECRET" not in hidden and "***" in hidden, hidden
     assert redact_text(hidden) == hidden  # CUGA's exporter cleans once more
+
+
+def _in_json(value):
+    return json.dumps({"body": json.dumps(value)})
+
+
+@pytest.mark.parametrize("write", [json.dumps, repr, _in_json])
+@pytest.mark.parametrize("header", ["Cookie: a=1", 'Cookie: a="1"; b=2', "Set-Cookie: a=1; Path=/"])
+def test_a_credential_in_the_field_after_a_cookie(write, header):
+    key = "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n"
+    for value in (
+        {"request": f"GET /\r\n{header}", "private_key": key},
+        [{"content": f"curl\n{header}"}, {"password": "x\nSECRET"}],
+    ):
+        hidden = redact_text(write(value))
+        assert "SECRET" not in hidden and "a=" not in hidden, hidden
 
 
 @pytest.mark.parametrize(
@@ -289,6 +307,9 @@ def test_long_text_is_redacted_in_linear_time():
         "\n## api_key\n- Type: x\n- Value Preview: ",
         "\n- Type: ",
         "h['api_key'] ",
+        "api_key:\n" + "a" * 60,
+        "cookie: '",
+        "cookie:\\",
     )
     parts += ('credentials:{', 'credentials:{"a":', "secret:[", "secret:{'")
     # Four times the text takes about 4 times as long, 16 times when the work is quadratic.
