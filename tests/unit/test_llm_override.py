@@ -231,6 +231,7 @@ class TestLLMOverrideMechanism:
         kwargs = _FakeChatWatsonx.last_kwargs
         assert kwargs is not None
         assert "url" not in kwargs
+        assert "metadata" not in kwargs  # only native OTel needs it
         assert kwargs["model_id"] == "configured-model-name"
         assert kwargs["project_id"] == "project-123"
         assert kwargs["params"]["temperature"] == BASE_MODEL_SETTINGS["temperature"]

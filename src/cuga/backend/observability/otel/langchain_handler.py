@@ -20,6 +20,7 @@ from langchain_core.tracers.context import register_configure_hook
 from opentelemetry.trace import SpanKind
 
 from cuga.backend.observability.otel import semconv
+from cuga.backend.observability.otel.hooks import MODEL_URL
 from cuga.backend.observability.otel.spans import (
     PAUSED,
     Run,
@@ -55,7 +56,6 @@ _DEFAULT_ADDRESS = {
     "openai": ("OPENAI_BASE_URL", "https://api.openai.com"),
     "groq": ("GROQ_BASE_URL", "https://api.groq.com"),
 }
-MODEL_URL = "cuga_model_url"  # in the metadata of a model that shows no address: see llm/models.py
 _REQUEST = {
     "temperature": semconv.GEN_AI_REQUEST_TEMPERATURE,
     "top_p": semconv.GEN_AI_REQUEST_TOP_P,

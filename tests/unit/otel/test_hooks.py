@@ -50,6 +50,20 @@ def test_only_the_package_uses_opentelemetry_and_checks_whether_it_is_on():
     assert not wrong, wrong
 
 
+@pytest.mark.parametrize("tracing", ["off", "otel"])
+def test_the_address_of_a_model_that_exists_before_the_setup(run_python, otel_on, tracing):
+    run_python(
+        f"""
+        import cuga.config
+        from cuga.backend.observability.otel import hooks
+
+        assert not hooks.is_enabled()
+        assert bool(hooks.model_address("x")) == ({tracing!r} == "otel")
+        """,
+        env={**otel_on, "DYNACONF_OBSERVABILITY__TRACING": tracing},
+    )
+
+
 def test_hooks_do_nothing_with_tracing_off(run_python):
     run_python(
         """

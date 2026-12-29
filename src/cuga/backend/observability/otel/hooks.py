@@ -18,6 +18,8 @@ from cuga.backend.observability.otel.facade import is_enabled
 # The namespace that function calling builds for its own block (see fc_actions.py).
 _FUNCTION_CALLING_KEY = "_fc_ok"
 
+MODEL_URL = "cuga_model_url"  # in the metadata of a model
+
 # Only these requests get a span: they start agent work or call a tool.
 SERVER_ROUTES = frozenset({"/stream", "/run", "/extension/agent_query", "/a2a", "/"})  # the last two: A2A
 REGISTRY_ROUTES = frozenset({"/functions/call"})
@@ -245,6 +247,14 @@ class RequestSpans:
             trust_state=self.trust_state,
             from_users=self.from_users,
         )
+
+
+def model_address(url: str | None) -> dict[str, Any]:
+    """The parameters that tell tracing the address of a LangChain model that masks it. Empty when tracing is off."""
+    from cuga.backend.observability.otel.mode import startup_tracing
+
+    # The setting, not ``is_enabled``: the SDK creates its model before it sets up native OTel.
+    return {"metadata": {MODEL_URL: url}} if startup_tracing() == "otel" else {}
 
 
 def tool_call_context(context: Context) -> Context:

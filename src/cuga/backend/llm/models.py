@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 from cuga.backend.cuga_graph.utils.token_counter import ensure_model_context_profile
 from cuga.backend.llm.load_test_mock import clone_load_test_mock_chat_model, is_mock_llm_enabled
+from cuga.backend.observability.otel.hooks import model_address
 from cuga.backend.secrets import resolve_secret
 from cuga.backend.utils.consts import LOCAL_ORCHESTRATE_URL
 from cuga.config import DEFAULT_LLM_HTTP_TIMEOUT, settings
@@ -1553,8 +1554,7 @@ class LLMManager:
             else:
                 raise ValueError("WatsonX requires WATSONX_SPACE_ID or WATSONX_PROJECT_ID to be set.")
 
-            # LangChain masks the address in what it reports, so tell it to native OTel.
-            watsonx_params["metadata"] = {"cuga_model_url": watsonx_url or os.getenv("WATSONX_URL")}
+            watsonx_params.update(model_address(watsonx_url or os.getenv("WATSONX_URL")))
             llm = ChatWatsonx(**watsonx_params)
         elif platform == "rits":
             apikey_name = model_settings.get("apikey_name")
