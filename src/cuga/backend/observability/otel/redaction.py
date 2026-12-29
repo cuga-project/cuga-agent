@@ -53,7 +53,7 @@ _TYPE_WORDS = frozenset(
     "str bytes int None Any Optional Union SecretStr SecretBytes typing t pydantic list dict".split()
 )
 _NAMED_VALUE = re.compile(
-    rf"""(?<![A-Za-z0-9_\-])(?P<name>{_NAME}\\*["']?\s*"""
+    rf"""(?<![A-Za-z0-9_\-])(?P<name>{_NAME}\\*["']?(?:(?<=["'])\])?\s*"""
     rf"""(?::[ \t]*(?P<type>{_TYPE})[ \t]*=(?!=)[ \t]*|:?={{1,2}}\s*|:\s*))"""
     r'''(?P<value>(?P<triple>"{3}|'{3})(?:(?!(?P=triple))[\s\S])*+(?:(?P=triple)|\Z)'''
     r'''|[rbfu]{0,2}"(?:[^"\\]|\\[\s\S])*+(?:"|\\?\Z)|[rbfu]{0,2}'(?:[^'\\]|\\[\s\S])*+(?:'|\\?\Z)'''
@@ -66,6 +66,13 @@ _NAMED_VALUE = re.compile(
 # The value is any expression on one line, and can be cut inside a string: so all of the line goes.
 _ARGUMENT = re.compile(
     rf"(?<![A-Za-z0-9_\-])({_NAME}=\) -> )(?!(?:None|True|False)(?:  \[|$))[^\r\n]+",
+    re.IGNORECASE | re.MULTILINE,
+)
+# A variable in the summary that the model sees (VariablesManager): "## api_key", its facts, and a preview of the value
+# that ends before an empty line. A long section is cut in the middle, with a line that says so.
+_VARIABLE = re.compile(
+    rf"^(## {_NAME}\n)- Type: (?:(?!## |- Value Preview: )[^\n]*\n)*+(?:(?!## )[^\n]*"
+    r"(?:\n(?!\n|## )[^\n]*|\n\n\[\.\.\. \d+ chars of [^\n]* omitted \.\.\.\]\n\n[^\n]*)*+)?",
     re.IGNORECASE | re.MULTILINE,
 )
 # A header in text. A cookie holds several values, so all of the line goes; ``\\n`` ends it too, in JSON text.
@@ -108,6 +115,8 @@ def redact_text(text: str) -> str:
     text = _BEARER_HEADER.sub(rf"\g<1>{REDACTED}", text)
     if "=) -> " in text:
         text = _ARGUMENT.sub(rf"\g<1>{REDACTED}", text)
+    if "\n- Type: " in text:
+        text = _VARIABLE.sub(rf"\g<1>{REDACTED}", text)
     return _NAMED_VALUE.sub(_hide_value, text)
 
 

@@ -84,6 +84,8 @@ They are sent only with `capture_message_content = true`, and can hold personal 
   - a credential under a name that is not on the list, or as plain text without a name
   - a short bearer token, or one without a digit, in running text
   - a credential that is split over two messages
+  - a credential in code or text whose name is not next to it: as a positional argument (`login("...")`), under another argument name, in a pair (`("api_key", "...")`), or in the approval message of a policy that prints an argument (`Send {api_key}?`)
+  - a credential that an expression puts together, such as `password = prefix + "..."`
 - **Large values.** For one value (a result, a parameter list, the messages of one model call), CUGA records at most 500,000 characters, less when it has many entries. The start stays, and `...[too large to record]` shows where something is missing. Of a long conversation the newest messages stay; one message gets at most half of what is left. `max_content_length` is a second, optional limit for each text.
 - **Spans of libraries** are sent as the library wrote them. They can hold credentials that a caller passes in the headers of a model call (seen with LiteLLM's `extra_headers`).
 

@@ -8,6 +8,8 @@ import re
 import pytest
 
 from cuga.backend.cuga_graph.nodes.cuga_lite.reflection.write_args import describe_write_arguments
+from cuga.backend.cuga_graph.state.agent_state import VariablesManager
+from cuga.backend.cuga_graph.utils.context_management_utils import truncate_variables_summary
 from cuga.backend.observability.otel import redaction
 from cuga.backend.observability.otel.redaction import (
     MAX_WORK,
@@ -61,6 +63,10 @@ def test_names_that_only_look_alike_stay(name):
         "{'api_key': 'SECRET', 'q': 1}",
         json.dumps({"body": json.dumps({"password": "SECRET"})}),
         'api_key: str = "SECRET"',
+        "h['api_key'] = 'SECRET'",
+        'h["a"]["Authorization"] = f"Token {x} SECRET"',
+        """h['x-api-key']: str = '''SECRET\nSECRET'''""",
+        json.dumps({"code": "h[\"password\"] = \"SECRET\""}),
         'password = """SECRET\nSECRET"""',
         "Authorization: Bearer SECRET",
         '"authorization": "Basic SECRET=="',
@@ -105,6 +111,9 @@ def test_credentials_in_text(text):
         "time: 10:30",
         "token_count=3",
         "a@b.c",
+        "h['name'] = 'Bob'",
+        "cache[token] = value",
+        "## Token\nWhat a token is.",
     ],
 )
 def test_other_text_stays(text):
@@ -161,6 +170,33 @@ def test_the_other_arguments_that_the_review_sees_stay():
         assert redact_text(text) == text
 
 
+class Lines:
+    def __repr__(self):
+        return "SECRET\nSECRET"
+
+
+@pytest.mark.parametrize("length", [5000, 100])
+@pytest.mark.parametrize("room", [100_000, 1200, 300])
+@pytest.mark.parametrize(
+    "value",
+    ["SECRET", LONG * 4, "a\n\nSECRET", ["SECRET"] * 9, {"user": "SECRET" * 99, "b": ["SECRET"]}, Lines()],
+    ids=["text", "long", "lines", "list", "dict", "object"],
+)
+def test_a_variable_with_the_name_of_a_credential(value, length, room):
+    variables = VariablesManager()
+    variables.add_variable(value, name="api_key", description="First line\n\nof two")
+    variables.variables["api_key"].value = value  # add_variable makes a text of an object
+    variables.add_variable("Bob", name="user")
+    variables.add_variable("SECRET", name="token")
+    summary = variables.get_variables_summary(max_length=length)
+    prompt = f"**Variables**: {truncate_variables_summary(summary, room)}\n\n**Proposed code**:\nx = 1"
+    hidden = clean(prompt)
+    assert "SECRET" in prompt and "SECRET" not in hidden and "## api_key\n***" in hidden, hidden
+    assert str(clean(str(hidden))) == hidden
+    if room == 100_000:
+        assert "- Value Preview: 'Bob'\n\n## token\n***\n" in hidden and hidden.endswith("x = 1"), hidden
+
+
 def test_cleaning_large_values_twice_changes_nothing():
     message = {"role": "user", "parts": [{"type": "text", "content": "password=x " * MAX_WORK}]}
     schema = [{"parameters": {"properties": {"password": {"type": "string"}}}}]
@@ -204,6 +240,10 @@ def test_long_text_is_redacted_in_linear_time():
         "api_key=) -> '\n",
         "api_key=) -> '''",
         "=) -> ",
+        "\n## api_key\n- Type: ",
+        "\n## api_key\n- Type: x\n- Value Preview: ",
+        "\n- Type: ",
+        "h['api_key'] ",
     )
     parts += ('credentials:{', 'credentials:{"a":', "secret:[", "secret:{'")
     for part in parts:
