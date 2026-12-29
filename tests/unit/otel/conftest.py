@@ -156,6 +156,7 @@ def _child_env(home: Path) -> dict[str, str]:
     }
     home.mkdir(exist_ok=True)
     child.update(HOME=str(home), ENV_FILE_PATH=os.devnull, OPENAI_API_KEY="sk-test-dummy")
+    child["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"  # else litellm loads its price list from the internet
     return child
 
 
