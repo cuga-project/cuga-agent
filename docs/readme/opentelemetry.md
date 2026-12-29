@@ -51,13 +51,15 @@ CUGA records a step when it can change what the agent does or knows, and its res
 |---|---|---|
 | `answered` | The agent gave an answer | No |
 | `paused` | It waits for the user | No |
-| `blocked` | A policy or a hook stopped it, or the user denied an approval | No |
+| `blocked` | A policy stopped it, or the user denied an approval | No |
 | `cancelled` | The run was stopped, or the client left before the answer | No |
 | `step_limit` | It used all its steps | Yes |
 | `failed` | An error ended it | Yes |
 | `unknown` | It ended without an answer, an error or a pause | No |
 
 A tool call or a code run has `cuga.outcome` only when it was `paused`, `cancelled` or `blocked`. None of these is an error. On any call, `unknown` means that nobody reported its end, often a model call that timed out or was cancelled. Its duration is not that of the call, and the metrics do not count it.
+
+Known limit: in the SDK, the user can answer an approval request with a new message instead of a yes or a no. That turn can be recorded as `paused`, although the agent answered.
 
 ### Sessions and conversations
 
@@ -67,6 +69,10 @@ A tool call or a code run has `cuga.outcome` only when it was `paused`, `cancell
 ### Requests that the server refuses
 
 A request that the server answers with 401 or 403 is one span in a trace of its own, with the method, the route and the status. CUGA records none of the IDs that the sender chose: no trace ID, session ID or conversation ID.
+
+- This applies to the requests that CUGA records: `POST` to `/stream`, `/run`, `/extension/agent_query` and A2A.
+- When your application already records the request, CUGA adds no span for a refused request either. The span of your application is as its instrumentation writes it, also with the sender's trace ID.
+- When your application instruments an HTTP client, and the login check makes a request, the span of that library has the sender's trace ID.
 
 **Never expose CUGA to the internet with login switched off** (`[auth] enabled = false`, the default). Then every request is accepted, and so are its IDs.
 
@@ -95,7 +101,12 @@ A tracer provider that the host application or a library (such as LangSmith) set
 
 ## What other services receive
 
-An MCP server that CUGA calls receives the trace ID, also an external one: the MCP client sends `traceparent` with each call. It does not receive the session ID.
+An MCP server that CUGA calls receives the trace ID, also an external one: the MCP client library sends it with each call.
+
+The library also sends the whole OpenTelemetry baggage of the active context:
+
+- **In the SDK,** that is the baggage that your application sets, such as `session.id` or `user.id`. Every MCP server receives all of it, also an external one. Put nothing private in it.
+- **On the server,** CUGA reads only `session.id` from the caller's baggage and does not pass the baggage on. If your application instruments the server, that instrumentation can take over the caller's baggage, and then the rule for the SDK applies.
 
 ## What is not recorded
 
@@ -104,7 +115,7 @@ An MCP server that CUGA calls receives the trace ID, also an external one: the M
 - The ID of a model's response (`gen_ai.response.id`) when an OpenAI chat completion is streamed: `langchain-openai` does not pass it on. Without streaming, it is recorded.
 - Shell and file tools that run inside an execd sandbox. Code in it is recorded, with the tools that it calls below it (tested with `execd` 1.3.1 on one machine, without a `sandbox-api` in front of it).
 - Model calls that do not go through a LangChain chat model.
-- A tool error that the tool returns as ordinary text: that call looks successful.
+- A tool error that the tool returns as ordinary text: that call looks successful. An external sub-agent (A2A or ACP) that fails is such a case.
 
 In an execd sandbox, a tool call that a hook blocks makes the code run an error when the code does not catch it. The tool call itself is `blocked`.
 
