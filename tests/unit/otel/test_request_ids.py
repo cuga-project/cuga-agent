@@ -34,6 +34,13 @@ def test_a_refused_request_is_a_trace_of_its_own(run_traced):
         SERVER
         + """
 auth._auth_enabled = lambda: True
+from opentelemetry.sdk.trace import SpanProcessor
+started = []
+class Host(SpanProcessor):  # a host application sees each span when it starts, also one that never ends
+    def on_start(self, span, parent_context=None):
+        started.append(span.to_json())
+provider.add_span_processor(Host())
+
 def refused(path, status, **headers):
     response = post(path, **{"X-Thread-ID": "CONVERSATION", **headers})
     assert response.status_code == status, response.text
@@ -46,6 +53,8 @@ def refused(path, status, **headers):
     assert f"{span.context.trace_id:032x}" != TRACE_ID and not span.context.trace_state
     for private in (TRACE_ID, SPAN_ID, "SESSION", "CONVERSATION", "SECRET"):
         assert private not in text(), private
+    for private in ("SESSION", "CONVERSATION"):
+        assert started and private not in "".join(started), private
 
 for path in ("/stream", "/run"):
     refused(path, 401)
@@ -165,7 +174,7 @@ app = TestClient(RequestSpans(work, frozenset({"/stream"}), from_users=True))
 
 def sessions(value):
     memory.clear()
-    app.post("/stream", headers={"baggage": value})
+    app.post("/stream", headers=value if isinstance(value, list) else {"baggage": value})
     return {s.name: s.attributes.get("session.id") for s in recorded()}
 
 # On the request and on the agent run. No other value of the baggage is recorded, and none goes further.
@@ -179,6 +188,10 @@ for bad in ("", "x", "session.id", "session.id=", "session.id=" + "x" * 257, "=,
     found = sessions(bad)
     assert set(found) == {"POST /stream", "invoke_agent CugaAgent", "execute_tool lookup"}, (bad, found)
     assert isinstance(bad, bytes) or set(found.values()) == {None}, (bad, found)
+
+# Several headers are one list.
+found = sessions([("baggage", "session.id=a;x=1"), ("Baggage", "user.id=SECRET")])
+assert found["POST /stream"] == found["invoke_agent CugaAgent"] == "a" and "SECRET" not in text(), found
 
 # The SDK: the baggage in the context of the host application.
 memory.clear()

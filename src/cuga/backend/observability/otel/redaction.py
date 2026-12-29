@@ -16,7 +16,7 @@ from cuga.backend.observability.otel.content import TRUNCATION_MARKER, truncate
 REDACTED = "***"
 MAX_DEPTH = 20
 # The most text, in characters, that is cleaned for one value: it happens on the event loop, and this much takes up to
-# about 100 ms. Each entry of a list or a dict counts as ``_VALUE_WORK`` characters more.
+# about 150 ms. Each entry of a list or a dict counts as ``_VALUE_WORK`` characters more.
 MAX_WORK = 500_000
 TOO_LARGE = "...[too large to record]"
 _VALUE_WORK = 10

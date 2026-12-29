@@ -73,7 +73,8 @@ def _open_request(scope: dict[str, Any], route: str, trust_state: bool, from_use
     current = trace.get_current_span()
     context = otel_context.set_value(_TOOL_OF_CALLER, headers.get(_TOOL_SPAN_HEADER))
     if from_users:  # only this value: the rest of the baggage must not reach other services
-        header = _BAGGAGE_PROPERTIES.sub("", headers.get("baggage", ""))
+        parts = [value.decode("latin-1") for name, value in scope["headers"] if name.lower() == b"baggage"]
+        header = _BAGGAGE_PROPERTIES.sub("", ",".join(parts))  # W3C allows several of them
         sent = W3CBaggagePropagator().extract({"baggage": header}, otel_context.Context())
         context = otel_context.set_value(SESSION_OF_CALLER, baggage.get_baggage(SESSION_ID, sent), context)
     if _is_of_this_request(current):
@@ -86,8 +87,6 @@ def _open_request(scope: dict[str, Any], route: str, trust_state: bool, from_use
         "url.path": scope["path"],
         "url.scheme": scope.get("scheme", "http"),
     }
-    if session := session_id(context):
-        attributes[SESSION_ID] = session
     span = get_tracer().start_span(
         f"{scope['method']} {route}", context, kind=SpanKind.SERVER, attributes=attributes
     )
@@ -95,7 +94,9 @@ def _open_request(scope: dict[str, Any], route: str, trust_state: bool, from_use
 
 
 @safe
-def _end_request(span: Any, status: int | None, error: BaseException | None) -> None:
+def _end_request(span: Any, status: int | None, error: BaseException | None, session: str | None) -> None:
+    if session:  # not at the start: a span processor of the host sees a request that is refused later
+        span.set_attribute(SESSION_ID, session)
     if is_cancelled(error):
         span.set_attribute(semconv.CUGA_OUTCOME, CANCELLED)
     elif error is not None or (status or 0) >= 500:
@@ -152,7 +153,7 @@ async def run_request(
         if span and from_users and status in (401, 403):  # the first span never ends, so nobody gets it
             _record_refused(scope["method"], route, status, started)
         elif span:
-            _end_request(span, status, error)
+            _end_request(span, status, error, session_id(context))
 
 
 @safe
