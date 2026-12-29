@@ -546,10 +546,12 @@ def _worker_env(cfg: Dict[str, Any], workdir: Path, extra: Dict[str, str]) -> Di
         if name and name in os.environ:
             env[name] = os.environ[name]
     env.update(extra)
+    # A stand-in where CUGA looks for a key of its own. It is not put there when the key of the model that
+    # was named is kept under that very name: the worker's model reads its key from the variable.
+    env.setdefault("OPENAI_API_KEY", "sk-test-not-used")  # pragma: allowlist secret
     env.update(
         {
             "ENV_FILE": str(empty_env_file),
-            "OPENAI_API_KEY": "sk-test-not-used",  # pragma: allowlist secret
             "DYNACONF_POLICY__ENABLED": "true"
             if (cfg.get("policy") or cfg["scenario"] == "approve")
             else "false",
@@ -670,6 +672,25 @@ def format_table(lines_in: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def aggregate_approval(runs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """One line per configuration of the approve scenario: for each figure, the median over the repeats."""
+
+    def over(spread: str, figure: str) -> Optional[float]:
+        return _middle([run[spread][figure] for run in runs])
+
+    return {
+        "config": runs[0]["config"],
+        "cycle_overhead": {
+            "count": runs[0]["cycle_overhead"]["count"],
+            "median": over("cycle_overhead", "median"),
+            "p95": over("cycle_overhead", "p95"),
+        },
+        "resume_to_tool": {"median": over("resume_to_tool", "median")},
+        "model_to_return": {"median": over("model_to_return", "median")},
+        "first_pause_s": _middle([run.get("first_pause_s") for run in runs]),
+    }
+
+
 def format_approval_table(results: List[Dict[str, Any]]) -> str:
     lines = [
         "| observation (chars) | approved steps | overhead per approved step, median (ms) | p95 (ms) | "
@@ -749,7 +770,7 @@ def main() -> None:
             runs.append([run_config(cfg, extra_env) for _ in range(max(1, args.repeat))])
 
     if args.scenario == "approve":
-        print(format_approval_table([repeats[0] for repeats in runs]))
+        print(format_approval_table([aggregate_approval(repeats) for repeats in runs]))
     else:
         print(format_table([aggregate(repeats) for repeats in runs]))
     if not args.no_save:

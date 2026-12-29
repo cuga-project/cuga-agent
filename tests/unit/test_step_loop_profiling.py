@@ -180,6 +180,69 @@ def test_the_table_shows_the_median_of_the_repeats(tools):
     assert "| 4000 |" in rows[3]
 
 
+def _approved(median: float) -> dict:
+    spread = {
+        "count": 3,
+        "total": 3 * median,
+        "mean": median,
+        "median": median,
+        "p95": median * 2,
+        "max": median * 2,
+    }
+    return {
+        "config": {"scenario": "approve", "steps": 3, "size": 200, "policy": True, "saver": "memory"},
+        "cycle_overhead": spread,
+        "resume_to_tool": spread,
+        "model_to_return": spread,
+        "first_pause_s": median * 3,
+    }
+
+
+def test_the_approval_table_shows_the_median_of_the_repeats_as_well(tools, monkeypatch, capsys):
+    """Every repeat ran, and the table showed the first of them."""
+    repeats = iter([_approved(0.001), _approved(0.009), _approved(0.005)])
+    monkeypatch.setattr(tools.measure, "run_config", lambda cfg, extra_env: next(repeats))
+    asked = ["--scenario", "approve", "--sizes", "200", "--repeat", "3", "--no-save"]
+    monkeypatch.setattr(sys, "argv", ["measure_step_loop.py", *asked])
+
+    tools.measure.main()
+
+    rows = capsys.readouterr().out.splitlines()
+    assert len(rows) == 3 and rows[0].count("|") == rows[1].count("|") == rows[2].count("|")
+    assert rows[2].split("|")[1:8] == [" 200 ", " 3 ", " 5.0 ", " 10.0 ", " 5.0 ", " 5.0 ", " 15.0 "]
+    assert next(repeats, None) is None, "all three repeats were run"
+
+
+@pytest.mark.parametrize("kept_in", ["the environment", "a file"])
+def test_a_worker_reads_the_key_that_was_named_also_from_openai_api_key(
+    tools, tmp_path, monkeypatch, kept_in
+):
+    """The worker was given a stand-in in that variable after the key, so its model read the stand-in."""
+    made_up = "made-up-for-a-test"
+    model = {"name": "m", "base_url_env": "THE_BASE", "api_key_env": "OPENAI_API_KEY"}
+    monkeypatch.setenv("THE_BASE", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("THE_KEY", made_up)
+    extra = {}
+    if kept_in == "a file":
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        (tmp_path / "env").write_text(f"OPENAI_API_KEY={made_up}\n")
+        extra = tools.measure._read_env_file(str(tmp_path / "env"), ["THE_BASE", "OPENAI_API_KEY"])
+    else:
+        monkeypatch.setenv("OPENAI_API_KEY", made_up)
+
+    env = tools.measure._worker_env({"scenario": "run", "policy": False, "model": model}, tmp_path, extra)
+    other = tools.measure._worker_env(
+        {"scenario": "run", "policy": False, "model": {**model, "api_key_env": "THE_KEY"}}, tmp_path, {}
+    )
+    scripted = tools.measure._worker_env({"scenario": "run", "policy": False, "model": None}, tmp_path, {})
+
+    assert (env["OPENAI_API_KEY"], env["THE_BASE"]) == (made_up, "http://127.0.0.1:9/v1")
+    # A key under a name of its own, and a run with no model, leave the stand-in where CUGA looks for a key.
+    stand_in = scripted["OPENAI_API_KEY"]
+    assert stand_in not in ("", made_up)
+    assert (other["THE_KEY"], other["OPENAI_API_KEY"]) == (made_up, stand_in)
+
+
 @pytest.mark.slow
 def test_a_two_step_run_against_the_sdk_reports_two_steps(tools):
     """The worker builds a real ``CugaAgent`` in a subprocess. No model provider is contacted."""
