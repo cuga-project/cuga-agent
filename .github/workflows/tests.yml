@@ -75,7 +75,9 @@ jobs:
     name: Unit (tests/)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 25, not 20: the job took 17 of its 20 minutes on its last runs, and the tests of
+    # tests/unit/computer_use add a little over two.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
