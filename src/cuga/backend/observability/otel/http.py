@@ -114,7 +114,7 @@ def _end_request(span: Any, status: int | None, error: BaseException | None, ses
 
 @safe
 def _is_trusted(scope: dict[str, Any], status: int | None) -> bool:
-    """Whether the IDs of the sender count: the login has passed or is off, or the route answered without one."""
+    """Whether the IDs of the sender count: the request succeeded, or its login has passed or is off."""
     if status in (401, 403):
         return False
     if status is not None and status < 400:

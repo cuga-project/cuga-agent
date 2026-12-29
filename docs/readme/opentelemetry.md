@@ -68,9 +68,9 @@ Known limit: in the SDK, the user can answer an approval request with a new mess
 
 ### Requests that the server refuses
 
-A request that the server answers with 401 or 403 is one span in a trace of its own, with the method, the route and the status. CUGA records none of the IDs that the sender chose: no trace ID, session ID or conversation ID.
+A request to `/stream`, `/run` or `/extension/agent_query` that fails before its login has passed is one span in a trace of its own, with the method, the route and the status. CUGA records none of the IDs that the sender chose: no trace ID, session ID or conversation ID.
 
-- This applies to the requests that CUGA records: `POST` to `/stream`, `/run`, `/extension/agent_query` and A2A.
+- That is each answer 401 or 403, and also an error of the login check, such as a 503 when the identity provider is not configured. An error 5xx has the status ERROR. A request that fails after its login has passed stays in the trace of the caller.
 - When your application already records the request, CUGA adds no span for a refused request either. The span of your application is as its instrumentation writes it, also with the sender's trace ID.
 - When your application instruments an HTTP client, and the login check makes a request, the span of that library has the sender's trace ID.
 
@@ -105,7 +105,7 @@ An MCP server that CUGA calls receives the trace ID, also an external one: the M
 
 The library also sends the whole OpenTelemetry baggage of the active context:
 
-- **In the SDK,** that is the baggage that your application sets, such as `session.id` or `user.id`. Every MCP server receives all of it, also an external one. Put nothing private in it.
+- **In the SDK,** that is the baggage that your application sets, such as `session.id` or `user.id`. Every MCP server that your process calls directly receives all of it, also an external one. MCP servers behind the registry do not. Put nothing private in it.
 - **On the server,** CUGA reads only `session.id` from the caller's baggage and does not pass the baggage on. If your application instruments the server, that instrumentation can take over the caller's baggage, and then the rule for the SDK applies.
 
 ## What is not recorded
@@ -115,7 +115,8 @@ The library also sends the whole OpenTelemetry baggage of the active context:
 - The ID of a model's response (`gen_ai.response.id`) when an OpenAI chat completion is streamed: `langchain-openai` does not pass it on. Without streaming, it is recorded.
 - Shell and file tools that run inside an execd sandbox. Code in it is recorded, with the tools that it calls below it (tested with `execd` 1.3.1 on one machine, without a `sandbox-api` in front of it).
 - Model calls that do not go through a LangChain chat model.
-- A tool error that the tool returns as ordinary text: that call looks successful. An external sub-agent (A2A or ACP) that fails is such a case.
+- A tool error that the tool returns as ordinary text: that call looks successful. Two cases of external sub-agents: an A2A agent returns a task with the state `failed`, or an ACP agent fails. An HTTP or JSON-RPC error of an A2A agent is recorded as an error.
+- The second call, when a tool calls itself while policies are off and the agent has no hooks. It is not counted either.
 
 In an execd sandbox, a tool call that a hook blocks makes the code run an error when the code does not catch it. The tool call itself is `blocked`.
 
