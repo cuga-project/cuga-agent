@@ -991,6 +991,29 @@ async def test_the_program_is_gone_when_a_session_could_not_be_opened():
 
 
 @needs_a_terminal
+async def test_a_start_that_is_cancelled_leaves_neither_end_of_its_terminal_open(monkeypatch):
+    """The call is cancelled while the program is being started. The session holds nothing yet, so closing
+    it hangs up nothing: the terminal's own end stayed open, one more for every start that was cancelled."""
+    import pty
+
+    ends, openpty = [], pty.openpty
+    monkeypatch.setattr(pty, "openpty", lambda: ends.append(openpty()) or ends[-1])
+    environment = TerminalEnvironment([sys.executable, "-c", "import time; time.sleep(60)"])
+    opening = asyncio.ensure_future(environment.open())
+    await asyncio.sleep(0)  # the program is being started, and the call waits to be told that it runs
+    assert not opening.done() and environment._process is None  # noqa: SLF001 - nothing is held yet
+
+    opening.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    await environment.close()
+
+    for end in ends[0]:
+        with pytest.raises(OSError):
+            os.fstat(end)
+
+
+@needs_a_terminal
 async def test_a_layout_is_data_and_another_application_gets_another_one():
     """A program that lays out its one screen differently: the title on the second row, no name of the screen,
     a field with an arrow, and its message at the top."""
@@ -1267,6 +1290,24 @@ async def test_where_the_cursor_stands_outside_every_field_it_can_be_typed_into(
     assert (typed.elements[-1].name, typed.elements[-1].value) == ("the cursor", "Your name: Dana")
     assert after.body.splitlines() == ["Your name: Dana", "Hello, Dana.", "Again?"]
     assert (after.elements[-1].name, after.elements[-1].value) == ("the cursor", "Again?")
+
+
+@needs_a_terminal
+async def test_an_empty_text_that_is_typed_where_the_cursor_stands_sends_nothing_and_shows_the_screen_as_it_is():
+    """To type nothing is no failure. It ended in an error of this code after nothing had been sent, and
+    whoever took the action was told that its outcome is not known."""
+    environment = says_what_it_gets()
+    first = await environment.open()
+    try:
+        after = await environment.act(
+            Action("type", {"element": first.elements[-1].id, "text": ""}), expected_version=first.version
+        )
+    finally:
+        await environment.close()
+
+    assert first.elements[-1].role == "cursor"
+    assert after.body == first.body == "ready", "the program got nothing"
+    assert (after.version, after.digest) == (first.version, first.digest)
 
 
 def test_typing_where_the_cursor_stands_is_a_change_and_typing_into_a_field_is_not():
@@ -2359,6 +2400,25 @@ def test_more_of_the_same_lines_is_another_screen():
     assert more.version == first.version + 1 and more.digest != first.digest
 
 
+def test_a_cursor_that_holds_something_else_on_the_same_rows_is_another_screen():
+    """Row for row the screen is what it was, and what the cursor holds is read from where the cursor stands.
+    Told as the same screen, a text that was chosen for the end of a line was typed into the middle of it."""
+    environment = TerminalEnvironment(["no program"], layout=Layout.plain())
+
+    def read(written: str) -> Any:
+        environment._grid.feed(written)  # noqa: SLF001
+        environment._drawn = environment._drawing()  # noqa: SLF001
+        return environment._snapshot(stable=True)  # noqa: SLF001
+
+    first = read("alpha\r\nbeta")
+    moved = read("\x1b[1;3H")
+    stays = read("")
+
+    assert (first.elements[-1].value, moved.elements[-1].value) == ("beta", "al") and moved.body == first.body
+    assert moved.version == first.version + 1 and moved.digest != first.digest
+    assert (stays.version, stays.digest) == (moved.version, moved.digest), "read again where it stands"
+
+
 # Counts what it is sent until an exclamation mark comes, and says how much it was.
 COUNTS = """
 import os, time, tty
@@ -2442,6 +2502,66 @@ async def test_a_line_longer_than_the_terminal_holds_is_refused_where_a_program_
         await environment.close()
 
     assert entered.body.splitlines()[-1] == f"got {most + 1}", "the longest line arrives whole, with its end"
+
+
+@needs_a_terminal
+async def test_a_text_that_follows_a_text_is_refused_where_the_two_make_a_line_longer_than_the_terminal_holds():
+    """Typed with no key between them, two texts are one line. Each of the two was held against what a line
+    holds by itself: a long text that was typed in two parts was cut, or never handed on, without a word."""
+    from cuga.backend.computer_use.terminal import longest_line
+
+    environment = TerminalEnvironment([sys.executable, "-c", READS_LINES], layout=Layout.plain())
+    first = await environment.open()
+    try:
+        most = longest_line(environment._fd)  # noqa: SLF001 - what this system's terminals hold
+        half = most // 2
+        typed = await keyed(environment, first, "x" * half)
+        with pytest.raises(InvalidAction, match=f"at most {most} bytes .* after {half} that were typed"):
+            await keyed(environment, typed, "y" * (most - half + 1))
+        typed = await keyed(environment, typed, "y" * (most - half))
+        entered = await environment.act(Action("press", {"key": "enter"}), expected_version=typed.version)
+        await keyed(environment, entered, "z" * most)  # a key was pressed: what is typed now is another line
+    finally:
+        await environment.close()
+
+    assert entered.body.splitlines()[-1] == f"got {most + 1}", "the two that fit arrive whole, with the end"
+
+
+# Takes one key by itself, as a menu does, and then reads a whole line and leaves its editing to the terminal.
+TAKES_A_KEY_AND_THEN_A_LINE = """
+import sys, termios, time, tty
+before = termios.tcgetattr(0)
+tty.setraw(0)
+sys.stdout.write("key? ")
+sys.stdout.flush()
+key = sys.stdin.read(1)
+termios.tcsetattr(0, termios.TCSADRAIN, before)
+print()
+print("line? ", end="", flush=True)
+line = sys.stdin.readline()
+print("got", key, len(line), flush=True)
+time.sleep(60)
+"""
+
+
+@needs_a_terminal
+async def test_what_was_typed_while_a_program_read_its_keys_itself_is_no_part_of_the_line_it_reads_later():
+    from cuga.backend.computer_use.terminal import longest_line
+
+    environment = TerminalEnvironment(
+        [sys.executable, "-c", TAKES_A_KEY_AND_THEN_A_LINE], layout=Layout.plain()
+    )
+    first = await environment.open()
+    try:
+        asked = await keyed(environment, first, "n")
+        most = longest_line(environment._fd)  # noqa: SLF001
+        typed = await keyed(environment, asked, "x" * most)
+        entered = await environment.act(Action("press", {"key": "enter"}), expected_version=typed.version)
+    finally:
+        await environment.close()
+
+    assert most is not None and asked.elements[-1].value == "line?"
+    assert entered.body.splitlines()[-1] == f"got n {most + 1}", "the line is whole, and the key is not in it"
 
 
 @needs_a_terminal

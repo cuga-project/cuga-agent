@@ -429,7 +429,7 @@ the system libraries that CUGA's `Dockerfile.ubi` lists for it.
 | `Messages: The program has ended.` | Nothing is wrong: the program on the terminal was left, or ended by itself. An exit status that is not 0, or the signal that ended it, is told with it. The next action starts it anew |
 | `... lines have scrolled off the screen since the last action, and the first ... of them are not shown` | The answer was longer than the agent is told at once. It reads the end of it. Ask the program for less at a time |
 | `the program ended before it showed a screen, with exit status ...` in the log `cuga.computer_use` | The `command` of the site did not start the program. What the program said last stands after it |
-| `the program reads whole lines, and a line holds at most ... bytes on this system` | A text that the terminal would cut, or never hand on. Nothing of it was sent |
+| `the program reads whole lines, and a line holds at most ... bytes on this system` | A text that the terminal would cut, or never hand on: by itself, or after what was typed at the cursor since the last key. Nothing of it was sent |
 | `Executable doesn't exist at ...` or `Chromium distribution 'chrome' is not found` in the log `cuga.computer_use` | The site asks for a browser that is not installed: one with a window, or the installed Chrome. See [In CUGA's container image](#in-cugas-container-image) |
 
 ## Read on

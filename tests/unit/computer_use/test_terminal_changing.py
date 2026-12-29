@@ -443,6 +443,47 @@ async def test_a_clock_in_the_status_row_is_no_part_of_the_screen_and_does_not_h
         await environment.close()
 
 
+# Says how far it has come in the line where its cursor stands, as a program does that copies or loads: the
+# line is written anew from its beginning, and the cursor rests at its end. Asked to, it says more in that
+# line than a row holds.
+COUNTS_AT_ITS_CURSOR = r"""
+import os, select, sys, tty
+tty.setraw(0)
+said = b"\x1b[2;1Hcopied %04d" + b" and it goes on" * int(sys.argv[1])
+os.write(1, b"\x1b[2J\x1b[Hcopying" + said % 0)
+count = 0
+while not select.select([0], [], [], 0.15)[0]:
+    count += 1
+    os.write(1, said % count)
+"""
+
+
+@needs_a_terminal
+@pytest.mark.parametrize(
+    "more", [0, 6], ids=["in the row of the clock", "in a row that its line runs on into"]
+)
+async def test_a_clock_that_the_cursor_stands_after_is_the_same_screen_as_well(more):
+    # What the cursor holds is read from the line of the clock there, and goes on with it: from the first
+    # reading on which the clock is known, as every row of a clock.
+    counts = [sys.executable, "-c", COUNTS_AT_ITS_CURSOR, str(more)]
+    environment = TerminalEnvironment(counts, layout=Layout.plain())
+    try:
+        shown = await environment.open()
+        held = shown.elements[-1]
+        assert (held.role, held.value[:7]) == ("cursor", "copied ") and not shown.changing
+
+        await asyncio.sleep(1.0)  # the clock goes on six times, and nobody reads the screen meanwhile
+        known = await environment.observe()
+        later = await once(environment, lambda seen: seen.elements[-1].value != known.elements[-1].value)
+
+        assert known.changing and known.elements[-1].value != held.value
+        assert later.elements[-1].value != known.elements[-1].value
+        assert (known.version, known.digest) == (shown.version, shown.digest)
+        assert (later.version, later.digest) == (shown.version, shown.digest)
+    finally:
+        await environment.close()
+
+
 @needs_a_terminal
 async def test_a_place_to_type_in_is_never_taken_for_a_clock():
     amount = "Amount: \x1b[4m{n:<6}\x1b[0m"

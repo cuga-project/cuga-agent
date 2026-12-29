@@ -278,7 +278,8 @@ tried again as a refused sign-on is.
 the terminal holds a line of so many bytes and no more: 1,023 on one system and 4,095 on another,
 both measured. A longer line is never handed on by the first, and is cut and handed on by the
 second. A command that is cut is another command, so a text that cannot fit is refused, and
-nothing of it is sent. A program that reads its keys itself, as every program that draws its
+nothing of it is sent: by itself, or after what was typed at the cursor since the last key, which
+stands in the same line. A program that reads its keys itself, as every program that draws its
 screen does, has no such limit.
 
 Nor does a terminal tell why a row was written. A screen with a clock is written to again and
@@ -591,8 +592,12 @@ the editor, nor the pager, nor the database's command line.
   placing the cursor in the next row, and not by letting the terminal wrap it, gives two lines.
   The command lines of the database and of the two shells that were looked at let the terminal
   wrap.
-- **Lines typed one after the other into one line of a terminal that edits the line** are not
-  added up: only a single text that cannot fit is refused.
+- **Texts typed one after the other into one line of a terminal that edits the line** are added up
+  from the last key on. The keys that take from a line are not followed, since which keys those are
+  is the program's to say: any key begins the count anew, and after one it can be too low.
+- **A cursor that moved between two places with the same words before it,** as the first column of
+  two lines of an editor, is the same screen: no reading tells where the cursor stands. What was
+  chosen or approved before such a move is taken at the new place.
 - **What has left the screen is kept since the last action only,** and on the ordinary screen
   only. A reading tells 3,000 characters of it, the newest, and says how many lines it leaves out.
 - **A terminal that sends key by key.** One that sends a whole screen at once is another kind of

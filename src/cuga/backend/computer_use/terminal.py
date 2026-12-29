@@ -910,9 +910,13 @@ class TerminalEnvironment:
         self._by_itself = WrittenAnew()
         self._answering = False  # a key was sent, and the screen has not settled after it yet
         self._drawn = self._drawing()  # the screen after all that was read
-        # The last reading: what names its screen and its elements, and how each row stood.
-        self._read_as: Optional[Tuple[Any, Any]] = None
+        # The last reading: what names its screen and its elements, how each row stood, and what its
+        # cursor held.
+        self._read_as: Optional[Tuple[Any, Any, Any]] = None
         self._boxes: Dict[str, _Box] = {}
+        # How many bytes of text were typed since the last key, to a program that reads whole lines: they
+        # stand in the line that its terminal holds for it.
+        self._line = 0
         self._typed_secrets: set = set()
         self.was_opened = False
         self.sent: List[Action] = []
@@ -957,6 +961,11 @@ class TerminalEnvironment:
         except OSError as exc:
             os.close(fd)
             raise EnvironmentFailure(f"the program could not be started: {type(exc).__name__}") from exc
+        except BaseException:
+            # Cancelled while the program was being started, as a rule. The session does not hold this end
+            # of the terminal yet, so closing the session would not find it: it is closed here.
+            os.close(fd)
+            raise
         finally:
             os.close(program_side)
         self._fd = fd
@@ -1140,6 +1149,15 @@ class TerminalEnvironment:
         """
         self._by_itself.sent()
         data = keys.encode("utf-8")
+        # Text that follows text stands in one line, where the terminal holds the line for its program: how
+        # much of it was typed is counted. A key begins the count anew, since which keys end a line and
+        # which take from it is the program's to say. So does what goes to a program that reads its keys
+        # itself: no line is held for that one.
+        counted = longest_line(self._fd) is not None and not any(
+            ord(char) < 32 or char == "\x7f" for char in keys
+        )
+        if not counted:
+            self._line = 0
         sent, since = 0, time.monotonic()
         while sent < len(data):
             took = 0
@@ -1152,6 +1170,8 @@ class TerminalEnvironment:
                 pass
             if took:
                 sent, since = sent + took, time.monotonic()
+                if counted:
+                    self._line += took
                 continue
             part = f"the program took {sent} of the {len(data)} bytes that were typed"
             if self._ended or self._fd is None:
@@ -1308,7 +1328,17 @@ class TerminalEnvironment:
                 f"the text has {size}, and nothing was sent"
             )
         if element.role == "cursor":
-            return lambda: self._send(text) if text else self._snapshot(stable=self._is_quiet())
+            if most is not None and self._line + size > most:
+                # It would go on the line that was typed here since the last key, and the two together
+                # would be cut as one long text is.
+                raise InvalidAction(
+                    f"the program reads whole lines, and a line holds at most {most} bytes on this system: "
+                    f"the text has {size} after {self._line} that were typed since the last key, "
+                    "and nothing was sent"
+                )
+            # With nothing to type nothing is sent, and the screen is read as it is. What this gives back is
+            # awaited by whoever takes the action, and a screen that is read already cannot be awaited.
+            return lambda: self._send(text) if text else self.observe()
         return lambda: self._fill(element, text)
 
     def _key(self, name: str) -> str:
@@ -1465,6 +1495,7 @@ class TerminalEnvironment:
         in_a_field = any(
             b.row == at_row and b.first <= grid.column <= b.last + 1 for b in self._boxes.values()
         )
+        its_line = range(0)  # the rows of the line that the cursor stands in, where it is an element
         if grid.cursor_shown and at_row not in special and not in_a_field and not ended:
             # Its line may have run on from the rows above it, also from rows that have left the screen.
             begins = at_row
@@ -1474,6 +1505,7 @@ class TerminalEnvironment:
             before += "".join(cell.char for cell in grid.cells[at_row][: grid.column])
             identity = f"e{len(numbered) + 1}"
             numbered.append(Element(identity, "cursor", CURSOR, _held(shown(before.strip())), True))
+            its_line = range(begins, at_row + 1)
         messages = tuple(told for told in (shown(said), told_of_what_left, ended) if told)
         text = "\n".join(body)
         digest = content_digest(shown(title.strip()), address, numbered, messages, text)
@@ -1486,6 +1518,10 @@ class TerminalEnvironment:
         going: Set[int] = {row for row in range(self._rows) if self._goes(row)}
         # How much has left the screen is part of it: more of the same lines is more, and no clock.
         named = (address, tuple((e.id, e.role, e.name, e.editable) for e in numbered), above + grid.dropped)
+        # What the cursor holds is read from where the cursor stands: after a key that only moved the
+        # cursor every row is as it was, and what is typed goes elsewhere. So it has to be as it was too.
+        # Not where its line is one that the program writes anew by itself: there it goes on with the clock.
+        holds = numbered[-1].value if its_line else None
         same = (
             not ended  # the last screen is a screen of its own, whatever stands on it
             and self._read_as is not None
@@ -1493,11 +1529,12 @@ class TerminalEnvironment:
             and all(
                 was == now for row, (was, now) in enumerate(zip(self._read_as[1], rows)) if row not in going
             )
+            and (self._read_as[2] == holds or not going.isdisjoint(its_line))
         )
         if not same and digest != self._digest:
             self._version += 1
             self._digest = digest
-        self._read_as = (named, rows)
+        self._read_as = (named, rows, holds)
         return make_observation(
             version=self._version,
             stable=stable,
