@@ -54,13 +54,19 @@ _TYPE_WORDS = frozenset(
 )
 _NAMED_VALUE = re.compile(
     rf"""(?<![A-Za-z0-9_\-])(?P<name>{_NAME}\\*["']?\s*"""
-    rf"""(?::[ \t]*(?P<type>{_TYPE})[ \t]*=(?!=)[ \t]*|={{1,2}}\s*|:\s*))"""
+    rf"""(?::[ \t]*(?P<type>{_TYPE})[ \t]*=(?!=)[ \t]*|:?={{1,2}}\s*|:\s*))"""
     r'''(?P<value>(?P<triple>"{3}|'{3})(?:(?!(?P=triple))[\s\S])*+(?:(?P=triple)|\Z)'''
     r'''|[rbfu]{0,2}"(?:[^"\\]|\\[\s\S])*+(?:"|\\?\Z)|[rbfu]{0,2}'(?:[^'\\]|\\[\s\S])*+(?:'|\\?\Z)'''
     r'''|(?P<escaped>\\++["'])(?:(?!(?P=escaped))(?:[^\\]|\\++(?:[^\\]|\Z)))*+(?:(?P=escaped)|\Z)'''
     rf"""|{_object(5)}"""
     r"""|(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+)""",
     re.IGNORECASE,
+)
+# An argument in the prompt of the review before a run: "login(api_key=) -> 'x' + y  [note]" (reflection/write_args.py).
+# The value is any expression on one line, and can be cut inside a string: so all of the line goes.
+_ARGUMENT = re.compile(
+    rf"(?<![A-Za-z0-9_\-])({_NAME}=\) -> )(?!(?:None|True|False)(?:  \[|$))[^\r\n]+",
+    re.IGNORECASE | re.MULTILINE,
 )
 # A header in text. A cookie holds several values, so all of the line goes; ``\\n`` ends it too, in JSON text.
 _COOKIE = re.compile(
@@ -100,6 +106,8 @@ def redact_text(text: str) -> str:
     text = _COOKIE.sub(rf"\g<1>{REDACTED}", text)
     text = _BEARER.sub(rf"\g<1>{REDACTED}", text)
     text = _BEARER_HEADER.sub(rf"\g<1>{REDACTED}", text)
+    if "=) -> " in text:
+        text = _ARGUMENT.sub(rf"\g<1>{REDACTED}", text)
     return _NAMED_VALUE.sub(_hide_value, text)
 
 

@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from cuga.backend.cuga_graph.nodes.cuga_lite.reflection.write_args import describe_write_arguments
 from cuga.backend.observability.otel import redaction
 from cuga.backend.observability.otel.redaction import (
     MAX_WORK,
@@ -110,6 +111,56 @@ def test_other_text_stays(text):
     assert redact_text(text) == text
 
 
+LONG = "SECRET" * 100
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "login(api_key='SECRET')",
+        "key = 'SECRET'\nlogin(api_key=key, dbPassword=key)",
+        "client.auth.login(api_key='SEC' + 'RET')",
+        "login(password=\"it's SECRET\")",
+        "login(password='a \"SECRET\" and it\\'s SECRET')",
+        "login(password=f'{user} SECRET')",
+        "login(password='{} SECRET'.format(user))",
+        "login(password=f'{user}\\n SECRET')",
+        "login(password=str(user, 'SECRET'))",
+        "login(password=user or ('x', 'SECRET'))",
+        "login(credentials={'user': 'SECRET', 'pin': ['SECRET']})",
+        "login(token=[c for c in ('SECRET', user)])",
+        "login(body={'user': 'u', 'password': 'SECRET'})",
+        "login(body={'a': [{'b': {'api_key': 'SECRET'}}]})",
+        "extra = {'api_key': 'SECRET'}\nlogin(**extra)",
+        "login(**{'api_key': 'SECRET'})",
+        "login({'api_key': 'SECRET'})",
+        "login(Login(api_key='SECRET'))",
+        "login((api_key := 'SECRET'))",
+        f"login(api_key='{LONG}')",
+        f"login(api_key=user + '{LONG}')",
+        # The first value is cut inside a string: its quote must not pair with the one of the next value.
+        f"login(body={{'user': user, 'password': '{LONG}'}}); login(api_key='SECRET')",
+        "def helper(user):\n    login(api_key='SECRET')\nhelper('u')",
+    ],
+)
+def test_credentials_in_the_arguments_that_the_review_sees(code):
+    rows = describe_write_arguments(code)
+    assert "SECRET" in rows and "=) -> " in rows, rows
+    hidden = clean(rows)
+    assert "SECRET" not in hidden and "SEC'" not in hidden and "***" in hidden, hidden
+    assert str(clean(str(hidden))) == hidden
+
+
+def test_the_other_arguments_that_the_review_sees_stay():
+    code = "post(name='Bob', page_token='p', api_key='SECRET', secret=None, text='x')\nsend(to='Al')"
+    assert clean(describe_write_arguments(code)) == (
+        "post(name=) -> 'Bob'\npost(page_token=) -> 'p'\npost(api_key=) -> ***\npost(secret=) -> None\n"
+        "post(text=) -> 'x'\nsend(to=) -> 'Al'"
+    )
+    for text in ("f(name=) -> 'Bob'", "def f(token) -> 'str'", "def f(token=None) -> str: ..."):
+        assert redact_text(text) == text
+
+
 def test_cleaning_large_values_twice_changes_nothing():
     message = {"role": "user", "parts": [{"type": "text", "content": "password=x " * MAX_WORK}]}
     schema = [{"parameters": {"properties": {"password": {"type": "string"}}}}]
@@ -148,6 +199,11 @@ def test_long_text_is_redacted_in_linear_time():
         "\\",
         "cookie:",
         "cookie: ",
+        "api_key=) -> ",
+        "api_key=) -> \n",
+        "api_key=) -> '\n",
+        "api_key=) -> '''",
+        "=) -> ",
     )
     parts += ('credentials:{', 'credentials:{"a":', "secret:[", "secret:{'")
     for part in parts:
