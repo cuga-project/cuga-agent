@@ -161,7 +161,7 @@ def test_which_agent_answered(collector, run_cuga, registry, service_name):
     spans = read_spans(collector.requests("traces", service_name))
     agents = {}
     for span in filter(is_agent, spans):
-        names = ("gen_ai.agent.name", "cuga.agent.id", "cuga.agent.config.version")
+        names = ("gen_ai.agent.name", "cuga.agent.id", "gen_ai.agent.version")
         found = (span["name"], *(span["attributes"].get(name) for name in names))
         agents.setdefault(span["traceId"], []).append(found)
 
@@ -219,7 +219,7 @@ def test_a_turn_whose_reader_stops_at_the_answer_is_complete(
     spans = _wait_for(collector, service_name, f"POST {path}", "invoke_agent")
     assert _path(spans, "invoke_agent") == ["invoke_agent", f"POST {path}"]
     (run,) = [json.dumps(span) for span in spans if span["name"] == "invoke_agent"]
-    assert "cuga.cancelled" not in run and "There are 50 accounts" in run, run
+    assert "cancelled" not in run and "There are 50 accounts" in run, run
 
 
 @pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])

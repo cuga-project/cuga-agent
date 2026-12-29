@@ -45,6 +45,10 @@ _MAX_ERROR_LENGTH = 100_000  # a longer JSON result is data, and is not parsed t
 # CUGA's own words for a failure without an exception: a tool that returned an error, a code block that did not end.
 _TOOL_ERROR, _AGENT_ERROR = "tool_error", "agent_error"
 _FAILURES = frozenset({_TOOL_ERROR, _AGENT_ERROR, "timeout", "budget", "unfinished"})
+# The values of cuga.outcome.
+CANCELLED = "cancelled"  # stopped, or the client left before the answer: not an error
+PAUSED = "paused"  # it waits for the user: not an error
+UNKNOWN = "unknown"  # nobody reported the end: the duration of the span is not that of the call
 _DURATION_BUCKETS = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
 _TOKEN_BUCKETS = [4**n for n in range(14)]  # 1, 4, 16 ... 67108864
 
@@ -195,7 +199,7 @@ def is_cancelled(error: Any) -> bool:
 def _settle_unfinished(run: Run, error: Any) -> None:
     """LangChain reports no end for some calls, for example a model call that is cancelled.
 
-    When the run around such a call is cancelled, or the agent run ends, its span ends too, marked as "end not known":
+    When the run around such a call is cancelled, or the agent run ends, its span ends too, with the outcome "unknown":
     without a duration, a status or token counts, and a later report changes nothing. In any other run, hand the
     call to the next run outside, because it may still be working.
     """
@@ -205,7 +209,7 @@ def _settle_unfinished(run: Run, error: Any) -> None:
     for child in unfinished:
         if is_cancelled(error) or run.kind == "agent":
             child.ended = True
-            child.span.set_attribute(semconv.CUGA_END_UNKNOWN, True)
+            child.span.set_attribute(semconv.CUGA_OUTCOME, UNKNOWN)
             child.span.end()
             _settle_unfinished(child, asyncio.CancelledError())
         elif run.parent:
@@ -233,11 +237,11 @@ def end_run(run: Run, error: BaseException | str | None = None, message: Any = N
 def _set_outcome(run: Run, error: BaseException | str | None, message: Any) -> BaseException | str | None:
     """Set the status, and return the failure if there is one."""
     if is_cancelled(error):
-        run.span.set_attribute(semconv.CUGA_CANCELLED, True)
+        run.span.set_attribute(semconv.CUGA_OUTCOME, CANCELLED)
         return None
     if isinstance(error, BaseException) and _is_pause(error):
         if run.kind in ("tool", "code"):
-            run.span.set_attribute(semconv.CUGA_TOOL_PAUSED, True)
+            run.span.set_attribute(semconv.CUGA_OUTCOME, PAUSED)
         return None
     failure = error if run.failure is None else run.failure
     if failure is not None:
@@ -428,7 +432,7 @@ def _set_agent(run: Run) -> None:
         run.span.update_name(f"invoke_agent {run.agent_name}")
         run.span.set_attribute(semconv.GEN_AI_AGENT_NAME, run.agent_name)
     if run.config_version:
-        run.span.set_attribute(semconv.CUGA_AGENT_CONFIG_VERSION, run.config_version)
+        run.span.set_attribute(semconv.GEN_AI_AGENT_VERSION, run.config_version)
 
 
 def _user_turn(message: Any) -> Any:

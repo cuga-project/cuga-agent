@@ -276,8 +276,8 @@ async def cancel():
     await asyncio.gather(task, return_exceptions=True)
 traced(cancel())
 for name in ("invoke_agent", "cuga.node call_model"):
-    assert one(name).attributes["cuga.cancelled"] is True, name
-assert one("chat m").attributes["cuga.end_unknown"] is True  # LangChain does not report its end
+    assert one(name).attributes["cuga.outcome"] == "cancelled", name
+assert one("chat m").attributes["cuga.outcome"] == "unknown"  # LangChain does not report its end
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 """
     )
@@ -306,7 +306,7 @@ async def main():
     await asyncio.gather(pull, return_exceptions=True)
     run = one("invoke_agent")  # ended, although the model call still runs
     assert not tasks[0].done()
-    assert run.attributes["cuga.cancelled"] is True and run.status.status_code.name == "UNSET", run.to_json()
+    assert run.attributes["cuga.outcome"] == "cancelled" and run.status.status_code.name == "UNSET", run.to_json()
     release.set()
     await asyncio.gather(*tasks, return_exceptions=True)
 asyncio.run(main())
@@ -326,12 +326,12 @@ with hooks.agent_run("cuga.invoke", "x", "t") as outer:
 assert agents() == [("invoke_agent", None)], agents()
 
 # Cancelled is a fact, not a word in the text of an error.
-for kind, status, cancelled in ((str, "ERROR", None), (hooks.Cancelled, "UNSET", True)):
+for kind, status, cancelled in ((str, "ERROR", False), (hooks.Cancelled, "UNSET", True)):
     memory.clear()
     with hooks.agent_run("cuga.invoke", "x", "t") as run:
         run.end(error=kind("cancelled by the policy"))
     (run,) = recorded()
-    assert (run.status.status_code.name, run.attributes.get("cuga.cancelled")) == (status, cancelled)
+    assert (run.status.status_code.name, run.attributes.get("cuga.outcome") == "cancelled") == (status, cancelled)
 
 # The last call says whether the run failed.
 for errors, status in ((("SECRET", None), "UNSET"), ((None, "SECRET"), "ERROR")):
@@ -418,7 +418,7 @@ async def main():
     await updates.__anext__()
     await asyncio.create_task(updates.aclose())
     run = one("invoke_agent")
-    assert closed[-1] == run.context.span_id and run.attributes["cuga.cancelled"] is True
+    assert closed[-1] == run.context.span_id and run.attributes["cuga.outcome"] == "cancelled"
     assert run.status.status_code.name == "UNSET"
 
     # An error reaches the client as an event.
@@ -447,7 +447,7 @@ async def main():
                 await asyncio.sleep(0)  # after a break, the event loop closes the generator
             run = one("invoke_agent")
             assert (run.status.status_code.name, run.attributes.get("error.type")) == expected, (last, how)
-            assert "cuga.cancelled" not in run.attributes, (last, how)
+            assert run.attributes.get("cuga.outcome") != "cancelled", (last, how)
 
     # In the WXO format an event has no name for the client. A pause is not an answer, and an error is an error.
     global output_format
@@ -495,7 +495,7 @@ async def main():
     events[:] = [("Stopped", "x")]
     async for _ in stream("x"):
         pass
-    assert one("invoke_agent").attributes["cuga.cancelled"] is True
+    assert one("invoke_agent").attributes["cuga.outcome"] == "cancelled"
 
 asyncio.run(main())
 """,
@@ -584,7 +584,7 @@ async def run(*args, **kwargs):
 
 def seen():
     result = sorted(
-        (s.name, *(s.attributes.get(k) for k in ("gen_ai.agent.name", "cuga.agent.id", "cuga.agent.config.version")))
+        (s.name, *(s.attributes.get(k) for k in ("gen_ai.agent.name", "cuga.agent.id", "gen_ai.agent.version")))
         for s in recorded() if s.name.startswith("invoke_agent")
     )
     memory.clear()

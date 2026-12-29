@@ -18,6 +18,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.facade import get_tracer
 from cuga.backend.observability.otel.spans import (
+    CANCELLED,
     ERROR_TYPE,
     error_name,
     is_cancelled,
@@ -80,7 +81,7 @@ def _open_request(scope: dict[str, Any], route: str, trust_state: bool) -> Any:
 @safe
 def _end_request(span: Any, status: int | None, error: BaseException | None) -> None:
     if is_cancelled(error):
-        span.set_attribute(semconv.CUGA_CANCELLED, True)
+        span.set_attribute(semconv.CUGA_OUTCOME, CANCELLED)
     elif error is not None or (status or 0) >= 500:
         span.set_attribute(ERROR_TYPE, str(status) if error is None else error_name(error))
         span.set_status(Status(StatusCode.ERROR))

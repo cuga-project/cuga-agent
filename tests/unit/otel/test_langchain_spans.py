@@ -265,8 +265,8 @@ async def main():
 
 asyncio.run(main())
 step, chat = one("cuga.node step"), one("chat c")
-assert step.attributes["cuga.cancelled"] is True and step.status.status_code.name == "UNSET"
-assert chat.attributes["cuga.end_unknown"] is True and "cuga.cancelled" not in chat.attributes
+assert step.attributes["cuga.outcome"] == "cancelled" and step.status.status_code.name == "UNSET"
+assert chat.attributes["cuga.outcome"] == "unknown"
 """
     )
 
@@ -354,7 +354,7 @@ async def main():
 asyncio.run(main())
 for name in ("chat timeout", "chat background"):
     attributes = one(name).attributes
-    assert attributes["cuga.end_unknown"] is True and "cuga.cancelled" not in attributes, name
+    assert attributes["cuga.outcome"] == "unknown", name
     assert "gen_ai.usage.output_tokens" not in attributes
 assert not points("gen_ai.client.inference.duration") and not points("gen_ai.client.inference.operation.output_tokens")
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
@@ -387,7 +387,7 @@ async def main():
 asyncio.run(main())
 assert tree()["chat inner"] == "execute_tool asks"
 for name in ("chat inner", "execute_tool asks"):
-    assert one(name).attributes["cuga.end_unknown"] is True, name
+    assert one(name).attributes["cuga.outcome"] == "unknown", name
 """
     )
 

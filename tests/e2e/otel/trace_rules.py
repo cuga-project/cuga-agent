@@ -83,8 +83,8 @@ def _failed(span: dict) -> bool:
 
 
 def _did_not_run(tool: dict) -> bool:
-    """Failed or cancelled, maybe before it started, for example with wrong arguments."""
-    return _failed(tool) or bool(tool["attributes"].get("cuga.cancelled"))
+    """Failed, cancelled or blocked, maybe before it started, for example with wrong arguments."""
+    return _failed(tool) or tool["attributes"].get("cuga.outcome") in ("cancelled", "blocked")
 
 
 def _of(spans: list[dict], prefix: str | tuple[str, ...]) -> list[dict]:
@@ -162,7 +162,9 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
             continue
         if not chat["attributes"].get("gen_ai.request.model"):
             broken("a model call has no model name")
-        if chat["attributes"].get("cuga.end_unknown"):  # cancelled or timed out: nobody knows its tokens
+        if (
+            chat["attributes"].get("cuga.outcome") == "unknown"
+        ):  # cancelled or timed out: nobody knows its tokens
             report.model.append(f"{turn.name}: a call of the model has no end")
             continue
         ended += 1
@@ -213,7 +215,7 @@ def check_turns(turns: list[Turn], spans: list[dict]) -> Report:
 def check_tools(ran: Counter, spans: list[dict]) -> list[str]:
     """``ran``: name -> how often, as the tools or their server logged it.
 
-    A failed or cancelled call without a request to the registry did not run.
+    A failed, cancelled or blocked call without a request to the registry did not run.
     """
     asked = {s.get("parentSpanId") for s in spans if s["name"] == REGISTRY}
     recorded = Counter(

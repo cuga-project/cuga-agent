@@ -30,6 +30,7 @@ GEN_AI_PROMPT_VERSION = "gen_ai.prompt.version"
 GEN_AI_OPERATION_NAME = "gen_ai.operation.name"
 GEN_AI_CONVERSATION_ID = "gen_ai.conversation.id"
 GEN_AI_AGENT_NAME = "gen_ai.agent.name"
+GEN_AI_AGENT_VERSION = "gen_ai.agent.version"  # the stored configuration that ran; "draft" for a draft
 GEN_AI_TOOL_NAME = "gen_ai.tool.name"
 GEN_AI_TOOL_TYPE = "gen_ai.tool.type"
 GEN_AI_TRANSFER_MODE = "gen_ai.transfer.mode"
@@ -61,14 +62,7 @@ GEN_AI_CLIENT_INFERENCE_OUTPUT_TOKENS = "gen_ai.client.inference.operation.outpu
 # CUGA's own names, for what the conventions do not cover
 CUGA_SANDBOX_KIND = "cuga.sandbox.kind"  # where a code block ran: local, e2b or execd
 CUGA_AGENT_ID = "cuga.agent.id"  # an agent of the server: its ID in the stored configuration
-CUGA_AGENT_CONFIG_VERSION = (
-    "cuga.agent.config.version"  # the stored configuration that ran; "draft" for a draft
-)
 CUGA_THREAD_ID = "cuga.thread.id"  # the own thread of an agent inside another agent
-CUGA_CANCELLED = "cuga.cancelled"
-CUGA_END_UNKNOWN = (
-    "cuga.end_unknown"  # nobody reported the end: the duration of the span is not that of the call
-)
-CUGA_TOOL_PAUSED = "cuga.tool.paused"  # the tool waits for the user: not an error
+CUGA_OUTCOME = "cuga.outcome"  # how it ended: see the outcomes in spans.py
 CUGA_NODE_NAME = "cuga.node.name"
 CUGA_TOOLS_BOUND_COUNT = "cuga.tools.bound_count"  # tools offered to the model in this call

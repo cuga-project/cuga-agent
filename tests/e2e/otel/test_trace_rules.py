@@ -174,9 +174,9 @@ def test_mistakes_of_the_model_are_not_broken_traces():
     assert "0 spans arrived" in str(_check(spans).broken)
     # A call that was cancelled before it reached the registry.
     spans = _good()
-    spans["late"] = _span("late", "execute_tool lookup", "code", attributes={"cuga.cancelled": True})
+    spans["late"] = _span("late", "execute_tool lookup", "code", attributes={"cuga.outcome": "cancelled"})
     assert not _check(spans).broken
-    spans["tool"]["attributes"]["cuga.cancelled"] = True  # this one did reach it
+    spans["tool"]["attributes"]["cuga.outcome"] = "cancelled"  # this one did reach it
     assert not _check(spans).broken
     # A delegation that failed before its agent started.
     spans = _good()
@@ -186,12 +186,12 @@ def test_mistakes_of_the_model_are_not_broken_traces():
 
 def test_a_model_call_without_an_end_is_not_a_broken_trace():
     spans = _good()
-    attributes = {"gen_ai.request.model": "m", "cuga.end_unknown": True}
+    attributes = {"gen_ai.request.model": "m", "cuga.outcome": "unknown"}
     spans["late"] = _span("late", "chat m", "node", attributes=attributes)
     report = _check(spans)
     assert not report.broken and "no end" in report.model[0]
     # But an answer needs one that ended.
-    spans["chat"]["attributes"]["cuga.end_unknown"] = True
+    spans["chat"]["attributes"]["cuga.outcome"] = "unknown"
     assert "no model call that ended" in str(_check(spans).broken)
     assert not _check(spans, answered=False).broken
     # When the model failed, the application can answer with the text of the error.
@@ -200,7 +200,7 @@ def test_a_model_call_without_an_end_is_not_a_broken_trace():
     # A delegation that was cancelled before its agent started.
     spans = _good()
     del spans["inner"], spans["chat"], spans["code"], spans["tool"], spans["registry"]
-    spans["delegate"]["attributes"] = {"cuga.cancelled": True}
+    spans["delegate"]["attributes"] = {"cuga.outcome": "cancelled"}
     assert "ran no agent" not in str(_check(spans, answered=False).broken)
 
 

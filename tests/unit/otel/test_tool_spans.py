@@ -158,7 +158,7 @@ for pause in (BlockPause(), ACPPermissionPause("id", "agent", None)):
         raise AssertionError("the pause did not reach the graph")
     for name in ("execute_tool wait", "execute_tool execute_code"):
         assert status(name) == ("UNSET", None) and not one(name).events
-        assert one(name).attributes["cuga.tool.paused"] is True
+        assert one(name).attributes["cuga.outcome"] == "paused"
 
 async def cancel():
     async def hang():
@@ -170,7 +170,7 @@ async def cancel():
 memory.clear()
 asyncio.run(cancel())
 for name in ("execute_tool hang", "execute_tool execute_code"):
-    assert status(name) == ("UNSET", None) and one(name).attributes["cuga.cancelled"] is True
+    assert status(name) == ("UNSET", None) and one(name).attributes["cuga.outcome"] == "cancelled"
 """
     )
 
