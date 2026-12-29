@@ -408,6 +408,48 @@ assert agents() == [(top, top), ("invoke_agent CugaSupervisor", top), (top, None
     )
 
 
+@pytest.mark.parametrize("policies", ["true", "false"])
+def test_a_tool_with_agent_hooks_is_one_call(run_traced, the_agent, policies):
+    # With policies on, ToolGuard is around the hooks too.
+    run_traced(
+        SDK
+        + f"POLICIES = {policies == 'true'}"
+        + """
+from cuga.backend.hooks import AgentHooks
+
+class Watch(AgentHooks):
+    def before_tool_call(self, tool, args):
+        return "no" if args.get("q") == "forbidden" else None
+    def after_tool_call(self, tool, args, result):
+        return "noted"
+
+@tool
+async def look(q: str) -> str:
+    'Look.'
+    return "r" if q != "twice" else await look.ainvoke({"q": "once"})
+
+def calls(q, **options):
+    memory.clear()
+    before = sum(p.count for p in points("gen_ai.execute_tool.duration") if p.attributes["gen_ai.tool.name"] == "look")
+    code = f"```python\\ntry:\\n    print(await look(q='{q}'))\\nexcept Exception as e:\\n    print(e)\\n```"
+    asyncio.run(CugaAgent(model=Model(answers=[code, "x"]), tools=[look], **options).invoke("x", thread_id="t"))
+    after = sum(p.count for p in points("gen_ai.execute_tool.duration") if p.attributes["gen_ai.tool.name"] == "look")
+    found = [s.attributes.get("cuga.outcome") for s in recorded() if s.name == "execute_tool look"]
+    assert after - before == len(found), (q, before, after, found)
+    return found
+
+for options in ({}, {"hooks": [Watch()]}):
+    assert (found := calls("once", **options)) == [None], (options, found)
+    if POLICIES or options:  # else LangChain does not report the first call, so the second one is taken for it
+        assert (found := calls("twice", **options)) == [None, None], (options, found)  # the tool calls itself
+        assert sorted(map(str, tree()["execute_tool look"])) == ["execute_tool execute_code", "execute_tool look"], tree()
+assert (found := calls("forbidden", hooks=[Watch()])) == ["blocked"], found
+""",
+        env={"DYNACONF_POLICY__ENABLED": policies, "DYNACONF_EVOLVE__ENABLED": "false", "CUGA_DBS_DIR": "."},
+        imports=the_agent,
+    )
+
+
 OUTCOMES = """
 from datetime import datetime
 from cuga.backend.cuga_graph.nodes.human_in_the_loop.followup_model import ActionResponse, ActionType

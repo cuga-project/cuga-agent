@@ -382,13 +382,15 @@ class CugaTracingHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         tool = name or (serialized or {}).get("name") or "unknown"
+        # Agent hooks put a tool in another one with the same name: LangChain reports both, for one call.
+        is_the_tool = not (metadata or {}).get("cuga_hooks")
         outer = current_run()
         if outer and outer.kind == "tool" and outer.name == tool and not outer.seen_by_langchain:
-            outer.seen_by_langchain = True  # CUGA's wrapper already recorded this call
+            outer.seen_by_langchain = is_the_tool  # CUGA's wrapper already recorded this call
             return
         arguments = inputs if inputs is not None else input_str
         if run := self._open(run_id, open_tool(tool, lambda: arguments, from_callback=True)):
-            run.seen_by_langchain = True
+            run.seen_by_langchain = is_the_tool
             attach(run)
 
     def on_tool_end(self, output: Any, *, run_id: UUID, **kwargs: Any) -> None:

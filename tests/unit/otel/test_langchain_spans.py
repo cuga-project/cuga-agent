@@ -475,6 +475,16 @@ assert tree() == {"execute_tool lookup": ["execute_tool lookup", None]}, tree()
 memory.clear()
 asyncio.run(counted_tool_call(by_cuga, "other")(q="again"))
 assert tree() == {"execute_tool lookup": "execute_tool other", "execute_tool other": None}, tree()
+
+# Agent hooks put the tool in another one with the same name. Nobody else records this call.
+from cuga.backend.hooks import AgentHooks, HookRegistry, wrap_tools_with_hooks
+(hooked,) = wrap_tools_with_hooks([tool], HookRegistry([AgentHooks()]))
+memory.clear()
+asyncio.run(hooked.ainvoke({"q": "again"}))
+assert tree() == {"execute_tool lookup": None}, tree()
+memory.clear()
+asyncio.run(hooked.ainvoke({"q": "x"}))
+assert tree() == {"execute_tool lookup": ["execute_tool lookup", None]}, tree()
 """
     )
 
