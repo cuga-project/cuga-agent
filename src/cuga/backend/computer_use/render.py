@@ -4,7 +4,9 @@ Every environment's observations are written the same way, so that a model
 reads a web page and a text screen in one format. The text never exceeds the
 limit: the heading and the messages always fit first, then as many elements as
 there is room for, the ones that can be typed into before the others, then the
-free text. What was left out is counted, never dropped silently.
+free text. What was left out is counted, never dropped silently. Where the
+heading and the messages alone are longer than the limit, the screen ends at
+it, and its last line says so.
 
 A state that holds more than a screen shows may be shown part by part: its
 observation names the part, and the screen shows that part and says how much
@@ -62,6 +64,7 @@ def _element_line(element: Element, *, options: int = 12) -> str:
 
 
 _ELEMENTS, _TEXT = "Elements:", "Text:"
+_CUT = "\n(cut off: the screen holds more than is shown)"  # the end of a screen that its limit cut
 _NOTE = 60  # room kept for the line that counts what was left out
 _STATE = 40  # the characters that the name of a state may take, where a part is measured before it is known
 _VERSION = 99_999_999  # a version of as many digits as one may have: a part is not measured by its version
@@ -212,6 +215,12 @@ def render(observation: Observation, *, state: Optional[str] = None, limit: int 
             cut_off = True
 
     written = "\n".join(lines)
+    if len(written) > limit:
+        # What stands above the elements is longer than the screen: a message as long as a page. The
+        # screen ends where its limit is, and its last line says so. What is counted stays the
+        # elements and the text: by them a state is shown in parts, and no part makes what stands
+        # above them shorter.
+        written = written[: max(limit - len(_CUT), 0)].rstrip() + _CUT
     return Rendering(text=written[:limit], elements_shown=shown, elements_left_out=left_out, text_cut=cut_off)
 
 

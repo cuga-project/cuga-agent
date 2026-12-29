@@ -162,6 +162,32 @@ def test_the_text_form_never_exceeds_its_limit_and_counts_what_it_left_out(limit
     assert rendering.text.startswith("Screen: Orders\n"), "the heading always fits first"
 
 
+@pytest.mark.parametrize("held", ["nothing else", "a button", "a line of text"])
+def test_a_screen_whose_messages_alone_are_longer_than_its_limit_says_that_it_is_cut(held):
+    """What stands above the elements is written out whole, whatever its length. A message as long as a
+    page took the whole screen, which ended in the middle of it with nothing said."""
+    message = "A long message. " * 437 + "END."
+    observation = make_observation(
+        version=1,
+        stable=True,
+        title="t",
+        address="a",
+        elements=[Element("e1", "button", "OK")] if held == "a button" else [],
+        messages=(message,),
+        body="One line." if held == "a line of text" else "",
+    )
+
+    rendering = render(observation)
+
+    assert len(rendering.text) <= 6000
+    assert rendering.text.startswith(
+        "Screen: t\nAt: a | state: not recognised | version 1\nMessages:\n- A long"
+    )
+    assert rendering.text.endswith("\n(cut off: the screen holds more than is shown)")
+    if held != "nothing else":
+        assert not rendering.whole, "what the screen had no room for is counted as before"
+
+
 def test_when_a_screen_is_cut_the_fields_that_can_be_typed_into_are_kept():
     rows = [Element(f"e{i}", "row", str(1000 + i), "a customer, an item x3, open") for i in range(1, 41)]
     fields = [Element("e41", "field", "Open order", "", editable=True), Element("e42", "field", "Page", "1")]
