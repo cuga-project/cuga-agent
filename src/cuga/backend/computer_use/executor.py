@@ -21,7 +21,16 @@ from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Protocol, S
 
 from .environment import Environment, InvalidAction, Refused, StaleObservation
 from .gate import AT_EVERY_CHANGE, AT_START, Decision, Gate, GateRequest, Grant, Verdict
-from .journal import OUTCOMES, Journal, RunRecord, params_digest, told, unfinished_intent, where
+from .journal import (
+    OUTCOMES,
+    Journal,
+    RunRecord,
+    params_digest,
+    told,
+    unfinished_intent,
+    unknown_change,
+    where,
+)
 from .model import ActionSpec, Effect, Observation
 from .procedure import ParamError, Procedure, Step, build_action
 from .profile import LocatorError, Profile
@@ -321,10 +330,23 @@ class Executor:
 
         An action that changes something ends the run, with its outcome unknown. One that changes
         nothing is settled by the screen when the run goes on.
+
+        A change whose unknown outcome was written down ends the run in the same way, where the
+        record that ends it was not saved after the entry: the process stopped between the two, or
+        the save failed.
         """
-        cut_short = unfinished_intent(self._journal.entries(record.run))
+        entries = self._journal.entries(record.run)
+        cut_short = unfinished_intent(entries)
         if cut_short is None:
-            return None
+            # The entry closed the intent, and a record that still says "before" would send the
+            # action again. No run goes on after such an entry, so one that can still go on missed
+            # the save that ends it.
+            unknown = unknown_change(entries)
+            if unknown is None:
+                return None
+            return self._stop(
+                record, Status.OUTCOME_UNKNOWN, self._unknown_reason(unknown.step), step=unknown.step
+            )
         changes = bool(cut_short.data.get("changes"))
         self._log(
             record,

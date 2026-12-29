@@ -1220,6 +1220,88 @@ async def test_an_unknown_outcome_is_stored_safely_and_outlives_a_restart(desk_f
     assert restarted.record(desk.key).status == "outcome_unknown"
 
 
+class _ProcessDied(BaseException):
+    """Stands for the process being killed: nothing gets to handle it."""
+
+
+def losing_the_save_after_an_unknown_outcome(journal, failure: BaseException) -> None:
+    """The save that follows the entry of an unknown outcome raises ``failure``, once: the entry is
+    written, and the record that every later call reads is not."""
+    append, save = journal.append, journal.save
+    last = []
+
+    def appended(run, kind, *, at, step=None, durable=False, **data):
+        last[:] = [kind]
+        return append(run, kind, at=at, step=step, durable=durable, **data)
+
+    def saved(record):
+        if last == ["unknown"]:
+            last.clear()
+            raise failure
+        save(record)
+
+    journal.append, journal.save = appended, saved
+
+
+NOT_KNOWN_OF_SOME_CHANGE = "it is not known whether an action that changes data took effect"
+
+
+async def test_an_unknown_outcome_whose_record_could_not_be_saved_is_still_said_before_the_next_change(
+    player, desk
+):
+    """The save fails as a full disk makes it fail, and the process lives on. The conversation's record
+    said that nothing is unknown, and the next change asked with no word of the cancellation."""
+    await player.reach_confirm()
+    asked = await player.press("enter")
+    desk.opened[0].fail_after_send = ConnectionResetError("the line dropped")
+    losing_the_save_after_an_unknown_outcome(desk.journal, OSError("no space left on device"))
+
+    with pytest.raises(OSError):
+        await player.steps.confirm(desk.key, asked.request.id, by="dana")
+
+    assert player.steps.unknown(desk.key) and desk.app.cancellations == [("1182", "the customer asked")]
+    await player.steps.look(desk.key)  # the screen was not read again: the failure came before that
+    assert (await player.press("escape")).acted
+    await fill_in_a_new_order(player)
+    held = await player.press("enter")
+    assert held.outcome == APPROVAL_NEEDED and len(desk.app.orders) == 9
+    assert held.request.summary.startswith(
+        told_first(NOT_KNOWN_OF_SOME_CHANGE) + 'On "Order desk: new order"'
+    )
+    assert held.request.settles == NOT_KNOWN_OF_SOME_CHANGE
+
+
+async def test_an_unknown_outcome_that_was_written_down_and_not_saved_is_found_after_a_restart(
+    desk_factory, tmp_path
+):
+    """The process was killed between the entry and the save. The entry closed the intent, so nothing
+    in the journal was left open for the next process to find, and the record said nothing."""
+    journal = FileJournal(tmp_path)
+    desk = desk_factory(journal=journal)
+    player = Player(desk)
+    await player.reach_confirm()
+    asked = await player.press("enter")
+    desk.opened[0].fail_after_send = ConnectionResetError("the line dropped")
+    losing_the_save_after_an_unknown_outcome(journal, _ProcessDied())
+    with pytest.raises(_ProcessDied):
+        await player.steps.confirm(desk.key, asked.request.id, by="dana")
+    assert FileJournal(tmp_path).load(steps_id(desk.key)).status == "running"
+
+    def restarted() -> Stepper:
+        return Stepper(
+            sessions=desk.sessions,
+            journal=FileJournal(tmp_path),
+            gate=desk.gate,
+            profile=desk.profile,
+            environment=desk.make,
+        )
+
+    after = restarted()
+    assert after.unknown(desk.key) and after.unsettled(desk.key) == NOT_KNOWN_OF_SOME_CHANGE
+    assert after.settle(desk.key, by="dana", note="order 1182 shows as cancelled") is True
+    assert restarted().unknown(desk.key) is False, "what a person settled does not come back"
+
+
 async def test_a_secret_is_typed_by_name_and_written_down_by_name(desk_factory, tmp_path):
     desk = desk_factory(journal=FileJournal(tmp_path))
     player = Player(desk)

@@ -842,6 +842,61 @@ async def test_after_a_restart_a_models_own_half_done_change_is_found(desk_facto
     assert entries[closed].data == {"why": "the process stopped during the action", "changes": True}
 
 
+async def died_before_the_unknown_outcome_was_saved(desk_factory, tmp_path):
+    """A process whose cancellation failed half-way, and that was killed after it wrote down that the
+    outcome is not known and before it saved the record that ends the run. Returns the desk of the
+    process that comes after it, on the same journal and the same application."""
+    journal = FileJournal(tmp_path)
+    save = journal.save
+
+    def killed_at_the_save_after_the_entry(record):
+        if [entry.kind for entry in journal.entries(record.run)][-1:] == ["unknown"]:
+            raise _ProcessDied()
+        save(record)
+
+    journal.save = killed_at_the_save_after_the_entry
+    first = desk_factory(journal=journal)
+    first.before_act[CONFIRM_KEY] = the_line_drops
+    asked = await first.runner.start(first.key, "cancel-order", CANCEL)
+    with pytest.raises(_ProcessDied):
+        await first.runner.confirm(first.key, asked.request.id, by="dana")
+    assert first.kinds(asked.result.run)[-2:] == ["intent", "unknown"], "the entry closed the intent"
+    assert first.executor.record(first.key).status == "running", "and the record does not say it"
+    return desk_factory(journal=FileJournal(tmp_path), app=first.app, clock=first.clock)
+
+
+@pytest.mark.parametrize("first_call", ["go on", "another procedure", "a change of the model"])
+async def test_after_a_restart_an_unknown_outcome_that_was_written_down_and_not_saved_is_said_first(
+    desk_factory, tmp_path, first_call
+):
+    """Nothing in the journal is left open here, and the record still says that the run is under way: the
+    run ended as lost with "nothing was sent twice", or as abandoned, and the next change asked with
+    no word of the cancellation."""
+    desk = await died_before_the_unknown_outcome_was_saved(desk_factory, tmp_path)
+
+    if first_call == "a change of the model":
+        model = await _looked(desk)
+        assert (await model.press("escape")).acted, "an action that changes nothing is possible"
+        by_hand = await fill_in_a_new_order(model)
+        assert by_hand.outcome == APPROVAL_NEEDED and by_hand.request.summary.startswith(
+            told_first(OF_THE_CANCELLATION)
+        )
+        assert len(desk.app.orders) == 9 and len(desk.app.cancellations) == 1
+    else:
+        report = await (
+            desk.runner.go_on(desk.key)
+            if first_call == "go on"
+            else desk.runner.start(desk.key, "new-order", {"customer": "A", "item": "dock", "quantity": 1})
+        )
+        assert report.outcome == "outcome_unknown" and report.text.startswith(
+            "It is not known whether cancel-order (order=1182, reason=the customer asked) took effect: the "
+            "result of its step confirm was never seen. It was not repeated."
+        )
+        assert desk.opened == [] and desk.sent == [], "the new process sent nothing"
+        assert desk.runner.waiting(desk.key) is None, "the run is over, and not as abandoned"
+    assert desk.stepper.unknown(desk.key) and desk.stepper.record(desk.key).reason == OF_THE_CANCELLATION
+
+
 async def _looked(desk) -> Model:
     await desk.stepper.look(desk.key)
     return Model(desk)

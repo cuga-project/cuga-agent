@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from dataclasses import replace
 from typing import Any, Optional
 
@@ -26,7 +27,12 @@ from cuga.backend.computer_use import (
 )
 from cuga.backend.computer_use import Element, make_observation
 from cuga.backend.computer_use.gate import shows_what_it_was_started_for
-from cuga.backend.computer_use.journal import grant_from_dict, grant_to_dict, unfinished_intent
+from cuga.backend.computer_use.journal import (
+    grant_from_dict,
+    grant_to_dict,
+    unfinished_intent,
+    unknown_change,
+)
 from cuga.backend.computer_use.sessions import NotTriedAgain
 
 pytestmark = pytest.mark.unit
@@ -377,6 +383,22 @@ def test_an_intent_with_nothing_after_it_is_found(journal):
     assert cut_short.step == "c" and cut_short.data["changes"] is True, "only an outcome closes an intent"
 
 
+def test_a_change_whose_outcome_is_not_known_is_found_after_its_intent_was_closed(journal):
+    """The entry that says so closes the intent, and the record is saved after it. Where that save was
+    lost, the entry is all that says it."""
+    journal.append("run-1", "intent", at=1.0, step="a")
+    journal.append("run-1", "unknown", at=2.0, step="a", changes=False)
+    assert unknown_change(journal.entries("run-1")) is None, "what changes nothing leaves nothing unknown"
+
+    journal.append("run-1", "intent", at=3.0, step="b", changes=True)
+    journal.append("run-1", "unknown", at=4.0, step="b", changes=True)
+    journal.append("run-1", "intent", at=5.0, step="c")
+    journal.append("run-1", "observed", at=6.0, step="c")
+
+    entries = journal.entries("run-1")
+    assert unfinished_intent(entries) is None and unknown_change(entries).step == "b"
+
+
 def test_a_line_cut_short_by_a_crash_reads_as_not_written(tmp_path):
     journal = FileJournal(tmp_path)
     journal.append("run-1", "intent", at=1.0, step="confirm", durable=True, changes=True)
@@ -405,6 +427,41 @@ def test_an_entry_written_after_a_line_cut_short_by_a_crash_is_kept(tmp_path):
 
     entries = FileJournal(tmp_path).entries("run-1")
     assert [(e.kind, e.step) for e in entries] == [("intent", "type-reason"), ("intent", "confirm")]
+    assert unfinished_intent(entries).step == "confirm"
+
+
+def test_a_line_cut_short_in_the_middle_of_a_character_reads_as_not_written(tmp_path):
+    """A crash cuts a line at a byte, and a letter of most alphabets takes two bytes or three. The entries
+    before such a line were not read any more, and nothing could be written after it: the first entry of
+    the next process counts the ones that are there."""
+    journal = FileJournal(tmp_path)
+    journal.append("run-1", "intent", at=1.0, step="confirm", durable=True, changes=True)
+    path = next(p for p in tmp_path.iterdir() if p.suffix == ".jsonl")
+    with path.open("ab") as handle:
+        handle.write(b'{"seq": 2, "run": "run-1", "kind": "observed", "data": {"title": "caf\xc3')
+
+    entries = FileJournal(tmp_path).entries("run-1")
+
+    assert [e.kind for e in entries] == ["intent"]
+    assert unfinished_intent(entries).step == "confirm", "the safe reading: the outcome is not known"
+    FileJournal(tmp_path).append("run-1", "unknown", at=2.0, step="confirm", changes=True)
+    assert [(e.seq, e.kind) for e in FileJournal(tmp_path).entries("run-1")] == [
+        (1, "intent"),
+        (2, "unknown"),
+    ]
+
+
+@pytest.mark.parametrize("name", ["LINE SEPARATOR", "PARAGRAPH SEPARATOR", "NEXT LINE"])
+def test_an_entry_is_read_whole_when_its_text_holds_a_character_that_ends_a_line_elsewhere(journal, name):
+    """A text that was typed, or read from a screen, may hold a character that ends a line for a program
+    that reads text. An entry ends where it was written to end, and nowhere else: read as two lines, the
+    intent of a change was no entry at all, and nothing said that the change had been started."""
+    text = f"one line{unicodedata.lookup(name)}and what came after it"
+    journal.append("run-1", "intent", at=1.0, step="confirm", durable=True, changes=True, text=text)
+
+    entries = journal.entries("run-1")
+
+    assert [(e.kind, e.data["text"]) for e in entries] == [("intent", text)]
     assert unfinished_intent(entries).step == "confirm"
 
 

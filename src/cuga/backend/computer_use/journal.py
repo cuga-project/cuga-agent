@@ -146,6 +146,19 @@ def unfinished_intent(entries: List[Entry]) -> Optional[Entry]:
     return open_intent
 
 
+def unknown_change(entries: List[Entry]) -> Optional[Entry]:
+    """The last ``unknown`` entry of an action that changes something, if there is one.
+
+    Such an entry closes its ``intent``, and the record that says the outcome is not known is saved
+    after it. Where that save was lost, the entry is all that says it.
+    """
+    found: Optional[Entry] = None
+    for entry in entries:
+        if entry.kind == "unknown" and entry.data.get("changes"):
+            found = entry
+    return found
+
+
 class Journal(Protocol):
     def append(
         self,
@@ -275,14 +288,17 @@ class FileJournal:
         if not path.exists():
             return []
         found = []
-        for line in path.read_text(encoding="utf-8").splitlines():
+        # An entry ends at the line end that ``append`` wrote, and nowhere else: a text in it may hold
+        # a character that ends a line for a reader of text, and is written as it is.
+        for line in path.read_bytes().split(b"\n"):
             if not line.strip():
                 continue
             try:
-                found.append(Entry(**json.loads(line)))
+                found.append(Entry(**json.loads(line.decode("utf-8"))))
             except (ValueError, TypeError):
-                # A line cut short by a crash was never completely written. Leaving it out is the
-                # safe reading: an ``intent`` then has no outcome and the run is treated as unknown.
+                # A line cut short by a crash was never completely written, and may end in the middle
+                # of a character. Leaving it out is the safe reading: an ``intent`` then has no
+                # outcome and the run is treated as unknown.
                 continue
         return found
 

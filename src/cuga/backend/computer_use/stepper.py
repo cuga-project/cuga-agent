@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 from .environment import Environment, InvalidAction, Refused, SessionEnded, StaleObservation
 from .executor import ApprovalRequest, NoRecorder, Recorder, check_first, conversation_id, describe_effects
 from .gate import Decision, Gate, GateRequest, Grant
-from .journal import Journal, RunRecord, params_digest, told, unfinished_intent, where
+from .journal import Journal, RunRecord, params_digest, told, unfinished_intent, unknown_change, where
 from .model import Action, ActionSpec, Effect, Element, Observation, Secret
 from .picture import Picture
 from .profile import Profile
@@ -835,7 +835,7 @@ class Stepper:
             return ""
         step, what = unseen
         why = "the session was lost before the screen settled after the action"
-        self._unknown(self._record(key, holding=False), step, True, why, what)
+        self._unknown(key, self._record(key, holding=False), step, True, why, what)
         return " " + outcome_unknown_text(f"It is not known whether {what} took effect. It was not repeated.")
 
     def noted(self, key: SessionKey, kind: str, **data: Any) -> None:
@@ -956,13 +956,13 @@ class Stepper:
             return self._gone(key, record, ended=isinstance(gone, SessionEnded), step=step, effect=effect)
         except asyncio.CancelledError:
             what = f'{self._words(action, target.name if target else None)} on "{shown.title}"'
-            self._unknown(record, step, changes, "the call was cancelled during the action", what)
+            self._unknown(key, record, step, changes, "the call was cancelled during the action", what)
             raise
         except Exception as exc:  # noqa: BLE001 - any other failure leaves the outcome of the action unknown
             said = told(key.environment, "the action failed", exc)
             what = f'{self._words(action, target.name if target else None)} on "{shown.title}"'
             self._unknown(
-                record, step, changes, f"the action failed with {type(exc).__name__}", what, said=said
+                key, record, step, changes, f"the action failed with {type(exc).__name__}", what, said=said
             )
             await self._refresh(key)
             if changes:
@@ -1126,16 +1126,27 @@ class Stepper:
         record = self._journal.load(steps_id(key))
         why = ""
         if record is not None:
-            left = unfinished_intent(self._journal.entries(record.run))
+            entries = self._journal.entries(record.run)
+            left = unfinished_intent(entries)
             if left is not None:
                 changes = bool(left.data.get("changes"))
                 cause = "the process stopped during the action"
                 self._log(record, "unknown", step=left.step, why=cause, changes=changes)
                 if changes:
                     why = "it is not known whether an action that changes data took effect"
+            elif record.status != OUTCOME_UNKNOWN:
+                # The entry of an unknown outcome closes its intent, and the record is saved after it.
+                # Where that save was lost, the entry is there, no person has settled it since, and
+                # the record does not say so.
+                settled = max((at for at, entry in enumerate(entries) if entry.kind == "settled"), default=-1)
+                if unknown_change(entries[settled + 1 :]) is not None:
+                    why = "it is not known whether an action that changes data took effect"
         run = self._journal.load(conversation_id(key))
         if run is not None and run.status == "running":
-            left = unfinished_intent(self._journal.entries(run.run))
+            entries = self._journal.entries(run.run)
+            # No run goes on after the entry of a change's unknown outcome: one that is still under
+            # way with such an entry missed the save that ends it.
+            left = unfinished_intent(entries) or unknown_change(entries)
             if left is not None and left.data.get("changes"):
                 why = run_not_known(run.procedure, run.params, left.step)
         if not why:
@@ -1151,7 +1162,14 @@ class Stepper:
         self._journal.append(record.run, kind, at=self._clock(), step=step, durable=durable, **data)
 
     def _unknown(
-        self, record: RunRecord, step: str, changes: bool, why: str, what: str, said: str = ""
+        self,
+        key: SessionKey,
+        record: RunRecord,
+        step: str,
+        changes: bool,
+        why: str,
+        what: str,
+        said: str = "",
     ) -> None:
         """``what`` is the action in the words a person is told. ``said`` is what the environment raised:
         kept for whoever looks into it, told to nobody else."""
@@ -1160,7 +1178,13 @@ class Stepper:
         if changes:
             record.status = OUTCOME_UNKNOWN
             record.reason = f"it is not known whether {what} took effect"
-            self._journal.save(record)
+            try:
+                self._journal.save(record)
+            except Exception:
+                # Only the entry says it now, and every later call reads the record. The next call
+                # of the conversation looks back once more, and finds the entry.
+                self._looked_back.discard(key)
+                raise
 
     def _words(self, action: Action, target: Optional[str]) -> str:
         """An action in a few words, as a person is shown it: its name, what it is aimed at, and its values."""

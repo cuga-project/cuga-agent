@@ -687,9 +687,9 @@ async def test_a_cancelled_call_during_a_changing_action_leaves_the_outcome_unkn
 class _LosesOneSave(MemoryJournal):
     """A journal whose next save after the outcome of ``step`` fails, as a full disk would make it."""
 
-    def __init__(self, step: str) -> None:
+    def __init__(self, step: str, outcome: str = "observed") -> None:
         super().__init__()
-        self._step, self._armed = step, True
+        self._step, self._outcome, self._armed = step, outcome, True
         self._last = None
 
     def append(self, run, kind, *, at, step=None, durable=False, **data):
@@ -697,7 +697,7 @@ class _LosesOneSave(MemoryJournal):
         return super().append(run, kind, at=at, step=step, durable=durable, **data)
 
     def save(self, record):
-        if self._armed and self._last == ("observed", self._step):
+        if self._armed and self._last == (self._outcome, self._step):
             self._armed = False
             raise OSError("no space left on device")
         super().save(record)
@@ -736,6 +736,35 @@ async def test_an_action_whose_record_was_not_saved_is_not_sent_again(desk_facto
     assert done.status is Status.DONE and done.actions == 10
     assert [e.step for e in desk.entries(done.run, "intent")].count("confirm") == 1
     assert len(desk.app.cancellations) == 1 and len(desk.sent) == 10
+
+
+@pytest.mark.parametrize("call", ["resume", "abandon", "close_what_was_left"])
+async def test_an_unknown_outcome_whose_record_was_not_saved_ends_the_run_and_sends_nothing(
+    desk_factory, call
+):
+    """The entry that says the outcome is not known was written, and the save that ends the run failed. The
+    confirmation still stands on the screen and the approval still holds, so only the journal can tell: the
+    run went on, pressed the key, and ended as done."""
+    desk = desk_factory(journal=_LosesOneSave("confirm", outcome="unknown"))
+    desk.before_act[CONFIRM] = lambda environment: setattr(
+        environment, "fail_before_send", ConnectionResetError("the line dropped")
+    )
+    asked = await desk.start()
+
+    with pytest.raises(OSError):
+        await desk.approve(asked)
+    record = desk.executor.record(desk.key)
+    assert (record.status, record.phase) == ("running", "before"), "the record says the step has not acted"
+    assert desk.kinds(asked.run)[-2:] == ["intent", "unknown"], "and the journal says that it may have"
+
+    found = await desk.resume() if call == "resume" else getattr(desk.executor, call)(desk.key)
+
+    assert found is not None and found.status is Status.OUTCOME_UNKNOWN and found.step == "confirm"
+    assert found.reason.startswith("it is not known whether the action of step confirm took effect.")
+    assert desk.executor.record(desk.key).status == "outcome_unknown"
+    assert desk.kinds(asked.run)[-3:] == ["intent", "unknown", "stopped"]
+    assert len(desk.sent) == CONFIRM - 1 and desk.app.cancellations == [], "nothing was sent after it"
+    assert desk.executor.abandon(desk.key) is None, "the run is over"
 
 
 class _ProcessDied(BaseException):
