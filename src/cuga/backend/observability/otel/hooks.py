@@ -36,6 +36,14 @@ def call_tool(
     return run_tool(name, lambda: call(*args, **kwargs), lambda: named_arguments(call, args, kwargs))
 
 
+def hands_over(name: str) -> None:
+    """Fact about the current tool call: a wrapper with the name of the tool calls the tool itself now."""
+    if is_enabled():
+        from cuga.backend.observability.otel import spans
+
+        spans.hands_over(name)
+
+
 def traced_code(function: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
     """Decorator: each run of model-written code is one ``execute_code`` span.
 

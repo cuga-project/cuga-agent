@@ -447,6 +447,13 @@ async def run_tool(
     return result
 
 
+@safe
+def hands_over(name: str) -> None:
+    """LangChain can report the wrapper and then the tool in it. The second report is no second call."""
+    if (run := current_run()) and run.kind == "tool" and run.name == name:
+        run.seen_by_langchain = False
+
+
 def _code_run() -> Run | None:
     # Only the innermost run: a fact about a block of a sub-agent must not reach the block that called it.
     run = current_run()
