@@ -108,7 +108,10 @@ jobs:
   browser:
     name: Browser (computer use)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: that image is Ubuntu 26.04, and the Playwright that CUGA pins has no Chromium
+    # for it ("Playwright does not support chromium on ubuntu26.04-x64"). Back to ubuntu-latest when
+    # CUGA's Playwright knows that image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
