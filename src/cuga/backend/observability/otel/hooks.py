@@ -217,7 +217,7 @@ class RequestSpans:
 
     ``trust_state``: also continue the caller's ``tracestate``, a text that goes to the collector.
     ``from_users``: the requests come from users, not from CUGA. Record the ``session.id`` in their ``baggage`` header,
-    and give a refused request a trace of its own.
+    and give a request that fails before its login has passed a trace of its own.
     """
 
     def __init__(

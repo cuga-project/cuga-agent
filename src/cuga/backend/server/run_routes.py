@@ -531,6 +531,7 @@ async def _run_auth_failure(request: Request) -> Optional[JSONResponse]:
         # compare_digest on `str` raises TypeError for non-ASCII, and this header is attacker
         # supplied — compare bytes so a hostile header is a 401, not a 500.
         if hmac.compare_digest(supplied.encode("utf-8", "replace"), token.encode("utf-8", "replace")):
+            request.state.run_token_passed = True  # for tracing
             return None
         return JSONResponse({"ok": False, "status": "error", "error": "bad or missing X-Gateway-Token"}, 401)
 

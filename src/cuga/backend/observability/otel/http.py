@@ -3,21 +3,19 @@
 A request span is a child of the caller's span. It holds the method, the route and the status, never headers, a query
 string or a body. When the host application already has a span for the request, there is no second one.
 
-A request that the server refuses (401 or 403) can come from anybody. So its span is not in the trace that the caller
+A request that fails before its login has passed can come from anybody. So its span is not in the trace that the caller
 names: it starts a trace of its own, and holds only the method, the route and the status.
 """
 
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote_plus
 
-from opentelemetry import baggage, trace
+from opentelemetry import trace
 from opentelemetry import context as otel_context
-from opentelemetry.baggage.propagation import W3CBaggagePropagator
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
@@ -40,7 +38,6 @@ from cuga.backend.observability.otel.spans import (
 # The tool whose span the caller already has: the registry must not record it again. A forged one only hides a span.
 _TOOL_SPAN_HEADER = "x-cuga-tool-span"
 _TOOL_OF_CALLER = otel_context.create_key("cuga-tool-of-caller")
-_BAGGAGE_PROPERTIES = re.compile(r";[^,]*")  # "key=value;property": the propagator leaves them in the value
 # Recorded for a tool that the registry does not have: the name in the request can be any text.
 UNKNOWN_TOOL = "unknown_tool"
 
@@ -61,6 +58,17 @@ def _is_of_this_request(span: Any) -> bool:
     )
 
 
+def _sent_session(headers: list[tuple[bytes, bytes]]) -> str | None:
+    """The session ID in the ``baggage`` headers. The OpenTelemetry parser writes entries it cannot read to the log."""
+    found = None
+    for name, header in headers:  # W3C allows several of them
+        for entry in header.split(b",") if name.lower() == b"baggage" else ():
+            key, _, value = entry.partition(b";")[0].partition(b"=")  # "key=value;property"
+            if key.strip() == SESSION_ID.encode() and value.isascii():
+                found = unquote_plus(value.decode()).strip()
+    return found
+
+
 @safe
 def _open_request(scope: dict[str, Any], route: str, trust_state: bool, from_users: bool) -> Any:
     """Continue the caller's trace. A missing or malformed ``traceparent`` starts a new one.
@@ -73,10 +81,7 @@ def _open_request(scope: dict[str, Any], route: str, trust_state: bool, from_use
     current = trace.get_current_span()
     context = otel_context.set_value(_TOOL_OF_CALLER, headers.get(_TOOL_SPAN_HEADER))
     if from_users:  # only this value: the rest of the baggage must not reach other services
-        parts = [value.decode("latin-1") for name, value in scope["headers"] if name.lower() == b"baggage"]
-        header = _BAGGAGE_PROPERTIES.sub("", ",".join(parts))  # W3C allows several of them
-        sent = W3CBaggagePropagator().extract({"baggage": header}, otel_context.Context())
-        context = otel_context.set_value(SESSION_OF_CALLER, baggage.get_baggage(SESSION_ID, sent), context)
+        context = otel_context.set_value(SESSION_OF_CALLER, _sent_session(scope["headers"]), context)
     if _is_of_this_request(current):
         return None, context
     if not current.get_span_context().is_valid:
@@ -108,15 +113,32 @@ def _end_request(span: Any, status: int | None, error: BaseException | None, ses
 
 
 @safe
-def _record_refused(method: str, route: str, status: int, started: int) -> None:
+def _is_trusted(scope: dict[str, Any], status: int | None) -> bool:
+    """Whether the IDs of the sender count: the login has passed or is off, or the route answered without one."""
+    if status in (401, 403):
+        return False
+    if status is not None and status < 400:
+        return True
+    from cuga.backend.server.auth.dependencies import _auth_enabled
+
+    state = scope.get("state") or {}
+    return "auth_token_hash" in state or "run_token_passed" in state or not _auth_enabled()
+
+
+@safe
+def _record_refused(
+    method: str, route: str, status: int | None, error: BaseException | None, started: int
+) -> None:
     span = get_tracer().start_span(
         f"{method} {route}",
         otel_context.Context(),  # no parent: not the caller's trace, and not the caller's choice to record nothing
         kind=SpanKind.SERVER,
-        attributes={"http.request.method": method, "http.route": route, "http.response.status_code": status},
+        attributes={"http.request.method": method, "http.route": route},
         start_time=started,
     )
-    span.end()
+    if status is None and isinstance(error, Exception):
+        status = 500  # what the server answers to an error that nobody caught
+    _end_request(span, status, error, None)
 
 
 async def run_request(
@@ -150,8 +172,9 @@ async def run_request(
         raise
     finally:
         otel_context.detach(token)
-        if span and from_users and status in (401, 403):  # the first span never ends, so nobody gets it
-            _record_refused(scope["method"], route, status, started)
+        if span and from_users and not _is_trusted(scope, status):
+            # The first span never ends, so nobody gets it.
+            _record_refused(scope["method"], route, status, error, started)
         elif span:
             _end_request(span, status, error, session_id(context))
 
