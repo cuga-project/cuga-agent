@@ -67,6 +67,39 @@ def test_names_that_only_look_alike_stay(name):
         'h["a"]["Authorization"] = f"Token {x} SECRET"',
         """h['x-api-key']: str = '''SECRET\nSECRET'''""",
         json.dumps({"code": "h[\"password\"] = \"SECRET\""}),
+        *(
+            text
+            for line in (
+                "token: SECRET",
+                "Cookie: a=SECRET",
+                "Set-Cookie: SECRET",
+                "jwt=SECRET",
+                "pwd=SECRET",
+            )
+            for raw in (f"a\n{line}\nb", f"a\t{line}", f"a\r\n{line}\r\nb")
+            for text in (json.dumps(raw), repr(raw), json.dumps(json.dumps(raw)))
+        ),
+        json.dumps("a\nAuthorization: Basic SECRET"),
+        json.dumps("a\nBearer SECRET12345"),
+        # The word after the first name is no value: it holds a name with a value of its own.
+        "if not cfg['api_key']:\n    api_key = 'SECRET'",
+        "if not h['token']:\n    token = \"SECRET\"\n",
+        "for k in ['password']:\n    password = 'SECRET'",
+        "if name in ['user', 'password']:\n    password = 'SECRET'\n    login(password=password)",
+        "if not h['api_key']:\n    login(api_key='SECRET')",
+        "if not api_key:\n    login(api_key='SECRET')",
+        "if not token:\n    token = 'SECRET'",
+        "if not token:\n    self.auth_token = 'SECRET'",
+        "if not api_key:\n    api_key = 'SECRET'",
+        json.dumps({"code": "if not api_key:\n    api_key = 'SECRET'"}),
+        "credentials:\n  api_key: SECRET\n",
+        "credentials:\n  user: bob\n  password: SECRET\n",
+        "secret:\n  token: SECRET",
+        "password:\ntoken: SECRET",
+        "api_key=\ntoken=SECRET\n",
+        "api_key:\n  SECRET\n",
+        "api_key:\n  aSECRETb:cSECRETd=(SECRETe\n",
+        'password="see login(api_key=) -> x"\ntoken="SECRET"',
         'password = """SECRET\nSECRET"""',
         "Authorization: Bearer SECRET",
         '"authorization": "Basic SECRET=="',
@@ -114,6 +147,11 @@ def test_credentials_in_text(text):
         "h['name'] = 'Bob'",
         "cache[token] = value",
         "## Token\nWhat a token is.",
+        "ntoken: 5, rpwd=x",
+        r"open C:\new\token.txt or C:\temp\ntokens\a.txt",
+        "## Password\n- Type: string\n- Length: 8\n\nSet it on the page.",
+        "for k in ['password']:\n    print(k)",
+        "if not h['token']:\n    go()",
     ],
 )
 def test_other_text_stays(text):
@@ -215,9 +253,16 @@ def test_what_follows_a_hidden_value_stays():
 
 
 def test_long_text_is_redacted_in_linear_time():
-    import time
+    from time import process_time
 
-    started = time.perf_counter()
+    def seconds(text: str) -> float:
+        found = []
+        for _ in range(3):
+            started = process_time()
+            redact_text(text)
+            found.append(process_time() - started)
+        return min(found)
+
     parts = (
         "a",
         "api_key=",
@@ -246,11 +291,11 @@ def test_long_text_is_redacted_in_linear_time():
         "h['api_key'] ",
     )
     parts += ('credentials:{', 'credentials:{"a":', "secret:[", "secret:{'")
+    # Four times the text takes about 4 times as long, 16 times when the work is quadratic.
     for part in parts:
-        redact_text(part * 30_000)
-        redact_text('password=\\"' + part * 100_000)
-        redact_text("credentials={" + part * 100_000)
-    assert time.perf_counter() - started < 5
+        for start in ("", 'password=\\"', "credentials={"):
+            short, long = (seconds(start + part * count) for count in (1_000, 4_000))
+            assert long < 9 * short + 0.02, (start, part, short, long)
 
 
 def test_values_become_plain_data():

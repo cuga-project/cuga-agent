@@ -34,6 +34,9 @@ _ENDINGS = (
 _WHOLE = r"token|pwd|jwt|authorization|proxy-authorization|cookie|set-cookie"
 _NAME = rf"(?:[A-Za-z0-9_\-]{{0,60}}?(?:{_ENDINGS})|{_WHOLE})"
 
+# Where a name can begin. In JSON or repr text, the letter of an escape ("\\ntoken: x") is no part of it.
+_START = r"(?:(?<![A-Za-z0-9_\-])|(?<=\\[ntr]))"
+
 _CREDENTIAL_NAME = re.compile(_NAME, re.IGNORECASE)
 # A name with its value inside text: JSON, Python (also with a type annotation), headers, query strings. A quoted
 # value without its end reaches to the end of the text: a text that was cut must not show the start of a credential.
@@ -53,33 +56,36 @@ _TYPE_WORDS = frozenset(
     "str bytes int None Any Optional Union SecretStr SecretBytes typing t pydantic list dict".split()
 )
 _NAMED_VALUE = re.compile(
-    rf"""(?<![A-Za-z0-9_\-])(?P<name>{_NAME}\\*["']?(?:(?<=["'])\])?\s*"""
-    rf"""(?::[ \t]*(?P<type>{_TYPE})[ \t]*=(?!=)[ \t]*|:?={{1,2}}\s*|:\s*))"""
+    rf"""{_START}(?P<name>{_NAME}\\*["']?(?:(?<=["'])\](?=\s*(?::[ \t]*{_TYPE}[ \t]*)?=))?\s*"""
+    rf"""(?::[ \t]*(?P<type>{_TYPE})[ \t]*=(?!=)[ \t]*|(?::?={{1,2}}+|:(?!=))[^\S\n]*(?:(?P<below>\n)\s*|(?!\s))))"""
     r'''(?P<value>(?P<triple>"{3}|'{3})(?:(?!(?P=triple))[\s\S])*+(?:(?P=triple)|\Z)'''
     r'''|[rbfu]{0,2}"(?:[^"\\]|\\[\s\S])*+(?:"|\\?\Z)|[rbfu]{0,2}'(?:[^'\\]|\\[\s\S])*+(?:'|\\?\Z)'''
     r'''|(?P<escaped>\\++["'])(?:(?!(?P=escaped))(?:[^\\]|\\++(?:[^\\]|\Z)))*+(?:(?P=escaped)|\Z)'''
     rf"""|{_object(5)}"""
-    r"""|(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+)""",
+    # In the next line, a word is no value when a name in it has its own: "if not api_key:\n    api_key = 'x'".
+    rf"""|(?(below)(?![\w.(]{{0,60}}?{_NAME}[ \t]*[:=][ \t]*[^\s=]))"""
+    r"""(?:(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+))""",
     re.IGNORECASE,
 )
 # An argument in the prompt of the review before a run: "login(api_key=) -> 'x' + y  [note]" (reflection/write_args.py).
-# The value is any expression on one line, and can be cut inside a string: so all of the line goes.
+# The value is any expression on one line, and can be cut inside a string: so all of the line goes. Not after a quote:
+# the row is a part of a string then, and the end of the string must stay.
 _ARGUMENT = re.compile(
-    rf"(?<![A-Za-z0-9_\-])({_NAME}=\) -> )(?!(?:None|True|False)(?:  \[|$))[^\r\n]+",
+    rf"^([^\"'\r\n]*?(?<![A-Za-z0-9_\-]){_NAME}=\) -> )(?!(?:None|True|False)(?:  \[|$))[^\r\n]+",
     re.IGNORECASE | re.MULTILINE,
 )
 # A variable in the summary that the model sees (VariablesManager): "## api_key", its facts, and a preview of the value
 # that ends before an empty line. A long section is cut in the middle, with a line that says so.
 _VARIABLE = re.compile(
-    rf"^(## {_NAME}\n)- Type: (?:(?!## |- Value Preview: )[^\n]*\n)*+(?:(?!## )[^\n]*"
+    rf"^(## {_NAME}\n)- Type: [^\n]*\n- Items: (?:(?!## |- Value Preview: )[^\n]*\n)*+(?:(?!## )[^\n]*"
     r"(?:\n(?!\n|## )[^\n]*|\n\n\[\.\.\. \d+ chars of [^\n]* omitted \.\.\.\]\n\n[^\n]*)*+)?",
     re.IGNORECASE | re.MULTILINE,
 )
 # A header in text. A cookie holds several values, so all of the line goes; ``\\n`` ends it too, in JSON text.
-_COOKIE = re.compile(
-    r"(?<![A-Za-z0-9_\-])((?:set-)?cookie[ \t]*:[ \t]*)(?:(?!\\[rn])[^\r\n])+", re.IGNORECASE
+_COOKIE = re.compile(_START + r"((?:set-)?cookie[ \t]*:[ \t]*)(?:(?!\\[rn])[^\r\n])+", re.IGNORECASE)
+_BEARER = re.compile(
+    r"(?:\b|(?<=\\[ntr]))(Bearer\s+)(?=[A-Za-z0-9._~+/=\-]*\d)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE
 )
-_BEARER = re.compile(r"\b(Bearer\s+)(?=[A-Za-z0-9._~+/=\-]*\d)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE)
 # After a name (``x: Bearer abc``) or as the whole text, any token to the end of the header. "note: bearer of this
 # letter" goes on after the word, so it stays.
 _BEARER_HEADER = re.compile(
