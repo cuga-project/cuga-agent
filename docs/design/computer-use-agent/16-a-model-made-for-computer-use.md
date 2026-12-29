@@ -227,7 +227,9 @@ Rules that code keeps:
    | Text that a mask hides and that has no place of its own | No image |
 
    A screen without an image is told to the model in words, as a model that calls tools reads
-   it, with the reason.
+   it, with the reason. The rule is for what a reading keeps back, and not for what a page only
+   draws: a photograph or a drawing is in the image and in no reading, and a mask on text cannot
+   hide what stands in one (section 7).
 4. **The image and the places are of one moment.** The places are read before the image is taken
    and again after it. Where they differ the page moved meanwhile, and the picture is taken
    again.

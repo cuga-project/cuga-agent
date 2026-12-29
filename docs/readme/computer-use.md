@@ -145,6 +145,11 @@ effects:
   - {state: desk, action: click, target: {role: button, name: Find}, effect: navigate}
 ```
 
+A profile is your word about the application, and nothing checks it. What a rule calls `navigate`
+is done without asking, in a read-only run too. Where a link changes something, as a link that
+deletes or cancels does, do not give every link this rule: name the links that only move, as the
+button is named.
+
 The rules of the site stand above the profile:
 
 ```yaml
@@ -196,7 +201,9 @@ effects:
 
 To keep something of a screen from the model, the record and the person who approves, add
 `masks` to the profile. [The example's README](../examples/computer_use/README.md) shows how, and
-how to get a first procedure from a run that went well.
+how to get a first procedure from a run that went well. A mask does not hide the title or the
+address of a screen, since the screens are recognised by them: what stands there is shown as it
+is.
 
 ## In your own agent
 
@@ -287,10 +294,11 @@ What is different:
 
 - It operates one application, on the web, and calls neither a procedure nor a tool of your own.
 - It sees what the browser's window shows, and turns the page to see more.
-- A picture never shows more than the text of the page says to a model that calls tools. While
-  the page may show a stored secret, and where a mask hides words of the page, no picture is
-  given and the model is told the page in words. A frame of another site and an element that a
-  mask hides are painted over.
+- What is kept out of the text of the page is kept out of its pictures. While the page may show
+  a stored secret, and where a mask hides words of the page, no picture is given and the model
+  is told the page in words. A frame of another site and an element that a mask hides are
+  painted over. What a page only draws is in the picture and in no text: a photograph, a
+  drawing, and anything that is written in one. A mask cannot hide that.
 - A browser shows the list of a choice outside its page. When the model clicks a choice, the
   list is drawn into its next picture, and a click on a row chooses.
 - The CUGA server does not take such an application yet.

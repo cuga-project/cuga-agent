@@ -605,7 +605,8 @@ the editor, nor the pager, nor the database's command line.
   of the screen and is refused, so nothing goes to a screen that was not seen. A deployment with
   such an application raises `react_seconds`.
 - **A pause in the middle of drawing** that is longer than `quiet_seconds` gives a screen that is
-  half drawn and counts as settled. The same remedy.
+  half drawn and counts as settled. A deployment with such an application raises `quiet_seconds`:
+  `react_seconds` counts only until the first output has come.
 - **The real model ran each case once or twice.** The counts say that it works, not how often.
 - **One real application.** The shop is a public practice site, and its orders are kept nowhere.
   No application that keeps data on a server was tried, apart from this project's own order desks.

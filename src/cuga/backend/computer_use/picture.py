@@ -14,9 +14,9 @@ An environment gives pictures by having two more methods than the contract asks 
 
 A kind that cannot draw its screen has neither, and no picture model can operate it.
 
-A picture is never more than the screen says in text. Where an image would show what the text
-keeps back, the environment gives the screen without an image and says why in ``withheld``: the
-model is then told the screen in words.
+A picture never shows what the text keeps back. Where an image would, the environment gives the
+screen without an image and says why in ``withheld``: the model is then told the screen in words.
+What an application only draws, a photograph or a drawing, is in the picture and in no text.
 """
 
 from __future__ import annotations
