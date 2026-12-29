@@ -50,7 +50,7 @@ def _make_adapter(captured_outbound: List[List[dict]]) -> MagicMock:
     a.execute_node_name = "sandbox"
     a.sender_name = "unit-test"
 
-    a.prepare_system_content.return_value = "SYSTEM"
+    a.prepare_call_content.return_value = ("SYSTEM", None)  # the system prompt, and nothing after the history
     a.get_few_shot_messages.return_value = []
     a.get_pi.return_value = None
     a.get_metadata.return_value = {}

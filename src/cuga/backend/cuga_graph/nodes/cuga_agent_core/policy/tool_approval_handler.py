@@ -3,8 +3,9 @@
 Shared by CugaLite and CugaSupervisor via :class:`CoreGraphAdapter` seams.
 """
 
+import re
 import traceback
-from typing import Any, List, Optional
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from langchain_core.messages import AIMessage
 from langgraph.graph import END
@@ -28,6 +29,50 @@ APPROVAL_CHECK_FAILED_POLICY_ID = "tool_approval_check_failed"
 APPROVAL_CHECK_FAILED_MESSAGE = (
     "The tool-approval policies could not be checked, so this code needs your approval before it runs."
 )
+
+
+# Whatever stands between one pair of braces. Whether it is an argument's name is asked of the call, so a
+# name that is not a word, such as ``customer-id``, is found as well.
+_ARGUMENT = re.compile(r"\{([^{}]+)\}")
+# The longest value of an argument that a message shows. It is room for a few sentences: a value may be
+# a summary of what the call does, and its last sentence may be the one that matters.
+VALUE_LIMIT = 1000
+# The signs that Markdown reads as formatting inside a line, and the start of a character reference.
+_MARKDOWN_SIGN = re.compile(r"[\\`*_\[\]<>#|~]|&(?=#?\w+;)")
+# What Markdown reads as formatting only where a line begins: the number of a list item, the hyphen or
+# the plus of one, and a value that is nothing but hyphens or equals signs, which is a rule or makes a
+# heading of the line above it. The backslash goes before the sign, which for a number is after its digits.
+_LINE_START = re.compile(r"^(?:(\d{1,9})(?=[.)](?:\s|$))|(?=[-+](?:\s|$)|-+$|=+$))")
+
+
+def _shown(value: Any) -> str:
+    """One argument's value as a message shows it. The model wrote the value, and the person who approves
+    reads the message as the policy's own words, as Markdown. So the value stays on one line, a sign that
+    cannot be printed becomes a space, what is longer than VALUE_LIMIT is cut, and a sign that Markdown
+    reads as formatting is written with a backslash, also one that is formatting only where a line begins.
+    A value can then add no line, no heading, no list, no rule, no code block and no tag of its own to
+    what the person reads. A name inside a code span of the message is filled the same way, and Markdown
+    reads no backslash there: the backslashes are shown."""
+    text = " ".join("".join(sign if sign.isprintable() else " " for sign in str(value)).split())
+    if len(text) > VALUE_LIMIT:
+        text = text[:VALUE_LIMIT].rstrip() + "…"
+    text = _MARKDOWN_SIGN.sub(lambda sign: "\\" + sign.group(0), text)
+    return _LINE_START.sub(lambda start: (start.group(1) or "") + "\\", text, count=1)
+
+
+def approval_text(message: str, calls: Sequence[Tuple[str, Mapping[str, Any]]], tools: Sequence[str]) -> str:
+    """The policy's message for one call. ``calls`` are the calls that the code makes, each as the real
+    tool's name and its arguments. A name in braces that is an argument of the one call the policy names
+    stands for that argument's value, so that a person reads what this very call will do. Any other text
+    in braces stays as it is, and so does the whole message when the code makes no such call, or more than
+    one. A CodeAct turn gives no calls: its code is checked as text."""
+    named = [args for name, args in calls if "*" in tools or name in tools]
+    if len(named) != 1:
+        return message
+    args = named[0]
+    return _ARGUMENT.sub(
+        lambda braces: _shown(args[braces.group(1)]) if braces.group(1) in args else braces.group(0), message
+    )
 
 
 class ToolApprovalHandler:
@@ -129,12 +174,18 @@ class ToolApprovalHandler:
         config: dict = None,
         *,
         ai_message: Optional[AIMessage] = None,
+        calls: Sequence[Tuple[str, Mapping[str, Any]]] = (),
     ) -> Optional[Command]:
         """Check if code requires approval and create an interrupt if needed.
 
         ``ai_message`` is the assistant turn to persist with the interrupt; the
         default is a text message carrying ``content``. A function-calling turn
         passes its own ``AIMessage`` so the ``tool_calls`` survive the pause.
+
+        ``calls`` are the calls that ``code`` makes, each as the real tool's name
+        and its arguments. A function-calling turn knows them from its plan, and
+        the approval message names the arguments of the one that the policy names.
+        A call of the turn that does not run is not among them.
 
         Fails closed: when the check itself fails (the policy store errors, or the
         check raises) the code is not run unapproved; the run pauses for approval
@@ -205,8 +256,11 @@ class ToolApprovalHandler:
                 "required_tools": policy.required_tools,
                 "matched_tools": policy_match.trigger_details.get("matched_tools", []),
                 "required_apps": policy.required_apps,
-                "approval_message": policy.approval_message
-                or "This tool requires your approval before execution.",
+                "approval_message": approval_text(
+                    policy.approval_message or "This tool requires your approval before execution.",
+                    calls,
+                    policy.required_tools,
+                ),
                 "show_code_preview": policy.show_code_preview,
             },
             ai_message=ai_message,

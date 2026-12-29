@@ -292,6 +292,20 @@ def plan_tool_calls(
     return block, plan
 
 
+def planned_calls(calls: List[Any], plan: List[Dict[str, Any]]) -> List[Tuple[str, Dict[str, Any]]]:
+    """The calls that the block of ``plan`` makes, each as the real tool's name and its arguments.
+
+    ``calls`` are the calls that ``plan`` was made from. A call that was answered at planning time is
+    left out: it does not run, so whoever is asked to approve the block is not told its arguments.
+    """
+    made: List[Tuple[str, Dict[str, Any]]] = []
+    for call, entry in zip(calls, plan):
+        if entry["reply"] is None:
+            kwargs, _ = _coerce_args(_tool_call_parts(call)[2])
+            made.append((entry["target"], kwargs or {}))
+    return made
+
+
 # ── Execution side: what the sandbox injects and reads back ──────────────────
 
 
