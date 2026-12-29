@@ -15,6 +15,7 @@ from typing import (
     AsyncGenerator,
     AsyncIterator,
     Callable,
+    Coroutine,
     Dict,
     Iterator,
     List,
@@ -24,7 +25,7 @@ from typing import (
     Union,
 )
 
-from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.tools import BaseTool, StructuredTool
 from loguru import logger
 
@@ -74,8 +75,16 @@ class HookBlocked(Exception):
     """Raised by a hooked tool when a before_tool_call hook blocks the call. The message reaches the model."""
 
 
+class AsyncHookInSyncCall(RuntimeError):
+    """An ``async def`` hook was reached from a synchronous call, where nothing can wait for it."""
+
+
 class AgentHooks:
-    """Override any of these. Returning None means: continue unchanged."""
+    """Override any of these, as a normal method or as ``async def``. Returning None means: continue unchanged."""
+
+    # What happens when ``before_tool_call`` or ``after_plan`` of this hook raises an error, for example a timeout:
+    # "continue" runs the call or the code block, "block" does not. A hook that guards calls sets "block".
+    on_error: str = "continue"
 
     def session_start(self, thread_id: Optional[str]) -> Any:
         return None
@@ -130,6 +139,23 @@ HOOK_ARGS = {
     "before_reply": ("answer",),
     "on_task_end": ("answer",),
 }
+
+
+def _blocks_on_error(hook: Any, name: str, exc: Exception) -> bool:
+    """A hook that failed stops the call when it asks for this, or when it is async and could not run at all."""
+    if OUTCOME_WHEN_MESSAGE.get(name) != "block":
+        return False
+    return isinstance(exc, AsyncHookInSyncCall) or getattr(hook, "on_error", "continue") == "block"
+
+
+def _now(call: Coroutine[Any, Any, Any]) -> Any:
+    """The result of a registry method that was called with ``wait=False``, so it never waits."""
+    try:
+        call.send(None)
+    except StopIteration as done:
+        return done.value
+    call.close()
+    raise RuntimeError("a hook waited in a synchronous call")
 
 
 def _outcome(name: str, message: Optional[str], answer: Optional[str]) -> str:
@@ -229,12 +255,30 @@ class _Run:
 _RUN: ContextVar[Optional[_Run]] = ContextVar("cuga_hooks_run", default=None)
 
 
+async def _finished(value: Any, wait: bool) -> Any:
+    """The return value of a hook. For an ``async def`` hook it is awaited, or refused when ``wait`` is off."""
+    if not inspect.isawaitable(value):
+        return value
+    if wait:
+        return await value
+    if inspect.iscoroutine(value):
+        value.close()  # it never starts
+    raise AsyncHookInSyncCall("this async hook needs an asynchronous call of the tool")
+
+
 class HookRegistry:
-    """Calls every hook in order and records one HookEvent per hook call."""
+    """Calls every hook in order and records one HookEvent per hook call.
+
+    Each hook has two methods here: ``abefore_tool_call`` awaits hooks that are ``async def``, and
+    ``before_tool_call`` is for callers that cannot wait. An async hook does not run there and counts as failed;
+    before a tool call or a code block it then stops the call. CUGA itself uses the first kind wherever it can.
+    """
 
     # What this registry offers beyond the nine hooks, for hosts that need to know (a hook that must hear about a call
     # that another hook stopped, or about a hook that raised, or one whose text is a user message of one call).
-    FEATURES = frozenset({"tool_blocked", "failure_report", "ephemeral_user_message"})
+    FEATURES = frozenset(
+        {"tool_blocked", "failure_report", "ephemeral_user_message", "async_hooks", "on_error"}
+    )
 
     def __init__(self, hooks: Optional[List[AgentHooks]] = None):
         self.hooks: List[AgentHooks] = list(hooks or [])
@@ -316,7 +360,7 @@ class HookRegistry:
             except Exception as exc:
                 logger.warning("hook listener failed: {}", exc)
 
-    def _call(self, name: str, summary: str, *args: Any) -> HookResult:
+    async def _call(self, name: str, summary: str, *args: Any, wait: bool = True) -> HookResult:
         messages: List[str] = []
         later: List[str] = []  # before_llm_call: what the hooks want sent after the history
         details: List[Dict[str, Any]] = []
@@ -325,7 +369,7 @@ class HookRegistry:
             call_args = (answer, *args[1:]) if name == "before_reply" and answer is not None else args
             with _traced(hook, name, call_args) as span:
                 try:
-                    res = _norm(getattr(hook, name)(*call_args))
+                    res = _norm(await _finished(getattr(hook, name)(*call_args), wait))
                 except Exception as exc:  # a broken hook must not break the agent
                     if isinstance(exc, HookBlocked) and name == "before_tool_call":
                         # a before_tool_call hook may also block the call by raising HookBlocked: the block is an
@@ -338,7 +382,10 @@ class HookRegistry:
                     if span:
                         span.update(error=f"{type(exc).__name__}: {exc}")
                     _report_failure(hook, name, call_args, exc)
-                    continue
+                    if not _blocks_on_error(hook, name, exc):
+                        continue
+                    # the error text stays in the log: it can hold addresses that the model must not see
+                    res = HookResult(message=f"Not run: the check of {type(hook).__name__} failed.")
                 _trace_result(span, name, res)
             if res.message:
                 messages.append(res.message)
@@ -357,13 +404,21 @@ class HookRegistry:
             message=message, details=details, answer=answer, ephemeral_user_message=ephemeral_user_message
         )
 
-    # -- the nine hooks ------------------------------------------------------------------------------------------
-    def session_start(self, thread_id: Optional[str]) -> None:
+    # -- the nine hooks: ``a...`` awaits async hooks, the other is for synchronous callers ------------------------
+    async def asession_start(self, thread_id: Optional[str], *, wait: bool = True) -> None:
         self.set_thread(thread_id)
-        self._call("session_start", f"thread {thread_id}", thread_id)
+        await self._call("session_start", f"thread {thread_id}", thread_id, wait=wait)
+
+    def session_start(self, thread_id: Optional[str]) -> None:
+        _now(self.asession_start(thread_id, wait=False))
+
+    async def aon_user_message(
+        self, message: str, thread_id: Optional[str], *, wait: bool = True
+    ) -> HookResult:
+        return await self._call("on_user_message", message[:120], message, thread_id, wait=wait)
 
     def on_user_message(self, message: str, thread_id: Optional[str]) -> HookResult:
-        return self._call("on_user_message", message[:120], message, thread_id)
+        return _now(self.aon_user_message(message, thread_id, wait=False))
 
     def before_llm_call(self, thread_id: Optional[str] = None) -> Optional[str]:
         """All that the hooks say before this model call, as one text for the system prompt. A caller that can
@@ -371,51 +426,71 @@ class HookRegistry:
         system, ephemeral_user_message = self.before_llm_call_parts(thread_id)
         return "\n\n".join(part for part in (system, ephemeral_user_message) if part) or None
 
-    def before_llm_call_parts(self, thread_id: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+    async def abefore_llm_call_parts(
+        self, thread_id: Optional[str] = None, *, wait: bool = True
+    ) -> Tuple[Optional[str], Optional[str]]:
         """What the hooks say before this model call, in two parts: the text for the end of the system prompt,
         and the text that a hook wants sent as a user message after the history
         (``HookResult(ephemeral_user_message=...)``). The second part is for this call only: the caller sends
         it as the last message and does not save it."""
-        result = self._call("before_llm_call", "model call", thread_id)
+        result = await self._call("before_llm_call", "model call", thread_id, wait=wait)
         run = self._run()
         carried, run.carried = run.carried, []
         system = "\n\n".join(carried + ([result.message] if result.message else [])) or None
         return system, result.ephemeral_user_message
 
+    def before_llm_call_parts(self, thread_id: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+        return _now(self.abefore_llm_call_parts(thread_id, wait=False))
+
+    async def aafter_llm_call(self, text: str, *, wait: bool = True) -> None:
+        await self._call("after_llm_call", text[:120], text, wait=wait)
+
     def after_llm_call(self, text: str) -> None:
-        self._call("after_llm_call", text[:120], text)
+        _now(self.aafter_llm_call(text, wait=False))
+
+    async def aafter_plan(self, code: str, *, wait: bool = True) -> Optional[str]:
+        summary = code.strip().splitlines()[0][:120] if code.strip() else ""
+        return (await self._call("after_plan", summary, code, wait=wait)).message
 
     def after_plan(self, code: str) -> Optional[str]:
-        return self._call(
-            "after_plan", code.strip().splitlines()[0][:120] if code.strip() else "", code
-        ).message
+        return _now(self.aafter_plan(code, wait=False))
+
+    async def abefore_tool_call(self, tool: str, args: Dict[str, Any], *, wait: bool = True) -> Optional[str]:
+        try:
+            result = await self._call("before_tool_call", _fmt_call(tool, args), tool, args, wait=wait)
+        except HookBlocked as exc:  # a hook raised to block: every hook is told, then the block goes on
+            await self._tool_blocked(tool, args, str(exc), wait)
+            raise
+        if result.message:
+            await self._tool_blocked(tool, args, result.message, wait)
+        return result.message
 
     def before_tool_call(self, tool: str, args: Dict[str, Any]) -> Optional[str]:
-        try:
-            message = self._call("before_tool_call", _fmt_call(tool, args), tool, args).message
-        except HookBlocked as exc:  # a hook raised to block: every hook is told, then the block goes on
-            self._tool_blocked(tool, args, str(exc))
-            raise
-        if message:
-            self._tool_blocked(tool, args, message)
-        return message
+        return _now(self.abefore_tool_call(tool, args, wait=False))
 
-    def _tool_blocked(self, tool: str, args: Dict[str, Any], message: str) -> None:
+    async def _tool_blocked(self, tool: str, args: Dict[str, Any], message: str, wait: bool) -> None:
         """Tell every hook, to observe only, that a call was stopped. A broken observer does not change the block."""
         for hook in self.hooks:
             observe = getattr(hook, "tool_blocked", None)
             if not callable(observe):
                 continue
             try:
-                observe(tool, args, message)
+                await _finished(observe(tool, args, message), wait)
             except Exception as exc:
                 logger.warning("hook {}.tool_blocked failed: {}", type(hook).__name__, exc)
                 _report_failure(hook, "tool_blocked", (tool, args, message), exc)
 
-    def after_tool_call(self, tool: str, args: Dict[str, Any], result: Any) -> Optional[str]:
+    async def aafter_tool_call(
+        self, tool: str, args: Dict[str, Any], result: Any, *, wait: bool = True
+    ) -> Optional[str]:
         """A message is a note about this call: the tool wrapper attaches it to the result the agent sees. When the
         tool raised, ``result`` is the exception and the note goes to the next model call."""
-        return self._call("after_tool_call", _fmt_call(tool, args), tool, args, result).message
+        return (
+            await self._call("after_tool_call", _fmt_call(tool, args), tool, args, result, wait=wait)
+        ).message
+
+    def after_tool_call(self, tool: str, args: Dict[str, Any], result: Any) -> Optional[str]:
+        return _now(self.aafter_tool_call(tool, args, result, wait=False))
 
     def carry_note(self, note: str) -> None:
         """A note for the next model call of this run. Outside invoke() or stream() there is no run to carry it in,
@@ -438,11 +513,17 @@ class HookRegistry:
         self.carry_note(note)
         return result
 
+    async def abefore_reply(self, answer: str, *, wait: bool = True) -> HookResult:
+        return await self._call("before_reply", answer[:120], answer, wait=wait)
+
     def before_reply(self, answer: str) -> HookResult:
-        return self._call("before_reply", answer[:120], answer)
+        return _now(self.abefore_reply(answer, wait=False))
+
+    async def aon_task_end(self, answer: str, *, wait: bool = True) -> None:
+        await self._call("on_task_end", answer[:120], answer, wait=wait)
 
     def on_task_end(self, answer: str) -> None:
-        self._call("on_task_end", answer[:120], answer)
+        _now(self.aon_task_end(answer, wait=False))
 
 
 def _fmt_call(tool: str, args: Dict[str, Any]) -> str:
@@ -502,8 +583,8 @@ def wrap_tools_with_hooks(
             # so an explicit None for a required or non-None-default field still reaches it.
             return kwargs, {k: v for k, v in kwargs.items() if v is not None}
 
-        def _before(args: Dict[str, Any]) -> None:
-            blocked = registry.before_tool_call(tool.name, args)
+        async def _before(args: Dict[str, Any], wait: bool = True) -> None:
+            blocked = await registry.abefore_tool_call(tool.name, args, wait=wait)
             if blocked:
                 raise HookBlocked(blocked)
 
@@ -531,17 +612,17 @@ def wrap_tools_with_hooks(
                 paused=paused,
             )
 
-        def _failed(args: Dict[str, Any], exc: BaseException) -> str:
+        async def _failed(args: Dict[str, Any], exc: BaseException, wait: bool = True) -> str:
             if isinstance(exc, asyncio.CancelledError):
                 return "cancelled"  # a cancelled call is not a tool failure: no after_tool_call
             if isinstance(exc, Exception):
-                note = registry.after_tool_call(tool.name, args, exc)
+                note = await registry.aafter_tool_call(tool.name, args, exc, wait=wait)
                 if note:  # the error reaches the agent unchanged; the note goes to the next model call
                     registry.carry_note(note)
             return str(exc)
 
-        def _done(args: Dict[str, Any], result: Any) -> Any:
-            note = registry.after_tool_call(tool.name, args, result)
+        async def _done(args: Dict[str, Any], result: Any, wait: bool = True) -> Any:
+            note = await registry.aafter_tool_call(tool.name, args, result, wait=wait)
             return registry.attach_note(result, note) if note else result
 
         def _traced_result(span: Any, result: Any) -> None:
@@ -566,17 +647,17 @@ def wrap_tools_with_hooks(
         async def _hooked(*pos: Any, **kwargs: Any) -> Any:
             kwargs, args = _bind(pos, kwargs)
             with _observed(args) as span:
-                _before(args)
+                await _before(args)
                 started, result, error = time.time(), None, None
                 try:
                     result = await tool.ainvoke(kwargs)
                 except BaseException as exc:
-                    error = _failed(args, exc)
+                    error = await _failed(args, exc)
                     raise
                 finally:
                     _record_own(span, args, started, result, error)
                 _traced_result(span, result)
-                return _done(args, result)
+                return await _done(args, result)
 
         func = None
         if getattr(tool, "func", None) is not None:  # keep sync calls possible, and hooked
@@ -584,17 +665,17 @@ def wrap_tools_with_hooks(
             def _hooked_sync(*pos: Any, **kwargs: Any) -> Any:
                 kwargs, args = _bind(pos, kwargs)
                 with _observed(args) as span:
-                    _before(args)
+                    _now(_before(args, wait=False))
                     started, result, error = time.time(), None, None
                     try:
                         result = tool.invoke(kwargs)
                     except BaseException as exc:
-                        error = _failed(args, exc)
+                        error = _now(_failed(args, exc, wait=False))
                         raise
                     finally:
                         _record_own(span, args, started, result, error)
                     _traced_result(span, result)
-                    return _done(args, result)
+                    return _now(_done(args, result, wait=False))
 
             func = _hooked_sync
 
@@ -710,17 +791,17 @@ def base_tool_provider(provider: Any) -> Any:
     return provider
 
 
-class HooksCallback(BaseCallbackHandler):
+class HooksCallback(AsyncCallbackHandler):
     """Reports each model output to after_llm_call (observe only)."""
 
     def __init__(self, registry: HookRegistry):
         self.registry = registry
 
-    def on_llm_end(self, response: Any, **kwargs: Any) -> None:
+    async def on_llm_end(self, response: Any, **kwargs: Any) -> None:
         try:
             gen = response.generations[0][0]
             text = getattr(getattr(gen, "message", None), "content", None) or getattr(gen, "text", "")
         except Exception:
             return
         if isinstance(text, str) and text.strip():
-            self.registry.after_llm_call(text)
+            await self.registry.aafter_llm_call(text)

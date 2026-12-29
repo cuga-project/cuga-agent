@@ -15,6 +15,22 @@ observe, add text to the system prompt, block a code block or a tool call, or se
 | before_reply       | before invoke() returns an answer        | message → new turn; answer → replaces the reply |
 | on_task_end        | after the final answer                   | observe                                         |
 
+A hook is a normal method or an ``async def`` method, which CUGA awaits, for example to ask a policy service::
+
+    class PolicyHooks(AgentHooks):
+        on_error = "block"  # a check that failed does not let the call through
+
+        async def before_tool_call(self, tool, args):
+            decision = await client.check(tool, args)
+            return None if decision.allowed else decision.reason
+
+Hooks run one after the other, and a tool call starts only after every ``before_tool_call`` returned. While an async
+hook waits, other conversations go on; a normal method that waits stops them all. A hook sets its own time limit.
+An async hook cannot run when a tool is called synchronously (``tool.invoke``): that call is blocked.
+
+When a hook raises an error, CUGA logs it and goes on. With ``on_error = "block"``, an error in ``before_tool_call`` or
+``after_plan`` stops the tool call or the code block instead.
+
 Each method may return ``None``, a string (the message), or a ``HookResult`` with a message, an ``answer``
 (on_user_message, before_reply) and details for observers (e.g. which rule decided). ``HookRegistry`` calls all hooks and emits a ``HookEvent`` per hook call;
 add a listener with ``agent.hooks.add_listener(fn)`` to stream events.
@@ -28,7 +44,7 @@ the text at the end of the system prompt.
 
 ``tool_blocked(tool, args, message)`` is not a lifecycle hook: when any hook stops a tool call, every hook is told, to
 observe only, because a ``before_tool_call`` hook cannot see what the other hooks said. ``HookRegistry.FEATURES`` lists
-what the registry offers beyond the nine hooks (``tool_blocked``, ``failure_report``, ``ephemeral_user_message``).
+what the registry offers beyond the nine hooks (``tool_blocked``, ``failure_report``, ``ephemeral_user_message``, ``async_hooks``, ``on_error``).
 
 With Langfuse tracing on (``advanced_features.langfuse_tracing``), each call of a hook method that a hook implements
 is one observation ``hook.<name> (<hook class>)`` in the run's trace, with the hook's arguments as input and its decision as output.

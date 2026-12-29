@@ -9,7 +9,7 @@ Differences handled via hooks:
 - Few-shot messages: ``adapter.get_few_shot_messages``
 - Personal Instructions: ``adapter.get_pi``
 - System content augmentation (todos) and text for after the history:
-  ``adapter.prepare_call_content``, by default ``adapter.prepare_system_content``
+  ``adapter.aprepare_call_content``, by default ``adapter.prepare_system_content``
 - Variable storage key: ``adapter.get_variables_storage``
 - Activity tracker: ``adapter.get_tracker``
 - Langfuse: pass full LangGraph ``config`` into ``ainvoke`` (preserves parent run ids)
@@ -96,7 +96,7 @@ def create_call_model_node(
         # ``ephemeral_user_message`` is text that the adapter wants sent after the history
         # of this call: the last message of the call, never saved.
         base_prompt: str = getattr(state, "prepared_prompt", "") or ""
-        system_content, ephemeral_user_message = adapter.prepare_call_content(
+        system_content, ephemeral_user_message = await adapter.aprepare_call_content(
             state, configurable, base_prompt
         )
 
