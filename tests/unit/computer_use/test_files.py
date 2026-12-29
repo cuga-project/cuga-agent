@@ -375,6 +375,17 @@ def test_a_folder_for_the_record_and_a_number_of_sessions_that_cannot_be_used_ar
     assert [(problem.file, problem.where) for problem in problems] == [("site.yaml", key)]
 
 
+@pytest.mark.parametrize("wrong", [float("nan"), float("inf"), float("-inf")])
+def test_a_time_to_wait_for_a_screen_that_is_no_number_to_count_to_is_a_problem_of_the_file(
+    tmp_path, desks, wrong
+):
+    """An environment comes back from every action and every wait, settled or not. With `.inf` or `.nan`
+    as its limit, a session whose application stayed busy did not come back until it was cancelled."""
+    problems = check(the_desk(tmp_path / "order-desk", settle_seconds=wrong))
+
+    assert said(problems) == ["site.yaml: settle_seconds: Input should be a finite number"]
+
+
 def test_one_agent_is_given_two_environments_of_one_kind_when_a_site_names_another_prefix(
     tmp_path, desks, monkeypatch
 ):
@@ -665,6 +676,14 @@ def step(number: int, **changes: Any) -> list:
             {"cancel-order.yaml": cancel(steps=[])},
             ["procedures/cancel-order.yaml: procedure 'cancel-order' has no steps"],
         ),
+        (
+            DESK,
+            states_and_effects(desk_data.PROFILE),
+            {"cancel-order.yaml": cancel(steps=step(8, capture={"refund": {"pattern": "Refund ([0-9.]+"}}))},
+            [
+                "procedures/cancel-order.yaml: steps[8].capture.refund: pattern is not a valid regular expression: missing ), unterminated subpattern at position 7"
+            ],
+        ),
     ],
 )
 def test_the_checker_says_what_is_wrong_with_the_file_and_the_place(
@@ -806,3 +825,23 @@ def test_drafted_signatures_stand_in_the_file_as_comments_for_the_profile(tmp_pa
 
     assert "# Signatures for profile.yaml, drafted from the addresses of the screens:" in text
     assert "#   - state: orders" in text and yaml.safe_load(text)["name"] == "open"
+
+
+@pytest.mark.parametrize("name", ["../profile", "orders/cancel", "a whole path"])
+def test_a_draft_whose_name_is_a_path_is_refused_and_nothing_is_written(tmp_path, name):
+    """A draft is written under its name. One named ../profile was written over the profile of the
+    environment, and one named with a folder went where no procedure is read from."""
+    from cuga.backend.computer_use.draft import Draft
+
+    folder = write(tmp_path / "order-desk", profile="signatures: []  # as a team wrote it\n")
+    elsewhere = tmp_path / "elsewhere"
+    steps = [{"id": "1-click", "expect": "orders", "action": {"name": "click"}}]
+    named = str(elsewhere / "open") if name == "a whole path" else name
+    draft = Draft(procedure={"name": named, "steps": steps}, signatures=[], notes=[])
+
+    with pytest.raises(ValueError, match="is not the name of a file"):
+        write_draft(draft, folder)
+
+    assert sorted(path.name for path in folder.iterdir()) == ["profile.yaml"], "no folder was made for it"
+    assert (folder / "profile.yaml").read_text() == "signatures: []  # as a team wrote it\n"
+    assert not elsewhere.exists()

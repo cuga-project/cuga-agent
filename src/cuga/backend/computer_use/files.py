@@ -91,7 +91,9 @@ class Site(BaseModel):
     prefix: Optional[str] = None
     rules: GateRules = GateRules()
     secrets: Tuple[str, ...] = ()
-    settle_seconds: float = 5.0
+    # A number to count to: an environment comes back from every action and every wait, and with
+    # no end to its limit a session whose application stays busy would not.
+    settle_seconds: float = Field(5.0, allow_inf_nan=False)
     screen_limit: int = 6000
     grant_seconds: Optional[float] = 900.0
     plans: Union[bool, str] = False
@@ -391,14 +393,24 @@ def write_draft(draft: Draft, folder: Union[str, Path]) -> Path:
     The notes of the draft stand at the top of the file as comments. Signatures that were drafted
     for states the profile does not know follow them, as comments too: they are for the profile,
     and nothing takes them from here.
+
+    Raises ``ValueError``, with nothing written, when the name of the draft is not the name of a file.
     """
+    name = str(draft.procedure["name"])
+    if Path(name).name != name:
+        # The file is called as the draft is. A name that holds a folder would be written somewhere
+        # else: "../profile" over the profile of the environment, a whole path wherever it leads.
+        raise ValueError(
+            f"a draft is written to {PROCEDURES}/NAME.yaml, and {name!r} is not the name of a file: "
+            "give it a name with no folder in it"
+        )
     lines = ["# A draft from a recorded run. Read it before it is used."]
     lines += [f"# - {note}" for note in draft.notes]
     if draft.signatures:
         lines.append("#")
         lines.append("# Signatures for profile.yaml, drafted from the addresses of the screens:")
         lines += [f"#   {line}" for line in _yaml(draft.signatures).rstrip().splitlines()]
-    target = Path(folder) / PROCEDURES / f"{draft.procedure['name']}.yaml"
+    target = Path(folder) / PROCEDURES / f"{name}.yaml"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines) + "\n" + _yaml(draft.procedure), encoding="utf-8")
     return target

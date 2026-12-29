@@ -536,6 +536,15 @@ def test_a_pattern_that_is_not_a_regular_expression_is_refused_when_the_procedur
         Param(pattern="([0-9]")
 
 
+def test_a_capture_whose_pattern_is_not_a_regular_expression_is_refused_as_every_other_problem_is():
+    """It was refused with the error of the library that reads patterns, which is none that a reader of
+    files turns into a problem of the file: the checker ended on it."""
+    with pytest.raises(ValidationError, match="pattern is not a valid regular expression"):
+        Capture.model_validate({"pattern": "Refund ([0-9.]+"})
+    with pytest.raises(ValidationError, match="a capture pattern needs exactly one group"):
+        Capture.model_validate({"pattern": "Refund [0-9.]+"})
+
+
 @pytest.mark.parametrize(
     "change, problem",
     [

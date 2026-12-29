@@ -135,8 +135,15 @@ class Capture(BaseModel):
     def _one_source(self) -> "Capture":
         if (self.element is None) == (self.pattern is None):
             raise ValueError("a capture takes an element or a pattern, not both and not neither")
-        if self.pattern is not None and re.compile(self.pattern).groups != 1:
-            raise ValueError("a capture pattern needs exactly one group")
+        if self.pattern is not None:
+            try:
+                groups = re.compile(self.pattern).groups
+            except re.error as exc:
+                # A ``ValueError`` becomes a problem of the procedure's file, with its place. The
+                # error of ``re`` is none: it ended the check of the files.
+                raise ValueError(f"pattern is not a valid regular expression: {exc}") from exc
+            if groups != 1:
+                raise ValueError("a capture pattern needs exactly one group")
         return self
 
     def read(self, observation: Observation) -> Optional[str]:
