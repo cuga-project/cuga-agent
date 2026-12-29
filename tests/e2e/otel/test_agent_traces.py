@@ -132,7 +132,7 @@ def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capt
         "execute_tool digital_sales_my_accounts",
         "execute_tool execute_code",
         "cuga.node CugaLite",
-        "invoke_agent",
+        "invoke_agent CugaAgent",
         "POST /stream",
     ]
     chats = [span for span in turn if span["name"].startswith("chat ")]
@@ -140,7 +140,7 @@ def test_one_turn_is_one_trace(collector, run_cuga, registry, service_name, capt
     assert chats and {names[span["parentSpanId"]] for span in chats} == {"cuga.node CugaLite"}
     steps = {names[s["spanId"]] for s in turn if s["scope"] == "cuga"} - {span["name"] for span in chats}
     assert steps == {
-        "POST /stream", "invoke_agent", "route", "cuga.node CugaLite", "prepare_context", "prepare_final_answer",
+        "POST /stream", "invoke_agent CugaAgent", "route", "cuga.node CugaLite", "prepare_context", "prepare_final_answer",
         "execute_tool execute_code", "execute_tool digital_sales_my_accounts", "POST /functions/call",
     }  # fmt: skip
     assert not [span["name"] for span in turn if span.get("status", {}).get("code") == 2]
@@ -172,21 +172,33 @@ def test_which_agent_answered(collector, run_cuga, registry, service_name):
     server = [f"{number:032x}" for number in range(1, 9)]
     (sdk,) = set(agents) - set(server)
     assert {trace_id: sorted(found) for trace_id, found in agents.items()} == {
-        server[0]: [("invoke_agent", None, "cuga-default", None)],
+        server[0]: [("invoke_agent CugaAgent", "CugaAgent", "cuga-default", None)],
         server[1]: [("invoke_agent Sales two", "Sales two", "sales", "2")],
         server[2]: [("invoke_agent Support", "Support", "support", "1")],
         server[3]: [("invoke_agent Sales three", "Sales three", "sales", "3")],
         server[4]: [("invoke_agent Sales three", "Sales three", "sales", "draft")],
-        server[5]: [("invoke_agent Desk", "Desk", "desk", "1"), ("invoke_agent sales", "sales", None, None)],
+        server[5]: [
+            ("invoke_agent Desk", "Desk", "desk", "1"),
+            ("invoke_agent sales", "sales", "sales", "3"),
+        ],
         server[6]: [("invoke_agent Main", "Main", "cuga-default", "1")],
         server[7]: [
             ("invoke_agent Front desk two", "Front desk two", "cuga", "2"),
-            ("invoke_agent sales", "sales", None, None),
+            ("invoke_agent sales", "sales", "sales", "3"),
         ],
         # The same turn through the SDK: also one agent span.
-        sdk: [("invoke_agent", None, None, None)],
+        sdk: [("invoke_agent CugaAgent", "CugaAgent", None, None)],
     }
-    names = (None, "Sales two", "Support", "Sales three", "Sales three", "Desk", "Main", "Front desk two")
+    names = (
+        "CugaAgent",
+        "Sales two",
+        "Support",
+        "Sales three",
+        "Sales three",
+        "Desk",
+        "Main",
+        "Front desk two",
+    )
     turns = [
         Turn(trace_id, [], trace_id=trace_id, parent=CALLER, agent=name)
         for trace_id, name in zip(server, names)
@@ -242,9 +254,9 @@ def test_a_turn_whose_reader_stops_at_the_answer_is_complete(
     env |= {"CUGA_EVENTS_ENABLED": "true", "CUGA_RUN_ALLOW_UNAUTHENTICATED": "1"}  # /run is off by default
     run_cuga("turn.py", f"00-{TRACE_ID}-{CALLER}-01", path, env=env)
     _stop(process)
-    spans = _wait_for(collector, service_name, f"POST {path}", "invoke_agent")
-    assert _path(spans, "invoke_agent") == ["invoke_agent", f"POST {path}"]
-    (run,) = [json.dumps(span) for span in spans if span["name"] == "invoke_agent"]
+    spans = _wait_for(collector, service_name, f"POST {path}", "invoke_agent CugaAgent")
+    assert _path(spans, "invoke_agent CugaAgent") == ["invoke_agent CugaAgent", f"POST {path}"]
+    (run,) = [json.dumps(span) for span in spans if span["name"] == "invoke_agent CugaAgent"]
     assert "cancelled" not in run and "There are 50 accounts" in run, run
 
 
@@ -265,7 +277,7 @@ def test_a_tool_call_from_a_sandbox_is_in_the_trace_of_the_agent(
         "execute_tool digital_sales_my_accounts",
         "POST /functions/call",
         "execute_tool execute_code",
-        "invoke_agent",
+        "invoke_agent CugaAgent",
     ]
     received = "".join(collector.requests("traces", service_name))
     assert "SECRET" not in received

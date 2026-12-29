@@ -34,12 +34,15 @@ PLACES |= {"exception.message", "exception.stacktrace", "url.full"}
 PLACES |= {name for key, name in vars(semconv).items() if key.startswith(("GEN_AI_", "CUGA_"))}
 
 
+DEFAULT_NAME = "CugaAgent"  # of an agent without a name
+
+
 @dataclass
 class Turn:
     name: str
     private: list[str]  # the question, the answer, tool data
     answered: bool = True
-    agent: str | None = None  # the configured name of the agent that was asked; None: it has none
+    agent: str = DEFAULT_NAME  # the name of the agent that was asked
     trace_id: str | None = None  # of the caller; None: the only trace that arrived
     parent: str = ""  # the span of the caller, when that is not exported
     failed_code: int | None = None  # code runs that reported an error; None: not known
@@ -66,7 +69,7 @@ def read_spans(requests: Iterable[str]) -> list[dict[str, Any]]:
 
 
 def is_agent(span: dict) -> bool:
-    return span["name"].split(" ")[0] == "invoke_agent"  # without a name when the agent has none
+    return span["name"].split(" ")[0] == "invoke_agent"
 
 
 def shown(span: dict) -> str:
@@ -109,11 +112,11 @@ def _check_agents(turn: Turn, spans: list[dict], broken: Callable[[str], None]) 
                 continue
             started[parent["spanId"]] += 1
             if parent["name"] == SPAWN:
-                expected, rule = None, "a name, but a spawned agent has no name"
+                expected, rule = DEFAULT_NAME, "not the default name of a spawned agent"
             else:
                 expected, rule = parent["name"].removeprefix(DELEGATE), "not the name of its delegation"
         name = agent["attributes"].get("gen_ai.agent.name")
-        if name != expected or agent["name"] != (f"invoke_agent {expected}" if expected else "invoke_agent"):
+        if name != expected or agent["name"] != f"invoke_agent {expected}":
             broken(f"an agent span has {rule}")
     for tool in _of(spans, (DELEGATE, SPAWN)):
         count = started[tool["spanId"]]

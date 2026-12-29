@@ -2080,6 +2080,8 @@ class CugaAgent:
         ```
     """
 
+    _stored_agent: Optional[Tuple[str, Optional[str]]] = None  # as in CugaSupervisor, for a sub-agent
+
     def __init__(
         self,
         tools: Optional[List[BaseTool]] = None,
@@ -3265,6 +3267,7 @@ class CugaAgent:
             async with run_trace(
                 "cuga.invoke", message, thread_id, config, default_callbacks=getattr(self, "_callbacks", None)
             ) as trace:
+                await trace.agent_run.identify(None, self._stored_agent)
                 result = await self._invoke_untraced(
                     message,
                     thread_id=thread_id,
@@ -4348,7 +4351,7 @@ class CugaSupervisor:
     """
 
     _given_name: Optional[str] = None  # ``name`` as the caller gave it, for the trace
-    _stored_agent: Optional[Tuple[str, str]] = None  # the server sets it: agent ID and configuration version
+    _stored_agent: Optional[Tuple[str, Optional[str]]] = None  # the server sets it: agent ID and version
 
     def __init__(
         self,

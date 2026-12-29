@@ -132,7 +132,7 @@ async def turn(user_id):
     memory.clear()
     async for _ in server.event_stream("x", thread_id="OWNED", user_id=user_id, claim_owner=False):
         pass
-    return one("invoke_agent").attributes
+    return one("invoke_agent CugaAgent").attributes
 found = asyncio.run(turn("b"))
 assert found["cuga.outcome"] == "failed" and "OWNED" not in text(), found
 found = asyncio.run(turn("a"))
@@ -170,14 +170,14 @@ def sessions(value):
 
 # On the request and on the agent run. No other value of the baggage is recorded, and none goes further.
 found = sessions("user.id=SECRET,session.id=a%20%3Bb;property=1")
-assert found == {"POST /stream": "a ;b", "invoke_agent": "a ;b", "execute_tool lookup": None}, found
+assert found == {"POST /stream": "a ;b", "invoke_agent CugaAgent": "a ;b", "execute_tool lookup": None}, found
 ((headers, values),) = sent
 assert set(headers) == {"traceparent", "x-cuga-tool-span"} and not values, (headers, values)
 assert "SECRET" not in text()
 assert set(sessions("session.id=" + "x" * 256).values()) == {"x" * 256, None}
 for bad in ("", "x", "session.id", "session.id=", "session.id=" + "x" * 257, "=,=;%%%", "session.id=\\u00ff%ff".encode("latin-1")):
     found = sessions(bad)
-    assert set(found) == {"POST /stream", "invoke_agent", "execute_tool lookup"}, (bad, found)
+    assert set(found) == {"POST /stream", "invoke_agent CugaAgent", "execute_tool lookup"}, (bad, found)
     assert isinstance(bad, bytes) or set(found.values()) == {None}, (bad, found)
 
 # The SDK: the baggage in the context of the host application.
@@ -185,6 +185,6 @@ memory.clear()
 context.attach(baggage.set_baggage("session.id", "HOST"))
 with hooks.agent_run("cuga.invoke", "x", "t"):
     pass
-assert one("invoke_agent").attributes["session.id"] == "HOST"
+assert one("invoke_agent CugaAgent").attributes["session.id"] == "HOST"
 """
     )

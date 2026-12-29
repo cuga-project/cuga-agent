@@ -130,8 +130,9 @@ def _attempt(model_failed: bool, **root) -> tuple[dict, list[dict]]:
     """What an application prints, and its spans."""
     usage = {"gen_ai.request.model": "m", "gen_ai.usage.input_tokens": "3", "gen_ai.usage.output_tokens": "4"}
     failed = {"attributes": {"error.type": "RateLimitError"}, "status": {"code": 2}}
+    name = {"gen_ai.agent.name": "CugaAgent"}
     spans = [
-        {"name": "invoke_agent", "spanId": "agent", "attributes": {}, **root},
+        {"name": "invoke_agent CugaAgent", "spanId": "agent", "attributes": name, **root},
         {
             "name": "chat m",
             "spanId": "chat",
@@ -142,7 +143,7 @@ def _attempt(model_failed: bool, **root) -> tuple[dict, list[dict]]:
     ]
     answer, error = ("", "RateLimitError: x") if model_failed else ("It waits.", None)
     turn = {"name": "invoke", "answer": answer, "error": error, "trace_id": "t"}
-    told = {"agent": None, "question": QUESTION, "tool_data": STATUS, "turns": [turn]}
+    told = {"agent": "CugaAgent", "question": QUESTION, "tool_data": STATUS, "turns": [turn]}
     return told, spans
 
 

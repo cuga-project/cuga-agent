@@ -194,6 +194,7 @@ async def build_agents_from_list(
                 auto_load_policies=agent_config.get("auto_load_policies", auto_load_policies),
                 checkpointer=checkpointer if shared else None,
             )
+            agent._stored_agent = agent_config.get("stored_agent")  # for the trace
             feature_overrides = agent_config.get("feature_overrides") or {}
             agent._feature_overrides = {k: v for k, v in feature_overrides.items() if v is not None}
             memory_scope = agent_config.get("memory_scope")
@@ -305,10 +306,10 @@ async def build_agents_from_stored_subagents(
                 if not ref_config:
                     # No draft exists for this subagent; fall back to published config and
                     # read from the published policy collection, not the (empty) draft one.
-                    ref_config, _ = await load_config(None, ref)
+                    ref_config, version = await load_config(None, ref)
                     resolved_draft = False
             else:
-                ref_config, _ = await load_config(None, ref)
+                ref_config, version = await load_config(None, ref)
             if not ref_config:
                 logger.warning(
                     f"Supervisor sub-agent '{ref}': no {'draft' if use_draft else 'published'} config found, skipping"
@@ -338,6 +339,7 @@ async def build_agents_from_stored_subagents(
                 {
                     "name": ref,
                     "agent_id": f"{ref}--draft" if resolved_draft else ref,
+                    "stored_agent": (ref, None if resolved_draft else version),
                     "apps": [t["name"] for t in tools_list if t.get("name")],
                     "include_by_app": include_by_app,
                     "special_instructions": ref_config.get("special_instructions")

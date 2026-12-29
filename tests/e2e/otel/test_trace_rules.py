@@ -27,7 +27,7 @@ def _good() -> dict[str, dict]:
     }
     spans = [
         _span("root", "POST /stream", "caller"),
-        _span("agent", "invoke_agent", "root"),
+        _span("agent", "invoke_agent CugaAgent", "root", attributes={"gen_ai.agent.name": "CugaAgent"}),
         _span("node", "cuga.node CugaSupervisor", "agent"),
         _span("delegate", "execute_tool delegate_to_crm", "node"),
         _span("inner", "invoke_agent crm", "delegate", attributes={"gen_ai.agent.name": "crm"}),
@@ -65,15 +65,15 @@ FAILED = {"status": {"code": 2}}
         ("agent", {"parentSpanId": ""}, "one root"),
         ("node", {"name": "cuga.node sandbox"}, "not in the list"),
         ("delegate", {"parentSpanId": "root"}, "one top-level agent"),
-        # Agents: the one that was asked, and one for each delegation or spawn. Names are never made up.
+        # Agents: the one that was asked, and one for each delegation or spawn.
         ("node", {"name": "invoke_agent ChatAgent"}, "no agent ran"),
         ("inner", None, "ran no agent"),
         ("inner", {"parentSpanId": "node"}, "no agent ran"),
         ("inner", {"name": "invoke_agent CugaAgent"}, "not the name of its delegation"),
         ("inner", {"attributes": {"gen_ai.agent.name": "CugaAgent"}}, "not the name of its delegation"),
-        ("agent", {"name": "invoke_agent CugaAgent"}, "not the configured name"),
-        ("agent", {"attributes": {"gen_ai.agent.name": "CugaAgent"}}, "not the configured name"),
-        ("delegate", {"name": "execute_tool spawn_agent"}, "a spawned agent has no name"),
+        ("agent", {"name": "invoke_agent"}, "not the configured name"),
+        ("agent", {"attributes": {}}, "not the configured name"),
+        ("delegate", {"name": "execute_tool spawn_agent"}, "not the default name of a spawned agent"),
         ("chat", {"attributes": {"gen_ai.usage.input_tokens": "3"}}, "no model name"),
         (
             "chat",

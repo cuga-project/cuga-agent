@@ -55,6 +55,8 @@ ANSWERED = "answered"
 FAILED = "failed"  # this one and the next are errors, the others are not
 STEP_LIMIT = "step_limit"
 UNKNOWN = "unknown"  # nobody reported the end: the duration of the span can be wrong
+# The names of agents that have none, by entry. A turn of the server and any other agent is DEFAULT_NAME.
+DEFAULT_NAME, _DEFAULT_NAMES = "CugaAgent", {"cuga.supervisor": "CugaSupervisor"}
 _FAILURES = frozenset({_TOOL_ERROR, _AGENT_ERROR, STEP_LIMIT, "timeout", "budget", "unfinished"})
 _DURATION_BUCKETS = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
 _TOKEN_BUCKETS = [4**n for n in range(14)]  # 1, 4, 16 ... 67108864
@@ -74,6 +76,7 @@ class Run:
     entry: str | None = None  # an agent: how the run was started
     stored: tuple[str, str | None] | None = None  # an agent of the server: its ID and configuration version
     config_version: str | None = None  # the same version, when that configuration could be read
+    has_name_of_supervisor: bool = False  # a sub-agent: its supervisor calls it by this name, so it stays
     failure: BaseException | str | None = None  # reported by the code itself, without raising
     failure_message: Any = None
     started: float = field(default_factory=time.perf_counter)
@@ -454,8 +457,9 @@ def code_failed(error: BaseException | str) -> None:
 
 @safe
 def _set_agent_name(run: Run, name: Any) -> None:
-    """The name that the operator gave the agent. Without one, the span has no name: never a made-up one."""
-    run.agent_name = (name.strip() if isinstance(name, str) else None) or None
+    """The name that the operator gave the agent, or the documented default."""
+    given = name.strip() if isinstance(name, str) else None
+    run.agent_name = given or _DEFAULT_NAMES.get(run.entry, DEFAULT_NAME)
 
 
 @safe
@@ -551,11 +555,9 @@ class AgentRun:
 
         A sub-agent keeps the name that its supervisor uses.
         """
-        if self._run.agent_name:
-            return
         if stored:
             await _identify(self._run, *stored)
-        else:
+        elif not self._run.has_name_of_supervisor:
             _set_agent_name(self._run, name)
 
     def end(self, output: Any = None, error: str | None = None) -> None:
@@ -603,9 +605,10 @@ def start_agent(entry: str, message: Any, thread_id: str | None) -> AgentRun | N
         parent.facts, parent.finished = {}, False  # the graph runs again: only its last run counts
         return None
     run = open_run("agent", "invoke_agent", {semconv.GEN_AI_OPERATION_NAME: "invoke_agent"})
-    run.entry, run.agent_name = entry, None  # not that of the agent around it
-    if parent and parent.kind == "tool" and parent.name and parent.name.startswith(_DELEGATE):
-        _set_agent_name(run, parent.name.removeprefix(_DELEGATE))
+    run.entry = entry
+    delegate = parent.name if parent and parent.kind == "tool" and parent.name else ""
+    run.has_name_of_supervisor = delegate.startswith(_DELEGATE)
+    _set_agent_name(run, delegate.removeprefix(_DELEGATE) if run.has_name_of_supervisor else None)
     if thread_id:
         _set_thread(run, thread_id)
     if session := session_id(otel_context.get_current()):
@@ -652,7 +655,9 @@ def _server_turn() -> Run | None:
 
 def _set_agent_id(run: Run, agent_id: str) -> None:
     # The name and version of a graph that was replaced must not stay.
-    run.stored = run.agent_name = run.config_version = None
+    run.stored = run.config_version = None
+    if not run.has_name_of_supervisor:
+        _set_agent_name(run, None)
     run.span.set_attribute(semconv.CUGA_AGENT_ID, agent_id.removesuffix("--draft"))
 
 
@@ -667,6 +672,9 @@ async def _identify(run: Run, agent_id: str, version: str | None) -> None:
         return
     _set_agent_id(run, agent_id)
     run.stored = agent_id, version
+    if run.has_name_of_supervisor:  # nothing else to read
+        run.config_version = version or "draft"
+        return
     try:
         from cuga.backend.server.config_store import load_config, load_draft
 

@@ -112,8 +112,8 @@ found = tree()
 assert sorted(found.pop("chat model-1")) == [loop, prepare, final], found
 assert sorted(found.pop("execute_tool lookup")) == [loop, prepare], found  # call_model has no span
 assert found == {
-    "invoke_agent": "caller",
-    loop: "invoke_agent", prepare: loop, final: "invoke_agent",
+    "invoke_agent CugaAgent": "caller",
+    loop: "invoke_agent CugaAgent", prepare: loop, final: "invoke_agent CugaAgent",
     "in lookup": ["execute_tool lookup"] * 2,
     "in sync_step": final,
     # LangChain gives the handler no way to restore the context after the end of a step or a tool. CUGA's own
@@ -144,11 +144,11 @@ def node(name):
 
 steps = {"prepare": "prepare_context", "EntryRouter": "route", "CugaLiteSubgraph": "cuga.node CugaLite"}
 edges = [(START, n) for n in steps] + [([*steps], "BrowserPlannerAgent"), ("BrowserPlannerAgent", END)]
-steps["BrowserPlannerAgent"] = "plan"
+steps["BrowserPlannerAgent"] = "plan CugaAgent"
 run(graph(edges, **{n: node(n) for n in steps}))
 assert tree() == {
-    "invoke_agent": None,
-    **{name: "invoke_agent" for name in steps.values()},
+    "invoke_agent CugaAgent": None,
+    **{name: "invoke_agent CugaAgent" for name in steps.values()},
     **{f"chat {node}": name for node, name in steps.items()},
 }, tree()
 """
@@ -169,12 +169,12 @@ HIDDEN = (
     "ChatAgent",
 )
 run(graph(**{name: step for name in HIDDEN}))
-assert set(tree()) == {"invoke_agent"}, tree()
+assert set(tree()) == {"invoke_agent CugaAgent"}, tree()
 
 memory.clear()
 settings.features.chat = True  # then ChatAgent decides whether to answer
 run(graph(ChatAgent=step))
-assert tree() == {"route": "invoke_agent", "invoke_agent": None}, tree()
+assert tree() == {"route": "invoke_agent CugaAgent", "invoke_agent CugaAgent": None}, tree()
 
 # The three ways into the loop of a supervisor.
 for name in ("SupervisorSubgraph", "CugaSupervisorSubgraph", "CugaSupervisor"):
@@ -195,7 +195,7 @@ async def calls(state):
     return {}
 run(graph(prepare=calls))
 assert tree() == {
-    "invoke_agent": None, "prepare_context": "invoke_agent", "execute_tool other": "prepare_context",
+    "invoke_agent CugaAgent": None, "prepare_context": "invoke_agent CugaAgent", "execute_tool other": "prepare_context",
     "chat model-1": "execute_tool other",
 }, tree()
 """
@@ -221,7 +221,7 @@ built.add_edge(START, "CugaLiteSubgraph")
 built = built.compile(checkpointer=MemorySaver())
 config = {"configurable": {"thread_id": "t"}}
 run(built, config)
-assert set(tree()) == {"invoke_agent", "cuga.node CugaLite", "prepare_context", "route"}, tree()
+assert set(tree()) == {"invoke_agent CugaAgent", "cuga.node CugaLite", "prepare_context", "route"}, tree()
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 assert not [e for s in recorded() for e in s.events]
 memory.clear()
