@@ -428,10 +428,7 @@ async def test_a_file_that_takes_its_time_is_not_waited_for_and_is_kept_when_it_
     assert still.messages == on_its_way.messages and still.version == on_its_way.version, (
         "it is given up on once: a reading while it arrives says the same, and no second time"
     )
-    assert os.listdir(folders[1]) == ["slow.bin"] or sorted(os.listdir(folders[1])) == [
-        "report.csv",
-        "slow.bin",
-    ]
+    assert sorted(os.listdir(folders[1])) == ["report.csv", "slow.bin"], "both are kept, as the readings say"
     assert there.messages == (
         'The page is giving a file, "slow.bin". It has not all arrived yet.',
         f'The page gave a file. It is kept as "slow.bin": {app.large_bytes} bytes.',

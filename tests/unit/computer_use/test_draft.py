@@ -14,6 +14,7 @@ import pytest
 from cuga.backend.computer_use import Entry, Procedure, Profile
 from cuga.backend.computer_use.draft import _drafted_state, draft_procedure
 from cuga.backend.computer_use.executor import Status
+from cuga.backend.computer_use.testing import order_desk_profile as desk_data
 from cuga.backend.computer_use.testing.order_desk import OrderDesk
 
 pytestmark = pytest.mark.unit
@@ -174,14 +175,19 @@ async def test_a_parameter_that_the_run_never_used_is_told(desk):
 
 
 async def test_a_change_that_the_application_says_nothing_about_is_left_for_a_person_to_check(desk_factory):
-    """Signing off changes something, and no message follows it on this desk's sign-on screen."""
-    desk = desk_factory()
-    entries = await walk(desk, [("Option", "9"), "enter"])
+    """No rule of this profile names the key on the menu, so the key counts as a change, and the screen that
+    it leads to says nothing. With the desk's own profile the key is a move, and a move needs no check."""
+    effects = [rule for rule in desk_data.PROFILE["effects"] if rule["state"] != "menu"]
+    desk = desk_factory(profile=Profile.model_validate({**desk_data.PROFILE, "effects": effects}))
+    entries = await walk(desk, [("Option", "2"), "enter"])
 
-    draft = draft_procedure(entries, name="sign-off")
+    draft = draft_procedure(entries, name="find")
 
     last = draft.procedure["steps"][-1]
-    assert "checks" not in last or last["checks"]
+    assert "checks" not in last, "the application said nothing that a check could be drafted from"
+    assert "Step 2-press-enter changes something and nothing is checked after it: say what must hold." in (
+        draft.notes
+    )
     marks = [key for step in draft.procedure["steps"] for key in step if key.startswith("_")]
     assert marks == [], "no mark of the recorder is left in the draft"
 

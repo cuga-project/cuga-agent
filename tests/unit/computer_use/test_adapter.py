@@ -1159,9 +1159,14 @@ async def test_the_session_can_be_closed_when_the_task_ends():
     await bench.call("screen_look")
 
     bench.hook.on_task_end("the answer")
-    await bench.use.aclose()
+    for _ in range(200):  # the hook starts the closing and does not wait for it
+        if len(bench.use.sessions) == 0 and bench.app.screen().message == "Signed off":
+            break
+        await asyncio.sleep(0.02)
 
+    # Asked before the adapter is closed: closing it closes every session, whatever the hook did.
     assert len(bench.use.sessions) == 0 and bench.app.screen().message == "Signed off"
+    await bench.use.aclose()
 
 
 async def test_by_default_the_session_stays_open_for_the_next_turn(bench):

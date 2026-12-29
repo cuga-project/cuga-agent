@@ -871,7 +871,16 @@ async def test_a_browser_that_ends_after_the_action_was_sent_has_refused_nothing
             form = await do(environment, form, typing(form, name, text))
 
         acting = asyncio.ensure_future(do(environment, form, click(form, "button", "Create order")))
+        deadline = time.monotonic() + 5.0
         while ("POST", "/new") not in app.requests:
+            # A click that is refused sends no form, and this wait would then have no end. An action
+            # that ended before the form went out says here what ended it.
+            if acting.done():
+                await acting
+                pytest.fail("the action ended, and the form was not sent")
+            if time.monotonic() > deadline:
+                acting.cancel()
+                pytest.fail("the form was not sent within five seconds of the click")
             await asyncio.sleep(0.01)
         await own_browser.aclose()  # the browser ends while the application works on the change
 

@@ -16,7 +16,7 @@ import time
 import pytest
 from playwright.async_api import ElementHandle, Frame, Page
 
-from cuga.backend.computer_use import Action, EnvironmentFailure, InvalidAction
+from cuga.backend.computer_use import Action, EnvironmentFailure, InvalidAction, Refused
 from cuga.backend.computer_use import web as driver
 
 from .conftest import Web, element
@@ -107,6 +107,7 @@ async def test_a_click_on_a_heading_fails_when_the_page_does_not_say_whether_its
         raised, took = await timed(environment.act(action, expected_version=page.version))
 
     assert isinstance(raised, EnvironmentFailure), raised
+    assert not isinstance(raised, Refused), "a refusal would say that nothing was sent"
     assert len(left) == 1 and took < 2 * LIMIT + 1.0, f"the action waited {took:.2f} s"
     assert not any("at=orders" in path for _, path in app.requests), "the heading was clicked"
 
@@ -120,6 +121,7 @@ async def test_going_back_fails_when_the_page_does_not_take_it(web: Web):
         raised, took = await timed(environment.act(Action("back", {}), expected_version=page.version))
 
     assert isinstance(raised, EnvironmentFailure), raised
+    assert not isinstance(raised, Refused), "a refusal would say that nothing was sent"
     assert len(left) == 1 and took < LIMIT + 1.0, f"the action waited {took:.2f} s"
 
 
