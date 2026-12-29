@@ -86,6 +86,22 @@ def code_outcome(outcome: dict[str, Any]) -> None:
         code_failed(str(outcome.get("error_type")))
 
 
+def graph_failed(text: Any) -> None:
+    """Fact about the current agent run: its graph stops with this error, although it returns it as an answer."""
+    if is_enabled():
+        from cuga.backend.observability.otel import spans
+
+        spans.graph_failed(text)
+
+
+def policy_decided(outcome: str) -> None:
+    """Fact about the current agent run: a policy, or the user whom it asked, decided this."""
+    if is_enabled():
+        from cuga.backend.observability.otel import spans
+
+        spans.policy_decided(outcome)
+
+
 class Cancelled(str):
     """The text of an error that means: the run was cancelled, it did not fail."""
 
@@ -99,6 +115,9 @@ class _NoAgentRun:
     def end(self, output: Any = None, error: str | None = None) -> None:
         pass
 
+    def left(self) -> None:
+        pass
+
     def close(self) -> None:
         pass
 
@@ -109,7 +128,7 @@ NO_AGENT_RUN = _NoAgentRun()
 def agent_run(entry: str, message: Any, thread_id: str | None) -> AbstractContextManager[Any]:
     """One agent run of the SDK as an ``invoke_agent`` span; ``entry`` is ``cuga.invoke``, ``cuga.stream`` or
     ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``identify(name, stored)``,
-    ``end(output, error)`` and ``close()``.
+    ``end(output, error)``, ``left()`` and ``close()``.
     """
     if not is_enabled():
         return nullcontext(NO_AGENT_RUN)

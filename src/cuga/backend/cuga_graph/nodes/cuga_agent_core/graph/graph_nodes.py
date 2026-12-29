@@ -22,6 +22,7 @@ from langgraph.types import Command
 from loguru import logger
 from cuga.backend.cuga_graph.utils.harmony import strip_harmony_tokens
 from cuga.backend.cuga_graph.utils.tool_result_text import EXECUTION_OUTPUT_PREFIX as EXECUTION_OUTPUT_PREFIX
+from cuga.backend.observability.otel.hooks import graph_failed
 
 EMPTY_RESPONSE_CORRECTION_KEY = "_empty_response_correction"
 EMPTY_RESPONSE_CORRECTION = (
@@ -383,6 +384,7 @@ def create_error_command(
     additional_updates: Optional[Dict[str, Any]] = None,
 ) -> Command:
     """Create a Command routing to END with error state."""
+    graph_failed(error_message.content)
     updates: Dict[str, Any] = {
         adapter.messages_key: updated_messages,
         "script": None,

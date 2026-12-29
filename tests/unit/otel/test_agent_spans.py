@@ -368,6 +368,205 @@ assert agents() == [(top, top), (top, top), (top, None)], agents()
     )
 
 
+OUTCOMES = """
+from datetime import datetime
+from cuga.backend.cuga_graph.nodes.human_in_the_loop.followup_model import ActionResponse, ActionType
+
+def outcomes():
+    # Name -> (outcome, status, error.type) of every agent span. Only a failure and the step limit are errors.
+    found = {
+        s.name: (s.attributes.get("cuga.outcome"), s.status.status_code.name, s.attributes.get("error.type"))
+        for s in recorded() if s.name.startswith("invoke_agent")
+    }
+    for outcome, status, error in found.values():
+        assert (status == "ERROR") == bool(error) == (outcome in ("failed", "step_limit")), found
+    memory.clear()
+    return found
+
+def user_says(confirmed):
+    now = datetime.now().isoformat()
+    return ActionResponse(action_id="tool_approval", response_type=ActionType.CONFIRMATION, confirmed=confirmed, timestamp=now)
+
+async def guarded(agent, tool):
+    await agent.policies.add_tool_approval(name="Ask", required_tools=[tool], approval_message="May I?")
+    return agent
+"""
+
+
+@pytest.fixture
+def run_outcomes(run_traced, the_agent):
+    env = {"DYNACONF_POLICY__ENABLED": "true", "DYNACONF_EVOLVE__ENABLED": "false", "CUGA_DBS_DIR": "."}
+    return lambda code, **options: run_traced(SDK + OUTCOMES + code, env=env, imports=the_agent, **options)
+
+
+def test_the_outcomes_of_an_sdk_agent(run_outcomes):
+    run_outcomes(
+        """
+from cuga.config import settings
+
+async def main():
+    answered, stopped = ("answered", "UNSET", None), ("blocked", "UNSET", None)
+
+    await agent("x").invoke("x", thread_id="a")
+    assert (found := outcomes()) == {"invoke_agent": answered}, found
+
+    guard = agent("x")
+    await guard.policies.add_intent_guard(name="No", keywords=["forbidden"], response="No.")
+    await guard.invoke("this is forbidden", thread_id="g")
+    assert not [name for name in tree() if name.startswith("chat")], tree()
+    assert (found := outcomes()) == {"invoke_agent": stopped}, found
+
+    # The graph returns both as an answer: no exception, and no error for the caller.
+    settings.advanced_features.cuga_lite_max_steps = 3
+    result = await agent(CODE).invoke("x", thread_id="s")
+    assert result.error is None and "Maximum step limit" in result.answer, result
+    assert (found := outcomes()) == {"invoke_agent": ("step_limit", "ERROR", "step_limit")}, found
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph import shared_nodes
+    async def overflow(*args, **kwargs):
+        raise shared_nodes.ContextWindowOverflowError("SECRET too long")
+    original, shared_nodes.ainvoke_with_overflow_recovery = shared_nodes.ainvoke_with_overflow_recovery, overflow
+    result = await agent("x").invoke("x", thread_id="o")
+    shared_nodes.ainvoke_with_overflow_recovery = original
+    assert result.error is None and "too long" in result.answer, result
+    assert "SECRET" not in text()
+    assert (found := outcomes()) == {"invoke_agent": ("failed", "ERROR", "agent_error")}, found
+
+    try:
+        await agent(ConnectionError("x")).invoke("x", thread_id="f")
+    except ConnectionError:
+        pass
+    assert (found := outcomes())["invoke_agent"][:2] == ("failed", "ERROR"), found
+
+    # Last, because the agents share the stored policies. The user is asked, and then allows or denies the tool. Each resume is a run of its own.
+    asks = await guarded(agent(CODE, "x"), "lookup")
+    for confirmed, expected in ((True, answered), (False, stopped)):
+        thread = f"ask-{confirmed}"
+        asks._model.turn = None
+        await asks.invoke("x", thread_id=thread)
+        assert "execute_tool lookup" not in tree()
+        assert (found := outcomes()) == {"invoke_agent": ("paused", "UNSET", None)}, found
+        await asks.invoke(None, thread_id=thread, action_response=user_says(confirmed))
+        assert ("execute_tool lookup" in tree()) == confirmed
+        assert (found := outcomes()) == {"invoke_agent": expected}, found
+    asks._model.turn = None
+    async for _ in asks.stream("x", thread_id="ask-stream"):
+        pass
+    assert (found := outcomes()) == {"invoke_agent": ("paused", "UNSET", None)}, found
+
+asyncio.run(main())
+"""
+    )
+
+
+def test_the_outcomes_of_a_supervisor_and_its_sub_agent(run_outcomes):
+    run_outcomes(
+        """
+delegate = "```python\\nprint(await delegate_to_crm(task='a'))\\n```"
+
+async def main():
+    # What happens to the sub-agent does not happen to its supervisor.
+    crm = await guarded(agent(CODE), "lookup")
+    desk = CugaSupervisor(agents={"crm": crm}, model=Model(answers=[delegate, "x"]), name="desk")
+    await desk.invoke("x", thread_id="u")
+    found = outcomes()
+    assert found == {"invoke_agent crm": ("paused", "UNSET", None), "invoke_agent desk": ("answered", "UNSET", None)}, found
+
+    # The supervisor waits for the user, before the sub-agent starts.
+    desk = CugaSupervisor(agents={"crm": agent("x")}, model=Model(answers=[delegate, "x"]), name="desk")
+    await guarded(desk, "delegate_to_crm")
+    await desk.invoke("x", thread_id="t")
+    assert (found := outcomes()) == {"invoke_agent desk": ("paused", "UNSET", None)}, found
+    await desk.invoke(None, thread_id="t", action_response=user_says(False))
+    assert (found := outcomes()) == {"invoke_agent desk": ("blocked", "UNSET", None)}, found
+
+asyncio.run(main())
+"""
+    )
+
+
+def test_the_outcome_when_the_caller_leaves_a_stream(run_outcomes):
+    run_outcomes(
+        """
+async def read(until):
+    async for state in agent().stream("x", thread_id=until):
+        if until in state[1]:  # the step that is done
+            break
+
+async def close(until):
+    updates = agent().stream("x", thread_id=until)
+    async for state in updates:
+        if until in state[1]:
+            break
+    await updates.aclose()
+
+async def later(until):  # after a plain break, the event loop closes the generator
+    await read(until)
+    await asyncio.sleep(0.5)
+
+for how in (read, close, later):  # ``read``: the whole program ends
+    for until, expected in (("CugaLiteSubgraph", "cancelled"), ("FinalAnswerAgent", "answered"), ("the end", "answered")):
+        asyncio.run(how(until))
+        assert (found := outcomes()) == {"invoke_agent": (expected, "UNSET", None)}, (how, until, found)
+"""
+    )
+
+
+def test_which_outcome_counts(run_traced):
+    run_traced(
+        """
+from langgraph.errors import GraphInterrupt
+from cuga.backend.hooks import HookBlocked
+
+def outcome(*facts, error=None, raised=None, end=True):
+    memory.clear()
+    try:
+        with hooks.agent_run("cuga.invoke", "x", "t") as run:
+            for fact in facts:
+                spans.note_outcome(fact)
+            if end:
+                run.end("answer", error)
+            if raised:
+                raise raised
+    except BaseException as e:
+        assert e is raised
+    return one("invoke_agent").attributes["cuga.outcome"]
+
+assert outcome(end=False) == "unknown" and outcome() == "answered"
+order = ["cancelled", "failed", "step_limit", "blocked", "paused"]
+for i, first in enumerate(order):
+    assert outcome(*reversed(order[i:])) == first
+assert outcome("step_limit", error="the same, as the caller sees it") == "step_limit"
+assert outcome(error="x") == outcome("paused", raised=ValueError()) == "failed"
+assert outcome(raised=GraphInterrupt()) == "paused" and outcome(raised=HookBlocked()) == "blocked"
+assert outcome("paused", raised=asyncio.CancelledError()) == "cancelled"
+
+# A hook sent the answer back: the graph runs again, and only its last run counts.
+memory.clear()
+with hooks.agent_run("cuga.invoke", "x", "t") as run:
+    spans.note_outcome("step_limit")
+    with hooks.agent_run("cuga.invoke", "x", "t") as again:
+        again.end("ignored")
+    run.end("answer")
+assert one("invoke_agent").attributes["cuga.outcome"] == "answered"
+
+# A tool of the agent has a graph of its own, maybe of CUGA. Its facts are not those of the agent.
+memory.clear()
+async def tool():
+    hooks.graph_failed("x")
+    hooks.policy_decided("blocked")
+async def main():
+    with hooks.agent_run("cuga.invoke", "x", "t") as run:
+        await hooks.call_tool("tool", tool, (), {})
+        for decision in ("matched", "applied", "approval_required", "approved"):
+            hooks.policy_decided(decision)
+        run.end("answer")
+asyncio.run(main())
+assert one("invoke_agent").attributes["cuga.outcome"] == "answered"
+hooks.graph_failed("x")  # no agent: nothing to record
+"""
+    )
+
+
 STREAM = """
 from contextvars import ContextVar
 from cuga.backend.server.main import event_stream
@@ -410,6 +609,7 @@ async def main():
     assert found == ["event: ChatAgent\\ndata: x\\n\\n", 'event: Answer\\ndata: {"data": "TEXT-ANSWER"}\\n\\n']
     assert variable.get() is None
     run = one("invoke_agent")
+    assert run.attributes["cuga.outcome"] == "answered"
     assert run.attributes["gen_ai.conversation.id"] == "t" and closed == [run.context.span_id]
     assert set(tree()["in stream"]) == {"invoke_agent"}
     assert "TEXT-QUESTION" in text() and "TEXT-ANSWER" in text()
@@ -430,6 +630,26 @@ async def main():
         pass
     run = one("invoke_agent")
     assert run.status.status_code.name == "ERROR" and run.attributes["error.type"] == "agent_error"
+    assert run.attributes["cuga.outcome"] == "failed"
+
+    # The stream ended, and nobody said how.
+    memory.clear()
+    events[:] = [("CugaLite", "x")]
+    async for _ in stream("x"):
+        pass
+    run = one("invoke_agent")
+    assert run.attributes["cuga.outcome"] == "unknown" and run.status.status_code.name == "UNSET"
+
+    # The graph waits for the user, and the client leaves after the question.
+    memory.clear()
+    async def asks(query):
+        spans.note_outcome("paused")
+        yield "question"
+        yield "late"
+    updates = hooks.traced_stream(asks)("x")
+    await updates.__anext__()
+    await updates.aclose()
+    assert one("invoke_agent").attributes["cuga.outcome"] == "paused"
 
     # A caller that stops reading at the answer or the error (`/run`, A2A) got a complete turn.
     tail = [("Answer", "TEXT"), ("Error", "SECRET")]

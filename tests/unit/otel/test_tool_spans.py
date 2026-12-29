@@ -160,6 +160,27 @@ for pause in (BlockPause(), ACPPermissionPause("id", "agent", None)):
         assert status(name) == ("UNSET", None) and not one(name).events
         assert one(name).attributes["cuga.outcome"] == "paused"
 
+# A hook that blocks a tool: the model gets the message. Also when the code does not catch it.
+from cuga.backend.hooks import AgentHooks, HookRegistry, wrap_tools_with_hooks
+from langchain_core.tools import StructuredTool
+
+class Guard(AgentHooks):
+    def before_tool_call(self, tool, args):
+        return "not allowed"
+async def delete():
+    "Delete."
+    raise AssertionError("it ran")
+(blocked,) = wrap_tools_with_hooks([StructuredTool.from_function(coroutine=delete, name="delete")], HookRegistry([Guard()]))
+for code, outcome in (
+    ("await delete()", "blocked"), ("try:\\n    await delete()\\nexcept Exception as e:\\n    print(e)", None),
+):
+    memory.clear()
+    output, _ = asyncio.run(execute(code, delete=blocked.coroutine))
+    assert "not allowed" in output
+    for name, expected in (("execute_tool delete", "blocked"), ("execute_tool execute_code", outcome)):
+        assert status(name) == ("UNSET", None) and not one(name).events, (name, status(name))
+        assert one(name).attributes.get("cuga.outcome") == expected, name
+
 async def cancel():
     async def hang():
         await asyncio.sleep(60)

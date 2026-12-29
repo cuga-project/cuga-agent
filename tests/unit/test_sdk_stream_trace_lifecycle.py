@@ -32,7 +32,7 @@ def traces(monkeypatch):
             events.append((thread_id, "closed-early"))
 
         try:
-            yield SimpleNamespace(end=end, close=close)
+            yield SimpleNamespace(end=end, close=close, agent_run=SimpleNamespace(left=lambda: None))
         except BaseException as exc:
             events.append((thread_id, "error", type(exc)))
             raise

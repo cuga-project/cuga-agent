@@ -209,6 +209,28 @@ def test_which_agent_answered(collector, run_cuga, registry, service_name):
     assert "TEXT-QUESTION" not in received
 
 
+def test_how_a_turn_of_the_server_ended(collector, run_cuga, registry, service_name):
+    env = _env(collector, service_name) | {"DYNACONF_POLICY__ENABLED": "true"}
+    env |= {"DYNACONF_SUPERVISOR__REGISTRY_ENABLED": "true"}
+    process, port = registry(env)
+    env["DYNACONF_SERVER_PORTS__REGISTRY"] = str(port)
+    output = run_cuga("outcomes.py", env=env).stdout
+    _stop(process)
+    _wait_for(collector, service_name, "POST /functions/call")
+    spans = read_spans(collector.requests("traces", service_name))
+    agents = {int(span["traceId"], 16): span for span in spans if is_agent(span)}
+    # The tool needs an approval: the user allows it once, and denies it once. A supervisor also asks before it
+    # delegates. The last question is forbidden.
+    expected = ["paused", "answered", "paused", "blocked", "paused", "blocked"]
+    found = [agents[number]["attributes"].get("cuga.outcome") for number in sorted(agents)]
+    assert found == expected and len([s for s in spans if is_agent(s)]) == 6, found
+    assert not [span["name"] for span in agents.values() if span.get("status", {}).get("code") == 2]
+    # A turn after a pause is a trace of its own, in the same conversation.
+    threads = json.loads(output.split("THREADS ")[1].splitlines()[0])
+    for turn, thread in ((1, "1"), (2, "1"), (3, "3"), (4, "3"), (5, "5")):
+        assert agents[turn]["attributes"]["gen_ai.conversation.id"] == threads[thread]
+
+
 @pytest.mark.parametrize("path", ["/run", "/a2a"])
 def test_a_turn_whose_reader_stops_at_the_answer_is_complete(
     collector, run_cuga, registry, service_name, path

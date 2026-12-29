@@ -44,11 +44,15 @@ _SERVER = "cuga.server"  # the entry of a turn of the server; the SDK has its ow
 _MAX_ERROR_LENGTH = 100_000  # a longer JSON result is data, and is not parsed to look for an error
 # CUGA's own words for a failure without an exception: a tool that returned an error, a code block that did not end.
 _TOOL_ERROR, _AGENT_ERROR = "tool_error", "agent_error"
-_FAILURES = frozenset({_TOOL_ERROR, _AGENT_ERROR, "timeout", "budget", "unfinished"})
-# The values of cuga.outcome.
-CANCELLED = "cancelled"  # stopped, or the client left before the answer: not an error
-PAUSED = "paused"  # it waits for the user: not an error
-UNKNOWN = "unknown"  # nobody reported the end: the duration of the span is not that of the call
+# The values of cuga.outcome. An agent run always has one. Another span has one of the first three, or the last one.
+CANCELLED = "cancelled"  # stopped, or the caller left before the answer
+PAUSED = "paused"  # it waits for the user
+BLOCKED = "blocked"  # by a policy, a hook, or the user who denied a tool
+ANSWERED = "answered"
+FAILED = "failed"  # this one and the next are errors, the others are not
+STEP_LIMIT = "step_limit"
+UNKNOWN = "unknown"  # nobody reported the end: the duration of the span can be wrong
+_FAILURES = frozenset({_TOOL_ERROR, _AGENT_ERROR, STEP_LIMIT, "timeout", "budget", "unfinished"})
 _DURATION_BUCKETS = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
 _TOKEN_BUCKETS = [4**n for n in range(14)]  # 1, 4, 16 ... 67108864
 
@@ -71,7 +75,10 @@ class Run:
     failure_message: Any = None
     started: float = field(default_factory=time.perf_counter)
     ended: bool = False
-    answered: bool = False  # a turn of the server: its answer or its error was sent
+    answered: bool = False  # an agent: its answer or its error was reported
+    # An agent: what its graph reported, as an outcome with the text of the error. The last word has _set_outcome().
+    facts: dict[str, Any] = field(default_factory=dict)
+    finished: bool = False  # an agent: the last step of its graph is done
     # Opened by the LangChain handler, which cannot detach it: after its end it can still be the current one.
     from_callback: bool = False
     seen_by_langchain: bool = False  # a tool: LangChain already reported the same call
@@ -184,11 +191,12 @@ def error_name(error: BaseException | str) -> str:
     return _error_type(error) or OTHER_ERROR
 
 
-def _is_pause(error: BaseException) -> bool:
-    if getattr(type(error), "traced_as_pause", False):
-        return True
+def _signal(error: Any) -> str | None:
+    """The outcome that an exception stands for, when it is not a failure."""
+    if (outcome := getattr(type(error), "trace_outcome", None)) in (PAUSED, BLOCKED):
+        return outcome
     langgraph = sys.modules.get("langgraph.errors")  # not loaded: it cannot be one of its signals
-    return langgraph is not None and isinstance(error, langgraph.GraphBubbleUp)
+    return PAUSED if langgraph and isinstance(error, langgraph.GraphBubbleUp) else None
 
 
 def is_cancelled(error: Any) -> bool:
@@ -218,7 +226,7 @@ def _settle_unfinished(run: Run, error: Any) -> None:
 
 @safe
 def end_run(run: Run, error: BaseException | str | None = None, message: Any = None) -> None:
-    """End the span once. A cancelled or paused run is not an error."""
+    """End the span once."""
     if run.ended:
         return
     run.ended = True
@@ -235,15 +243,19 @@ def end_run(run: Run, error: BaseException | str | None = None, message: Any = N
 
 @safe
 def _set_outcome(run: Run, error: BaseException | str | None, message: Any) -> BaseException | str | None:
-    """Set the status, and return the failure if there is one."""
-    if is_cancelled(error):
-        run.span.set_attribute(semconv.CUGA_OUTCOME, CANCELLED)
-        return None
-    if isinstance(error, BaseException) and _is_pause(error):
-        if run.kind in ("tool", "code"):
-            run.span.set_attribute(semconv.CUGA_OUTCOME, PAUSED)
-        return None
+    """Set the outcome and the status, and return the failure if there is one."""
     failure = error if run.failure is None else run.failure
+    if is_cancelled(error):
+        outcome, failure = CANCELLED, None
+    elif signal := _signal(error) or _signal(failure):
+        outcome, failure = signal, None
+    elif run.kind == "agent":
+        outcome, failure = _agent_outcome(run, failure, raised=isinstance(error, BaseException))
+        message = run.facts.get(outcome, message)
+    else:
+        outcome = None
+    if outcome and (run.kind != "step" or outcome == CANCELLED):  # a pause passes through every step above it
+        run.span.set_attribute(semconv.CUGA_OUTCOME, outcome)
     if failure is not None:
         run.metric[ERROR_TYPE] = error_name(failure)
         run.span.set_attribute(ERROR_TYPE, run.metric[ERROR_TYPE])
@@ -253,6 +265,26 @@ def _set_outcome(run: Run, error: BaseException | str | None, message: Any) -> B
             message = run.failure_message
         run.span.set_status(Status(StatusCode.ERROR, _error_text(message)))
     return failure
+
+
+def _agent_outcome(
+    run: Run, failure: BaseException | str | None, *, raised: bool
+) -> tuple[str, BaseException | str | None]:
+    """When several apply, the first one counts."""
+    if CANCELLED in run.facts:
+        return CANCELLED, None
+    if raised:
+        return FAILED, failure
+    if FAILED in run.facts:
+        return FAILED, failure or _AGENT_ERROR
+    if STEP_LIMIT in run.facts:  # the caller can report the same as a failure, without the reason
+        return STEP_LIMIT, STEP_LIMIT
+    if failure is not None:
+        return FAILED, failure
+    for outcome in (BLOCKED, PAUSED):
+        if outcome in run.facts:
+            return outcome, None
+    return (ANSWERED if run.answered else UNKNOWN), None
 
 
 @safe
@@ -458,6 +490,25 @@ def agent_of_step(run: Run | None) -> Run | None:
     return run if run and run.kind == "agent" else None
 
 
+def note_outcome(outcome: str, text: Any = None) -> None:
+    """Fact from the graph of the agent that runs now. An agent inside it has its own: its pause does not pause this one."""
+    if agent := agent_of_step(current_run()):
+        agent.facts[outcome] = text
+
+
+@safe
+def graph_failed(text: Any) -> None:
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import STEP_LIMIT_MESSAGE_PREFIX
+
+    note_outcome(STEP_LIMIT if str(text).startswith(STEP_LIMIT_MESSAGE_PREFIX) else FAILED, text)
+
+
+@safe
+def policy_decided(outcome: str) -> None:
+    if outcome in ("blocked", "denied"):
+        note_outcome(BLOCKED)
+
+
 def _set_thread(run: Run, thread_id: str) -> None:
     """The thread of the outermost agent is the conversation. An agent inside it stays in that conversation."""
     run.thread_id = thread_id
@@ -481,8 +532,9 @@ class AgentRun:
         self._run = run
 
     @property
-    def answered(self) -> bool:
-        return self._run.answered
+    def complete(self) -> bool:
+        """The caller has what it asked for: an answer, an error or a question."""
+        return self._run.answered or PAUSED in self._run.facts
 
     async def identify(self, name: str | None, stored: tuple[str, str] | None) -> None:
         """The agent's own name, or the ID and version of its stored configuration, which has the name.
@@ -503,6 +555,7 @@ class AgentRun:
         """
         if self._run.ended:
             return
+        self._run.answered = True
         if output and isinstance(output, str):
             answer = _text_message("assistant", output, finish_reason="stop")
             set_content(self._run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: answer)
@@ -511,7 +564,14 @@ class AgentRun:
         else:
             self._run.failure, self._run.failure_message = (_AGENT_ERROR, error) if error else (None, None)
 
+    def left(self) -> None:
+        """The caller stopped reading. When the graph is already done, or waits for the user, nothing was cancelled."""
+        if not (self._run.finished or self.complete):
+            self._run.facts[CANCELLED] = None
+
     def close(self, error: BaseException | None = None) -> None:
+        if self._run.finished and self.complete and is_cancelled(error):
+            error = None  # a stream whose reader stopped after the last step
         end_run(self._run, error)
 
 
@@ -530,6 +590,7 @@ def start_agent(entry: str, message: Any, thread_id: str | None) -> AgentRun | N
         and parent.entry == entry
         and (not thread_id or parent.thread_id in (None, thread_id))
     ):
+        parent.facts, parent.finished = {}, False  # the graph runs again: only its last run counts
         return None
     run = open_run("agent", "invoke_agent", {semconv.GEN_AI_OPERATION_NAME: "invoke_agent"})
     run.entry, run.agent_name = entry, None  # not that of the agent around it
@@ -625,7 +686,6 @@ def server_event(name: str, data: str) -> None:
     if name == "Stopped":
         end_run(run, asyncio.CancelledError())
         return
-    run.answered = True
     if name == "Error":
         AgentRun(run).end(error=data)
         return
@@ -669,8 +729,8 @@ async def trace_stream(stream: Any, message: Any, thread_id: str | None) -> Any:
                 return
             yield event
     except BaseException as e:
-        # Some callers stop reading at the answer or the error: then the turn is complete, not cancelled.
-        error = None if run and run.answered and is_cancelled(e) else e
+        # Some callers stop reading at the answer, the error or a question: then the turn is complete, not cancelled.
+        error = None if run and run.complete and is_cancelled(e) else e
         raise
     finally:
         try:

@@ -3935,6 +3935,7 @@ class CugaAgent:
                         async with aclosing(source()) as updates:
                             while True:
                                 if response is None:  # normal early close, not a failed agent run
+                                    trace.agent_run.left()
                                     return
                                 try:
                                     state = await updates.__anext__()

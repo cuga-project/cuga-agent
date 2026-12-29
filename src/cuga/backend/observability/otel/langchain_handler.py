@@ -20,6 +20,7 @@ from opentelemetry.trace import SpanKind
 
 from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.spans import (
+    PAUSED,
     Run,
     agent_of_step,
     attach,
@@ -27,6 +28,7 @@ from cuga.backend.observability.otel.spans import (
     end_run,
     end_tool,
     note_conversation,
+    note_outcome,
     open_run,
     open_tool,
     record_metric,
@@ -69,6 +71,8 @@ _LOOPS = {  # node -> the agent loop that it runs, a "cuga.node" span
     "CugaSupervisorSubgraph": "CugaSupervisor",
     "SupervisorSubgraph": "CugaSupervisor",
 }
+_BEFORE_EVERY_PAUSE = "SuggestHumanActions"  # the graph stops after it, without an exception
+_LAST = "FinalAnswerAgent"
 _ROLES = {"human": "user", "ai": "assistant"}
 _HIDDEN = "langsmith:hidden"
 _LANGCHAIN_IDS = ("lc_", "run-")  # a message without an ID of the provider gets the run ID of LangChain
@@ -268,12 +272,16 @@ class CugaTracingHandler(BaseCallbackHandler):
         if agent is None:
             return
         note_conversation(agent, metadata.get("thread_id"))
+        if node == _BEFORE_EVERY_PAUSE:
+            note_outcome(PAUSED)
         if run := self._open(run_id, _open_step(node, agent)):
             attach(run)
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
         if run := self._runs.pop(run_id, None):
             end_run(run)
+            if run.name == _LAST and (agent := agent_of_step(run)):
+                agent.finished = True
 
     def on_chain_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
         if run := self._runs.pop(run_id, None):

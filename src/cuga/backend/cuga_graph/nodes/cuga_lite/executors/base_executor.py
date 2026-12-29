@@ -14,7 +14,7 @@ class BlockPause(BaseException):
     pre-pause state. CodeExecutor formats that state and forwards the pause to the graph.
     """
 
-    traced_as_pause = True  # not an error
+    trace_outcome = "paused"  # not an error
     output: str = ""
     new_vars: Optional[dict] = None
     # False when the kept variables may differ from their values at the pause: the executor could
