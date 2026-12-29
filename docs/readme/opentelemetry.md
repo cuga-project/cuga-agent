@@ -70,7 +70,7 @@ Known limit: in the SDK, the user can answer an approval request with a new mess
 
 A request to `/stream`, `/run` or `/extension/agent_query` that fails before its login has passed is one span in a trace of its own, with the method, the route and the status. CUGA records none of the IDs that the sender chose: no trace ID, session ID or conversation ID.
 
-- That is each answer 401 or 403, and also an error of the login check, such as a 503 when the identity provider is not configured. An error 5xx has the status ERROR. A request that fails after its login has passed stays in the trace of the caller.
+- That is each answer 401 or 403, and also an error of the login check, such as a 503 when the identity provider is not configured. An error 5xx has the status ERROR. Any other request that fails after its login has passed stays in the trace of the caller.
 - When your application already records the request, CUGA adds no span for a refused request either. The span of your application is as its instrumentation writes it, also with the sender's trace ID.
 - When your application instruments an HTTP client, and the login check makes a request, the span of that library has the sender's trace ID.
 
