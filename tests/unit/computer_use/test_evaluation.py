@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -20,6 +23,7 @@ from tests.unit.computer_use.test_agent_end_to_end import screen_and_reply, sett
 
 pytestmark = pytest.mark.unit
 
+EXAMPLE = Path(__file__).resolve().parents[3] / "docs" / "examples" / "computer_use"
 SIGN_ON = {"user": "clerk", "password": "open-sesame"}  # pragma: allowlist secret
 CANCEL = Task(
     name="cancel",
@@ -382,3 +386,18 @@ def test_runs_are_kept_one_line_each_and_added_to(tmp_path):
     with pytest.raises(ValueError, match="line 3: not a run"):
         kept.write_text(kept.read_text() + '{"task": "half"}\n')
         load(kept)
+
+
+# ── The command of the example ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("runs", ["0", "-2"])
+def test_the_command_of_the_example_takes_no_number_of_runs_below_one(runs):
+    """With no run of any task nothing has failed: the command told an empty table and ended as one whose
+    tasks were all done. Its options are read in a process of its own, as a person gives them."""
+    asked = f"import evaluate\nevaluate.options(['--real-model', '--runs', '{runs}'])"
+    done = subprocess.run(
+        [sys.executable, "-c", asked], cwd=EXAMPLE, capture_output=True, text=True, timeout=120
+    )
+
+    assert done.returncode == 2 and "--runs needs a number of 1 or more" in done.stderr, done.stderr

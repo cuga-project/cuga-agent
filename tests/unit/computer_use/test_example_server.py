@@ -7,9 +7,11 @@ its own process when it is loaded, and that has no place in the process of the t
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Dict, Optional
 
 import pytest
 
@@ -27,10 +29,12 @@ print(json.dumps({name: given.get(name) for name in sys.argv[2:]}))
 """
 
 
-def given_to_the_server(work: Path, *names: str) -> dict:
+def given_to_the_server(work: Path, *names: str, started_with: Optional[Dict[str, str]] = None) -> dict:
+    """``started_with`` holds variables that the example itself is started with, beside those of the tests."""
     done = subprocess.run(
         [sys.executable, "-c", SETTINGS, str(work), *names],
         cwd=EXAMPLE,
+        env={**os.environ, **(started_with or {})},
         capture_output=True,
         text=True,
         timeout=120,
@@ -72,6 +76,20 @@ def test_the_server_that_the_example_starts_keeps_its_database_in_its_own_folder
         "DYNACONF_STORAGE__LOCAL_DB_PATH": str(tmp_path / "cuga.db"),
         "DYNACONF_EVOLVE__ENABLED": "false",
     }
+
+
+def test_the_server_that_the_example_starts_is_given_the_settings_file_by_its_whole_path(tmp_path):
+    """The server starts in a folder of its own. A file that was named from the folder the example was started
+    in is not found from there, and CUGA goes on without a file that it does not find: the server then had
+    none of the settings that the file holds, and nothing said so."""
+    whole = str(tmp_path / "model.env")
+
+    given = given_to_the_server(tmp_path, "ENV_FILE", started_with={"ENV_FILE": "model.env"})
+    as_it_was = given_to_the_server(tmp_path, "ENV_FILE", started_with={"ENV_FILE": whole})
+
+    named = Path(given["ENV_FILE"])
+    assert named.is_absolute() and named.name == "model.env" and named.parent.samefile(EXAMPLE)
+    assert as_it_was == {"ENV_FILE": whole}, "a whole path is passed on as it was given"
 
 
 def test_the_server_that_the_acceptance_tasks_start_opens_no_page_of_its_own_either(tmp_path):

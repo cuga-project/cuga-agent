@@ -59,6 +59,9 @@ def options(argv: Optional[List[str]] = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.report:
         return args
+    if args.runs < 1:
+        # With no run of any task nothing fails, and the command would end as one whose tasks were all done.
+        parser.error("--runs needs a number of 1 or more")
     if bool(args.model) == bool(args.real_model):
         parser.error("give a model: --real-model, or --model with --base-url-env and --api-key-env")
     if args.model and not (args.base_url_env and args.api_key_env):

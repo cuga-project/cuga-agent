@@ -144,8 +144,11 @@ def describe(work: Path, address: str, headless: bool) -> None:
 def server_environment(args: argparse.Namespace, work: Path) -> Dict[str, str]:
     env = dict(os.environ)
     env.pop("ENV_FILE")
-    if GIVEN_ENV_FILE is not None:
-        env["ENV_FILE"] = GIVEN_ENV_FILE
+    if GIVEN_ENV_FILE:
+        # The server starts in a folder of its own. A name that was taken from the folder this was started
+        # in is not found from there, and CUGA goes on without a file that it does not find. A whole path
+        # is passed on as it was given.
+        env["ENV_FILE"] = os.path.join(os.getcwd(), GIVEN_ENV_FILE)
     if args.model:
         named_in(args.env_file, args.base_url_env, args.api_key_env)
         missing = [name for name in (args.base_url_env, args.api_key_env) if not os.environ.get(name)]
