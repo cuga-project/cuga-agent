@@ -680,3 +680,31 @@ async def test_a_session_that_somebody_takes_up_while_another_is_being_closed_is
     assert closed == [first], "what was closed is what is told"
     assert environments[second].closed == 0 and registry.get(second) is not None
     assert environments[other].closed == 0, "only the sessions that were asked about"
+
+
+async def test_a_session_that_was_used_while_another_was_being_closed_is_left_alone_as_well():
+    """The step is over before the close of the first one has ended: the second conversation is between two
+    of its steps, with its model being asked. Its session was used a moment ago, and was closed as idle."""
+    now = [0.0]
+    registry = SessionRegistry(clock=lambda: now[0])
+    first, second = (SessionKey("t", name, "order-desk") for name in ("first", "second"))
+
+    class SlowToClose(_Environment):
+        async def close(self) -> None:
+            now[0] = 601.0
+            assert registry.enter(second), "the second conversation takes a step while the first is closed"
+            registry.touch(second)
+            registry.leave(second)
+            await super().close()
+
+    environments = {first: SlowToClose(), second: _Environment()}
+    for key, environment in environments.items():
+        await registry.open(key, lambda e=environment: e)
+    now[0] = 600.0
+
+    closed = await registry.close_idle(max_idle=300.0)
+
+    assert closed == [first]
+    assert environments[second].closed == 0 and registry.get(second) is not None
+    now[0] = 901.0
+    assert await registry.close_idle(max_idle=300.0) == [second], "once nobody has used it for that long"

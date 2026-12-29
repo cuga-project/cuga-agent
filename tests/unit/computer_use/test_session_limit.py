@@ -327,6 +327,45 @@ async def test_the_place_of_a_spare_session_that_is_gone_is_the_conversations():
     await registry.close_all()
 
 
+async def test_the_spare_session_keeps_its_place_while_a_conversation_is_given_it():
+    """Its screen is read again for the conversation, and that takes a moment. In that moment it was nobody's:
+    a second conversation found a place free and opened a session, and two were open where one may be."""
+    let_read = asyncio.Event()
+    registry, made = SessionRegistry(), _Makes(let_read=let_read)
+    registry.at_most(DESK, 1)
+    registry.keep_spare(DESK, made)
+    await registry.spare_ready(DESK)
+    taking = asyncio.ensure_future(registry.open(conversation("one"), made))
+    await a_few_turns()
+    assert not taking.done() and registry.get(conversation("one")) is None, "its screen is being read"
+
+    assert registry.not_tried(conversation("two")) == NO_ROOM_FOR_A_SECOND
+    with pytest.raises(NotTriedAgain):
+        await soon(registry.open(conversation("two"), made))
+    let_read.set()
+
+    assert (await soon(taking)).environment is made.all[0]
+    assert len(made.all) == 1 and len(registry) == 1, "one session, as many as may be open"
+    await registry.close_all()
+
+
+async def test_the_place_is_free_again_when_the_call_that_was_given_the_spare_session_was_cancelled():
+    registry, made = SessionRegistry(), _Makes(let_read=asyncio.Event())
+    registry.at_most(DESK, 1)
+    registry.keep_spare(DESK, made)
+    await registry.spare_ready(DESK)
+    taking = asyncio.ensure_future(registry.open(conversation("one"), made))
+    await a_few_turns()
+
+    taking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await taking
+
+    assert made.all[0].closed == 1 and registry.not_tried(conversation("two")) == ""
+    assert (await soon(registry.open(conversation("two"), made))).environment is made.all[1]
+    await registry.close_all()
+
+
 # ── The adapter ──────────────────────────────────────────────────────────────
 
 

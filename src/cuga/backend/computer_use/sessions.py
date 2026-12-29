@@ -154,6 +154,11 @@ class SessionRegistry:
         of = (key.tenant, key.environment)
         session = await self._given_the_spare(key)
         if session is None:
+            # The conversation may have waited for a spare session whose sign-on was then refused. Its own
+            # session would sign on with the same stored sign-on, so what holds an opening back is asked again.
+            not_yet = self.not_tried(key)
+            if not_yet:
+                raise NotTriedAgain(not_yet)
             await self._make_room(key)
             environment = make()
             now = self._clock()
@@ -361,6 +366,9 @@ class SessionRegistry:
         spare = self._spares.pop(of, None)
         if spare is None:
             return None
+        # It is no spare session any more and not yet the conversation's. Reading its screen takes a moment,
+        # and it keeps its place meanwhile, as a session that is being opened for a conversation does.
+        self._opening[of] = self._opening.get(of, 0) + 1
         try:
             # The application may have gone on since the session was opened, or have ended it: the screen
             # is the one of now, as the first screen of a session that is opened now is.
@@ -371,6 +379,10 @@ class SessionRegistry:
                 raise  # a call that was cancelled: no session is left open that nobody holds
             told(key.environment, "the spare session was no longer there", failure)
             return None
+        finally:
+            self._opening[of] -= 1
+            if not self._opening[of]:
+                del self._opening[of]
         now = self._clock()
         return Session(
             key=key,
@@ -471,8 +483,13 @@ class SessionRegistry:
         ]
         closed = []
         for key in idle:
-            # Closing one takes a moment, and in that moment a conversation may take another up again.
-            if key not in self._busy and await self.close(key):
+            # Closing one takes a moment, and in that moment a conversation may take another up again. One in
+            # the middle of an action is left alone, and so is one that was used since the list was made: its
+            # conversation is between two of its steps.
+            session = self._sessions.get(key)
+            if session is None or key in self._busy or now - session.last_used < max_idle:
+                continue
+            if await self.close(key):
                 closed.append(key)
         # A spare session that waited this long is closed as well: the application may have ended it since.
         # It was no conversation's, so it is not among the keys that are returned.

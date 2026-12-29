@@ -288,6 +288,30 @@ async def test_after_the_sign_on_of_a_spare_session_was_refused_nobody_is_signed
     await registry.close_all()
 
 
+async def test_a_conversation_that_waited_for_a_spare_session_whose_sign_on_was_refused_does_not_sign_on_either():
+    """It asked while the spare session was being opened, when nothing was known against the sign-on. Gone on
+    as before, it signed on with the same stored sign-on a moment after the refusal: one more try against
+    the account."""
+    let = asyncio.Event()
+    registry, own = SessionRegistry(sign_on_retry_after=600.0), _Makes()
+    spare = _Makes(let=let, fails=SignOnRefused("the sign-on was refused"))
+    registry.keep_spare(DESK, spare)
+    waiting = asyncio.ensure_future(registry.open(conversation("one"), own))
+    await a_few_turns()
+    assert not waiting.done() and len(own.all) == 0, "it waits for the one on its way"
+
+    let.set()
+    with pytest.raises(NotTriedAgain) as refused:
+        await soon(waiting)
+
+    assert str(refused.value) == (
+        "The sign-on was refused just now and is not tried again for 600 seconds: "
+        "every try counts against the account."
+    )
+    assert len(own.all) == 0 and len(spare.all) == 1, "the application was reached once"
+    await registry.close_all()
+
+
 async def test_a_spare_session_that_nobody_took_for_long_is_closed_and_no_other_is_opened_by_the_clock():
     """The application may have ended it since. It is not visited again and again while nobody asks."""
     now = [0.0]
