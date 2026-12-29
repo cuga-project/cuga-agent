@@ -1,7 +1,7 @@
 """A hook asks the user for a yes before a tool call runs (``AskUser``): in the graph of the server and in the SDK."""
 
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -41,10 +41,18 @@ class Confirm(AgentHooks):
             return None
         return AskUser("Touch a?", data={"args": args}, yes="Touch it")
 
-    async def on_user_answer(self, data, yes):
-        self.answers.append(yes)
-        if yes:
+    async def on_user_answer(self, data, answer):
+        self.answers.append(answer)
+        if answer:
             self.yes.append(data["args"])
+
+
+class Choose(Confirm):
+    """The same with a question that has two answers."""
+
+    async def before_tool_call(self, tool, args):
+        ask = await super().before_tool_call(tool, args)
+        return ask and AskUser("Which touch?", data=ask.data, choices={"soft": "Softly", "hard": "Hard"})
 
 
 def _loop(graph) -> AgentLoop:
@@ -59,13 +67,14 @@ async def _say(graph, text: str) -> List[Any]:
     return [e async for e in _loop(graph).run_stream(state)]
 
 
-async def _click(graph, card: Dict[str, Any], yes: bool) -> List[Any]:
+async def _click(graph, card: Dict[str, Any], yes: bool, value: Optional[str] = None) -> List[Any]:
     """What the page sends for a button of the card."""
     response = ActionResponse(
         action_id=card["action_id"],
-        response_type="confirmation",
+        response_type=card["type"],
         timestamp="2030-01-01T00:00:00Z",
         confirmed=yes,
+        selected_values=[value] if value else None,
         additional_data=card["additional_data"],
     )
     return [e async for e in _loop(graph).run_stream(resume=response)]
@@ -86,11 +95,8 @@ async def test_after_a_yes_the_call_runs_once(configure, monkeypatch):  # noqa: 
     graph = await _graph(monkeypatch, [ONE_TOUCH, ONE_TOUCH, "ANSWER:done"])
 
     card = _card(await _say(graph, "Touch a."))
-    assert (card["type"], card["description"], card["button_text"]) == (
-        "confirmation",
-        "Touch a?",
-        "Touch it",
-    )
+    assert (card["type"], card["description"]) == ("confirmation", "Touch a?")
+    assert (card["button_text"], card["cancel_text"]) == ("Touch it", "No")
     assert TOUCHED == []
 
     assert "done" in _answer(await _click(graph, card, yes=True))
@@ -108,6 +114,30 @@ async def test_after_a_no_the_call_does_not_run(configure, monkeypatch):  # noqa
     assert "nothing done" in _answer(await _click(graph, second, yes=False))
     assert TOUCHED == []
     assert hook.answers == [False, False]
+
+
+async def test_the_hook_gets_the_choice_of_the_user(configure, monkeypatch):  # noqa: F811
+    hook = Choose()
+    configure(lambda: hook)
+    graph = await _graph(monkeypatch, [ONE_TOUCH, ONE_TOUCH, "ANSWER:done"])
+    card = _card(await _say(graph, "Touch a."))
+    assert (card["type"], card["button_text"]) == ("single_select", None)
+    assert [(option["value"], option["label"]) for option in card["options"]] == [
+        ("soft", "Softly"),
+        ("hard", "Hard"),
+    ]
+    assert "done" in _answer(await _click(graph, card, yes=True, value="hard"))
+    assert (TOUCHED, hook.answers) == (["a"], ["hard"])
+
+
+@pytest.mark.parametrize(("yes", "value"), [(False, None), (True, None), (True, "not a choice")])
+async def test_without_a_valid_choice_the_call_does_not_run(configure, monkeypatch, yes, value):  # noqa: F811
+    hook = Choose()
+    configure(lambda: hook)
+    graph = await _graph(monkeypatch, [ONE_TOUCH, "ANSWER:nothing done"])
+    card = _card(await _say(graph, "Touch a."))
+    assert "nothing done" in _answer(await _click(graph, card, yes=yes, value=value))
+    assert (TOUCHED, hook.answers) == ([], [False])
 
 
 async def test_a_new_message_drops_the_question(configure, monkeypatch):  # noqa: F811
@@ -133,9 +163,12 @@ async def test_calls_at_the_same_time_do_not_run_during_the_question(configure, 
     assert TOUCHED == ["b"]
 
 
-async def test_the_sdk_gives_the_question_to_the_host():
+@pytest.mark.parametrize(
+    ("hook", "text", "result"), [(Confirm, "Touch a?", True), (Choose, "Which touch?", "soft")]
+)
+async def test_the_sdk_gives_the_question_to_the_host(hook, text, result):
     TOUCHED.clear()
-    hook = Confirm()
+    hook = hook()
     model = ScriptedModel(script=[ONE_TOUCH, ONE_TOUCH, "ANSWER:done"], seen=[])
     agent = CugaAgent(
         tools=[touch],
@@ -145,14 +178,13 @@ async def test_the_sdk_gives_the_question_to_the_host():
         filesystem_sync=False,
         enable_knowledge=False,
     )
-    result = await agent.invoke("Touch a.", thread_id="t")
-    pending = result.pending_interaction
-    assert (pending.kind, pending.data["text"], TOUCHED) == ("hook_question", "Touch a?", [])
-    result = await agent.invoke(
-        None, thread_id="t", resume=InteractionResume(id=pending.id, status="resolved", result=True)
+    pending = (await agent.invoke("Touch a.", thread_id="t")).pending_interaction
+    assert (pending.kind, pending.data["text"], TOUCHED) == ("hook_question", text, [])
+    done = await agent.invoke(
+        None, thread_id="t", resume=InteractionResume(id=pending.id, status="resolved", result=result)
     )
-    assert "done" in result.answer
-    assert TOUCHED == ["a"]
+    assert "done" in done.answer
+    assert (TOUCHED, hook.answers) == (["a"], [result])
 
 
 async def test_a_call_that_another_hook_blocks_needs_no_question():

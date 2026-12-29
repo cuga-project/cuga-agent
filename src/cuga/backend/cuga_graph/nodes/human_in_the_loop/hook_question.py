@@ -1,15 +1,19 @@
-"""A lifecycle hook asks the user for a yes before a tool call runs (``AskUser``).
+"""A lifecycle hook asks the user before a tool call runs (``AskUser``).
 
-It uses the pause of ``user_interaction.py``. Two things differ: the action is a confirmation, which the page of the
-server already shows as a card with two buttons, and the paused call has not run. After the answer the model makes the
+It uses the pause of ``user_interaction.py``. Two things differ: the action is a confirmation or a choice, which the page
+of the server shows as a card with buttons, and the paused call has not run. After the answer the model makes the
 call again, and the hook, which was told the answer, checks it again.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
-from cuga.backend.cuga_graph.nodes.human_in_the_loop.followup_model import ActionType, FollowUpAction
+from cuga.backend.cuga_graph.nodes.human_in_the_loop.followup_model import (
+    ActionType,
+    FollowUpAction,
+    SelectOption,
+)
 from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import (
     InteractionResume,
     PendingInteraction,
@@ -27,22 +31,28 @@ def pause_for(ask: Any, tool: str, args: Dict[str, Any]) -> BaseException:
     from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.user_interaction_pause import UserInteractionPause
 
     require_interaction_host()  # a delegated agent has nobody to ask: the call fails and does not run
-    request = UserInteraction(kind=KIND, data={"text": ask.text, "yes": ask.yes, "data": ask.data})
+    request = UserInteraction(
+        kind=KIND,
+        data={"text": ask.text, "yes": ask.yes, "no": ask.no, "choices": ask.choices, "data": ask.data},
+    )
     return UserInteractionPause(request.payload_copy(), tool_name=tool, arguments=args)
 
 
 def as_card(action: FollowUpAction, pending: PendingInteraction) -> FollowUpAction:
-    """The question as a confirmation. Any other interaction is for the host application and stays as it is."""
+    """The question as a card with buttons. Any other interaction is for the host application and stays as it is."""
     if pending.kind != KIND:
         return action
-    return action.model_copy(
-        update={
+    card: Dict[str, Any] = {"description": pending.data["text"], "cancel_text": pending.data["no"]}
+    if pending.data["choices"]:
+        options = [SelectOption(value=value, label=label) for value, label in pending.data["choices"].items()]
+        card |= {"action_name": "Please choose", "type": ActionType.SINGLE_SELECT.value, "options": options}
+    else:
+        card |= {
             "action_name": "Please confirm",
-            "description": pending.data["text"],
             "type": ActionType.CONFIRMATION.value,
             "button_text": pending.data["yes"],
         }
-    )
+    return action.model_copy(update=card)
 
 
 async def continue_after_answer(state: Any, hooks: Any, output_limit: int = 0) -> None:
@@ -52,19 +62,23 @@ async def continue_after_answer(state: Any, hooks: Any, output_limit: int = 0) -
     if pending is None or pending.kind != KIND:
         return apply_resume(state, output_limit=output_limit)
 
-    yes = _answer(response, pending)
+    answer = _answer(response, pending)
     note = None
-    if yes is None:
+    if answer is not None and hooks:
+        note = await hooks.aon_user_answer(pending.data["data"], answer)
+    if answer is None:
         text = (
             "The answer was for an older question. The call has not run. Make it again if it is still needed."
         )
-    else:
-        note = await hooks.aon_user_answer(pending.data["data"], yes) if hooks else None
+    elif answer is True:
+        text = "The user said yes. The call has not run yet. Make exactly the same call again now."
+    elif answer:
         text = (
-            "The user said yes. The call has not run yet. Make exactly the same call again now."
-            if yes
-            else "The user said no. The call did not run. Do not make it again. Tell the user that nothing was done."
+            f"The user answered: {answer}. The call has not run yet. Make it again now. "
+            "Change its arguments only where this answer makes them wrong."
         )
+    else:
+        text = "The user said no. The call did not run. Do not make it again. Tell the user that nothing was done."
     response.metadata = (
         InteractionResume(id=pending.id, status="resolved", result=f"{text}\n{note}" if note else text)
         .to_action_response()
@@ -79,15 +93,20 @@ def forget_unanswered(state: Any) -> None:
         state.hitl_action = None
 
 
-def _answer(response: Any, pending: PendingInteraction) -> Optional[bool]:
-    """Yes or no, or None when it does not answer this question: a click on an old card, or no clear answer."""
+def _answer(response: Any, pending: PendingInteraction) -> Optional[Union[bool, str]]:
+    """The answer as ``on_user_answer`` gets it, or None for a click on an old card. What is not clear is a no."""
     resume = InteractionResume.from_action_response(response)
     if resume is not None:  # the SDK
-        return resume.status == "resolved" and resume.result is True if resume.id == pending.id else None
-    submitted = _pending(response.submitted_additional_data)
-    if submitted is None or submitted.id != pending.id:
+        id, given = resume.id, resume.result if resume.status == "resolved" else False
+    else:
+        submitted = _pending(response.submitted_additional_data)
+        id = submitted.id if submitted else None
+        given = (response.selected_values or [False])[0] if pending.data["choices"] else response.confirmed
+    if id != pending.id:
         return None
-    return response.confirmed is True
+    if pending.data["choices"]:
+        return given if isinstance(given, str) and given in pending.data["choices"] else False
+    return given is True
 
 
 def _pending(additional_data: Any) -> Optional[PendingInteraction]:

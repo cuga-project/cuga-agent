@@ -47,13 +47,15 @@ HOOK_NAMES = (
 
 @dataclass
 class AskUser:
-    """``before_tool_call`` returns this to ask the user for a yes before the call runs. See the package docstring."""
+    """``before_tool_call`` returns this to ask the user before the call runs. See the package docstring."""
 
     text: str  # what the user reads on the card
-    data: Dict[str, Any] = field(
-        default_factory=dict
-    )  # comes back in ``on_user_answer``. The user's page gets it too
-    yes: str = "Yes"  # the text of the button
+    # comes back in ``on_user_answer``. The user's page gets it too
+    data: Dict[str, Any] = field(default_factory=dict)
+    # For a question with several answers: each value with the text of its button. Without it, it is a yes/no question.
+    choices: Dict[str, str] = field(default_factory=dict)
+    yes: str = "Yes"  # the text of the button, not used with ``choices``
+    no: str = "No"  # the text of the button that does not run the call
 
 
 @dataclass
@@ -129,8 +131,11 @@ class AgentHooks:
     def on_task_end(self, answer: str) -> Any:
         return None
 
-    def on_user_answer(self, data: Dict[str, Any], yes: bool) -> Any:
-        """The user answered an ``AskUser``. ``data`` is what the hook gave. A returned message goes to the model."""
+    def on_user_answer(self, data: Dict[str, Any], answer: Union[bool, str]) -> Any:
+        """The user answered an ``AskUser``. ``data`` is what the hook gave. A returned message goes to the model.
+
+        ``answer`` is True for yes, the value of the chosen ``choices``, or False for the button ``no``.
+        """
         return None
 
     def tool_blocked(self, tool: str, args: Dict[str, Any], message: str) -> None:
@@ -158,7 +163,7 @@ HOOK_ARGS = {
     "after_tool_call": ("tool", "args", "result"),
     "before_reply": ("answer",),
     "on_task_end": ("answer",),
-    "on_user_answer": ("data", "yes"),
+    "on_user_answer": ("data", "answer"),
 }
 
 
@@ -544,8 +549,9 @@ class HookRegistry:
     def before_tool_call(self, tool: str, args: Dict[str, Any]) -> Optional[str]:
         return _now(self.abefore_tool_call(tool, args, wait=False))
 
-    async def aon_user_answer(self, data: Dict[str, Any], yes: bool) -> Optional[str]:
-        return (await self._call("on_user_answer", "yes" if yes else "no", data, yes)).message
+    async def aon_user_answer(self, data: Dict[str, Any], answer: Union[bool, str]) -> Optional[str]:
+        summary = answer if isinstance(answer, str) else "yes" if answer else "no"
+        return (await self._call("on_user_answer", summary, data, answer)).message
 
     async def _tool_blocked(self, tool: str, args: Dict[str, Any], message: str, wait: bool) -> None:
         """Tell every hook, to observe only, that a call was stopped. A broken observer does not change the block."""

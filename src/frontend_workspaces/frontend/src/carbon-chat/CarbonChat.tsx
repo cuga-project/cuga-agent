@@ -941,9 +941,10 @@ const CarbonChat = ({
 
           const actionResponse = {
             action_id: actionId,
-            response_type: 'confirmation',
+            response_type: user_defined?.selected === undefined ? 'confirmation' : 'single_select',
             timestamp: new Date().toISOString(),
             confirmed: approved,
+            selected_values: user_defined?.selected === undefined ? undefined : [user_defined.selected],
             // Echo the action's identity (e.g. ACP permission pending_id) so stale approvals are rejected.
             additional_data: user_defined?.additional_data,
           };

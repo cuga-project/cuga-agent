@@ -5,7 +5,7 @@ vi.mock("@carbon/ai-chat", () => ({
   MessageResponseTypes: { TEXT: "text", CARD: "card", BUTTON: "button", USER_DEFINED: "user_defined" },
 }));
 vi.mock("./carbonChatHelpers", () => ({
-  BUTTON_KIND: { PRIMARY: "primary", SECONDARY: "secondary", DANGER: "danger" },
+  BUTTON_KIND: { PRIMARY: "primary", SECONDARY: "secondary", GHOST: "ghost", DANGER: "danger" },
   RESPONSE_USER_PROFILE: {},
   getCachedResponseUserProfile: () => ({}),
   parseReasoningStepContent: vi.fn(),
@@ -139,5 +139,46 @@ describe("customSendMessage config notices", () => {
       customSendMessage({ input: { text: "hello" } } as any, { signal: new AbortController().signal } as any, instance as any),
     ).resolves.toBeUndefined();
     expect(instance.messaging.addMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("customSendMessage cards that wait for the user", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    showThread("thread-1");
+  });
+
+  async function buttons(action: Record<string, unknown>) {
+    const instance = await send([["SuggestHumanActions", JSON.stringify({ action_id: "a", ...action })]], vi.fn());
+    const [[message]] = instance.messaging.addMessage.mock.calls;
+    return message.output.generic[0].footer.map((button: any) => [
+      button.label,
+      button.user_defined.approved,
+      button.user_defined.selected,
+    ]);
+  }
+
+  it("shows a confirmation with the texts of the action", async () => {
+    expect(await buttons({ type: "confirmation", button_text: "Run" })).toEqual([
+      ["Run", true, undefined],
+      ["Cancel", false, undefined],
+    ]);
+    expect(await buttons({ type: "confirmation", button_text: "Yes", cancel_text: "No" })).toEqual([
+      ["Yes", true, undefined],
+      ["No", false, undefined],
+    ]);
+  });
+
+  it("shows one button for each option of a choice", async () => {
+    const options = [
+      { value: "ill", label: "I am ill" },
+      { value: "project", label: "The project moved" },
+    ];
+    expect(await buttons({ type: "single_select", options, cancel_text: "No answer" })).toEqual([
+      ["I am ill", true, "ill"],
+      ["The project moved", true, "project"],
+      ["No answer", false, undefined],
+    ]);
   });
 });

@@ -31,7 +31,7 @@ An async hook cannot run when a tool is called synchronously (``tool.invoke``): 
 When a hook raises an error, CUGA logs it and goes on. With ``on_error = "block"``, an error in ``before_tool_call`` or
 ``after_plan`` stops the tool call or the code block instead.
 
-A hook with ``asks_user = True`` can ask the user for a yes before a call runs::
+A hook with ``asks_user = True`` can ask the user before a call runs::
 
     class Confirm(AgentHooks):
         asks_user = True
@@ -40,13 +40,16 @@ A hook with ``asks_user = True`` can ask the user for a yes before a call runs::
             if tool == "pay" and not await store.has_yes(current_run().thread_id, args):
                 return AskUser(f"Pay {args['amount']} euros?", data={"args": args})
 
-        async def on_user_answer(self, data, yes):
-            await store.save(current_run().thread_id, data["args"], yes)
+        async def on_user_answer(self, data, answer):
+            await store.save(current_run().thread_id, data["args"], answer)
 
 The run pauses, and the page of the server shows a card with this text. (In the SDK it is ``pending_interaction`` with the
 kind ``hook_question``; resume with ``result=True`` or ``False``.) After the answer, CUGA calls ``on_user_answer`` and
 tells the model to make the call again. **The hook checks that call too, so it must keep the yes** and compare the
 arguments. A new message instead of an answer drops the question. In chat mode nobody can be asked, so the call is blocked.
+
+A question can have several answers: ``AskUser("Why?", choices={"ill": "I am ill", "project": "The project moved"})``.
+The card has one button for each, and ``on_user_answer`` (in the SDK, ``result``) gets the value, for example ``"ill"``.
 
 The CUGA server loads hooks from a setting, for all its agents::
 

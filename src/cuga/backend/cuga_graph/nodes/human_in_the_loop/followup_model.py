@@ -47,6 +47,9 @@ class FollowUpAction(BaseModel):
     )
     return_to: Optional[str] = Field(None, description="Return to node")
     button_text: Optional[str] = Field(None, description="Text to display on button (for button type)")
+    cancel_text: Optional[str] = Field(
+        None, description="Text of the button that says no. The page shows 'Cancel' when it is empty"
+    )
     placeholder: Optional[str] = Field(None, description="Placeholder text for input fields")
     options: Optional[List[SelectOption]] = Field(None, description="Available options for select types")
     max_selections: Optional[int] = Field(None, description="Maximum number of selections for multi_select")
