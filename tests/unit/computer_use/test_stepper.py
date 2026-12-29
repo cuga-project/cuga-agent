@@ -596,6 +596,38 @@ async def test_in_a_state_nobody_recognises_even_a_key_asks(desk_factory):
     )
 
 
+async def test_in_a_state_nobody_recognises_what_may_be_of_a_forbidden_class_is_not_offered_for_approval(
+    desk_factory,
+):
+    """By this profile Enter leaves the application on the list of orders, and destroys on the
+    confirmation. On a screen that is not recognised it is given the class that is harder to undo, and
+    leaving is what is forbidden here: the person was asked about a change, and could agree to it."""
+    known = [s for s in desk_data.PROFILE["signatures"] if s["state"] != "find"]
+    rules = [e for e in desk_data.PROFILE["effects"] if e["state"] != "find"]
+    leaves = {"state": "orders", "action": "press", "where": {"key": "enter"}, "effect": "leave"}
+    desk = desk_factory(
+        rules=GateRules(forbidden=frozenset({Effect.LEAVE})),
+        profile=Profile.model_validate(
+            {**desk_data.PROFILE, "signatures": known, "effects": [leaves, *rules]}
+        ),
+        procedures=[],  # the order desk's procedures need the state that this profile leaves out
+    )
+    player = Player(desk)
+    await player.steps.look(desk.key)
+    await player.type("Option", "2")
+    assert (await player.press("enter")).state is None, "the menu is known, and Enter only moves there"
+    await player.type("Order number", "1182")
+    sent = len(desk.sent)
+
+    blocked = await player.press("enter")
+
+    assert blocked.outcome == BLOCKED and blocked.effect is Effect.DESTRUCTIVE
+    assert blocked.text == (
+        "Not done and not allowed: actions of class leave are forbidden here. Do not try it again."
+    )
+    assert player.steps.pending(desk.key) is None and len(desk.sent) == sent
+
+
 # ── Something went wrong ─────────────────────────────────────────────────────
 
 

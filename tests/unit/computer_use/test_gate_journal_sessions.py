@@ -182,6 +182,25 @@ def test_a_block_cannot_be_granted_away():
     assert no_deleting.classes_to_ask_for(Effect) == (Effect.LEAVE, Effect.WRITE)
 
 
+def test_a_block_holds_for_every_class_that_an_action_may_have():
+    """On a screen that is not recognised an action is given one class, the hardest to undo of those it
+    may have there, and a block was held against that one alone. A key that leaves in one state and
+    destroys in another asked where leaving is forbidden, and was free where destroying is."""
+    may_leave = request(Effect.DESTRUCTIVE, GRANT, may_be=frozenset({Effect.LEAVE, Effect.DESTRUCTIVE}))
+    no_leaving = Gate(GateRules(forbidden=frozenset({Effect.LEAVE})))
+    never_asks = Gate(GateRules(free=frozenset(Effect) - {Effect.LEAVE}, forbidden=frozenset({Effect.LEAVE})))
+
+    for gate in (no_leaving, never_asks):
+        verdict = gate.decide(may_leave)
+        assert (verdict.decision, verdict.rule) == (Decision.BLOCK, "forbidden")
+        assert verdict.reason == "actions of class leave are forbidden here"
+    assert no_leaving.decide(request(Effect.DESTRUCTIVE, GRANT)).decision is Decision.ALLOW, (
+        "an action that has the one class is decided as before"
+    )
+    may_write = request(Effect.LEAVE, may_be=frozenset({Effect.WRITE, Effect.LEAVE}))
+    assert Gate(GateRules(read_only=True)).decide(may_write).rule == "read_only"
+
+
 def test_a_further_check_can_make_a_verdict_stricter_and_never_weaker():
     def suspicious(req: GateRequest, so_far: Verdict):
         if req.action.args.get("key") == "enter":

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from typing import Annotated, Any, List, Mapping, Optional, Tuple
+from typing import Annotated, Any, FrozenSet, List, Mapping, Optional, Tuple
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, model_serializer, model_validator
 
@@ -320,16 +320,27 @@ class Profile(BaseModel):
         at least: what destroys on a screen that is recognised destroys on one
         that is not.
         """
+        return max(self.may_be(action, spec, observation, state), key=_SEVERITY.__getitem__)
+
+    def may_be(
+        self, action: Action, spec: ActionSpec, observation: Observation, state: Optional[str]
+    ) -> FrozenSet[Effect]:
+        """Every class that ``action`` may have on ``observation``: one in a known state, and in an
+        unknown one the class of every rule that could apply, with the action's own default.
+
+        ``classify`` gives the most severe of them. A hard rule of a deployment is held against each:
+        the most severe may be allowed where another one is forbidden.
+        """
         target_id = action.args.get(spec.target) if spec.target else None
         target = observation.element(target_id) if isinstance(target_id, str) else None
         if state is None:
             candidates = set(self.recognise(observation).candidates)
-            effect = spec.effect_of(action, target).at_least_write()
+            found = {spec.effect_of(action, target).at_least_write()}
             for rule in self.effects:
                 if (not candidates or rule.state in candidates) and rule.applies(action, target, rule.state):
-                    effect = max(effect, rule.effect, key=_SEVERITY.__getitem__)
-            return effect
+                    found.add(rule.effect)
+            return frozenset(found)
         for rule in self.effects:
             if rule.applies(action, target, state):
-                return rule.effect
-        return spec.effect_of(action, target)
+                return frozenset({rule.effect})
+        return frozenset({spec.effect_of(action, target)})

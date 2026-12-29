@@ -102,7 +102,7 @@ Each rule has at least one test that fails when the rule is broken on purpose.
 | Code acts only where it is sure | A state counts as known when exactly one signature matches. No match and several matches both stop the step |
 | An action fits the screen it is sent to | The action names the version it was decided on. A screen that changed is read again, at most twice |
 | A procedure does only what it declares | A step whose effect class the procedure does not list is blocked, not offered for approval |
-| A block cannot be approved away | Read-only runs and forbidden classes are checked before grants. A further check can only make a verdict stricter |
+| A block cannot be approved away | Read-only runs and forbidden classes are checked before grants. On a screen that is not recognised an action may have more than one class, and a block holds for each of them. A further check can only make a verdict stricter |
 | An approval covers what was shown | A grant names the procedure, its parameters, the environment, the effect classes and an expiry. An approval of one action also names the step and the screen, and is used up by that action |
 | An approval answers one request | An approval for another request, or when nothing is waiting, is refused and changes nothing |
 | An action that changes data is never sent twice | The intent is on disk before the action and the outcome after it. A failure in between ends the run as "outcome unknown". Resuming sends nothing |

@@ -101,6 +101,9 @@ class GateRequest:
     # What is not known, while it is not known whether an earlier action that changes something took
     # effect. Then nothing agreed to before covers a change: the person who agreed did not know this.
     unsettled: str = ""
+    # Every class that the action may have, on a screen that is not recognised. ``effect`` is the most
+    # severe of them, and a block holds for each: the most severe may be allowed where another is not.
+    may_be: FrozenSet[Effect] = frozenset()
 
 
 # When a person is asked about a procedure that may change something.
@@ -203,9 +206,11 @@ class Gate:
         return None
 
     def _by_rules(self, request: GateRequest) -> Verdict:
-        blocked = self._blocked(request.effect)
-        if blocked is not None:
-            return blocked
+        others = sorted(request.may_be - {request.effect}, key=lambda effect: effect.value)
+        for effect in (request.effect, *others):
+            blocked = self._blocked(effect)
+            if blocked is not None:
+                return blocked
         valid = [grant for grant in request.grants if grant.valid_for(request)]
         # An approval of this action on this screen is looked for first: it says more than a grant for
         # the whole procedure does, and more than a class that is free. No further check asks again after

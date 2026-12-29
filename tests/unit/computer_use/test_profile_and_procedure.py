@@ -264,6 +264,23 @@ def test_in_an_unknown_state_an_action_counts_as_the_most_severe_rule_that_could
     )
 
 
+def test_in_an_unknown_state_an_action_may_have_the_class_of_every_rule_that_could_apply():
+    """An action is given one class, the one that is hardest to undo. A deployment may forbid another of
+    the classes that the action could have there, so all of them are told."""
+    rules = [
+        {"state": "menu", "action": "press", "where": {"key": "enter"}, "effect": "leave"},
+        {"state": "confirm", "action": "press", "where": {"key": "enter"}, "effect": "destructive"},
+    ]
+    profile = Profile.model_validate({**desk_data.PROFILE, "effects": rules})
+    enter = Action("press", {"key": "enter"})
+    nowhere = screen(address="NOWHERE", title="Order desk: something new")
+
+    assert profile.classify(enter, PRESS, nowhere, None) is Effect.DESTRUCTIVE
+    assert profile.may_be(enter, PRESS, nowhere, None) == {Effect.WRITE, Effect.LEAVE, Effect.DESTRUCTIVE}
+    assert profile.may_be(enter, PRESS, nowhere, "menu") == {Effect.LEAVE}, "in a known state it has one"
+    assert profile.may_be(Action("press", {"key": "escape"}), PRESS, nowhere, "menu") == {Effect.WRITE}
+
+
 def test_the_value_of_an_argument_can_say_more_than_the_name_of_the_action():
     """Every key of a web page counted as a change, also the one that turns the page: the user was asked
     before the agent could read on."""

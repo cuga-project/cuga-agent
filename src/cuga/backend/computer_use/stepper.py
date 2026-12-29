@@ -897,6 +897,7 @@ class Stepper:
                     now=self._clock(),
                     screen=shown,
                     unsettled=unsettled,
+                    may_be=self._profile.may_be(action, spec, shown, state),
                 )
             )
         if verdict.decision is Decision.BLOCK:
