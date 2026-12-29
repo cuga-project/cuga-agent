@@ -126,6 +126,11 @@ async def fails(*args, **kwargs):
     raise HTTPException(status_code=500, detail="x")
 server._require_continuable_conversation = fails
 sent("/stream", 500, False, **login)
+async def breaks(*args, **kwargs):  # nobody catches this one
+    raise ValueError("SECRET")
+server._require_continuable_conversation = breaks
+sent("/stream", 500, False, **login)
+server._require_continuable_conversation = fails
 
 # /run has a token of its own.
 run_routes._ASSERT_THREAD_ACCESS = fails
@@ -248,6 +253,7 @@ class Keep(logging.Handler):
     def emit(self, record):
         logged.append(record.getMessage())
 logging.getLogger().addHandler(Keep())
+assert sessions([("baggage", "session.id=a+b%20c")])["POST /stream"] == "a+b c"  # percent-encoding only
 for noise in ("SECRET", "SECRET=" + "x" * 9000, "session.id=" + "SECRET" * 2000, "a b=SECRET"):
     found = sessions([("baggage", noise), ("baggage", "session.id=a")])
     assert found["POST /stream"] == "a", (noise[:20], found)

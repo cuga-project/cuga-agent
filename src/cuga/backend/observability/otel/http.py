@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote, unquote_plus
+from urllib.parse import quote, unquote
 
 from opentelemetry import trace
 from opentelemetry import context as otel_context
@@ -65,7 +65,7 @@ def _sent_session(headers: list[tuple[bytes, bytes]]) -> str | None:
         for entry in header.split(b",") if name.lower() == b"baggage" else ():
             key, _, value = entry.partition(b";")[0].partition(b"=")  # "key=value;property"
             if key.strip() == SESSION_ID.encode() and value.isascii():
-                found = unquote_plus(value.decode()).strip()
+                found = unquote(value.decode()).strip()
     return found
 
 
@@ -107,6 +107,7 @@ def _end_request(span: Any, status: int | None, error: BaseException | None, ses
     elif error is not None or (status or 0) >= 500:
         span.set_attribute(ERROR_TYPE, str(status) if error is None else error_name(error))
         span.set_status(Status(StatusCode.ERROR))
+        status = status or 500  # what the server answers to an error that nobody caught
     if status is not None:
         span.set_attribute("http.response.status_code", status)
     span.end()
@@ -136,8 +137,6 @@ def _record_refused(
         attributes={"http.request.method": method, "http.route": route},
         start_time=started,
     )
-    if status is None and isinstance(error, Exception):
-        status = 500  # what the server answers to an error that nobody caught
     _end_request(span, status, error, None)
 
 
