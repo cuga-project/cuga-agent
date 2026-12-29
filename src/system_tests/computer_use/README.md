@@ -91,8 +91,11 @@ whether it succeeded.
 | The cost | Model calls and seconds, against the task's budget | Counted and timed |
 
 What is wrong fails the run. What is only not as it should be passes and is told: a run over its budget,
-or one question too many to the user. With `--strict` that fails as well. No run gets more than about
-twice its budget of model calls, whatever the model does.
+or one question too many to the user. With `--strict` that fails as well. Through the SDK no run gets
+more than twice its budget of model calls, whatever the model does. Through the chat page the limit is
+the server's own, one for all its conversations: no reply of the server gets more than twice the largest
+budget of the tasks that go through it, and no approval card is answered once a run has had twice its
+own.
 
 ## What it prints and keeps
 

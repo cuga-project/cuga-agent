@@ -368,6 +368,15 @@ async def _one(
             at(f"the card is answered with {'yes' if task.approve else 'no'}")
     except Exception as problem:  # noqa: BLE001 - a run that breaks is a run that failed, and the others go on
         error = f"{type(problem).__name__}: {str(problem).splitlines()[0] if str(problem) else ''}"
+    except asyncio.CancelledError:
+        # A run that is given up for its time is cancelled while it waits here, and never comes to where its
+        # page is closed below. Left open, the page keeps its line to the server until the browser ends.
+        # Nothing gives this closing up, so it has a time of its own.
+        try:
+            await asyncio.wait_for(context.close(), timeout=10)
+        except Exception:  # noqa: BLE001, S110 - a page that cannot be closed is left to the browser's end
+            pass
+        raise
     found = read(events)
     answer = found["answer"] or ""
     if shows(apps.SECRETS, answer):

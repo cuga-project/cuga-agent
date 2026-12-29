@@ -210,9 +210,11 @@ def named_in(path: Optional[str], *names: str) -> Dict[str, str]:
 
 
 def the_model(
-    args: argparse.Namespace, tasks: Sequence[Task]
+    args: argparse.Namespace, tasks: Sequence[Task], found: Mapping[str, str]
 ) -> Tuple[Dict[str, str], Optional[ScriptedModel]]:
-    """The model service to ask: its name, its address and its key. With ``--scripted`` it is started here."""
+    """The model service to ask: its name, its address and its key. With ``--scripted`` it is started here.
+    ``found`` holds the address and the key of a real model's service, by the names of their variables, as
+    :func:`named_in` read them before this process was set up."""
     if args.scripted:
         missing = [task.name for task in tasks if not task.script]
         if missing:
@@ -225,7 +227,6 @@ def the_model(
         ]
         service = ScriptedModel(plans, pace=args.pace, forbidden=apps.SECRETS)
         return {"name": "scripted", "base": service.start(), "key": "not-a-key"}, service
-    found = named_in(args.env_file, args.base_url_env, args.api_key_env)
     missing = [name for name in (args.base_url_env, args.api_key_env) if not found.get(name)]
     if missing:
         raise SystemExit(f"these variables are not set: {', '.join(missing)}")
@@ -239,17 +240,18 @@ def say(text: str = "") -> None:
 
 
 async def run(
-    args: argparse.Namespace, tasks: Sequence[Task], work: Path, out: Path
+    args: argparse.Namespace, tasks: Sequence[Task], work: Path, out: Path, found: Mapping[str, str]
 ) -> Tuple[List[Result], Dict[str, Any]]:
-    """Run the tasks, the two ways in at the same time, and all of them ``--repeat`` times. Returns the
-    results in the order of the tasks and of their runs, and what was found out about the run as a whole."""
+    """Run the tasks, the two ways in at the same time, and all of them ``--repeat`` times. ``found`` is
+    what :func:`the_model` is given. Returns the results in the order of the tasks and of their runs, and
+    what was found out about the run as a whole."""
     began = time.perf_counter()
     facts: Dict[str, Any] = {"when": {}}
 
     def mark(what: str) -> None:
         facts["when"][what] = round(time.perf_counter() - began, 1)
 
-    model, service = the_model(args, tasks)
+    model, service = the_model(args, tasks, found)
     by_sdk = [task for task in tasks if task.surface == "sdk"]
     by_chat = [task for task in tasks if task.surface == "chat"]
     browser = server = None
@@ -286,8 +288,10 @@ async def run(
                     work,
                     environments=apps.describe(work, desks, browser=start, **said_of(by_chat)),
                     model=model,
-                    # A model call and the tool call after it are two steps. No task gets more than twice its
-                    # budget.
+                    # A model call and the tool call after it are two steps. The limit is the server's own:
+                    # one for all its conversations, and counted anew after an approval. So no reply gets
+                    # more than twice the largest budget, which for a task with a smaller budget is more
+                    # than twice its own.
                     most_steps=max(2 * (2 * task.most_calls - 1) for task in by_chat),
                 )
                 server.start()  # it takes its seconds while this process gets ready for the other tasks
@@ -685,6 +689,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     (out / "server.log").unlink(missing_ok=True)  # the log of an earlier run that failed
+    # The address and the key of a real model's service are read before this process is set up: prepare()
+    # puts a stand-in into OPENAI_API_KEY, and the key may be kept under that very name.
+    found = named_in(args.env_file, args.base_url_env, args.api_key_env) if args.model else {}
     work = Path(tempfile.mkdtemp(prefix="cuga-computer-use-acceptance-"))
     # A terminal that is closed, or a plain kill: the server and the browsers are stopped as well.
     for name in ("SIGTERM", "SIGHUP"):
@@ -699,7 +706,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     say(f"computer-use acceptance: {len(tasks)} {what}{times}, model {model}")
     say(f"the agent's code: {code}")
     try:
-        results, facts = asyncio.run(run(args, tasks, work, out))
+        results, facts = asyncio.run(run(args, tasks, work, out, found))
         facts["code"] = code
     except KeyboardInterrupt:
         say("stopped")

@@ -63,6 +63,9 @@ class WebDesk:
         """The desk as it was at the start, at the same address: for the next round of the same tasks."""
         self.app.orders = {order.number: order for order in sample_orders()}
         self.app.cancellations.clear()
+        # A desk that shows a notice shows it again, after as many pages as in the first round. Whoever is
+        # still signed on is not shown the sign-on page again, and that page counted as one of them.
+        self.app._pages, self.app._notice = 1 if self.app.signed_on else 0, None
 
     def stop(self) -> None:
         self.app.stop()

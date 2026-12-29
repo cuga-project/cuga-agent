@@ -7,6 +7,7 @@ are wrong on purpose are the command's own ``--self-check``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import time
@@ -596,6 +597,39 @@ def test_a_web_desk_is_as_it_was_at_the_start_again_at_the_same_address():
         desk.stop()
 
 
+def test_a_web_desk_that_is_fresh_shows_its_notice_again_after_as_many_pages():
+    """A desk showed its notice once: the rounds after the first went on with no surprise in them."""
+    desk = apps.WebDesk({"notice_after": 2})
+    form = "&".join(f"{name}={value}" for name, value in apps.CREDENTIALS.items()).encode()
+
+    def shown(path: str, sent: Any = None) -> str:
+        """The title of the page that a request ends on."""
+        address = f"{desk.address}{path}"
+        with urllib.request.urlopen(address, data=sent, timeout=5) as page:  # noqa: S310 - local
+            return page.read().decode().split("<title>")[1].split("</title>")[0]
+
+    try:
+        first = [shown("/"), shown("/signon", form), shown("/orders"), shown("/menu")]
+        assert first == [
+            "Order desk: sign on",
+            "Order desk: main menu",
+            "Order desk: orders",
+            "Order desk: notice",
+        ]
+        assert shown("/notice", b"next=/menu") == "Order desk: main menu"
+
+        desk.fresh()  # somebody is still signed on: the next round begins on the menu
+
+        assert [shown("/"), shown("/orders"), shown("/menu")] == first[1:]
+        shown("/notice", b"next=/menu")
+        assert shown("/signoff", b"") == "Order desk: sign on"
+        desk.fresh()  # with nobody signed on, the round begins as the first one did
+
+        assert [shown("/"), shown("/signon", form), shown("/orders"), shown("/menu")] == first
+    finally:
+        desk.stop()
+
+
 def test_the_terminal_program_is_started_with_a_clock_when_the_task_asks_for_one(tmp_path):
     with_one = apps.TerminalDesk(tmp_path / "a.json", {"clock_ms": 20})
     without = apps.TerminalDesk(tmp_path / "b.json", {"notice_after": 3})
@@ -845,6 +879,19 @@ def test_the_scripted_service_fills_in_what_its_plan_knows():
     assert said["choices"][0]["message"]["content"] == f"It is {KEPT}."
 
 
+def test_a_request_whose_words_begin_as_those_of_another_task_gets_its_own_script():
+    """The first task whose words a request held was taken: the shorter one, where it came first."""
+    short = scripted.Plan("Show the main menu.", "web", [{"say": "The menu."}])
+    longer = scripted.Plan("Show the main menu. Find order 1183.", "terminal", [{"say": "The order."}])
+
+    for plans in ([short, longer], [longer, short]):
+        service = scripted.ScriptedModel(plans)
+        asked = [{"role": "user", "content": "Task:  Show the main  menu. Find order 1183.\nGo."}]
+        assert service.plan_of(asked) is longer
+        assert service.plan_of([{"role": "user", "content": "Show the main menu."}]) is short
+        assert service.plan_of([{"role": "user", "content": "Give this chat a title."}]) is None
+
+
 def test_the_scripted_service_counts_the_requests_that_hold_what_no_request_may():
     plan = scripted.Plan("Say hello.", "web", [{"say": "Hello."}])
     service = scripted.ScriptedModel([plan], forbidden=[KEPT])
@@ -986,6 +1033,45 @@ def test_what_a_desk_has_to_hold_adds_up_over_the_tasks_on_it():
     }
 
 
+async def test_a_run_through_the_chat_page_that_is_given_up_for_its_time_closes_its_page(tmp_path):
+    """The run is cancelled where it waits for the server, which is before the place where its page is
+    closed: the page stayed open until the browser ended."""
+
+    class Page:
+        async def set_viewport_size(self, size: Any) -> None:
+            pass
+
+        def on(self, event: str, heard: Any) -> None:
+            pass
+
+        async def goto(self, address: str, wait_until: str) -> None:
+            await asyncio.sleep(60)  # a server that does not answer
+
+    class Context:
+        closed = False
+
+        async def new_page(self) -> Page:
+            return Page()
+
+        async def close(self) -> None:
+            self.closed = True
+
+    class Browser:
+        def __init__(self) -> None:
+            self.contexts: List[Context] = []
+
+        async def new_context(self) -> Context:
+            self.contexts.append(Context())
+            return self.contexts[-1]
+
+    browser, server, desk = Browser(), SimpleNamespace(address="http://127.0.0.1:9"), SimpleNamespace()
+
+    with pytest.raises(asyncio.TimeoutError):  # as the chat lane gives a run up
+        await asyncio.wait_for(chat_lane._one(a_task(), server, browser, desk, {}, tmp_path), 0.1)
+
+    assert [context.closed for context in browser.contexts] == [True]
+
+
 # ── The command ──────────────────────────────────────────────────────────────
 
 
@@ -1046,6 +1132,39 @@ def test_only_the_named_variables_are_read_from_a_file_and_the_environment_comes
         "THE_BASE": "http://here",
         "THE_KEY": "from-the-environment",
     }
+
+
+@pytest.mark.parametrize("kept_in", ["the environment", "a file"])
+def test_a_key_that_is_kept_as_openai_api_key_is_the_one_that_the_model_is_asked_with(
+    tmp_path, monkeypatch, kept_in
+):
+    """The set-up of the process puts a stand-in into that variable, and the key was read after it: the
+    model was asked with the stand-in."""
+    made_up = "made-up-for-a-test"
+    environment = {name: held for name, held in acceptance.os.environ.items() if name != "OPENAI_API_KEY"}
+    environment["THE_BASE"] = "http://127.0.0.1:9/v1"
+    named = ["--model", "m", "--base-url-env", "THE_BASE", "--api-key-env", "OPENAI_API_KEY"]
+    if kept_in == "a file":
+        (tmp_path / "env").write_text(f"OPENAI_API_KEY={made_up}\n")
+        named += ["--env-file", str(tmp_path / "env")]
+    else:
+        environment["OPENAI_API_KEY"] = made_up
+    # The command sets its process up: here it sets up a copy of the environment, and takes no signal.
+    monkeypatch.setattr(acceptance.os, "environ", environment)
+    monkeypatch.setattr(acceptance.signal, "signal", lambda *_: None)
+    asked: Dict[str, str] = {}
+
+    async def no_task_is_run(args: Any, tasks: Any, work: Path, out: Path, found: Any) -> Any:
+        asked.update(acceptance.the_model(args, tasks, found)[0])
+        return [], {"seconds": 0.0, "model": args.model}
+
+    monkeypatch.setattr(acceptance, "run", no_task_is_run)
+
+    assert acceptance.main([*named, "--out", str(tmp_path / "out")]) == 0
+
+    assert asked == {"name": "m", "base": "http://127.0.0.1:9/v1", "key": made_up}
+    # CUGA itself is still given the stand-in.
+    assert environment["OPENAI_API_KEY"] == "not-used"  # pragma: allowlist secret
 
 
 def _results() -> Any:

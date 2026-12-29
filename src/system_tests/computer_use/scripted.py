@@ -246,10 +246,10 @@ class ScriptedModel:
 
     def plan_of(self, messages: Sequence[Mapping[str, Any]]) -> Optional[Plan]:
         asked = [_plain(_text(m.get("content"))) for m in messages if m.get("role") == "user"]
-        for plan in self.plans:
-            if any(_plain(plan.task) in said for said in asked):
-                return plan
-        return None
+        mine = [plan for plan in self.plans if any(_plain(plan.task) in said for said in asked)]
+        # The words of one task may be the beginning of another's: a request for the longer one holds both,
+        # and the longest words that it holds are its own.
+        return max(mine, key=lambda plan: len(_plain(plan.task)), default=None)
 
     def answer(self, body: Mapping[str, Any]) -> Dict[str, Any]:
         messages = body.get("messages") or []
