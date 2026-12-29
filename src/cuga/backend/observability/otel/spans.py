@@ -25,8 +25,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
+from opentelemetry import baggage, trace
 from opentelemetry import context as otel_context
-from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
 from cuga.backend.observability.otel import bootstrap, semconv
@@ -41,6 +41,9 @@ OTHER_ERROR = "_OTHER"
 _RUN = otel_context.create_key("cuga-run")
 _DELEGATE = "delegate_to_"
 _SERVER = "cuga.server"  # the entry of a turn of the server; the SDK has its own ones
+SESSION_ID = "session.id"  # the attribute, and the key in the baggage
+SESSION_OF_CALLER = otel_context.create_key("cuga-session-of-caller")
+_MAX_ID_LENGTH = 256
 _MAX_ERROR_LENGTH = 100_000  # a longer JSON result is data, and is not parsed to look for an error
 # CUGA's own words for a failure without an exception: a tool that returned an error, a code block that did not end.
 _TOOL_ERROR, _AGENT_ERROR = "tool_error", "agent_error"
@@ -490,6 +493,13 @@ def agent_of_step(run: Run | None) -> Run | None:
     return run if run and run.kind == "agent" else None
 
 
+def session_id(context: Any) -> str | None:
+    """The session of the caller: from the request to the server, or from the baggage of the host application."""
+    value = otel_context.get_value(SESSION_OF_CALLER, context) or baggage.get_baggage(SESSION_ID, context)
+    # A longer text is not an ID, and a cut one would be the ID of another session.
+    return value if isinstance(value, str) and 0 < len(value) <= _MAX_ID_LENGTH else None
+
+
 def note_outcome(outcome: str, text: Any = None) -> None:
     """Fact from the graph of the agent that runs now. An agent inside it has its own: its pause does not pause this one."""
     if agent := agent_of_step(current_run()):
@@ -598,6 +608,8 @@ def start_agent(entry: str, message: Any, thread_id: str | None) -> AgentRun | N
         _set_agent_name(run, parent.name.removeprefix(_DELEGATE))
     if thread_id:
         _set_thread(run, thread_id)
+    if session := session_id(otel_context.get_current()):
+        run.span.set_attribute(SESSION_ID, session)
 
     def question() -> Any:
         turn = _user_turn(message)
@@ -668,9 +680,11 @@ async def _identify(run: Run, agent_id: str, version: str | None) -> None:
         logger.warning(f"Native OTel: the configuration of the agent is not known: {type(e).__name__}")
 
 
-async def server_agent(agent_id: str, graph: Any) -> None:
+async def server_agent(agent_id: str, graph: Any, thread_id: str | None) -> None:
     """Which agent answers the current turn. ``graph`` knows its version; a draft graph has none."""
     run = _server_turn()
+    if run and thread_id:
+        _set_thread(run, thread_id)
     if run and graph is None:
         _set_agent_id(run, agent_id)
     elif run:
@@ -712,14 +726,14 @@ def _in_context(context: contextvars.Context, awaitable: Any) -> Any:
             step, value = iterator.throw, e
 
 
-async def trace_stream(stream: Any, message: Any, thread_id: str | None) -> Any:
+async def trace_stream(stream: Any, message: Any) -> Any:
     """The events of ``stream``, recorded as one agent run.
 
     A generator has no context of its own: it runs in that of whoever asks for the next event, and an early close
     can come from another task. So all its steps run in one saved context.
     """
     context = contextvars.copy_context()
-    run = context.run(start_agent, _SERVER, message, thread_id)
+    run = context.run(start_agent, _SERVER, message, None)  # server_agent() has the conversation
     error = None
     try:
         while True:

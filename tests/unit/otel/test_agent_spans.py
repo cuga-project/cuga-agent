@@ -585,6 +585,7 @@ async def agent_inside():
 
 async def body(query, thread_id=None):
     token = variable.set(1)
+    await hooks.server_agent("a", None, thread_id)
     try:
         for name, data in events:
             with host.start_as_current_span("in stream"):

@@ -2162,7 +2162,6 @@ async def event_stream(
 
     retain_runtime(run_agent)
     runtime_agent_id = agent_id or app_state.agent_id
-    await server_agent(runtime_agent_id, run_agent)
     thread_id = _canonical_thread_id(thread_id or str(uuid.uuid4()))
     try:
         await _assert_run_thread_access(thread_id, user_id, runtime_agent_id, create=claim_owner)
@@ -2175,6 +2174,7 @@ async def event_stream(
             message = "Conversation not found"
         yield StreamEvent(name="Error", data=message).format(app_state.output_format, thread_id=thread_id)
         return
+    await server_agent(runtime_agent_id, run_agent, thread_id)
     checkpoint_thread_id = _checkpoint_thread_id(thread_id, user_id, runtime_agent_id, entry)
     # WXO renders every event as assistant text; its chunks already carry thread_id (#774).
     if issued_thread_id and app_state.output_format != "wxo":
@@ -2800,7 +2800,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(RequestSpans, routes=SERVER_ROUTES)
+app.add_middleware(RequestSpans, routes=SERVER_ROUTES, from_users=True)
 
 app.include_router(manage_routes.router)
 app.include_router(secrets_routes.router)

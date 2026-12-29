@@ -791,9 +791,10 @@ async def test_the_trace_shows_the_agent_before_the_checks_and_the_graph_that_ru
     await _run_event_stream(
         monkeypatch, old, saved={}, stored_config={"tools": []}, stored_version="5", refreshed_agent=new
     )
-    assert [call.args for call in recorded.await_args_list] == [("sales-east", old), ("sales-east", new)]
+    first = ("sales-east", old, "thread-1")  # with the conversation, which the user may use
+    assert [call.args for call in recorded.await_args_list] == [first, ("sales-east", new)]
 
     recorded.reset_mock()  # a turn that ends in the checks
     chunks = await _run_event_stream(monkeypatch, old, saved={}, store_error=OSError("x"))
     assert "Could not verify" in "".join(chunks)
-    assert [call.args for call in recorded.await_args_list] == [("sales-east", old)]
+    assert [call.args for call in recorded.await_args_list] == [first]

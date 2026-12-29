@@ -149,17 +149,20 @@ def traced_stream(function: Callable[..., AsyncIterator[str]]) -> Callable[..., 
         from cuga.backend.observability.otel.spans import trace_stream
 
         arguments = signature.bind(*args, **kwargs).arguments
-        return trace_stream(stream, arguments.get("query"), arguments.get("thread_id"))
+        return trace_stream(stream, arguments.get("query"))
 
     return wrapped
 
 
-async def server_agent(agent_id: str, graph: Any) -> None:
-    """Fact about the current turn of the server: this agent answers it, with this graph."""
+async def server_agent(agent_id: str, graph: Any, thread_id: str | None = None) -> None:
+    """Fact about the current turn of the server: this agent answers it, with this graph.
+
+    ``thread_id``: the conversation. Only after the check that the caller may use it.
+    """
     if is_enabled():
         from cuga.backend.observability.otel import spans
 
-        await spans.server_agent(agent_id, graph)
+        await spans.server_agent(agent_id, graph, thread_id)
 
 
 def server_event(name: str, data: str) -> None:
@@ -203,14 +206,21 @@ class RequestSpans:
     """ASGI middleware: a span for each POST request to ``routes``. While native OTel is off, it only passes on.
 
     ``trust_state``: also continue the caller's ``tracestate``, a text that goes to the collector.
+    ``from_users``: the requests come from users, not from CUGA. Record the ``session.id`` in their ``baggage`` header,
+    and give a refused request a trace of its own.
     """
 
     def __init__(
-        self, app: Callable[..., Awaitable[None]], routes: frozenset[str], trust_state: bool = True
+        self,
+        app: Callable[..., Awaitable[None]],
+        routes: frozenset[str],
+        trust_state: bool = True,
+        from_users: bool = False,
     ) -> None:
         self.app = app
         self.routes = routes
         self.trust_state = trust_state
+        self.from_users = from_users
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         route = scope.get("path", "")
@@ -226,7 +236,15 @@ class RequestSpans:
             return
         from cuga.backend.observability.otel.http import run_request
 
-        await run_request(self.app, scope, receive, send, route=route, trust_state=self.trust_state)
+        await run_request(
+            self.app,
+            scope,
+            receive,
+            send,
+            route=route,
+            trust_state=self.trust_state,
+            from_users=self.from_users,
+        )
 
 
 def tool_call_context(context: Context) -> Context:
