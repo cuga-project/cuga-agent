@@ -159,6 +159,27 @@ def unknown_change(entries: List[Entry]) -> Optional[Entry]:
     return found
 
 
+def unseen_change(entries: List[Entry]) -> Optional[Entry]:
+    """The outcome of the last action that changes something whose screen had not settled when it was
+    read, where no entry after it says that a settled screen was seen, or that the outcome is not known.
+
+    What such a change did is known once a settled screen is seen, and until then only the process that
+    took it remembers that it waits. A process that ends first leaves this entry as all that says it.
+    """
+    changes, found = False, None
+    for entry in entries:
+        if entry.kind == "intent":
+            changes = bool(entry.data.get("changes"))
+            continue
+        if entry.kind == "observed" and not entry.data.get("stable"):
+            found = entry if changes else found
+        elif entry.kind in ("observed", "seen") or (entry.kind == "unknown" and entry.data.get("changes")):
+            found = None
+        if entry.kind in OUTCOMES:
+            changes = False
+    return found
+
+
 class Journal(Protocol):
     def append(
         self,

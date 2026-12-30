@@ -32,6 +32,7 @@ from cuga.backend.computer_use.journal import (
     grant_to_dict,
     unfinished_intent,
     unknown_change,
+    unseen_change,
 )
 from cuga.backend.computer_use.sessions import NotTriedAgain
 
@@ -416,6 +417,50 @@ def test_a_change_whose_outcome_is_not_known_is_found_after_its_intent_was_close
 
     entries = journal.entries("run-1")
     assert unfinished_intent(entries) is None and unknown_change(entries).step == "b"
+
+
+def changed(journal, step: str, *, at: float, stable: bool, changes: bool = True) -> None:
+    journal.append("run-1", "intent", at=at, step=step, changes=changes)
+    journal.append("run-1", "observed", at=at + 0.5, step=step, stable=stable)
+
+
+def test_a_change_whose_screen_had_not_settled_is_found_until_a_settled_screen_is_seen(journal):
+    """That such a change waits to be seen is kept in memory by the process that took it. The journal
+    has to say the same to the process that comes after."""
+    changed(journal, "a", at=1.0, stable=True)
+    assert unseen_change(journal.entries("run-1")) is None, "seen settled at once"
+
+    changed(journal, "b", at=2.0, stable=False)
+    assert unseen_change(journal.entries("run-1")).step == "b"
+    changed(journal, "c", at=3.0, stable=False, changes=False)
+    assert unseen_change(journal.entries("run-1")).step == "b", "a screen that has not settled shows nothing"
+    journal.append("run-1", "intent", at=4.0, step="d", changes=False)
+    journal.append("run-1", "refused", at=4.5, step="d")
+    assert unseen_change(journal.entries("run-1")).step == "b"
+
+
+@pytest.mark.parametrize("seen_by", ["a look", "the next action", "an entry that says it is not known"])
+def test_a_change_whose_settled_screen_was_seen_or_that_was_called_unknown_is_not_found_again(
+    journal, seen_by
+):
+    changed(journal, "a", at=1.0, stable=False)
+    if seen_by == "a look":
+        journal.append("run-1", "seen", at=2.0, step="a")
+    elif seen_by == "the next action":
+        changed(journal, "b", at=2.0, stable=True, changes=False)
+    else:
+        journal.append("run-1", "unknown", at=2.0, step="a", changes=True)
+
+    assert unseen_change(journal.entries("run-1")) is None
+
+
+def test_an_action_that_changes_nothing_is_never_a_change_that_waits_to_be_seen(journal):
+    changed(journal, "a", at=1.0, stable=False, changes=False)
+    journal.append("run-1", "intent", at=2.0, step="b", changes=True)
+    journal.append("run-1", "unknown", at=2.5, step="b", changes=False)
+    journal.append("run-1", "observed", at=3.0, step="c", stable=False)
+
+    assert unseen_change(journal.entries("run-1")) is None, "an outcome with no intent of a change before it"
 
 
 def test_a_line_cut_short_by_a_crash_reads_as_not_written(tmp_path):

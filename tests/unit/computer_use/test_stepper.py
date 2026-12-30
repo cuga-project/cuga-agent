@@ -1334,6 +1334,115 @@ async def test_an_unknown_outcome_that_was_written_down_and_not_saved_is_found_a
     assert restarted().unknown(desk.key) is False, "what a person settled does not come back"
 
 
+def failing_once(journal, name: str, failure: BaseException, *, kind: str = "") -> None:
+    """The journal's ``name``, ``append`` or ``save``, raises ``failure`` the next time it is called, for
+    an entry of ``kind`` when one is named, and works again after that."""
+    real, left = getattr(journal, name), [failure]
+
+    def call(*args, **more):
+        if left and (not kind or args[1] == kind):
+            raise left.pop()
+        return real(*args, **more)
+
+    setattr(journal, name, call)
+
+
+async def test_a_look_back_that_could_not_save_what_it_found_looks_again_at_the_next_call(
+    desk_factory, tmp_path
+):
+    """The next process finds the entry of the unknown outcome and cannot save the record. The note that
+    the conversation was looked at stayed, so every later call read a record that said nothing."""
+    desk = desk_factory(journal=FileJournal(tmp_path))
+    player = Player(desk)
+    await player.reach_confirm()
+    asked = await player.press("enter")
+    desk.opened[0].fail_after_send = ConnectionResetError("the line dropped")
+    losing_the_save_after_an_unknown_outcome(desk.journal, _ProcessDied())
+    with pytest.raises(_ProcessDied):
+        await player.steps.confirm(desk.key, asked.request.id, by="dana")
+
+    after = desk_factory(journal=FileJournal(tmp_path))
+    failing_once(after.journal, "save", OSError("no space left on device"))
+    with pytest.raises(OSError):
+        after.stepper.unknown(after.key)
+
+    assert after.stepper.unknown(after.key)
+    assert after.stepper.unsettled(after.key) == NOT_KNOWN_OF_SOME_CHANGE
+
+
+async def test_an_unknown_outcome_that_could_not_be_written_down_is_found_at_the_next_call(player, desk):
+    """The entry itself cannot be written. The intent before it is in the journal and still open, and
+    the note that the conversation was looked at kept the next call from finding it."""
+    await player.reach_confirm()
+    asked = await player.press("enter")
+    desk.opened[0].fail_after_send = ConnectionResetError("the line dropped")
+    failing_once(desk.journal, "append", OSError("no space left on device"), kind="unknown")
+
+    with pytest.raises(OSError):
+        await player.steps.confirm(desk.key, asked.request.id, by="dana")
+
+    assert desk.app.cancellations == [("1182", "the customer asked")]
+    assert player.steps.unknown(desk.key)
+    assert player.steps.unsettled(desk.key) == NOT_KNOWN_OF_SOME_CHANGE
+
+
+async def test_a_change_that_never_settled_is_not_known_after_a_restart(desk_factory, tmp_path):
+    """The process ended while the application was still working on the cancellation. That its screen had
+    not settled was kept in memory alone, so the next process knew of nothing that is not known."""
+    desk = desk_factory(app=OrderDesk(busy_ticks=30), journal=FileJournal(tmp_path))
+    player = Player(desk)
+    await player.reach_confirm()
+    asked = await player.press("enter")
+    working = await player.steps.confirm(desk.key, asked.request.id, by="dana")
+    assert working.acted and working.observation.stable is False
+
+    after = desk_factory(journal=FileJournal(tmp_path))
+
+    assert after.stepper.unknown(after.key)
+    assert after.stepper.unsettled(after.key) == NOT_KNOWN_OF_SOME_CHANGE
+    (unknown,) = [
+        e for e in after.journal.entries(after.stepper.record(after.key).run) if e.kind == "unknown"
+    ]
+    assert unknown.data["why"] == "the process stopped before the screen settled after the action"
+    assert after.stepper.settle(after.key, by="dana", note="order 1182 shows as cancelled") is True
+    again = desk_factory(journal=FileJournal(tmp_path))
+    assert again.stepper.unknown(again.key) is False, "what a person settled does not come back"
+
+
+async def test_a_change_that_was_seen_to_settle_is_known_after_a_restart(desk_factory, tmp_path):
+    """The model looked again and saw the cancellation made. The process that comes after has to know
+    that as well, or it would ask a person to check what was seen."""
+    desk = desk_factory(app=OrderDesk(busy_ticks=6), journal=FileJournal(tmp_path))
+    player = Player(desk)
+    await player.reach_confirm()
+    asked = await player.press("enter")
+    taken = await player.steps.confirm(desk.key, asked.request.id, by="dana")
+    assert taken.observation.stable is False
+    assert (await player.steps.look(desk.key, wait=1.0)).observation.stable
+
+    after = desk_factory(journal=FileJournal(tmp_path))
+
+    assert after.stepper.unknown(after.key) is False
+
+
+async def test_a_change_that_has_not_settled_yet_is_not_called_unknown_while_its_session_lives(
+    desk_factory, tmp_path
+):
+    """A look back that is made again in the same process, after a save that failed, reads the journal
+    while the session is open and the screen may still settle. Nothing is unknown then."""
+    desk = desk_factory(app=OrderDesk(busy_ticks=6), journal=FileJournal(tmp_path))
+    player = Player(desk)
+    await player.reach_confirm()
+    asked = await player.press("enter")
+    taken = await player.steps.confirm(desk.key, asked.request.id, by="dana")
+    assert taken.observation.stable is False
+    player.steps._looked_back.discard(desk.key)  # noqa: SLF001 - as a save that failed leaves it
+
+    assert player.steps.unknown(desk.key) is False
+    assert (await player.steps.look(desk.key, wait=1.0)).observation.stable
+    assert player.steps.unknown(desk.key) is False
+
+
 async def test_a_secret_is_typed_by_name_and_written_down_by_name(desk_factory, tmp_path):
     desk = desk_factory(journal=FileJournal(tmp_path))
     player = Player(desk)

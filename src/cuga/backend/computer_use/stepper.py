@@ -27,7 +27,16 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 from .environment import Environment, InvalidAction, Refused, SessionEnded, StaleObservation
 from .executor import ApprovalRequest, NoRecorder, Recorder, check_first, conversation_id, describe_effects
 from .gate import Decision, Gate, GateRequest, Grant
-from .journal import Journal, RunRecord, params_digest, told, unfinished_intent, unknown_change, where
+from .journal import (
+    Journal,
+    RunRecord,
+    params_digest,
+    told,
+    unfinished_intent,
+    unknown_change,
+    unseen_change,
+    where,
+)
 from .model import Action, ActionSpec, Effect, Element, Observation, Secret
 from .picture import Picture
 from .profile import Profile
@@ -360,8 +369,7 @@ class Stepper:
                     text += f" {not_yet} Tell the user that the application cannot be used now."
                 return StepResult(SESSION_LOST, text)
             self._sessions.touch(key, observation)
-            if observation.stable:
-                self._unseen.pop(key, None)
+            self._seen(key, observation)
             before = self._shown.get(key)
             changed = (
                 before is None or before.digest != observation.digest or before.stable != observation.stable
@@ -502,8 +510,7 @@ class Stepper:
             if taken is None:
                 return None
             self._sessions.touch(key, taken.observation)
-            if taken.observation.stable:
-                self._unseen.pop(key, None)
+            self._seen(key, taken.observation)
             self._shown[key] = taken.observation
             return taken
         finally:
@@ -827,6 +834,16 @@ class Stepper:
         self._shown.pop(key, None)
         self._never_seen(key)
 
+    def _seen(self, key: SessionKey, observation: Observation) -> None:
+        """A settled screen shows what the change before it did. The journal is told as well: the next
+        process reads there what this one keeps in memory. After an action the entry of its outcome says it."""
+        if not observation.stable:
+            return
+        unseen = self._unseen.pop(key, None)
+        record = self._journal.load(steps_id(key)) if unseen is not None else None
+        if record is not None:
+            self._log(record, "seen", step=unseen[0])
+
     def _never_seen(self, key: SessionKey) -> str:
         """The session of ``key`` is gone. A change whose screen had not settled was never seen to take
         effect or not: from now on it is not known. Returns what the chooser is told, empty when nothing is."""
@@ -1119,11 +1136,21 @@ class Stepper:
         A process that stops between the intent and the outcome of an action leaves nobody to say
         so. The journal still shows it. When that action changes something, the conversation is
         left with its outcome unknown, whichever way the action was taken: by a model, here, or by
-        a step of a procedure.
+        a step of a procedure. So is a conversation whose last change here had a screen that had
+        not settled, and that no settled screen was seen after: its session ended with the process.
         """
         if key in self._looked_back or (not holding and self._sessions.in_use(key)):
             return
+        # Noted before anything is read: making the record below comes back here.
         self._looked_back.add(key)
+        try:
+            self._look_back(key, holding=holding)
+        except BaseException:
+            # What was found is not saved, and every later call reads the record: the next one looks again.
+            self._looked_back.discard(key)
+            raise
+
+    def _look_back(self, key: SessionKey, *, holding: bool) -> None:
         record = self._journal.load(steps_id(key))
         why = ""
         if record is not None:
@@ -1140,7 +1167,14 @@ class Stepper:
                 # Where that save was lost, the entry is there, no person has settled it since, and
                 # the record does not say so.
                 settled = max((at for at, entry in enumerate(entries) if entry.kind == "settled"), default=-1)
-                if unknown_change(entries[settled + 1 :]) is not None:
+                since = entries[settled + 1 :]
+                # A change whose screen had not settled is in memory while its session lives. With no
+                # note of it here, the process that took it is gone, and its session with it.
+                unseen = None if key in self._unseen else unseen_change(since)
+                if unseen is not None:
+                    cause = "the process stopped before the screen settled after the action"
+                    self._log(record, "unknown", step=unseen.step, why=cause, changes=True)
+                if unseen is not None or unknown_change(since) is not None:
                     why = "it is not known whether an action that changes data took effect"
         run = self._journal.load(conversation_id(key))
         if run is not None and run.status == "running":
@@ -1175,17 +1209,18 @@ class Stepper:
         """``what`` is the action in the words a person is told. ``said`` is what the environment raised:
         kept for whoever looks into it, told to nobody else."""
         more = {"said": said} if said else {}
-        self._log(record, "unknown", step=step, durable=changes, why=why, changes=changes, **more)
-        if changes:
-            record.status = OUTCOME_UNKNOWN
-            record.reason = f"it is not known whether {what} took effect"
-            try:
+        try:
+            self._log(record, "unknown", step=step, durable=changes, why=why, changes=changes, **more)
+            if changes:
+                record.status = OUTCOME_UNKNOWN
+                record.reason = f"it is not known whether {what} took effect"
                 self._journal.save(record)
-            except Exception:
-                # Only the entry says it now, and every later call reads the record. The next call
-                # of the conversation looks back once more, and finds the entry.
-                self._looked_back.discard(key)
-                raise
+        except Exception:
+            # Every later call reads the record, and it does not say so now. The next call of the
+            # conversation looks back once more: it finds the entry, or the intent that the entry
+            # would have closed, or the change whose screen was never seen settled.
+            self._looked_back.discard(key)
+            raise
 
     def _words(self, action: Action, target: Optional[str]) -> str:
         """An action in a few words, as a person is shown it: its name, what it is aimed at, and its values."""
