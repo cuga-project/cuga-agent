@@ -103,11 +103,15 @@ _URL_LOGIN = re.compile(r"(?<=://)[^/\s:@\"']*:[^/\s@\"']+(?=@)")
 _CUT_SECRET = re.compile(r"(?:(?<=://)[^/\s:@\"']*:[^/\s@\"']*|(?<=\bBearer\s)\s*[^\s\"']*)\Z", re.IGNORECASE)
 # What the patterns above leave of an ``Authorization:`` header: they hide its first word, often only the scheme.
 # The rest is hidden when it is one word (``ApiKey abc``) or a list of parameters (``Digest a="b", response="c"``).
-_PARAMETER = r"""[\w.\-]+=(?:"[^"\\\r\n]*(?:"(?!\w)|\Z)|\\"[^"\\\r\n]*(?:\\"(?!\w)|\Z)|[^\s,"'\\]+)"""
+# A quote after "=" is no opening one when nothing can follow it in a value: "ApiKey abc=" ends the text there.
+_PARAMETER = (
+    r"""[\w.\-]+=(?:"(?![\s,;)}\]]|\Z)[^"\\\r\n]*(?:"(?!\w)|\Z)"""
+    r"""|\\"(?![\s,;)}\]]|\Z)[^"\\\r\n]*(?:\\"(?!\w)|\Z)|[^\s,"'\\]+)"""
+)
 _AUTHORIZATION_REST = re.compile(
     r"""(authorization\\*["']?[ \t]*:[ \t]*\\*["']?\*{3})(?:"""
     # ``Token token="abc"``: the patterns above hide "token=" too. One parameter without quotes can be a log field.
-    rf"""(?:\\?"[\w.~+/=\-]+\\?"(?![\w:=])|[ \t]+(?=[\w.\-]+=(?:\\?"|[^\s,"'\\]+,)){_PARAMETER})"""
+    rf"""(?:\\?"[\w.~+/=\-]+\\?"(?![\w:=])|[ \t]+(?=[\w.\-]+=(?:\\?"(?![\s,;)}}\]]|\Z)|[^\s,"'\\]+,)){_PARAMETER})"""
     rf"""(?:[ \t]*,[ \t]*(?:\r?\n[ \t]+)?{_PARAMETER})*+"""
     r"""|[ \t]+(?>[^\s"'\\]*[\w=+/~\-])(?=[,;)}\]]*[ \t]*(?:\\*["'](?![\w*])|\\+[rn]|[\r\n]|\Z)))""",
     re.IGNORECASE,

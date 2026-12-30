@@ -208,6 +208,33 @@ def test_the_text_after_an_authorization_header(text, expected):
     assert clean(text) == expected
 
 
+@pytest.mark.parametrize("key", ["SECRET1=", "SECRET1==", "id:SECRET1="])
+def test_the_text_after_a_key_that_ends_with_an_equals_sign(key):
+    # The quote after it ends the text. It does not open the value of a parameter.
+    header, hidden = f"Authorization: ApiKey {key}", "Authorization: ***"
+    for value in (
+        lambda h: {"h": h},
+        lambda h: {"h": h, "x": 1},
+        lambda h: [h, 5],
+        lambda h: {"a": {"h": h}, "n": [1]},
+    ):
+        for write in (json.dumps, repr, _in_json, lambda v: json.dumps(v, indent=1)):
+            assert clean(write(value(header))) == write(value(hidden))
+    for line in (
+        'curl -H "{}" https://h/path',
+        "curl -H '{}' https://h",
+        'curl -H "{}" "https://h" -v',
+        'f("{}"); g("x")',
+    ):
+        assert clean(line.format(header)) == line.format(hidden)
+
+
+def test_a_header_that_the_limit_cuts(monkeypatch):
+    text = "Authorization: ApiKey SECRETabc and more"
+    monkeypatch.setattr(redaction, "MAX_WORK", redaction._VALUE_WORK + text.index(" and"))
+    assert clean(text) == "Authorization: ***" + TOO_LARGE
+
+
 def test_the_rule_for_the_header_only_hides_more(monkeypatch):
     import random
 
