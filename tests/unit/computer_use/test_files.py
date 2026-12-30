@@ -375,6 +375,15 @@ def test_a_folder_for_the_record_and_a_number_of_sessions_that_cannot_be_used_ar
     assert [(problem.file, problem.where) for problem in problems] == [("site.yaml", key)]
 
 
+def test_a_file_that_is_no_text_is_a_problem_of_that_file(tmp_path, desks):
+    """A file that is not UTF-8 raised where it was read: the checker ended on it, and named neither the
+    file nor the folders that came after it."""
+    folder = the_desk(tmp_path / "order-desk")
+    (folder / "profile.yaml").write_bytes(b"signatures: []\n#\xff\n")
+
+    assert said(check(folder)) == ["profile.yaml: not text in UTF-8, at byte 16"]
+
+
 @pytest.mark.parametrize("wrong", [float("nan"), float("inf"), float("-inf")])
 def test_a_time_to_wait_for_a_screen_that_is_no_number_to_count_to_is_a_problem_of_the_file(
     tmp_path, desks, wrong

@@ -194,6 +194,9 @@ def _read(path: Path, shown: str) -> Tuple[Any, List[Problem]]:
         return None, [Problem(shown, where, f"not valid YAML: {getattr(exc, 'problem', None) or exc}")]
     except json.JSONDecodeError as exc:
         return None, [Problem(shown, f"line {exc.lineno}", f"not valid JSON: {exc.msg}")]
+    except UnicodeDecodeError as exc:
+        # A file that is no text is a problem of that file, as one that is no YAML is: the check goes on.
+        return None, [Problem(shown, "", f"not text in UTF-8, at byte {exc.start}")]
     except OSError as exc:
         return None, [Problem(shown, "", f"cannot be read: {exc.strerror or exc}")]
 
