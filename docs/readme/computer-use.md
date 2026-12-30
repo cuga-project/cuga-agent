@@ -4,6 +4,10 @@ A `CugaAgent` can use an application the way a person does: it reads the screen,
 and reads the screen again. Use this for an application that has no API you can call. Where there
 is an API, give the agent tools instead: a tool call is faster and cannot misread a page.
 
+This is experimental. The files that describe an application, the settings and the names that
+code imports may change in a later release. Read [what it does not do](#what-it-does-not-do)
+before you give it real work.
+
 Two kinds of application are built in:
 
 | Kind | What the agent operates | Needs |
@@ -402,7 +406,12 @@ the system libraries that CUGA's `Dockerfile.ubi` lists for it.
 - A question that a page asks in a box of the browser's own while the session is opened or closed
   is answered no. Nobody is there to answer it.
 - It reads no page outside the site of `start` and the sites under `allowed`, and acts on none. A
-  link, a form or a redirect that leads elsewhere asks the other site for nothing.
+  link, a form or a redirect that leads elsewhere asks the other site for nothing. That keeps
+  the session on the application. It does not limit what a page of the application asks for by
+  itself: its pictures, its scripts and its own requests go where the page sends them.
+- It asks before a change on the application, and not before the agent's other tools. What a
+  screen says can mislead a model. An agent that also has a tool that sends, pays or changes
+  something needs a Tool Approval policy of CUGA's on that tool.
 - Under a supervisor an agent can read through the application and cannot change anything: its
   approval is not passed up to the supervisor's user.
 - The way an approval is asked costs one model call more than the action itself.

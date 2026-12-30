@@ -1,4 +1,4 @@
-"""The core of the computer-use agent.
+"""The core of the computer-use agent (experimental).
 
 One agent operates an application through its screens. It takes a step in one
 of two ways: code takes a step it knows, and a model takes a step when code
