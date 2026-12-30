@@ -246,7 +246,7 @@ def test_the_rule_for_the_header_only_hides_more(monkeypatch):
             text = text.replace("@", f"SECRET{i:02}", 1)
         after = clean(text)
         with monkeypatch.context() as patch:
-            patch.setattr(redaction, "_AUTHORIZATION_REST", re.compile("(?!)"))  # without the rule
+            patch.setattr(redaction, "_AUTHORIZATION_REST", re.compile("()(?!)"))  # without the rule
             before = clean(text)
         assert set(re.findall(r"SECRET\d\d", after)) <= set(re.findall(r"SECRET\d\d", before)), text
 
