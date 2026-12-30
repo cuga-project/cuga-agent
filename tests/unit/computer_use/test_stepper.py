@@ -1409,6 +1409,35 @@ async def test_a_change_that_never_settled_is_not_known_after_a_restart(desk_fac
     assert again.stepper.unknown(again.key) is False, "what a person settled does not come back"
 
 
+async def test_a_change_that_never_settled_is_not_known_when_the_process_ends_in_a_later_action(
+    desk_factory, tmp_path
+):
+    """The process ended in the middle of an action that changes nothing, taken while the cancellation
+    before it had not settled. The open intent of that action was all that the next process read."""
+    desk = desk_factory(app=OrderDesk(busy_ticks=30), journal=FileJournal(tmp_path))
+    player = Player(desk)
+    await player.reach_confirm()
+    asked = await player.press("enter")
+    working = await player.steps.confirm(desk.key, asked.request.id, by="dana")
+    assert working.acted and working.observation.stable is False
+    # The intent is written before an action is sent, and the process ends before its outcome is.
+    run = player.steps.record(desk.key).run
+    desk.journal.append(run, "intent", at=desk.clock(), step="a-key-that-moves", changes=False)
+
+    after = desk_factory(journal=FileJournal(tmp_path))
+
+    assert after.stepper.unknown(after.key)
+    assert after.stepper.unsettled(after.key) == NOT_KNOWN_OF_SOME_CHANGE
+    said = [
+        (e.step, e.data["why"], e.data["changes"]) for e in after.journal.entries(run) if e.kind == "unknown"
+    ]
+    assert [(why, changes) for _, why, changes in said] == [
+        ("the process stopped during the action", False),
+        ("the process stopped before the screen settled after the action", True),
+    ]
+    assert said[0][0] == "a-key-that-moves" and said[1][0] != "a-key-that-moves"
+
+
 async def test_a_change_that_was_seen_to_settle_is_known_after_a_restart(desk_factory, tmp_path):
     """The model looked again and saw the cancellation made. The process that comes after has to know
     that as well, or it would ask a person to check what was seen."""

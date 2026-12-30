@@ -1162,7 +1162,8 @@ class Stepper:
                 self._log(record, "unknown", step=left.step, why=cause, changes=changes)
                 if changes:
                     why = "it is not known whether an action that changes data took effect"
-            elif record.status != OUTCOME_UNKNOWN:
+            if not why and record.status != OUTCOME_UNKNOWN:
+                # Also where the action that was cut short changes nothing: a change before it may wait.
                 # The entry of an unknown outcome closes its intent, and the record is saved after it.
                 # Where that save was lost, the entry is there, no person has settled it since, and
                 # the record does not say so.
