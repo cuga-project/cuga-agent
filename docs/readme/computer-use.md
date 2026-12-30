@@ -397,8 +397,7 @@ the system libraries that CUGA's `Dockerfile.ubi` lists for it.
 - A question that a page asks in a box of the browser's own while the session is opened or closed
   is answered no. Nobody is there to answer it.
 - It reads no page outside the site of `start` and the sites under `allowed`, and acts on none. A
-  link or a form that leads elsewhere asks the other site for nothing. Where an allowed page
-  redirects elsewhere, the other site is asked for its page, and nothing of it is read.
+  link, a form or a redirect that leads elsewhere asks the other site for nothing.
 - Under a supervisor an agent can read through the application and cannot change anything: its
   approval is not passed up to the supervisor's user.
 - The way an approval is asked costs one model call more than the action itself.

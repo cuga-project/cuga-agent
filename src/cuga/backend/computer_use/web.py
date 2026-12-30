@@ -34,10 +34,10 @@ value, the messages, the text, a version and whether the page has settled.
 - After an action the page is given two of its own frames before it is read. A
   form is sent a frame after the click that sends it, so a fixed time would be
   too short on a browser that is slow.
-- A link, a form or a script that leads outside the allowed sites asks the
-  other site for nothing: the browser is given a short page that says so
-  instead. Where an allowed address redirects there, the other site is asked
-  for its page, and nothing of that page is read or acted on.
+- A link, a form, a script or a redirect that leads outside the allowed sites
+  asks the other site for nothing: the browser is given a short page that says
+  so instead. A page outside them that is shown all the same is not read or
+  acted on.
 - A session works in one tab. A link, a form or a script that would open
   another tab or window opens what it names in the session's tab. A tab that
   opens all the same is closed at once, and the next reading says so.
@@ -1700,6 +1700,7 @@ class WebEnvironment:
             await self._context.route("**/*", self._guard)
             self._page = await self._context.new_page()
             self._context.on("page", self._other_tab)
+            await self._guard_redirects()
             if self._minimized:
                 await self._minimize()
             self._page.on("request", self._request_started)
@@ -2477,6 +2478,55 @@ class WebEnvironment:
         except Exception:  # noqa: BLE001 - the page or the session went away while the request waited
             pass
 
+    async def _guard_redirects(self) -> None:
+        """Hold the address that a redirect leads to against the allowed sites as well.
+
+        Playwright asks ``_guard`` about a request once: about the address that a link, a form or a
+        script names, and not about the one that the answer sends the browser on to. So an allowed
+        address could send the page to a site that is not allowed. That site's page was not read, but
+        it ran in the session's tab: it could ask a question in a box of the browser's own, and send a
+        form of its own making to the application, with nobody asked.
+
+        The browser itself stops before every request for a document, when it is asked to over a
+        connection of its own to the page, and says which of them follows a redirect. One that follows
+        a redirect and would take the page itself to a site that is not allowed is answered here as
+        ``_guard`` answers a first request: with the page that says so, and with nothing asked of that
+        site. Every other request goes on as it was.
+        """
+        cdp = await self._context.new_cdp_session(self._page)
+        # The frame of the page itself, as the browser names it. It is asked for now: while a request waits
+        # for its answer here, the page answers nothing.
+        whole = (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+
+        async def asked(paused: Dict[str, Any]) -> None:
+            address = paused["request"]["url"]
+            # A frame may be sent to another site, as it may be given one: what it holds is not read.
+            leaving = (
+                "redirectedRequestId" in paused
+                and paused.get("frameId") == whole
+                and self._outside(address) is not None
+            )
+            try:
+                if not leaving:
+                    await cdp.send("Fetch.continueRequest", {"requestId": paused["requestId"]})
+                    return
+                self.refused_addresses.append(address)
+                self._answered_for_them.add(address)
+                await cdp.send(
+                    "Fetch.fulfillRequest",
+                    {
+                        "requestId": paused["requestId"],
+                        "responseCode": 403,
+                        "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
+                        "body": base64.b64encode(_BLOCKED.encode("utf-8")).decode("ascii"),
+                    },
+                )
+            except Exception:  # noqa: BLE001 - the page or the session went away while the request waited
+                pass
+
+        cdp.on("Fetch.requestPaused", asked)
+        await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "resourceType": "Document"}]})
+
     async def _sign_on(self, observation: Observation) -> Observation:
         assert self._sign_in is not None
         if self._credentials is None:
@@ -3196,8 +3246,8 @@ class WebEnvironment:
             if self._last is None:
                 raise EnvironmentFailure("the page could not be read")
             return replace(self._last, stable=False)
-        # The guard of requests is not asked about the next address of a redirect. A page that one took to a
-        # site that is not allowed is not read: its words would reach the model as if a site said them.
+        # A page of a site that is not allowed is not read, however the browser came to show it: its words
+        # would reach the model as if a site said them.
         outside = self._outside(read["address"]) is not None
         if outside:
             read = self._outside_reading(read)

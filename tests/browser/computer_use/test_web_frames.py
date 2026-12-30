@@ -346,6 +346,25 @@ async def test_a_frame_of_another_site_is_not_read_and_the_page_says_so(web: Web
     )
 
 
+async def test_a_frame_that_a_redirect_sends_to_another_site_goes_there_and_is_not_read(web: Web):
+    """Only the page's own move to another site is stopped, also where a redirect makes it. A frame may be
+    sent to another site, as it may be given one: what it holds then is not read, and the page says so."""
+    from urllib.parse import quote
+
+    app = web.app()
+    sent_on = app.address + "/away?to=" + quote(app.other_site + "/frames/form", safe="")
+    environment = web.environment(app, path="/frames?what=from&at=" + quote(sent_on, safe=""), sign_in=None)
+
+    page = await environment.open()
+
+    assert ("GET", "/frames/form") in app.requests, "the frame went where it was sent"
+    assert named(page) == [BEFORE, AFTER] and environment.refused_addresses == []
+    assert page.messages == (
+        f"A part of this page comes from {app.other_site} and is not read: that site is outside the sites "
+        "this session may use.",
+    )
+
+
 async def test_a_frame_of_a_site_that_the_session_may_use_is_read_and_acted_on(web: Web):
     app = web.app()
     environment = web.environment(app, path="/frames?what=other", sign_in=None, allowed=[app.other_site])
@@ -503,8 +522,10 @@ async def test_going_back_takes_a_frame_back_to_what_it_showed_before(web: Web):
 
 
 async def test_what_a_page_outside_the_sites_of_the_session_holds_is_not_read_either(web: Web):
-    """A redirect takes the session to a page of another site, and that page shows a page of this site in
-    a frame. Nothing of the page is read, and nothing is asked of what it holds."""
+    """The session stands on a page of another site, and that page shows a page of this site in a frame.
+    Nothing of the page is read, and nothing is asked of what it holds. No link, form or redirect leads to
+    such a page: the session goes there while the site is allowed, and the site is then taken from the
+    allowed ones."""
     from urllib.parse import quote
 
     from playwright.async_api import Frame
@@ -512,10 +533,11 @@ async def test_what_a_page_outside_the_sites_of_the_session_holds_is_not_read_ei
     from cuga.backend.computer_use import web as driver
 
     app = web.app()
-    there = app.other_site + "/frames?what=from&at=" + quote(app.address + "/frames/form", safe="")
-    app.help_address = app.address + "/away?to=" + quote(there, safe="")
-    environment = web.environment(app)
+    app.help_address = app.other_site + "/frames?what=from&at=" + quote(app.address + "/frames/form", safe="")
+    environment = web.environment(app, allowed=[app.other_site])
     menu = await environment.open()
+    there = await do(environment, menu, click(menu, "link", "Help"))
+    environment._allowed.discard(app.other_site)  # noqa: SLF001 - as if a guard had let the page through
     asked, evaluate = [], Frame.evaluate
 
     async def counted(frame, expression, arg=None):
@@ -525,12 +547,18 @@ async def test_what_a_page_outside_the_sites_of_the_session_holds_is_not_read_ei
 
     Frame.evaluate = counted
     try:
-        outside = await do(environment, menu, click(menu, "link", "Help"))
+        outside = await environment.observe()
         again = await environment.observe()
     finally:
         Frame.evaluate = evaluate
 
+    assert there.title == "Order desk: frames" and ("button", "Send") in named(there), "read while allowed"
     assert outside.title == "Not allowed" and outside.elements == () and outside.body == ""
+    assert outside.messages == (
+        "This page is outside the sites this session may use. A redirect led here. What it shows is not read, "
+        "and nothing can be done on it: go back.",
+    ), "what a page says that no guard answered for"
+    assert environment.refused_addresses == [app.help_address]
     assert again == outside and ("GET", "/frames/form") in app.requests, "the page loaded its frame"
     assert asked == [], f"a frame of a page that is not read was read: {asked}"
 

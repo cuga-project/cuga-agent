@@ -130,7 +130,7 @@ Each rule has a test in a real browser.
 | A page that left for nothing is settled again | A page stays when what it left for is a download, or an answer with no page. After one second with no request to show for it, it is taken as it is |
 | Every wait has an end | A page that a script keeps at work for good, as with a bar that it moves, is reported as not settled, at the limit. A clock alone does not do that any more |
 | A slow answer is not a failure | The action comes back at its own limit with the page as it was, marked as not settled. Waiting shows the result. The form was sent once |
-| A page of another site is never read, and the page's own move to one asks that site for nothing | A link, a form or a script that leaves the allowed sites gets a short local page that says so. A redirect is another matter, since 2026-12-17: the guard is not asked about the address that a redirect leads to. A page that an allowed address redirected to was asked for. Nothing of it is read, the screen says that a redirect led there, and only going back is possible. A session whose start page goes there is not opened. The site of the start address is allowed, and the deployment can name more |
+| A page of another site is never read, and the page's own move to one asks that site for nothing | A link, a form or a script that leaves the allowed sites gets a short local page that says so. So does a redirect, since 2026-12-30: Playwright's guard is not asked about the address that a redirect leads to, so the browser itself is asked, over a connection of its own to the page. From 2026-12-17 until then the other site was asked for its page, which was not read and ran in the session's tab all the same. A page outside the allowed sites that is shown all the same is not read, and only going back is possible. A session whose start page goes there is not opened. The site of the start address is allowed, and the deployment can name more |
 | A question in a box of the browser's own is a screen | Since 2026-12-23. The box is held open and is what the session shows: the question is its text, a message says which page asks, and its two answers are elements of the role `answer`, "OK" and "Cancel". A box that asks for words has a field for them, which holds what the box offers. The title is "A question from the page" and the address `about:question` whatever the page, so that no signature of a page takes the question for that page, and no rule of the page's state lets an answer through. A profile knows a question by its message |
 | The page stands still until its question is answered | The click that opened the box does not end before that, and the page cannot be read. So nothing else can be done: any other action is refused, and nothing is sent. An action that was chosen before the box opened is stale. No wait uses up its limit on such a page |
 | Yes is a change, and no is not | The answer "OK" is a click that changes something: the gate decides, and a person who is asked reads the question in the summary. The answer "Cancel" changes nothing: it is what a session answered until then with nobody asked. A run that may only read can say no, and cannot say yes |
@@ -415,9 +415,9 @@ the last run every one of the 174 is caught.
   four kinds are never counted, since they are meant to stay open or nobody waits for their
   answer: an event source, a web socket, a ping and media. A list that a deployment could add to
   is not built.
-- Only the page's own move to another site is stopped. A page of an allowed site can still load
-  parts from anywhere, and a redirect from an allowed address is followed: the other site is
-  asked for its page, and the page is not read.
+- Only the page's own move to another site is stopped, also where a redirect makes it. A page of
+  an allowed site can still load parts from anywhere. A tab that opens all the same is closed at
+  once: where its address redirects to another site, that site is asked before the tab is closed.
 - A step costs 50 to 150 ms of waiting. The 80 ms of quiet were chosen once and not tuned on real
   applications.
 - A page that draws no frames, as one that nobody can see may, costs a quarter of a second more on

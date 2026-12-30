@@ -1473,18 +1473,21 @@ def sent_on(app, to: str) -> str:
 
 
 async def test_a_start_page_that_sends_the_browser_to_another_site_is_not_signed_on_there(web):
-    """The guard of requests is not asked about the next address of a redirect, so the browser lands on the
-    other site. The session is not opened there, and the stored sign-on is not typed into its form."""
+    """The other site is asked for nothing. The session is not opened, and the stored sign-on is typed into
+    no form."""
     other = web.app()
     environment = web.environment(web.app(), path="/away?to=" + quote(other.address + "/signon", safe=""))
 
     with pytest.raises(EnvironmentFailure, match=re.escape(f"went to {other.address}, which is not among")):
         await environment.open()
 
-    assert ("POST", "/signon") not in other.requests and not other.signed_on
+    assert other.requests == [] and not other.signed_on
 
 
-async def test_a_page_that_a_redirect_takes_to_another_site_shows_nothing_of_it_and_can_only_go_back(web):
+async def test_a_redirect_to_another_site_asks_that_site_for_nothing_and_only_going_back_is_possible(web):
+    """Playwright does not ask the guard of requests about the next address of a redirect, so the browser
+    went there. The other site's page was not read, but it ran in the session's tab: it could ask a
+    question in a box of the browser's own, and send a form of its own making to the application."""
     other = web.app()
     app = web.app()
     app.help_address = sent_on(app, other.address + "/signon")
@@ -1492,16 +1495,36 @@ async def test_a_page_that_a_redirect_takes_to_another_site_shows_nothing_of_it_
 
     there = await do(environment, menu, click(menu, "link", "Help"))
 
+    assert other.requests == [], "the other site was asked for nothing"
     assert environment.refused_addresses == [other.address + "/signon"]
     assert there.title == "Not allowed" and there.elements == () and there.body == ""
     assert there.messages == (
-        "This page is outside the sites this session may use. A redirect led here. What it shows is not read, "
-        "and nothing can be done on it: go back.",
+        "This address is outside the sites this session may use. Nothing was requested from it.",
     )
     with pytest.raises(InvalidAction, match="this page is outside the sites this session may use"):
         await do(environment, there, Action("press", {"key": "enter"}))
     assert (await do(environment, there, Action("back"))).title == "Order desk: main menu"
-    assert ("POST", "/signon") not in other.requests
+
+
+async def test_a_redirect_is_held_to_the_allowed_sites_at_every_address_that_it_leads_to(web):
+    """One that stays within the allowed sites is followed, to another site as well. One that leaves them
+    after an address that is allowed is stopped where it leaves."""
+    other, elsewhere = web.app(signed_on=True), web.app()
+    stays, leaves = web.app(), web.app()
+    stays.help_address = sent_on(stays, other.address + "/late")
+    leaves.help_address = sent_on(leaves, sent_on(leaves, elsewhere.address + "/signon"))
+    followed = web.environment(stays, allowed=[other.address])
+    stopped = web.environment(leaves)
+
+    menu = await followed.open()
+    there = await do(followed, menu, click(menu, "link", "Help"))
+    menu = await stopped.open()
+    refused = await do(stopped, menu, click(menu, "link", "Help"))
+
+    assert there.title == "Order desk: night run" and followed.refused_addresses == []
+    assert refused.title == "Not allowed" and stopped.refused_addresses == [elsewhere.address + "/signon"]
+    assert sum(path.startswith("/away?to=") for _, path in leaves.requests) == 2, "its own two were asked"
+    assert elsewhere.requests == [], "and the site that the second one leads to was asked for nothing"
 
 
 async def test_a_secret_that_a_form_puts_into_the_address_is_hidden_there_too(web):
