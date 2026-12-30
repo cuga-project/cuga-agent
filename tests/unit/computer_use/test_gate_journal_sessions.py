@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import stat
+import sys
 import unicodedata
 from dataclasses import replace
 from typing import Any, Optional
@@ -567,6 +569,31 @@ def test_a_journal_that_will_be_written_leaves_nothing_in_its_folder_before_the_
     assert not list((tmp_path / "journal").iterdir())
     journal.append("run-1", "started", at=1.0)
     assert [entry.kind for entry in FileJournal(tmp_path / "journal").entries("run-1")] == ["started"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a file has no such mode on this system")
+def test_what_the_record_keeps_is_for_the_user_of_the_process_alone(tmp_path):
+    """The record holds what was typed and what a person was shown. CUGA makes its own stores readable by
+    their owner alone, and the record is made the same way: every file of it, and its folder where the
+    journal makes it. A folder that is there already, such as a volume, keeps the mode it was given."""
+    there = tmp_path / "there-already"
+    there.mkdir()
+    there.chmod(0o755)
+    before = os.umask(0o022)  # what most systems set: a new file can be read by everybody
+    try:
+        for directory in (tmp_path / "made" / "here", there):
+            journal = FileJournal(directory)
+            journal.append("run-1", "intent", at=1.0, step="confirm", durable=True, changes=True)
+            journal.append("run-1", "observed", at=2.0, step="confirm")
+            journal.save(record())
+            journal.save(record(position=2))
+            kept = sorted(directory.iterdir())
+            assert len(kept) == 2, [one.name for one in kept]
+            assert [stat.S_IMODE(one.stat().st_mode) for one in kept] == [0o600, 0o600]
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE((tmp_path / "made" / "here").stat().st_mode) == 0o700
+    assert stat.S_IMODE(there.stat().st_mode) == 0o755
 
 
 def test_a_record_from_a_newer_version_loads_without_its_unknown_fields():

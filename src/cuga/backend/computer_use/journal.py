@@ -245,16 +245,26 @@ def _ends_unfinished(path: Path) -> bool:
         return handle.read(1) != b"\n"
 
 
+def _for_its_owner(path: Path, how: int) -> int:
+    """``path`` opened for writing, and made for the user of this process alone when it is made here."""
+    return os.open(path, os.O_WRONLY | os.O_CREAT | how, 0o600)
+
+
 class FileJournal:
     """A journal in a directory: one line-per-entry file per run and one record file per conversation.
 
     File names are derived from digests of the run and conversation ids, so an
     id can never name a path outside the directory.
+
+    The files hold what was typed and what a person was shown, so each is made for
+    the user of this process alone, as CUGA makes its own stores, and so is the
+    directory where the journal makes it. A directory that is there already, such
+    as a volume, keeps the mode it was given.
     """
 
     def __init__(self, directory: Path) -> None:
         self._dir = Path(directory)
-        self._dir.mkdir(parents=True, exist_ok=True)
+        self._dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._count: Dict[str, int] = {}
 
     @classmethod
@@ -297,7 +307,7 @@ class FileJournal:
         # A line that a crash cut short has no end. The first entry this process writes after it starts a
         # line of its own: written on that line, it would be read as part of it, and left out with it.
         cut_short = first_here and _ends_unfinished(path)
-        with path.open("a", encoding="utf-8") as handle:
+        with open(_for_its_owner(path, os.O_APPEND), "a", encoding="utf-8") as handle:
             handle.write(("\n" if cut_short else "") + json.dumps(asdict(entry), ensure_ascii=False) + "\n")
             if durable:
                 handle.flush()
@@ -326,7 +336,7 @@ class FileJournal:
     def save(self, record: RunRecord) -> None:
         path = self._record_file(record.conversation)
         temporary = path.with_suffix(".json.tmp")
-        with temporary.open("w", encoding="utf-8") as handle:
+        with open(_for_its_owner(temporary, os.O_TRUNC), "w", encoding="utf-8") as handle:
             handle.write(json.dumps(record.to_dict(), ensure_ascii=False))
             handle.flush()
             os.fsync(handle.fileno())
