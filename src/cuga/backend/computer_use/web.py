@@ -47,7 +47,7 @@ value, the messages, the text, a version and whether the page has settled.
 - A model that reads pictures is given one of the page by ``picture``, with the
   place of every element of the reading in it, and ``at`` says which element is
   at a point of the page. Taking a picture changes nothing on the page either.
-  It never shows more than the reading says: no image is given while the page
+  It shows nothing that the reading keeps back: no image is given while the page
   may show a stored secret or of a page outside the allowed sites, and a frame
   that the reading does not hold is painted over.
 - A browser with a window may keep it minimized: the page goes on as one that
@@ -1839,7 +1839,7 @@ class WebEnvironment:
         reads pictures: with the place of every element of the reading that the window shows.
 
         Taking it changes nothing on the page: nothing is put into the document, and nothing is sent.
-        The image never shows more than the reading says. None is given while the page may show a
+        The image shows nothing that the reading keeps back. None is given while the page may show a
         stored secret, of a page outside the sites this session may use, and of a page that is on its
         way to another one: the screen is then told without an image, with the reason. A frame that
         the reading does not hold, as one of another site, is painted over. A box of the browser's

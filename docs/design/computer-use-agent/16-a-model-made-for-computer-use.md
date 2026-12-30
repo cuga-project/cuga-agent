@@ -214,8 +214,8 @@ Rules that code keeps:
 2. **Taking a picture changes nothing.** Nothing is sent to the page and nothing is put into
    it. A test lets the page count every change that it notices while three pictures are taken:
    none.
-3. **An image never shows more than the reading says.** Where it would, no image is given, or
-   the part is painted over:
+3. **An image shows nothing that the reading keeps back.** Where it would, no image is given,
+   or the part is painted over:
 
    | What | In the image |
    | --- | --- |
@@ -227,9 +227,9 @@ Rules that code keeps:
    | Text that a mask hides and that has no place of its own | No image |
 
    A screen without an image is told to the model in words, as a model that calls tools reads
-   it, with the reason. The rule is for what a reading keeps back, and not for what a page only
-   draws: a photograph or a drawing is in the image and in no reading, and a mask on text cannot
-   hide what stands in one (section 7).
+   it, with the reason. What a page only draws is no part of the rule: a photograph or a
+   drawing is in the image and in no reading, and a mask on text cannot hide what stands in one
+   (section 7).
 4. **The image and the places are of one moment.** The places, and where the frames stand that
    are painted over, are read before the image is taken and again after it. Where they differ
    the page moved meanwhile, and the picture is taken again.
