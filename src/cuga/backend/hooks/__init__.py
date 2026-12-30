@@ -19,9 +19,16 @@ Each method may return ``None``, a string (the message), or a ``HookResult`` wit
 (on_user_message, before_reply) and details for observers (e.g. which rule decided). ``HookRegistry`` calls all hooks and emits a ``HookEvent`` per hook call;
 add a listener with ``agent.hooks.add_listener(fn)`` to stream events.
 
+``before_llm_call`` may also return ``HookResult(ephemeral_user_message=text)``: the text is sent as a user message
+at the end of that one model call, after the history. It is sent for that call only and is never saved in the
+conversation. Only the instruction that ends a run whose tool budget is spent is sent after it. It is for what is
+new on every call, such as the state of something the agent works on: the system prompt then stays the same from
+call to call, and what is new stands where the conversation ends. A graph that has no place after the history puts
+the text at the end of the system prompt.
+
 ``tool_blocked(tool, args, message)`` is not a lifecycle hook: when any hook stops a tool call, every hook is told, to
 observe only, because a ``before_tool_call`` hook cannot see what the other hooks said. ``HookRegistry.FEATURES`` lists
-what the registry offers beyond the nine hooks (``tool_blocked``, ``failure_report``).
+what the registry offers beyond the nine hooks (``tool_blocked``, ``failure_report``, ``ephemeral_user_message``).
 
 With Langfuse tracing on (``advanced_features.langfuse_tracing``), each call of a hook method that a hook implements
 is one observation ``hook.<name> (<hook class>)`` in the run's trace, with the hook's arguments as input and its decision as output.

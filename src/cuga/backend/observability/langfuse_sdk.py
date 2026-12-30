@@ -46,15 +46,23 @@ _UNSET = object()
 MAX_FIELD_CHARS = 20000  # longer inputs and outputs are cut, so one tool result cannot fill the trace
 
 
-def enabled() -> bool:
-    """Tracing is on: the setting is true and the Langfuse keys are set."""
+def setting_on() -> bool:
+    """``advanced_features.langfuse_tracing`` is true. Does not check the keys: a host can create its client in code."""
     try:
         from cuga.config import settings
 
-        on = bool(getattr(getattr(settings, "advanced_features", None), "langfuse_tracing", False))
+        return bool(getattr(getattr(settings, "advanced_features", None), "langfuse_tracing", False))
     except Exception:
-        on = False
-    return on and bool(os.environ.get("LANGFUSE_PUBLIC_KEY")) and bool(os.environ.get("LANGFUSE_SECRET_KEY"))
+        return False
+
+
+def enabled() -> bool:
+    """Tracing is on: the setting is true and the Langfuse keys are set."""
+    return (
+        setting_on()
+        and bool(os.environ.get("LANGFUSE_PUBLIC_KEY"))
+        and bool(os.environ.get("LANGFUSE_SECRET_KEY"))
+    )
 
 
 def _client() -> Any:
@@ -469,6 +477,9 @@ def final_answer(state: Any) -> Any:
     return state
 
 
+_PAUSED_STATUS = "paused: the tool started a user interaction; its result comes when the host resumes"
+
+
 class Observation:
     """An open observation; without a trace (tracing off, no run) every method does nothing."""
 
@@ -498,7 +509,9 @@ class Observation:
         output: Any = _UNSET,
         metadata: Optional[Dict[str, Any]] = None,
         error: Optional[str] = None,
+        status_message: Optional[str] = None,
     ) -> None:
+        """``status_message`` without ``error``: a status that is not an error (a paused call)."""
         if self._obs is None or self._closed:
             return
         try:
@@ -512,6 +525,8 @@ class Observation:
             if error is not None:
                 fields.update(level="ERROR", status_message=_cut(error))
                 self.failed = True
+            elif status_message is not None:
+                fields["status_message"] = _cut(status_message)
             if fields:
                 self._obs.update(**fields)
         except Exception as e:
@@ -620,6 +635,14 @@ def _start(name: str, as_type: str, kind: str, input: Any, metadata: Optional[Di
         return Observation(name=name)
 
 
+def _is_pause(exc: BaseException) -> bool:
+    """A tool paused the run for a user interaction (``BlockPause``): the call has not finished, it did not fail."""
+    # Lazy import: the executors package imports the tracker, which imports this module.
+    from cuga.backend.cuga_graph.nodes.cuga_lite.executors.base_executor import BlockPause
+
+    return isinstance(exc, BlockPause)
+
+
 @contextmanager
 def _opened(observation: Observation) -> Iterator[Observation]:
     token = _open.set(observation) if observation else None
@@ -630,7 +653,7 @@ def _opened(observation: Observation) -> Iterator[Observation]:
             observation.update(error="cancelled")
         raise
     except BaseException as e:
-        if not observation.failed:
+        if not observation.failed and not _is_pause(e):
             observation.update(error=f"{type(e).__name__}: {e}")
         raise
     finally:
@@ -765,18 +788,21 @@ def record_tool_call(
     duration_ms: Optional[float] = None,
     error: Optional[str] = None,
     langchain_tool: bool = False,
+    paused: bool = False,
 ) -> None:
     """Record a finished tool call: fill in the observation that ``tool_observation`` opened for it, or else make
     one ``tool`` observation now, timed from ``duration_ms`` back to now.
 
     ``langchain_tool`` means a caller-provided Langfuse handler received this tool's
     callbacks. That handler owns the observation; the SDK's silent handler does not.
+    ``paused``: the call paused the run for a user interaction, so it has no result yet.
     """
     if not enabled() or langchain_tool:
         return
     metadata = {
         "app": app_name,
         "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
+        **({"paused": True} if paused else {}),
     }
     current = _open.get()
     if (
@@ -786,7 +812,13 @@ def record_tool_call(
         and not current.recorded
         and current.accepts_record
     ):
-        current.update(input=arguments, output=result, metadata=metadata, error=error)
+        current.update(
+            input=arguments,
+            output=result,
+            metadata=metadata,
+            error=error,
+            status_message=_PAUSED_STATUS if paused and error is None else None,
+        )
         current.recorded = True
         return
     stack = ExitStack()
@@ -803,7 +835,7 @@ def record_tool_call(
             output=_cut(result),
             metadata=metadata,
             level="ERROR" if error is not None else None,
-            status_message=_cut(error) if error is not None else None,
+            status_message=_cut(error) if error is not None else (_PAUSED_STATUS if paused else None),
         )
         _backdate(obs, duration_ms)
         obs.end()

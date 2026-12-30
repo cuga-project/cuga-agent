@@ -24,6 +24,7 @@ Every new or changed test must be marked with a pytest marker that declares its 
 - `@pytest.mark.slow` — long-running integration tests
 - `@pytest.mark.manual` — needs manually started services
 - `@pytest.mark.windows_smoke` — Windows CI smoke subset
+- `@pytest.mark.otel_collector` — native OTel against a real OpenTelemetry Collector in Docker; add `e2e` too
 
 Do not leave tests unmarked when a type marker applies.
 
@@ -32,7 +33,7 @@ Do not leave tests unmarked when a type marker applies.
 CI shards in `.github/workflows/tests.yml` (and the matching commands in `external-fork-tests.yml`) select **directories and markers**, not individual `test_*.py` files. [CI test discovery](docs/contributing/ci-test-discovery.md) lists which directory and marker runs in which job.
 
 1. Put a new unit test in `tests/unit/` or `tests/integration/` (job `unit-b`), or in a colocated dir that the `unit-a` step already lists. Do not list an individual file in a workflow.
-2. `unit-a` is an explicit list of directories, not a `src/**/tests/` glob. Some colocated suites and `tests/e2e/` run in **no** job (see the known gap in that file): a test there runs locally but never in CI. For coverage, add the directory (not a file) to the `unit-a` list.
+2. `unit-a` is an explicit list of directories, not a `src/**/tests/` glob. Some colocated suites and `tests/e2e/` (except `tests/e2e/otel/`) run in **no** job (see the known gap in that file): a test there runs locally but never in CI. For coverage, add the directory (not a file) to the `unit-a` list.
 3. Opt a test out of default PR CI with a marker (`manual`, `pgvector`, `load`, `e2e`, `stability`) — not by omitting it from YAML.
 4. If a suite cannot share a process with others, give it its own **job** (or its own `pytest` invocation of a directory). Do not start a file allowlist.
 5. Keep fork CI on the same directories as internal CI so a test cannot pass one and skip the other.
@@ -48,6 +49,10 @@ The project is licensed under Apache-2.0 (`LICENSE`, `NOTICE`). The `Licenses` w
 4. Being a dependency already does not make a package approved. Do not use a package whose license is not approved in new code when an approved package does the job (for example, use asyncpg, Apache-2.0, instead of psycopg, LGPL-3.0-only).
 5. Do not copy code from a project whose license is not approved. When you copy from an approved project, keep its copyright and license notice, and carry its `NOTICE` text into ours if it has one.
 
+## Libraries that send telemetry
+
+With `observability.tracing = "otel"`, spans of every library in the process leave through CUGA's exporter. When you add or upgrade a library that contains OpenTelemetry code, or `test_reviewed_libraries.py` fails, follow [Telemetry libraries](docs/contributing/telemetry-libraries.md). New library: the full checklist. Upgrade of a library in `REVIEWED`: run the leak cases and read the release notes for telemetry changes. Never change a library's settings to stop a leak.
+
 ## Lazy imports — rules for new code and tests
 
 Cold-start work (#486) made `import cuga` ~4 ms and cut SDK `import_s` ~66%. An eager import in one of the files below undoes that. [Lazy imports](docs/contributing/lazy-imports.md) has the background, the patch-target table, and test examples.
@@ -55,6 +60,7 @@ Cold-start work (#486) made `import cuga` ~4 ms and cut SDK `import_s` ~66%. An 
 - **`cuga/__init__.py`:** do not add top-level imports. Add a new public export to the `_import_map` dict (lazy), not as a bare `from cuga.xxx import Yyy` statement. The `if TYPE_CHECKING:` block is fine.
 - **`cuga/backend/llm/models.py`:** import each provider library (`langchain_openai`, `langchain_ibm`, `langchain_groq`, …) inside the `if platform == "..."` branch that uses it, never at the top of the file. Build `ReasoningChatOpenAI` only inside the `_get_reasoning_chat_openai()` factory. Never re-export provider classes (`ChatWatsonx`, `AzureChatOpenAI`, …) as module attributes.
 - **`cuga/sdk.py` and `cuga/backend/server/main.py`:** import heavy dependencies (graph, policy, provider, observability) inside the function that uses them, not at the top of the file. `openlit` must stay behind the disabled-by-default observability gate.
+- **`cuga/backend/observability/otel/`:** import `opentelemetry.sdk` and `opentelemetry.exporter` only inside `init_otel()`. `facade.py` imports only the standard library.
 - **Tests:** provider classes are not attributes of `cuga.backend.llm.models`. Patch the source module (`langchain_openai.AzureChatOpenAI`, `langchain_ibm.ChatWatsonx`) or the factory (`cuga.backend.llm.models._get_reasoning_chat_openai`). If a test fails with `AttributeError: <module 'cuga.backend.llm.models' ...> does not have the attribute '…'`, update the patch target — do not re-add a module-level import to make the patch work.
 
 ## HARD RULE: a database schema change must state what happens to existing data

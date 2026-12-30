@@ -94,6 +94,17 @@ class CoreGraphAdapter(ABC):
         Default: returns ``base_prompt`` unchanged (Supervisor behaviour)."""
         return base_prompt
 
+    def prepare_call_content(
+        self, state: Any, configurable: dict, base_prompt: str
+    ) -> Tuple[str, Optional[str]]:
+        """What ``call_model`` asks for before every model call: the system prompt of
+        the call, and text to send after the history. That text is the last message
+        of this one call and is never kept in the history.
+
+        Default: ``prepare_system_content`` and nothing after the history, so an
+        adapter that only augments the system prompt needs no change."""
+        return self.prepare_system_content(state, configurable, base_prompt), None
+
     def get_variables_storage(self, state: Any) -> Optional[Any]:
         """Return the variables-storage dict for context summarisation.
         Default: ``state.variables_storage``; Supervisor uses a different key."""
@@ -148,6 +159,7 @@ class CoreGraphAdapter(ABC):
         budget_exhausted: bool,
         playbook_fired: bool,
         variables_addendum: str = "",
+        ephemeral_user_message: Optional[str] = None,
     ) -> Optional[Command]:
         """Native function-calling seam.
 
@@ -155,6 +167,10 @@ class CoreGraphAdapter(ABC):
         before it is invoked. Returning ``None`` means "not my turn": the CodeAct
         path below runs exactly as before. Returning a ``Command`` short-circuits
         ``call_model`` entirely.
+
+        ``ephemeral_user_message`` is the second part of ``prepare_call_content``. It is
+        passed only when there is such text, so an override that does not know
+        it is called as before.
 
         The base returns ``None``, so the Supervisor graph and every CodeAct run
         never enter function-calling code. CugaLite overrides this to run the

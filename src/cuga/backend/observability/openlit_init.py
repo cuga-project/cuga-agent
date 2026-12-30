@@ -63,6 +63,9 @@ from pathlib import Path
 
 from loguru import logger
 
+import cuga.config  # noqa: F401 - loads .env, so an OTEL_SERVICE_NAME there wins over the default below
+from cuga.backend.observability.otel.mode import startup_tracing
+
 # Logger for SessionSpanProcessor exception handling
 _logger = logging.getLogger(__name__)
 
@@ -120,16 +123,19 @@ def _merge_otel_resource_attributes(existing: str, new_attrs: dict[str, str]) ->
 # Set OTel env vars at MODULE LEVEL — before any other import that might
 # trigger Langfuse (or another library) to call trace.set_tracer_provider().
 #
-# Langfuse's LangfuseResourceManager calls set_tracer_provider() at import
-# time (via e2b_sandbox.py → langfuse.get_client()), creating a plain SDK
-# TracerProvider that does NOT include OTEL_RESOURCE_ATTRIBUTES.  By setting
-# these env vars here — and importing this module before any Langfuse import —
+# Langfuse's LangfuseResourceManager calls set_tracer_provider() when the first
+# Langfuse client is created (by CUGA or by the host application), and the
+# resource of that TracerProvider is fixed at that point.  By setting these env
+# vars here — and importing this module before any Langfuse client exists —
 # we ensure that whichever library creates the TracerProvider first will pick
 # up the correct resource attributes via Resource.create().
+#
+# Not with native OTel (observability.tracing = "otel"): it builds its own resource, and these
+# variables would also change the providers of the host application.
 # ---------------------------------------------------------------------------
 
 # service.name: shown in Tempo's Service column.
-if not os.getenv("OTEL_SERVICE_NAME"):
+if startup_tracing() != "otel" and not os.getenv("OTEL_SERVICE_NAME"):
     os.environ["OTEL_SERVICE_NAME"] = "cuga"
 
 # Static resource attributes: agent.id and service.version.
@@ -151,8 +157,9 @@ _static_attrs_dict = {
     "agent.id": "CugaAgent",
     "service.version": _cuga_version,
 }
-_existing = os.getenv("OTEL_RESOURCE_ATTRIBUTES", "")
-os.environ["OTEL_RESOURCE_ATTRIBUTES"] = _merge_otel_resource_attributes(_existing, _static_attrs_dict)
+if startup_tracing() != "otel":
+    _existing = os.getenv("OTEL_RESOURCE_ATTRIBUTES", "")
+    os.environ["OTEL_RESOURCE_ATTRIBUTES"] = _merge_otel_resource_attributes(_existing, _static_attrs_dict)
 
 # openlit is imported lazily inside init_openlit() — only when observability is enabled.
 # Importing it unconditionally at module level pulls in langchain_litellm → litellm (~270ms)
@@ -240,7 +247,7 @@ def init_openlit() -> None:
         env var:        DYNACONF_OBSERVABILITY__LITELLM_LOCAL_MODEL_COST_MAP=true
     """
     global _initialized
-    if _initialized:
+    if _initialized or startup_tracing() == "otel":  # one backend per process
         return
 
     with _init_lock:

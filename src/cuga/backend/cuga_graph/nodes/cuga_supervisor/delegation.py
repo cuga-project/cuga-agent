@@ -125,6 +125,7 @@ def create_agent_delegation_func(
         delegate_task_via_a2a_sdk,
     )
     from cuga.sdk import CugaAgent
+    from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import without_host_interactions
 
     pass_variables_a2a = getattr(settings.supervisor, "pass_variables_a2a", False)
 
@@ -154,11 +155,12 @@ def create_agent_delegation_func(
             # A child tool-approval pause is not surfaced to the parent: invoke() returns the
             # pause notice as the answer and the child stays parked in its own saver (#774).
             async with child_checkpoint_lock(agent_or_config, child_thread_id):
-                result = await agent_or_config.invoke(
-                    task,
-                    thread_id=child_thread_id,
-                    variables=vars_to_pass if vars_to_pass else None,
-                )
+                with without_host_interactions():
+                    result = await agent_or_config.invoke(
+                        task,
+                        thread_id=child_thread_id,
+                        variables=vars_to_pass if vars_to_pass else None,
+                    )
 
             if (
                 hasattr(result, "variables")

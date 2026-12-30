@@ -7,15 +7,64 @@ Accepts pre-wrapped code from sandbox.py to maintain consistency across executio
 
 import ast
 import asyncio
+import functools
 import time
-from typing import Any, Dict
-from langfuse import observe, get_client
+from contextlib import nullcontext
+from typing import Any, Callable, ContextManager, Dict, Optional
 
+import langfuse as langfuse_api
 from loguru import logger
 
+from cuga.backend.observability.langfuse_sdk import setting_on as langfuse_setting_on
 from cuga.config import settings
 
-langfuse = get_client()
+
+class _GatedLangfuse:
+    """The Langfuse client calls used here; each does nothing unless ``langfuse_tracing`` is on.
+
+    ``get_client()`` alone creates a client and installs its global span processor when the keys are set,
+    so it must not run at import or while tracing is off. The keys are not checked here: the host may have
+    created its client in code.
+    """
+
+    def update_current_span(self, *, metadata: Any = None, output: Any = None) -> None:
+        if langfuse_setting_on():
+            langfuse_api.get_client().update_current_span(metadata=metadata, output=output)
+
+    def start_as_current_observation(self, *, as_type: str, name: str, input: Any = None) -> ContextManager:
+        if not langfuse_setting_on():
+            return nullcontext()
+        return langfuse_api.get_client().start_as_current_observation(as_type=as_type, name=name, input=input)
+
+
+langfuse = _GatedLangfuse()
+
+
+def observe(*, as_type: str, capture_input: Optional[bool] = None) -> Callable[[Callable], Callable]:
+    """``langfuse.observe`` that is skipped for calls made while Langfuse tracing is off.
+
+    ``capture_input=None`` keeps the Langfuse default (``LANGFUSE_OBSERVE_DECORATOR_IO_CAPTURE_ENABLED``).
+    """
+
+    def decorator(func: Callable) -> Callable:
+        traced = langfuse_api.observe(as_type=as_type, capture_input=capture_input)(func)
+
+        if asyncio.iscoroutinefunction(func):
+
+            @functools.wraps(func)
+            async def async_wrapper(*args, **kwargs):
+                return await (traced if langfuse_setting_on() else func)(*args, **kwargs)
+
+            return async_wrapper
+
+        @functools.wraps(func)
+        def sync_wrapper(*args, **kwargs):
+            return (traced if langfuse_setting_on() else func)(*args, **kwargs)
+
+        return sync_wrapper
+
+    return decorator
+
 
 # E2B sandbox imports (optional)
 try:

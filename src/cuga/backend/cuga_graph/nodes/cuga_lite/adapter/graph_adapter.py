@@ -35,6 +35,7 @@ from cuga.backend.cuga_graph.utils.surrogates import repair_message
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     FC_PENDING_KEY,
     plan_tool_calls,
+    planned_calls,
     replies_without_execution,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.prepare_node import create_prepare_tools_and_apps_node
@@ -45,7 +46,12 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.response_utils import (
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.sandbox_node import create_sandbox_node
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.bind_tools import (
     _bind_tools_mode_from_settings,
+    bind_tools_max_count_from_settings,
     resolve_model_with_bind_tools,
+)
+from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.dynamic_tools import (
+    dynamic_tool_names,
+    found_tool_names,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.model_runtime_profile import (
     EXECUTION_MODE_FUNCTION_CALLING,
@@ -102,6 +108,9 @@ FC_BUDGET_CALL_REPLY = (
     "Not executed: the tool budget for this turn is spent. Answer from the data already retrieved."
 )
 FC_UNANSWERED_CALL_REPLY = "No result was recorded for this call."
+
+# Metadata key: the tools found or called so far in the thread, for dynamic binding (cuga_lite_fc_dynamic_tools).
+FC_FOUND_TOOLS_KEY = "fc_found_tools"
 
 
 def _message_role(m: Any) -> str:
@@ -332,6 +341,14 @@ class AgentGraphAdapter(CoreGraphAdapter):
         return getattr(state, "pi", None)
 
     def prepare_system_content(self, state: Any, configurable: dict, base_prompt: str) -> str:
+        """The system prompt for a caller that has no place after the history: what a
+        hook wanted sent there ends the system prompt instead, so nothing a hook said is lost."""
+        content, ephemeral_user_message = self.prepare_call_content(state, configurable, base_prompt)
+        return content + "\n\n" + ephemeral_user_message if ephemeral_user_message else content
+
+    def prepare_call_content(
+        self, state: Any, configurable: dict, base_prompt: str
+    ) -> Tuple[str, Optional[str]]:
         if self._task_todos_ref:
             content = base_prompt + format_task_todos_system_block(self._task_todos_ref)
         else:
@@ -341,13 +358,16 @@ class AgentGraphAdapter(CoreGraphAdapter):
         if self._observed_tool_shapes:
             content += _format_observed_tool_shapes_block(self._observed_tool_shapes)
         # Lifecycle hooks (before_llm_call): hooks attached to the run may add text to the system
-        # prompt on every model call (e.g. a checklist or a reminder). No-op when the run has no hooks.
+        # prompt on every model call (e.g. a checklist or a reminder), and text that is sent after
+        # the history of this call (e.g. a state that is new on every call). No-op when the run has
+        # no hooks.
+        ephemeral_user_message = None
         hooks = (configurable or {}).get("cuga_hooks")
         if hooks:
-            extra = hooks.before_llm_call((configurable or {}).get("thread_id"))
+            extra, ephemeral_user_message = hooks.before_llm_call_parts((configurable or {}).get("thread_id"))
             if extra:
                 content += "\n\n" + extra
-        return content
+        return content, ephemeral_user_message
 
     def get_tools_needing_probing(self) -> frozenset[str]:
         return self._weak_schema_tool_names - self._observed_tool_shapes.keys()
@@ -390,6 +410,44 @@ class AgentGraphAdapter(CoreGraphAdapter):
         # — an explicit non-none choice from configurable, a model profile or
         # settings is respected. Additive: no effect in codeact.
         if self._execution_mode(configurable) == EXECUTION_MODE_FUNCTION_CALLING:
+            ctx = self._tools_context_ref or {}
+            dyn = getattr(settings.advanced_features, "cuga_lite_fc_dynamic_tools", False)
+            if (
+                dyn
+                and self._resolved_bind_mode(configurable) == "none"
+                and ctx.get("_lc_bind_tools_find_tools") is not None
+                and ctx.get("_lc_bind_tools_executable_names")
+            ):
+                # Dynamic binding: find_tools plus the tools found or called so far in this thread,
+                # read from the history on every model call (no shortlister round-trip while under the cap).
+                history = getattr(state, "chat_messages", None)
+                executable = list(ctx["_lc_bind_tools_executable_names"])
+                app_of = ctx.get("_lc_bind_tools_app_of") or {}
+                # Context summarization replaces the early turns of the history, so the found and called
+                # tools are also kept in the metadata, which call_model persists with each step and turn.
+                meta = self.get_metadata(state)
+                known = list(
+                    dict.fromkeys(
+                        [
+                            *(meta.get(FC_FOUND_TOOLS_KEY) or []),
+                            *found_tool_names(history, executable, app_of),
+                        ]
+                    )
+                )
+                self.set_metadata(state, {**meta, FC_FOUND_TOOLS_KEY: known})
+                found = dynamic_tool_names(
+                    history, executable, dyn, app_of, bind_tools_max_count_from_settings(), found=known
+                )
+                configurable = {
+                    **(configurable or {}),
+                    "cuga_lite_bind_tools_mode": "tools" if found else "find_tools",
+                    "cuga_lite_bind_tools_tool_names": found,
+                    "cuga_lite_bind_tools_include_find_tools": True,
+                }
+                logger.info(
+                    "[fc] dynamic tools: binding find_tools + {} tool(s) (found, searched apps, no app)",
+                    len(found),
+                )
             if self._resolved_bind_mode(configurable) == "none":
                 # Advertise exactly the executable set prepare built (filtered per
                 # sub-task / relevant apps), not the registry-wide catalogue: a tool
@@ -608,6 +666,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
         budget_exhausted: bool,
         playbook_fired: bool,
         variables_addendum: str = "",
+        ephemeral_user_message: Optional[str] = None,
     ) -> Optional[Command]:
         """Function-calling turn: invoke with real message objects, route on ``tool_calls``.
 
@@ -660,6 +719,9 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 if isinstance(msgs[i], HumanMessage):
                     msgs[i] = msgs[i].model_copy(update={"content": _message_text(msgs[i]) + fc_addendum})
                     break
+        if ephemeral_user_message:
+            # Outbound only as well: what a hook wants sent after the history of this call.
+            msgs.append(HumanMessage(content=ephemeral_user_message))
         if budget_exhausted:
             # Outbound only as well.
             msgs.append(HumanMessage(content=TOOL_BUDGET_EXHAUSTED_INSTRUCTION))
@@ -800,7 +862,16 @@ class AgentGraphAdapter(CoreGraphAdapter):
                 # the block text, so a policy on them interrupts here; the approved
                 # block resumes into the sandbox with the plan still in metadata.
                 approval_cmd = await ToolApprovalHandler.check_and_create_approval_interrupt(
-                    self, state, block, content, config, ai_message=response
+                    self,
+                    state,
+                    block,
+                    content,
+                    config,
+                    ai_message=response,
+                    # The person is asked about what the block runs, under the real tool names of the
+                    # plan. A call that was answered at planning time, such as one that step discipline
+                    # put off, is not shown.
+                    calls=planned_calls(tool_calls, plan),
                 )
                 if approval_cmd is not None:
                     approval_cmd.update[self.metadata_key] = {

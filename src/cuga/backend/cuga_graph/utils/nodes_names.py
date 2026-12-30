@@ -28,6 +28,7 @@ class ActionIds:
     CONSULT_WITH_HUMAN = "consult_with_human"
     TOOL_APPROVAL = "tool_approval"
     AGENT_APPROVAL = "agent_approval"
+    USER_INTERACTION = "user_interaction"  # a tool paused the run for the host application's UI
 
 
 # Message Prefixes

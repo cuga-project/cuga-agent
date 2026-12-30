@@ -6,8 +6,10 @@ import asyncio
 import json
 from typing import Any, Callable, Optional
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.graph import END
+from langgraph.types import Command
 from loguru import logger
 
 from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id
@@ -30,6 +32,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import (
     replies_without_execution,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.response_utils import reflection_current_task
+from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.user_interaction_pause import UserInteractionPause
 from cuga.backend.cuga_graph.nodes.cuga_lite.executors.code_executor import (
     CodeExecutor,
     is_find_tools_listing_markdown,
@@ -91,7 +94,8 @@ def _record_weak_schema_shapes(adapter: Any, tool_calls: list) -> None:
     observed = getattr(adapter, "_observed_tool_shapes", {})
     for call in tool_calls:
         name = call.get("name")
-        if name not in weak_schema_tool_names or name in observed or call.get("error"):
+        # A failed call has no output shape, and neither has a paused one (it has not returned yet).
+        if name not in weak_schema_tool_names or name in observed or call.get("error") or call.get("paused"):
             continue
         observed[name] = _describe_observed_shape(call.get("result"))
 
@@ -124,6 +128,114 @@ def _budget_updates() -> dict:
         "tool_calls_used_thread": ToolCallTracker.get_thread_budget_used(),
         "tool_budget_exhausted": ToolCallTracker.budget_exhausted(),
     }
+
+
+def _user_interaction_pause_command(
+    adapter: Any,
+    state: Any,
+    pause: UserInteractionPause,
+    *,
+    fc_plan: Optional[list],
+    fc_outcomes: dict,
+    fc_meta: dict,
+    track_tool_calls: Any,
+    max_steps: Any,
+) -> Any:
+    """An SDK tool returned ``UserInteraction``: end the subgraph with a ``USER_INTERACTION`` action.
+
+    The block stopped at that call; the calls before it ran and their variables are kept. The SDK callback
+    routes the action to SuggestHumanActions, and the run stops before WaitForResponse. The host's outcome
+    comes back through ``user_interaction.apply_resume`` as the result of the paused call.
+    """
+    from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import ToolCallTracker
+    from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import (
+        assigned_variable,
+        interaction_action,
+        not_executed_reason,
+        pause_note,
+        require_interaction_host,
+        waiting_reply,
+    )
+
+    execution_tool_calls = ToolCallTracker.stop_tracking()
+    require_interaction_host()
+    # The paused call has no output yet. A recorder inside the pause wrapper (a tool that records itself,
+    # @tracked_tool) saw its UserInteraction as a normal return, so this block teaches no shape for that tool.
+    _record_weak_schema_shapes(adapter, [c for c in execution_tool_calls if c.get("name") != pause.tool_name])
+    accumulated_tool_calls = (state.tool_calls or []) + (execution_tool_calls if track_tool_calls else [])
+    new_vars = pause.new_vars or {}
+    for name, value in new_vars.items():
+        if not is_find_tools_listing_markdown(value):
+            state.variables_manager.add_variable(
+                value, name=name, description="Created during code execution"
+            )
+
+    # Function calling: the first planned call without an outcome is the one that paused.
+    paused = next((e for e in fc_plan or [] if e.get("var") and e["id"] not in fc_outcomes), None)
+    if paused:
+        variable = paused["var"]
+    elif pause.code is not None and pause.line is not None:
+        # CodeAct, the executor knows where the block was at the pause: the assignment of that call.
+        variable = assigned_variable(pause.code, pause.tool_name, line=pause.line)
+    else:
+        variable = assigned_variable(state.script, pause.tool_name)
+    hitl_action, pending = interaction_action(
+        pause.request,
+        tool_name=pause.tool_name,
+        arguments=pause.arguments,
+        tool_call_id=paused["id"] if paused else None,
+        variable=variable,
+        return_to=adapter.sender_name,
+    )
+    logger.info(
+        f"{pause.tool_name} started the {pending.kind!r} user interaction {pending.id}: pausing the run"
+    )
+    adapter._tracker.collect_step(step=Step(name="UserInteraction", data=hitl_action.model_dump_json()))
+    if fc_plan:
+        # The paused call's reply waits for the host's result, which replaces it on resume.
+        replies = replies_without_execution(fc_plan, not_executed_reason(pause.tool_name), fc_outcomes)
+        new_messages = [
+            ToolMessage(content=waiting_reply(pending), tool_call_id=m.tool_call_id, name=m.name)
+            if paused and m.tool_call_id == paused["id"]
+            else m
+            for m in replies
+        ]
+    else:
+        new_messages = [
+            HumanMessage(
+                content=pause_note(
+                    pending,
+                    hitl_action.additional_data.tool["call"],
+                    pause.output,
+                    locals_recovered=pause.locals_recovered,
+                )
+            )
+        ]
+    updated_messages, error_message = core_append_with_step_limit(adapter, state, new_messages, max_steps)
+    updates = {
+        **fc_meta,
+        "variables_storage": state.variables_storage,
+        "variable_counter_state": state.variable_counter_state,
+        "variable_creation_order": state.variable_creation_order,
+        "tool_calls": accumulated_tool_calls,
+        **_budget_updates(),
+    }
+    if error_message:
+        return core_create_error_command(
+            adapter, updated_messages, error_message, state.step_count, additional_updates=updates
+        )
+    return Command(
+        goto=END,
+        update={
+            **updates,
+            adapter.messages_key: updated_messages,
+            "final_answer": hitl_action.description,
+            "hitl_action": hitl_action,
+            "sender": adapter.sender_name,
+            "step_count": state.step_count + 1,
+            "verify_revise_streak": 0,
+        },
+    )
 
 
 def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) -> Callable:
@@ -552,6 +664,17 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
             if todo_state_update is not None:
                 base_update["task_todos"] = todo_state_update
             return base_update
+        except UserInteractionPause as pause:
+            return _user_interaction_pause_command(
+                adapter,
+                state,
+                pause,
+                fc_plan=fc_plan,
+                fc_outcomes=fc_outcomes,
+                fc_meta=fc_meta,
+                track_tool_calls=track_tool_calls,
+                max_steps=max_steps,
+            )
         except Exception as e:
             # Collect tool calls even on error
             execution_tool_calls = ToolCallTracker.stop_tracking()

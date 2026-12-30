@@ -15,6 +15,7 @@ CI shards in `.github/workflows/tests.yml` (and the matching commands in `extern
 | `tests/system/` or `src/system_tests/load/tests/` | `extras` | |
 | `@pytest.mark.load` mocked load | `load` | |
 | `@pytest.mark.pgvector` | `pgvector-integration` | Needs the pgvector service job |
+| `tests/e2e/otel/` with `@pytest.mark.otel_collector` | `otel-collector` | Starts a real OpenTelemetry Collector in Docker. Without Docker, the tests that need it are skipped locally and fail in CI |
 | `@pytest.mark.stability` | stability workflow | Not the unit-tests aggregator |
 
 ## Known gap: directories that run in no job
@@ -25,6 +26,6 @@ CI shards in `.github/workflows/tests.yml` (and the matching commands in `extern
 - `demo_tools/crm/tests`
 - `tools_env/code_sandbox/tests`
 - `cuga_lite/executors/filesystem/tests`
-- `tests/e2e/`
+- `tests/e2e/`, except `tests/e2e/otel/`
 
 Adding a test there means it runs locally but never in CI — extend the `unit-a` list (a directory, not a file) if you need coverage.

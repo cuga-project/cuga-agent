@@ -13,6 +13,8 @@ from loguru import logger
 from cuga.backend.cuga_graph.utils.thread_ids import logical_thread_id, workspace_thread_id
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.code_extraction import make_tool_awaitable
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.arg_warning import make_arg_warning_callable
+from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.user_interaction_pause import pause_on_user_interaction
+from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import starts_user_interactions
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.execution.todos import create_update_todos_tool
 from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy.execution_policy import (
     ExecutionRouter,
@@ -30,6 +32,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.find_tools import (
     _web_search_enabled,
     create_find_tools_tool,
     find_tools_compact_enabled,
+    names_list_enabled,
 )
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.knowledge import (
     _get_knowledge_tool_scope_context,
@@ -263,6 +266,10 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 initial_user_message=_first_user_message_text(state.chat_messages),
                 # compact only for a function-calling run: there the found tools are bound with their schema
                 compact=find_tools_compact_enabled(_execution_mode),
+                # the names list only in function calling: there only found tools are bound
+                names_list=names_list_enabled(_execution_mode),
+                # only tools the sandbox can run (knowledge tools out of scope are removed below)
+                is_executable=lambda name: name in adapter._tools_context,
             )
             tools_for_prompt = [find_tool]
             # Add find_tools to tools context for sandbox execution
@@ -426,6 +433,15 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             if isinstance(_provider, DirectLangChainToolsProvider)
             else set()
         )
+        # SDK tools, and the ones whose author marked them with metadata={"user_interaction": True} (#1254).
+        # Found under the hooks layer too: CugaAgent(tool_provider=..., hooks=...) wraps the provider in
+        # one, which hides it from the recording check above (the hooks wrapper records those calls).
+        from cuga.backend.hooks.registry import base_tool_provider
+
+        _sdk_provider = base_tool_provider(adapter._base_tool_provider)
+        _sdk_tools = _sdk_provider.tools if isinstance(_sdk_provider, DirectLangChainToolsProvider) else []
+        _sdk_tool_names = {t.name for t in _sdk_tools}
+        _interaction_tool_names = {t.name for t in _sdk_tools if starts_user_interactions(t)}
 
         for tool in tools_for_execution:
             # Extract tool function - StructuredTool may use .func, .coroutine, or ._run
@@ -455,7 +471,19 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                     getattr(tool, "args_schema", None),
                     enable=_warn_args,
                 )
+                if tool.name in _sdk_tool_names:
+                    # Only marked SDK tools can pause the run for a user interaction (#1254); an
+                    # unmarked one that returns UserInteraction gets an error that names the mark.
+                    tool_func = pause_on_user_interaction(
+                        tool_func,
+                        tool.name,
+                        _param_names,
+                        can_pause=tool.name in _interaction_tool_names,
+                    )
                 awaitable_tool = make_tool_awaitable(tool_func)
+                if tool.name in _interaction_tool_names:
+                    # Calls to this tool run alone in a code block (PauseGate); other calls stay parallel.
+                    awaitable_tool._cuga_can_pause = True
                 if tool.name in _direct_tool_names and not _decorator_records:
                     awaitable_tool = make_recording_awaitable(
                         awaitable_tool,
@@ -770,6 +798,14 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             lc_bind_tools_meta["_lc_bind_tools_executable_names"] = [
                 n for n in dict.fromkeys(_candidates) if n and n in adapter._tools_context
             ]
+            # Tool -> app from the provider's own grouping, for dynamic binding by app
+            # (tool names from SDK/LangChain providers carry no ``app__`` prefix).
+            lc_bind_tools_meta["_lc_bind_tools_app_of"] = {
+                getattr(t, "name", None): app
+                for app, app_tools in app_to_tools_map.items()
+                for t in (app_tools or [])
+                if getattr(t, "name", None)
+            }
 
         # Use tools_for_execution, not tools_for_prompt: when find_tools shortlisting
         # is active (the common case once an app has more than a handful of tools),

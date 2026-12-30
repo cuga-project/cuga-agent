@@ -161,3 +161,13 @@ def test_exit_raises_even_where_the_kernel_shadows_it():
     assert outcome["status"] == "exit"
     assert outcome["locals"] == {"found": "nothing"}
     assert "stop here" in text
+
+
+def test_pause_preserves_locals_from_kernel_frame():
+    extra = "class _CugaStop(BaseException): pass\nasync def pause_for_input():\n    raise _CugaStop()\n"
+    outcome, _ = _run_kernel(
+        "rows = ['draft']\nprint('prepared')\nawait pause_for_input()",
+        extra=extra,
+        names=("pause_for_input",),
+    )
+    assert outcome == {"status": "pause", "locals": {"rows": ["draft"]}, "stdout": "prepared\n"}

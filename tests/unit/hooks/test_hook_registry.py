@@ -239,4 +239,4 @@ def test_a_hook_that_is_not_an_agenthooks_object_and_has_no_tool_blocked_is_skip
 
 
 def test_the_registry_lists_what_it_offers_beyond_the_nine_hooks():
-    assert HookRegistry.FEATURES == frozenset({"tool_blocked", "failure_report"})
+    assert HookRegistry.FEATURES == frozenset({"tool_blocked", "failure_report", "ephemeral_user_message"})
