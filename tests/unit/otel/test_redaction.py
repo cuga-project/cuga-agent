@@ -121,6 +121,8 @@ def test_names_that_only_look_alike_stay(name):
         "GET /\nCookie: a=1; SECRET=SECRET; b=\"SECRET\"\nHost: h",
         "curl -H 'Set-Cookie: id=1; x=SECRET, y=SECRET'",
         'Cookie: a="SECRET"; b=SECRET',
+        'password: Cookie:\n"api_key": "SECRET"',
+        "credentials: cookie:\n  api_key=\n  SECRET",
         json.dumps({"r": 'GET\nCookie: a="SECRET"; b=SECRET\nHost: x'}),
         json.dumps({"credentials": {"user": "SECRET", "more": [{"pin": "SECRET}"}, "SECRET"]}, "q": 1}),
         str({"api_key": ["SECRET", "SECRET"]}),

@@ -66,8 +66,8 @@ _NAMED_VALUE = re.compile(
     rf"""|{_object(5)}"""
     # In the next line, a word is no value when a name in it has its own: "if not api_key:\n    api_key = 'x'".
     rf"""|(?(below)(?![\w.(]{{0,60}}?(?<![A-Za-z0-9_\-]){_NAME}[ \t]*[:=][ \t]*[^\s=]))"""
-    # A cookie header after a name stays: ``_COOKIE_REST`` needs it.
-    r"""(?!(?:set-)?cookie[ \t]*:)(?:(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+))""",
+    # A cookie header after a name stays when its value is hidden already: ``_COOKIE_REST`` needs it.
+    r"""(?!(?:set-)?cookie[ \t]*:[ \t]*\*{3})(?:(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+))""",
     re.IGNORECASE,
 )
 # An argument in the prompt of the review before a run: "login(api_key=) -> 'x' + y  [note]" (reflection/write_args.py).
