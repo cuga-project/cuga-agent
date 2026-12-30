@@ -26,6 +26,7 @@ enter sends the screen, escape goes back, page up and page down turn a list.
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import os
 import select
@@ -87,8 +88,15 @@ def draw(screen: Screen, current: Optional[str], time_shown: Optional[int] = Non
     return "".join(out)
 
 
-def keys(data: bytes) -> List[str]:
-    """The keys in what arrived. A lone escape is the escape key, and a sequence that begins with one is another key."""
+def keys(data: bytes, letters: Optional[codecs.IncrementalDecoder] = None) -> List[str]:
+    """The keys in what arrived. A lone escape is the escape key, and a sequence that begins with one is another key.
+
+    A letter that is not of the English alphabet arrives as two bytes or more, and is one key. ``letters``
+    puts its bytes together, and keeps those of a letter that has not all arrived yet. Whoever reads what
+    arrives piece by piece gives the same one with every piece.
+    """
+    if letters is None:
+        letters = codecs.getincrementaldecoder("utf-8")("replace")
     named = {b"\x1b[Z": "back_tab", b"\x1b[5~": "page_up", b"\x1b[6~": "page_down"}
     found: List[str] = []
     at = 0
@@ -120,7 +128,7 @@ def keys(data: bytes) -> List[str]:
             elif byte in (b"\x03", b"\x04"):
                 found.append("quit")
             elif byte >= b" ":
-                found.append(byte.decode("utf-8", "replace"))
+                found.extend(letters.decode(byte))  # nothing yet, where the letter has more bytes to come
     return found
 
 
@@ -190,6 +198,7 @@ def run(
     before = termios.tcgetattr(stdin)
     tty.setraw(stdin)
     program = Program(app)
+    letters = codecs.getincrementaldecoder("utf-8")("replace")  # one for the session: see ``keys``
     every = clock_ms / 1000 if clock_ms else None
     shown, due = 0, time.monotonic() + (every or 0.0)
     try:
@@ -215,7 +224,7 @@ def run(
                 break
             if not data:
                 break
-            for key in keys(data):
+            for key in keys(data, letters):
                 signing_on = app.screen().code == "SIGNON"
                 if not program.take(key):
                     return

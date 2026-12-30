@@ -594,7 +594,8 @@ class WebOrderDesk:
                 problem = "Customer is required"
             elif item not in CATALOGUE:
                 problem = f"Unknown item {item}" if item else "Item is required"
-            elif not quantity.isdigit() or not 1 <= int(quantity) <= 99:
+            # Not isdigit: a raised two is a digit as well, and int raises on it.
+            elif not quantity.isdecimal() or not 1 <= int(quantity) <= 99:
                 problem = "Quantity must be a whole number from 1 to 99"
             if problem:
                 self._kept, self._message = dict(form), problem

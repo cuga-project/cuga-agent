@@ -140,7 +140,9 @@ class InMemoryTextScreen:
             if self._credentials is None:
                 raise EnvironmentFailure("the application asks for a sign-on and no credentials were given")
             self._app.type("User", self._credentials("user"))
-            self._app.type("Password", self._credentials("password"))
+            password = self._credentials("password")
+            self._typed_secrets.add(password)  # no screen shows it from here on
+            self._app.type("Password", password)
             self._app.press("enter")
             await self._settle(self._settle_timeout)
             if self._app.screen().code == "SIGNON":

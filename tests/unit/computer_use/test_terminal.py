@@ -8,6 +8,7 @@ nothing but characters. It needs a system with pseudo-terminals.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import logging
 import os
@@ -619,6 +620,19 @@ def test_the_program_reads_keys_from_what_arrives():
     assert keys(b"\x03") == ["quit"]
 
 
+def test_the_program_reads_a_letter_of_more_than_one_byte_as_one_key():
+    """A terminal sends a letter that is not of the English alphabet as two bytes or more. Each byte was
+    read as a key of its own, and none of them is a letter."""
+    assert keys("é".encode("utf-8")) == ["é"]
+    assert keys("Zoë €9\r".encode("utf-8")) == ["Z", "o", "ë", " ", "€", "9", "enter"]
+
+    # What arrives is read as it comes, and a letter may come in two readings.
+    letters = codecs.getincrementaldecoder("utf-8")("replace")
+    euro = "€".encode("utf-8")
+    assert keys(b"a" + euro[:2], letters) == ["a"], "the letter has not all arrived"
+    assert keys(euro[2:] + b"\t", letters) == ["€", "tab"]
+
+
 def test_the_program_types_into_the_current_field_and_moves_between_fields():
     program = Program(OrderDesk())
     for key in "clerk":
@@ -692,6 +706,20 @@ async def test_an_application_that_stays_busy_is_reported_as_not_settled_and_wai
         assert busy.stable is False and busy.messages == ("Working",)
         done = await environment.wait(timeout=30.0)
         assert done.stable and done.messages == ("Order 1189 created",)
+    finally:
+        await environment.close()
+
+
+@needs_a_terminal
+async def test_a_letter_of_more_than_one_byte_arrives_in_the_program_as_it_was_typed():
+    environment = terminal("--signed-on")
+    menu = await environment.open()
+    try:
+        new = await do(environment, await do(environment, menu, typing(menu, "Option", "3")), ENTER)
+
+        typed = await do(environment, new, typing(new, "Customer", "Zoë, café"))
+
+        assert field(typed, "Customer").value == "Zoë, café"
     finally:
         await environment.close()
 

@@ -125,6 +125,8 @@ def test_an_order_that_is_not_open_cannot_be_cancelled(visitor):
         ("Ada Stone", "sofa", "1", "Unknown item sofa"),
         ("Ada Stone", "dock", "0", "Quantity must be a whole number from 1 to 99"),
         ("Ada Stone", "dock", "many", "Quantity must be a whole number from 1 to 99"),
+        # A raised two is a digit to str.isdigit, and no number to int: the form raised on it.
+        ("Ada Stone", "dock", "\u00b2", "Quantity must be a whole number from 1 to 99"),
     ],
 )
 def test_the_new_order_form_checks_what_was_typed(visitor, customer, item, quantity, problem):

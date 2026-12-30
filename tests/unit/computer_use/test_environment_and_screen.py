@@ -497,6 +497,8 @@ def test_anything_but_yes_and_enter_cancels_nothing(confirm, key):
         ("Ada Stone", "sofa", "1", "Unknown item sofa"),
         ("Ada Stone", "dock", "0", "Quantity must be a whole number from 1 to 99"),
         ("Ada Stone", "dock", "many", "Quantity must be a whole number from 1 to 99"),
+        # A raised two is a digit to str.isdigit, and no number to int: the form raised on it.
+        ("Ada Stone", "dock", "\u00b2", "Quantity must be a whole number from 1 to 99"),
     ],
 )
 def test_the_new_order_form_checks_what_was_typed(customer, item, quantity, message):
@@ -669,6 +671,21 @@ async def test_a_secret_that_was_typed_does_not_come_back_with_the_screen():
     said = await session.observe()
 
     assert said.messages == ("You typed (hidden) as an option",)
+    assert "open-sesame" not in render(said).text
+
+
+async def test_the_password_that_the_sign_on_typed_does_not_come_back_with_the_screen_either():
+    """The environment types it by itself when it opens the session, as the web and the terminal do. It
+    was no typed secret here, so a message that repeated it came back with it."""
+    app = OrderDesk()
+    session = environment(app)
+    await session.open()
+
+    app.announce("The password open-sesame expires in 3 days")
+    said = await session.observe()
+
+    assert app.screen().code == "MENU", "the sign-on was the environment's own"
+    assert said.messages == ("The password (hidden) expires in 3 days",)
     assert "open-sesame" not in render(said).text
 
 
