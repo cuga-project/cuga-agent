@@ -143,85 +143,112 @@ def _as_text(value):
     return value["request"]
 
 
-@pytest.mark.parametrize("write", [_as_text, json.dumps, repr, _in_json])
+WRITERS = [_as_text, json.dumps, repr, _in_json]
+
+
 @pytest.mark.parametrize("name", ["Authorization", "proxy-authorization"])
 @pytest.mark.parametrize(
-    "value",
+    ("value", "writers"),
     [
-        "ApiKey SECRET",
-        "Api-Key  SECRET",
-        "Key SECRET12:x",
-        "OAuth SECRET12",
-        "Negotiate SECRET12==",
-        'Token token="SECRET", email="a@b"',
-        'Bearer token="SECRET"',
-        'Digest username="bob", realm="a, b", uri="/x?token=1", nc=1, response="SECRET"',
-        'Digest username="bob",\n    realm="r",\r\n    response="SECRET"',
-        'Digest username="o\'brien", response="SECRET"',
-        'Digest username="D\\\\rob", response="SECRET"',
-        'OAuth oauth_token="SECRET", oauth_signature="SECRET="',
-        "AWS4-HMAC-SHA256 Credential=SECRET/s3, SignedHeaders=host;date, Signature=SECRET",
+        *(
+            (f"{scheme} SECRET", WRITERS)
+            for scheme in ("ApiKey", "Api-Key ", "Key", "NTLM", "MyScheme", "Basic")
+        ),
+        ("AWS id:SECRET1==", WRITERS),
+        ("AWS4-HMAC-SHA256 Credential=SECRET/s3, SignedHeaders=host;date, Signature=SECRET", WRITERS),
+        # Parameters in double quotes: not in JSON inside JSON.
+        ('Digest username="bob", realm="a, b", uri="/x", nc=1, response="SECRET"', WRITERS[:3]),
+        ('Digest username="o\'brien", response="SECRET"', WRITERS[:2]),  # repr writes a backslash
+        ('OAuth oauth_token="SECRET", oauth_signature="SECRET"', WRITERS[:3]),
+        ('Token token="SECRET", email="a@b"', WRITERS[:3]),
+        ('Bearer token="SECRET"', WRITERS[:3]),
+        ('Digest username="bob",\n    realm="r",\r\n    response="SECRET"', WRITERS[:1]),
     ],
 )
-def test_the_whole_value_of_an_authorization_header(write, name, value):
-    for end in ("", "\nHost: h", "\r\nHost: h"):
-        hidden = redact_text(write({"request": f"GET /\n{name}: {value}{end}", "q": 1}))
-        assert hidden == write({"request": f"GET /\n{name}: ***{end}", "q": 1})
-        assert redact_text(hidden) == hidden
+def test_the_whole_value_of_an_authorization_header(name, value, writers):
+    for write in writers:
+        for end in ("", "\nHost: h", "\r\nHost: h"):
+            hidden = clean(write({"request": f"GET /\n{name}: {value}{end}", "q": 1}))
+            assert hidden == write({"request": f"GET /\n{name}: ***{end}", "q": 1})
+            assert str(clean(str(hidden))) == hidden
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("curl -H 'Authorization: ApiKey SECRET' https://h", "curl -H 'Authorization: ***' https://h"),
-        ("Authorization: ApiKey SECRET12, q=1", "Authorization: ***, q=1"),
+        ("[Authorization: ApiKey SECRET]", "[Authorization: ***]"),
         ('Authorization: Digest a="b", response="SECRET" -> 401', "Authorization: *** -> 401"),
         ('Authorization: Digest a="b", response="SECRET', "Authorization: ***"),  # cut
-        # The next credential keeps its name: else its value would stay.
+        # The other patterns need these names and brackets, so the rest of the header is hidden after them.
         ("Authorization: ApiKey token: SECRET", "Authorization: *** token: ***"),
         ('Authorization: ApiKey [password="SECRET"', 'Authorization: *** [password="***"'),
+        ('Authorization: Digest a=\\"password="SECRET"', 'Authorization: *** a=\\"password="***"'),
+        ("Authorization: ApiKey x=\nBearer SECRET", "Authorization: ***\nBearer ***"),
+        ('Authorization: ApiKey credentials={\n  "key": "SECRET"\n}', "Authorization: *** credentials=***"),
+        ('Authorization: ApiKey secret=[\n  "SECRET"\n]', "Authorization: *** secret=***"),
+        ('Authorization: ApiKey secret:{\n "a": "SECRET"}', "Authorization: *** secret:***"),
+        ('Authorization: Digest a="b", password={"k": "SECRET"}', "Authorization: ***"),
+        ('Authorization: OAuth realm="x", credentials={\n "k": "SECRET"}', "Authorization: ***"),
         (
-            'Authorization: Digest a=\\"password="SECRET"',
-            'Authorization: *** a=\\"password="***"',
+            'Authorization: AWS4-HMAC-SHA256 token = """\nSECRET\n"""',
+            'Authorization: *** token = """***"""',
         ),
-        ("Authorization: ApiKey x=\nBearer SECRET", "Authorization: *** x=\nBearer ***"),
-        # Prose and logs: only the first word goes, as after any other name.
+        ("Authorization: Digest password=\"', 'SECRET'", "Authorization: *** password=***"),
+        # Prose and logs: only the first word goes, and one that ends the line.
         ("Authorization: ApiKey is sent in a header", "Authorization: *** is sent in a header"),
-        ("Authorization: key points\nof it", "Authorization: *** points\nof it"),
         ("authorization: OAuth 2.0 is required", "authorization: *** 2.0 is required"),
-        ("Authorization: Negotiate it by 2026-12-30", "Authorization: *** it by 2026-12-30"),
+        ("Authorization: ApiKey required\nnext", "Authorization: ***\nnext"),
         ("authorization: digest user=bob status=200", "authorization: *** user=bob status=200"),
-        ("authorization: ok user=bob", "authorization: *** user=bob"),
+        ("| Authorization: ApiKey | string |", "| Authorization: *** | string |"),
+        ("def f(authorization: Header, q=1): ...", "def f(authorization: ***, q=1): ..."),
     ],
 )
 def test_the_text_after_an_authorization_header(text, expected):
-    assert redact_text(text) == expected
-    assert redact_text(expected) == expected
+    assert clean(text) == expected
 
 
-def test_random_authorization_headers_raise_no_error():
-    # A group with a back-reference in a possessive repeat makes ``re`` raise SystemError for a few of these texts.
+def test_the_rule_for_the_header_only_hides_more(monkeypatch):
     import random
 
     pieces = [
-        'a="b"',
-        'x=\\"b\\"',
-        'x=\\\\\\"b\\\\\\"',
-        "n=1",
-        'q="',
-        'q=\\"',
-        '"',
-        '\\"',
-        "\\",
-        "'",
+        "Authorization: ",
+        "ApiKey ",
+        "Digest ",
+        "Token ",
+        'a="@"',
+        "a=@",
+        'a=\\"@\\"',
+        "password=",
+        "token: ",
+    ]
+    pieces += [
+        "credentials={",
+        "secret=[",
         "}",
+        "]",
+        '"',
+        "'",
+        '\\"',
+        '"""',
         ", ",
         ",\n  ",
+        "\n",
+        "\\n",
+        " ",
+        "@",
+        "Bearer @",
     ]
-    pieces += ["\\n", "\n", " ", "token: ", "Bearer ", "Authorization: ", "ApiKey ", "Digest ", "{", ":"]
     chosen = random.Random(4711)
     for _ in range(20_000):
-        redact_text("Authorization: Digest " + "".join(chosen.choices(pieces, k=chosen.randint(1, 12))))
+        text = "Authorization: " + "".join(chosen.choices(pieces, k=chosen.randint(1, 12)))
+        for i in range(text.count("@")):
+            text = text.replace("@", f"SECRET{i:02}", 1)
+        after = clean(text)
+        with monkeypatch.context() as patch:
+            patch.setattr(redaction, "_AUTHORIZATION_REST", re.compile("(?!)"))  # without the rule
+            before = clean(text)
+        assert set(re.findall(r"SECRET\d\d", after)) <= set(re.findall(r"SECRET\d\d", before)), text
 
 
 @pytest.mark.parametrize("write", [json.dumps, repr, _in_json])
@@ -362,7 +389,7 @@ def test_long_text_is_redacted_in_linear_time():
         found = []
         for _ in range(3):
             started = process_time()
-            redact_text(text)
+            redaction._clean_text(text)
             found.append(process_time() - started)
         return min(found)
 

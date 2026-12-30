@@ -16,7 +16,7 @@ from cuga.backend.observability.otel.content import TRUNCATION_MARKER, truncate
 REDACTED = "***"
 MAX_DEPTH = 20
 # The most text, in characters, that is cleaned for one value: it happens on the event loop, and this much takes up to
-# about 150 ms. Each entry of a list or a dict counts as ``_VALUE_WORK`` characters more.
+# about 250 ms. Each entry of a list or a dict counts as ``_VALUE_WORK`` characters more.
 MAX_WORK = 500_000
 TOO_LARGE = "...[too large to record]"
 _VALUE_WORK = 10
@@ -90,42 +90,6 @@ _COOKIE = re.compile(
     + r"((?:set-)?cookie[ \t]*:[ \t]*)(?:(?!\\[rn]|(?<!\\)\\*+[\"'][ \t]*(?:[}\]]|,\s*\\*[\"']|\Z))[^\r\n])+",
     re.IGNORECASE,
 )
-# An ``Authorization:`` header with more than one word after it. Only with a scheme that is known: after any other
-# word the text can be prose. Parameters (``Digest username="bob", response="..."``) go up to the last one, also on
-# folded lines. A quoted one needs its closing quote, or the end of the text around it, and holds no
-# other header or object: else the quote or the bracket would pair with one of the next credential.
-_CUT = r"""(?=["'][ \t]*(?:[,:}\])]|\Z)|\Z)"""
-_CLOSED = r"""(?=[\s,;&)}\]]|\\+[rn]|\\*["'](?:[\s,;:)}\]]|\Z)|\Z)"""
-_NO_HEADER = r"""(?!:\s|[:=]\s*[\[{])"""
-
-
-def _escaped(slashes: int) -> str:
-    """A quoted text inside JSON. No group with a back-reference: in a possessive repeat, ``re`` can raise SystemError."""
-    q = rf"\\{{{slashes}}}"
-    return (
-        rf"""{q}"(?:(?!{q}["rn]){_NO_HEADER}(?:[^"\\\r\n]|\\++(?:[^\\\r\n]|\Z)))*+(?:{q}"{_CLOSED}|{_CUT})"""
-    )
-
-
-_PARAMETER = (
-    r"""[\w.\-]{1,60}[ \t]*=(?!=)[ \t]*(?:"""
-    rf""""(?![ \t]*[,}}\]])(?:{_NO_HEADER}[^"'\\\r\n]|\\[^\r\nrn]|'(?![ \t]*[,:}}\])]))*+(?:"{_CLOSED}|{_CUT})"""
-    # As deep as JSON in JSON in JSON.
-    rf"""|{_escaped(1)}|{_escaped(3)}|{_escaped(7)}|(?![^\s,"'\\]*Bearer\b)[^\s,"'\\]++)"""
-)
-_WORD = r"""(?=[\w+/$])(?![^\s"'\\]*Bearer\b)[^\s"'\\,;)}\]]++(?<!:)(?!\s*Bearer\b)"""
-_AUTHORIZATION = re.compile(
-    rf"""{_START}((?:proxy-)?authorization\\*["']?[ \t]*:[ \t]*)(?:"""
-    r"""(?:AWS4-[A-Z0-9\-]{1,40}|(?:Digest|OAuth|Hawk|Signature|Bearer|Token|ApiKey)(?=[ \t]+[\w.\-]{1,60}=\\*"))[ \t]+"""
-    rf"""{_PARAMETER}(?:[ \t]*,[ \t]*(?:(?:\r?\n|(?:\\+r)?\\+n)[ \t]+)?{_PARAMETER})*+"""
-    # One word: the last of the header, or one that looks like a credential.
-    rf"""|(?:Api-?Key|SSWS|GenieKey)[ \t]+{_WORD}(?=[ \t]*(?:[\r\n"'\\]|\Z))(?:(?=[ \t])|{_CLOSED})"""
-    r"""|(?:Api-?Key|SSWS|GenieKey|OAuth|Key|Negotiate|NTLM|DPoP|Splunk)[ \t]+(?=[^\s"'\\,;)}\]]*\d)"""
-    rf"""(?=[^\s"'\\,;)}}\]]{{8}}){_WORD}{_CLOSED})""",
-    re.IGNORECASE,
-)
-_NAME_IN_TEXT = re.compile(rf"""{_START}{_NAME}\\*["']?\s*[:=]""", re.IGNORECASE)
-_NAME_GOES_ON = re.compile(r"""[\w\-]*\\*["']?\s*[:=]""")
 _BEARER = re.compile(
     r"(?:\b|(?<=\\[ntr]))(Bearer\s+)(?=[A-Za-z0-9._~+/=\-]*\d)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE
 )
@@ -137,6 +101,17 @@ _BEARER_HEADER = re.compile(
 _URL_LOGIN = re.compile(r"(?<=://)[^/\s:@\"']*:[^/\s@\"']+(?=@)")
 # At the end of a text that was cut: the start of a login or a token that the two patterns above need as a whole.
 _CUT_SECRET = re.compile(r"(?:(?<=://)[^/\s:@\"']*:[^/\s@\"']*|(?<=\bBearer\s)\s*[^\s\"']*)\Z", re.IGNORECASE)
+# What the patterns above leave of an ``Authorization:`` header: they hide its first word, often only the scheme.
+# The rest is hidden when it is one word (``ApiKey abc``) or a list of parameters (``Digest a="b", response="c"``).
+_PARAMETER = r"""[\w.\-]+=(?:"[^"\\\r\n]*(?:"(?!\w)|\Z)|\\"[^"\\\r\n]*(?:\\"(?!\w)|\Z)|[^\s,"'\\]+)"""
+_AUTHORIZATION_REST = re.compile(
+    r"""(authorization\\*["']?[ \t]*:[ \t]*\\*["']?\*{3})(?:"""
+    # ``Token token="abc"``: the patterns above hide "token=" too. One parameter without quotes can be a log field.
+    rf"""(?:\\?"[\w.~+/=\-]+\\?"(?![\w:=])|[ \t]+(?=[\w.\-]+=(?:\\?"|[^\s,"'\\]+,)){_PARAMETER})"""
+    rf"""(?:[ \t]*,[ \t]*(?:\r?\n[ \t]+)?{_PARAMETER})*+"""
+    r"""|[ \t]+(?>[^\s"'\\]*[\w=+/~\-])(?=[,;)}\]]*[ \t]*(?:\\*["'](?![\w*])|\\+[rn]|[\r\n]|\Z)))""",
+    re.IGNORECASE,
+)
 _NOT_A_SECRET = re.compile(r"(?:none|null|true|false)", re.IGNORECASE)
 
 
@@ -156,21 +131,10 @@ def _hide_value(match: re.Match[str]) -> str:
     return match["name"] + (f"{quote[0]}{REDACTED}{quote[0]}" if closed else REDACTED)
 
 
-def _hide_authorization(match: re.Match[str]) -> str:
-    # The end can be the name of the next credential: "ApiKey token: x". Without the name, its value would stay.
-    text, end = match.string, match.end()
-    if text[end - 1] in ":=" or _NAME_GOES_ON.match(text, end, end + 80):
-        for name in _NAME_IN_TEXT.finditer(text, max(match.start(), end - 130), end + 80):
-            if name.start() < end <= name.end():
-                return match[0]
-    return match[1] + REDACTED
-
-
 def redact_text(text: str) -> str:
     # Named values last: they also cover a value that the others changed.
     text = _URL_LOGIN.sub(REDACTED, text)
     text = _COOKIE.sub(rf"\g<1>{REDACTED}", text)
-    text = _AUTHORIZATION.sub(_hide_authorization, text)
     text = _BEARER.sub(rf"\g<1>{REDACTED}", text)
     text = _BEARER_HEADER.sub(rf"\g<1>{REDACTED}", text)
     if "=) -> " in text:
@@ -180,6 +144,11 @@ def redact_text(text: str) -> str:
     return _NAMED_VALUE.sub(_hide_value, text)
 
 
+def _hide_authorization(text: str) -> str:
+    # Only at the end: before the other patterns, it could take away a name or a bracket that they need.
+    return _AUTHORIZATION_REST.sub(r"\g<1>", text)
+
+
 class Cleaned(str):
     """A whole text that is clean. Every change, also a cut, makes a plain ``str`` of it."""
 
@@ -187,7 +156,7 @@ class Cleaned(str):
 def _clean_text(text: str) -> Cleaned:
     found = redact_text(text)
     # Once more: a value that is hidden can show that the text after it is a value too (api_key=""abc").
-    return Cleaned(found if found == text else redact_text(found))
+    return Cleaned(_hide_authorization(found if found == text else redact_text(found)))
 
 
 class TextCache:
@@ -242,7 +211,7 @@ class _Cleaner:
         start = redact_text(start)
         if len(text) > left:
             marker = TOO_LARGE
-        return truncate(_CUT_SECRET.sub(REDACTED, start) + marker, self.max_length)
+        return truncate(_hide_authorization(_CUT_SECRET.sub(REDACTED, start)) + marker, self.max_length)
 
     def value(self, value: Any, name: Any = None, *, secret: bool = False) -> Any:
         """``secret``: the value is a part of the schema of a credential."""
