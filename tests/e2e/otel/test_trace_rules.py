@@ -205,6 +205,45 @@ def test_a_model_call_without_an_end_is_not_a_broken_trace():
     assert "ran no agent" not in str(_check(spans, answered=False).broken)
 
 
+CODE = {"code": "print(await lookup())", "execution_output": ""}
+GOOD, BAD = (
+    {"code": "", "execution_output": text} for text in ("[4711]", "Error during execution: invalid syntax")
+)
+
+
+@pytest.mark.parametrize(
+    ("events", "at_most"),
+    [
+        ([CODE, BAD, CODE, CODE, GOOD], 2),  # the second run ended with an exception: no event has its output
+        ([CODE, GOOD, CODE, GOOD], 0),
+        ([CODE, GOOD, CODE], 1),  # the last run paused, or ended with an exception
+        ([CODE, CODE, CODE, GOOD], 2),
+        ([GOOD, CODE], 1),  # an output without its code before it hides no other run
+        ([], 0),
+    ],
+)
+def test_a_code_run_without_an_output_may_have_failed(events, at_most, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    import stability_traces
+
+    monkeypatch.setattr(stability_traces, "TURNS", tmp_path / "turns.jsonl")
+    # The question and the answer are CodeAgent events too, with a text as data.
+    sent = [{"event": "CodeAgent", "data": data} for data in (QUESTION, *events, ANSWER)]
+    turn = {"trace_id": "t", "span_id": "caller", "test": "test_it", "class": "Tests", "stack": "crm"}
+    entry = {**turn, "question": QUESTION, "events": [*sent, {"event": "Answer", "data": ANSWER}]}
+    stability_traces.TURNS.write_text(json.dumps(entry) + "\n")
+    ((turn,),) = stability_traces._turns().values()
+
+    spans = _good()
+    del spans["code"]
+    spans["tool"]["parentSpanId"] = "inner"
+    for failed in range(at_most + 2):
+        broken = _check(spans, failed_code=turn.failed_code).broken
+        expected = [f"turn: {failed} code runs are errors, but {at_most} failed"] if failed > at_most else []
+        assert broken == expected
+        spans[f"code{failed}"] = _span(f"code{failed}", "execute_tool execute_code", "inner", **FAILED)
+
+
 def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(Path(__file__).parent))
     import stability_traces

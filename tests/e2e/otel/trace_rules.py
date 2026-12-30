@@ -45,7 +45,7 @@ class Turn:
     agent: str = DEFAULT_NAME  # the name of the agent that was asked
     trace_id: str | None = None  # of the caller; None: the only trace that arrived
     parent: str = ""  # the span of the caller, when that is not exported
-    failed_code: int | None = None  # code runs that reported an error; None: not known
+    failed_code: int | None = None  # code runs that may have failed, an upper bound; None: not known
 
 
 @dataclass

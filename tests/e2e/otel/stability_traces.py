@@ -48,6 +48,20 @@ def start(env_file: str) -> None:
         file.writelines(f"{name}={value}\n" for name, value in env.items())
 
 
+def _failed_code(events: list[dict]) -> int:
+    """At most so many code runs failed. The server sends an event with the code, then one with its output, but none
+    when the run ended with an exception or a pause: so a code run without an output may have failed."""
+    failed, open_run = 0, False
+    for data in events:
+        if output := str(data.get("execution_output") or ""):
+            failed += "error" in output.lower()
+            open_run = False
+        elif data.get("code"):
+            failed += open_run
+            open_run = True
+    return failed + open_run
+
+
 def _turns() -> dict[str, list[Turn]]:
     """Test class -> its turns, as the tests wrote them: one line when a turn starts, one when it ends."""
     found: dict[str, dict] = {}
@@ -67,7 +81,7 @@ def _turns() -> dict[str, list[Turn]]:
             agent=AGENTS[entry["stack"]],
             trace_id=entry["trace_id"],
             parent=entry["span_id"],
-            failed_code=sum("error" in output.lower() for output in outputs),
+            failed_code=_failed_code(code),
         )
         classes.setdefault(entry["class"], []).append(turn)
     return classes
