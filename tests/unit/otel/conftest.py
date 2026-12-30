@@ -22,11 +22,17 @@ OTEL_ON = {
     "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:9",
     "OTEL_EXPORTER_OTLP_TIMEOUT": "1",
 }
-_SCRUBBED_PREFIXES = ("OTEL_", "LANGFUSE_", "DYNACONF_")
+_SCRUBBED_PREFIXES = ("OTEL_", "LANGFUSE_", "DYNACONF_", "CUGA_")
+# The model, its address and its key: CI sets some of them for its real models. CUGA reads most of these, and the
+# client libraries read the rest (OPENAI_API_BASE, GROQ_PROXY).
+_SCRUBBED_PREFIXES += ("OPENAI_", "AZURE_", "GROQ_", "WATSONX_", "WXO_", "RITS_", "OPENROUTER_", "MINIMAX_")
+_SCRUBBED_PREFIXES += ("LITELLM_", "GOOGLE_", "GEMINI_", "ANTHROPIC_", "LLM_")
+_SCRUBBED_PREFIXES += ("OLLAMA_", "MISTRAL_", "TOGETHERAI_", "VOYAGE_", "POLICY_", "STORAGE_", "EVOLVE_")
 _SCRUBBED_NAMES = (
+    "MODEL_NAME",
+    "REASONING_EFFORT",
     "SETTINGS_TOML_PATH",
     "EVAL_CONFIG_TOML_PATH",
-    "CUGA_CONFIGURATIONS_DIR",
     "AGENT_SETTING_CONFIG",
     "ENV_FILE",
     "ENV_FILE_PATH",
