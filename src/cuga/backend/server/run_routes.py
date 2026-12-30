@@ -326,8 +326,11 @@ async def _get_supervisor_once(*, retain: bool = False):
                     _supervisor_active_users[owner_id] = _supervisor_active_users.get(owner_id, 0) + 1
                 return published
 
+        from cuga.backend.hooks.server import refuse_tools_without_hooks
         from cuga.sdk import CugaSupervisor
         from cuga.supervisor_utils.supervisor_config import build_agents_from_stored_subagents
+
+        refuse_tools_without_hooks(supervisor=True)
 
         sub_specs = (sup_cfg.get("supervisor") or {}).get("subAgents") or []
         supervisor = None
