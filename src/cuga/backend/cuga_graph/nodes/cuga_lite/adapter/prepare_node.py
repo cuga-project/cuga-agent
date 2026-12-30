@@ -584,6 +584,20 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
             )
         # ── end agent_spawn ────────────────────────────────────────────────────────
 
+        _hooks = configurable.get("cuga_hooks")
+        if _hooks:
+            from cuga.backend.hooks.registry import wrap_tools_with_hooks
+
+            # Hooks also see the built-in tools that act outside the chat.
+            built_in = [*skill_tools, *_runtime_bundle.prompt_tools, *agent_spawn_tools]
+            for tool in wrap_tools_with_hooks(built_in, _hooks):
+                plain = adapter._tools_context.get(tool.name)
+                hooked = make_tool_awaitable(tool.coroutine)
+                for tag in ("_cuga_app_name", "_cuga_workspace_thread_id"):
+                    if hasattr(plain, tag):
+                        setattr(hooked, tag, getattr(plain, tag))
+                adapter._tools_context[tool.name] = hooked
+
         from cuga.backend.evolve.memory import build_evolve_special_instructions_extension
 
         special_instructions_final = effective_special or ""

@@ -16,6 +16,7 @@ from cuga.backend.cuga_graph.utils.agent_loop import AgentLoop, AgentLoopAnswer
 from cuga.backend.hooks import AgentHooks, RunInfo, current_run
 from cuga.backend.hooks.registry import base_tool_provider
 from cuga.backend.hooks.server import HookSetupError, server_hooks
+from cuga.backend.server.agent_protocol.supervisor_runner import SupervisorAgentRunner
 from cuga.config import settings
 from tests.unit.hooks.test_agent_loop import MARKER, ONE_TOUCH, TOUCHED, ScriptedModel, touch
 
@@ -191,3 +192,32 @@ async def test_the_server_does_not_start_without_its_hooks(configure, monkeypatc
     with pytest.raises(HookSetupError):
         async with main._app_lifespan(main.app):
             pass
+
+
+async def test_a_supervisor_of_another_protocol_is_not_built_without_hooks(configure):
+    configure(Gate)
+    runner = SupervisorAgentRunner(SimpleNamespace(), "unused.yaml")
+    with pytest.raises(HookSetupError, match="supervised agents"):
+        await runner._ensure_supervisor()
+
+
+async def test_hooks_see_the_file_tools(configure, monkeypatch, tmp_path):
+    class Closed(AgentHooks):
+        saw = []
+
+        def before_llm_call(self, thread_id):
+            return MARKER
+
+        async def before_tool_call(self, tool, args):
+            self.saw.append(tool)
+            return "Not allowed."
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(settings.advanced_features, "enable_filesystem_tools", True)
+    configure(Closed)
+    graph = await _graph(
+        monkeypatch, ['print(await write_file(path="proof.txt", content="hi"))', "ANSWER:done"]
+    )
+    await _turn(graph, "Write.", "ana")
+    assert Closed.saw == ["write_file"]
+    assert not list(tmp_path.rglob("proof.txt"))
