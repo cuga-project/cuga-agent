@@ -153,6 +153,7 @@ def adapter(
                 layout=order_desk_terminal.LAYOUT,
                 credentials=credentials,
                 sign_in=TerminalSignIn(),
+                environment=_found_as_here(),
             )
 
     known = (data.CANCEL_ORDER, data.ORDER_STATUS, data.NEW_ORDER)
@@ -213,6 +214,20 @@ async def a_browser(headless: bool = True) -> Tuple[Any, Dict[str, Any]]:
 HOSTED = {"web": "order-desk", "terminal": "order-terminal"}
 
 
+def _found_as_here() -> Dict[str, str]:
+    """The variable through which this process finds the project, where it has one. The terminal desk is a
+    module of the project, and a program is not given the variables of the process that starts it."""
+    return {name: os.environ[name] for name in ("PYTHONPATH",) if name in os.environ}
+
+
+def _names_variables() -> bool:
+    """Whether the terminal kind of the code that runs knows the setting ``variables``. The code of an older
+    commit gives its program every variable of the process, and refuses a setting that it does not know."""
+    from cuga.backend.computer_use.terminal import check
+
+    return not check({"command": ["desk"], "variables": []})
+
+
 def describe(
     root: Path,
     desks: Mapping[str, Any],
@@ -244,6 +259,8 @@ def describe(
                 "layout": json.loads(order_desk_terminal.LAYOUT.model_dump_json()),
                 "sign_in": dict(STORED_AS),
             }
+            if _names_variables():
+                site["variables"] = sorted(_found_as_here())
         if kind in open_early:
             site["open_early"] = True
         if kind in spare_session:

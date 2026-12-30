@@ -81,7 +81,8 @@ For the web the kind's own settings are `start`, `allowed`, `sign_in`, `headless
 `browser`, `quiet_seconds` and `action_seconds`. With `minimized` (and `headless: false`) the browser
 has a window that is minimized as soon as a session's page is made: a site that turns away a browser
 with no window sees one, and the page goes on as one that is shown. For a terminal they are `command`, `layout`, `sign_in`,
-`rows`, `columns`, `start_seconds`, `quiet_seconds`, `react_seconds` and `escape_seconds`. `layout` is the parts of a
+`rows`, `columns`, `start_seconds`, `quiet_seconds`, `react_seconds`, `escape_seconds` and `variables` (the names of the
+variables of the server's process that the program needs: it is given a few that any program needs, and no other). `layout` is the parts of a
 layout, or the word `plain` for a program that nobody described.
 
 ```yaml

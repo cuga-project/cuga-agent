@@ -70,7 +70,7 @@ text, presses the keys of a terminal, and types where the cursor stands. A `layo
 says where the title, the messages and the fields of your application stand, and gives the agent
 fields with names.
 
-Four things to know about a program on a terminal:
+Five things to know about a program on a terminal:
 
 - The agent reads the whole answer to its last action, also the part that has left the screen at
   its top, up to a length. A line that is longer than the screen is wide is read as one line.
@@ -81,6 +81,11 @@ Four things to know about a program on a terminal:
 - After the Escape key the agent waits 1.2 seconds where the program reads the keys of the keypad:
   such a program acts on the key only then. `escape_seconds: 0` in `site.yaml` for a program that
   acts at once.
+- The program is not given the variables of the process that starts it: a server keeps its model
+  keys and the stored values of its applications there. It is given `PATH`, `HOME`, `USER`,
+  `LOGNAME`, `SHELL`, `LANG`, the `LC_` variables, `TZ` and `TMPDIR`, and the variables that
+  `variables: [NAME, ...]` in `site.yaml` names. It runs as the user of that process: with a
+  shell as the program, the agent can do what that user can, one command at a time.
 
 Check the files before you use them. Every problem is told with its file and its place:
 
@@ -116,7 +121,7 @@ installed), and two folders, each a whole path: `uploads`, whose files the agent
 that takes a file, and `downloads`, in which a file that a page gives is kept. With neither, a file
 field cannot be used and a file is not kept, and the agent is told so. The names of the files
 under `uploads` are told to the model: put there what the agent may send, and nothing else. The
-terminal kind adds `command`, `layout`, `sign_in`, `rows` and `columns`.
+terminal kind adds `command`, `layout`, `sign_in`, `rows`, `columns` and `variables`.
 [The design page on files](../design/computer-use-agent/08-terminal-and-files.md) has every setting.
 
 ## What the agent asks before

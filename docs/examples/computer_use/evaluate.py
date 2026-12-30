@@ -137,6 +137,8 @@ async def desk_benches(args: argparse.Namespace, model: Any, close: List[Any]) -
                 layout=order_desk_terminal.LAYOUT,
                 credentials=secret,
                 sign_in=TerminalSignIn(),
+                # The desk is a module of this project: it finds the project as this process does.
+                variables=["PYTHONPATH"],
             )
 
         def holds() -> Dict[str, Any]:

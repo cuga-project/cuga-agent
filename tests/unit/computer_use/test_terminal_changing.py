@@ -179,12 +179,15 @@ def test_the_practice_program_writes_the_time_where_it_stands_and_leaves_the_cur
 
 
 PROGRAM = [sys.executable, "-m", "cuga.backend.computer_use.testing.order_desk_terminal"]
+# The desk is a module of this project, and a program is not given the variables of the process that
+# starts it: where this process finds the project through a variable, the desk is given that one.
+FOUND_AS_HERE = ("PYTHONPATH",)
 CREDENTIALS = {"user": "clerk", "password": "open-sesame"}  # pragma: allowlist secret
 
 
 def terminal(*arguments: str, **options: Any) -> TerminalEnvironment:
     settings = {"layout": LAYOUT, "credentials": CREDENTIALS.__getitem__, "sign_in": SignIn(), **options}
-    return TerminalEnvironment([*PROGRAM, *arguments], **settings)
+    return TerminalEnvironment([*PROGRAM, *arguments], variables=FOUND_AS_HERE, **settings)
 
 
 def typing(observation: Any, name: str, text: str) -> Action:

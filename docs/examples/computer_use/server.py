@@ -135,6 +135,9 @@ def describe(work: Path, address: str, headless: bool) -> None:
             ],
             "layout": json.loads(order_desk_terminal.LAYOUT.model_dump_json()),
             "sign_in": sign_in,
+            # A program is given a few variables of the server and the ones named here. The desk is a module
+            # of this project: where the server finds the project through a variable, the desk needs it too.
+            "variables": ["PYTHONPATH"],
         },
         {key: order_desk_profile.PROFILE[key] for key in ("signatures", "effects")},
         [order_desk_profile.CANCEL_ORDER, order_desk_profile.ORDER_STATUS],

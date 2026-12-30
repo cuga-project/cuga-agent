@@ -795,6 +795,12 @@ class _Box:
     last: int
 
 
+# The variables of this process that every program is given: where it finds programs and its own files,
+# who runs it, its language and its time. A process that operates an application holds its model keys
+# and the application's stored values in its variables, and a program can show its own: with a shell as
+# the program, one command does. No variable for a proxy either: its address can hold a password.
+_GIVEN = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TMPDIR")
+_GIVEN_BY_ITS_BEGINNING = "LC_"  # what the language is used for, one variable for each use
 _EXIT = 0.5  # seconds: how long the system is given to say how a program ended, once its line has gone dead
 CURSOR = "the cursor"  # what the place where the cursor stands is called, wherever it stands
 _ABOVE = 3000  # characters of what has left the screen at its top that a reading tells
@@ -861,6 +867,10 @@ class TerminalEnvironment:
     such a program waits after it to see whether more follows: a second, as a rule. Until then it
     has done nothing, or has only shown that a key is pending. Zero for a program that is known
     to act at once.
+
+    The program is not given the variables of this process: it is given the few that any program
+    needs to run, then the ones that ``variables`` names, where this process has them, and then
+    what ``environment`` holds, a name with its value. It runs as the user of this process.
     """
 
     kind = "terminal"
@@ -880,6 +890,7 @@ class TerminalEnvironment:
         react: float = 0.25,
         escape: float = 1.2,
         environment: Optional[Mapping[str, str]] = None,
+        variables: Sequence[str] = (),
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._command = list(command)
@@ -893,6 +904,7 @@ class TerminalEnvironment:
             start_timeout  # for the first screen: a program takes longer to start than to answer
         )
         self._environment = dict(environment or {})
+        self._variables = tuple(variables)
         self._sleep = sleep
         # What the program is called: the name of its screens where the layout has no row for a title.
         self._name = os.path.basename(self._command[0]) if self._command else ""
@@ -945,7 +957,12 @@ class TerminalEnvironment:
             import termios
         except ImportError as exc:  # a system without pseudo-terminals
             raise EnvironmentFailure("a terminal session needs a system with pseudo-terminals") from exc
-        variables = {**os.environ, "TERM": "xterm", "LINES": str(self._rows), "COLUMNS": str(self._columns)}
+        variables = {
+            name: value
+            for name, value in os.environ.items()
+            if name in _GIVEN or name.startswith(_GIVEN_BY_ITS_BEGINNING) or name in self._variables
+        }
+        variables.update({"TERM": "xterm", "LINES": str(self._rows), "COLUMNS": str(self._columns)})
         variables.update(self._environment)
         fd, program_side = pty.openpty()
         try:
@@ -1570,6 +1587,7 @@ _SETTINGS = (
     "quiet_seconds",
     "react_seconds",
     "escape_seconds",
+    "variables",
 )
 _SECONDS = ("settle_seconds", "start_seconds", "quiet_seconds", "react_seconds")
 
@@ -1608,6 +1626,11 @@ def check(settings: Mapping[str, Any]) -> List[str]:
         given = settings.get(name, 1)
         if isinstance(given, bool) or not isinstance(given, (int, float)) or given <= 0:
             wrong.append(f"{name} has to be a number of seconds above 0")
+    named = settings.get("variables", [])
+    if not isinstance(named, list) or not all(isinstance(name, str) and name for name in named):
+        wrong.append(
+            "variables has to be a list of names: the variables of this process that the program needs"
+        )
     late = settings.get("escape_seconds", 0)
     if isinstance(late, bool) or not isinstance(late, (int, float)) or late < 0:
         wrong.append("escape_seconds has to be a number of seconds, 0 or more")
@@ -1640,10 +1663,17 @@ def source(settings: Mapping[str, Any], credentials: Optional[Callable[[str], st
         if key in settings
     }
     sizes = {name: int(settings[name]) for name in ("rows", "columns") if name in settings}
+    variables = tuple(settings.get("variables") or ())
 
     def make() -> TerminalEnvironment:
         return TerminalEnvironment(
-            settings["command"], layout=layout, credentials=credentials, sign_in=sign_in, **sizes, **options
+            settings["command"],
+            layout=layout,
+            credentials=credentials,
+            sign_in=sign_in,
+            variables=variables,
+            **sizes,
+            **options,
         )
 
     return Source(make=make)

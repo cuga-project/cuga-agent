@@ -727,6 +727,23 @@ def test_a_server_is_told_which_application_it_opens_by_itself(tmp_path):
     assert not shows(apps.SECRETS, written)
 
 
+def test_the_terminal_desk_is_given_the_variable_through_which_the_project_is_found(tmp_path, monkeypatch):
+    """A program is given a few variables of the server and the ones that its site names. The desk is a
+    module of the project: with the code of a folder or of a commit, a variable says where that code is."""
+    desks = {"terminal": SimpleNamespace(command=["order-desk"])}
+
+    def variables(root):
+        apps.describe(root, desks, browser={})
+        site = root / ".cuga" / "environments" / "order-terminal" / "site.yaml"
+        return json.loads(site.read_text())["variables"]
+
+    monkeypatch.setenv("PYTHONPATH", "/the/code/that/is/tried/src")
+    assert variables(tmp_path / "with") == ["PYTHONPATH"]
+    assert apps._found_as_here() == {"PYTHONPATH": "/the/code/that/is/tried/src"}  # noqa: SLF001
+    monkeypatch.delenv("PYTHONPATH")
+    assert variables(tmp_path / "without") == [] and apps._found_as_here() == {}  # noqa: SLF001
+
+
 # ── The scripted model ───────────────────────────────────────────────────────
 
 SCREEN = (

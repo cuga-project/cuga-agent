@@ -61,6 +61,9 @@ CREDENTIALS = {
     "note": "kept-out-of-sight",
 }
 PROGRAM = [sys.executable, "-m", "cuga.backend.computer_use.testing.order_desk_terminal"]
+# The desk is a module of this project, and a program is not given the variables of the process that
+# starts it: where this process finds the project through a variable, the desk is given that one.
+FOUND_AS_HERE = ("PYTHONPATH",)
 
 
 # ── What a character terminal shows ──────────────────────────────────────────
@@ -656,7 +659,7 @@ def test_the_program_types_into_the_current_field_and_moves_between_fields():
 
 def terminal(*arguments: str, **options: Any) -> TerminalEnvironment:
     settings = {"layout": LAYOUT, "credentials": CREDENTIALS.__getitem__, "sign_in": SignIn(), **options}
-    return TerminalEnvironment([*PROGRAM, *arguments], **settings)
+    return TerminalEnvironment([*PROGRAM, *arguments], variables=FOUND_AS_HERE, **settings)
 
 
 def field(observation, name: str):
@@ -1084,6 +1087,7 @@ SITE = {
     "layout": {"field": LAYOUT.field},
     "sign_in": {"user": "DESK_USER", "password": "DESK_PASSWORD"},  # pragma: allowlist secret
     "settle_seconds": 2.0,
+    "variables": list(FOUND_AS_HERE),
 }
 STORED = {"DESK_USER": "clerk", "DESK_PASSWORD": "open-sesame"}  # pragma: allowlist secret
 
@@ -1396,6 +1400,60 @@ def test_a_site_names_the_plain_layout_and_a_layout_with_a_code_needs_a_title_ro
     assert terminal.check({"command": ["x"], "layout": "simple"}) != []
     with pytest.raises(ValueError, match="there is no title row"):
         Layout(title_row=None)
+
+
+# Says which of the variables that it is asked about it was given, and how each begins.
+SAYS_ITS_VARIABLES = """
+import os, sys
+for name in sys.argv[1:]:
+    print(name + "=" + os.environ.get(name, "(not given)")[:30])
+input()
+"""
+
+
+@needs_a_terminal
+async def test_a_program_is_given_a_few_variables_of_the_process_and_the_ones_that_were_named(monkeypatch):
+    """A process that operates an application holds its model keys and the application's stored values in
+    its variables, and a program can show its own: with a shell as the program, one command does. So a
+    program is given what any program needs to run, what its site names, and what code gives it."""
+    monkeypatch.setenv("KEY_OF_THE_SERVER", "kept-by-the-server")
+    proxy = "http://somebody:word@proxy.invalid:3128"  # pragma: allowlist secret
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    monkeypatch.setenv("NAMED_BY_THE_SITE", "passed-on")
+    monkeypatch.setenv("LC_TIME", "C")
+    monkeypatch.delenv("NAMED_AND_NOT_SET", raising=False)
+    asked = ["KEY_OF_THE_SERVER", "HTTPS_PROXY", "NAMED_BY_THE_SITE", "NAMED_AND_NOT_SET", "GIVEN_IN_CODE"]
+    asked += ["PATH", "LC_TIME", "TERM", "COLUMNS"]
+    environment = TerminalEnvironment(
+        [sys.executable, "-c", SAYS_ITS_VARIABLES, *asked],
+        layout=Layout.plain(),
+        variables=["NAMED_BY_THE_SITE", "NAMED_AND_NOT_SET"],
+        environment={"GIVEN_IN_CODE": "from-code"},
+    )
+    first = await environment.open()
+    await environment.close()
+    said = dict(line.split("=", 1) for line in first.body.splitlines() if "=" in line)
+
+    assert said["KEY_OF_THE_SERVER"] == "(not given)", "a variable that nobody named stays with the process"
+    assert said["HTTPS_PROXY"] == "(not given)", "the address of a proxy can hold a password"
+    assert (said["NAMED_BY_THE_SITE"], said["NAMED_AND_NOT_SET"]) == ("passed-on", "(not given)")
+    assert said["GIVEN_IN_CODE"] == "from-code"
+    assert said["PATH"] != "(not given)" and said["LC_TIME"] == "C", "what any program needs to run"
+    assert (said["TERM"], said["COLUMNS"]) == ("xterm", "80")
+
+
+def test_a_site_names_the_variables_that_its_program_needs():
+    from cuga.backend.computer_use import terminal
+
+    site = {"command": [sys.executable, "-c", "pass"], "layout": "plain"}
+    assert terminal.check({**site, "variables": ["ORACLE_HOME", "NLS_LANG"]}) == []
+    made = terminal.source({**site, "variables": ["ORACLE_HOME", "NLS_LANG"]}).make()
+    assert made._variables == ("ORACLE_HOME", "NLS_LANG")  # noqa: SLF001
+    assert terminal.source(site).make()._variables == ()  # noqa: SLF001
+    for not_names in ("ORACLE_HOME", {"ORACLE_HOME": "/opt/oracle"}, ["ORACLE_HOME", ""], [7]):
+        assert terminal.check({**site, "variables": not_names}) == [
+            "variables has to be a list of names: the variables of this process that the program needs"
+        ], not_names
 
 
 # Draws a form with two fields side by side, as a form of an older application does, and types into them.

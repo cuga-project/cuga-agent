@@ -489,6 +489,9 @@ async def desk_on_a_terminal(args: Any, show: Show) -> Stage:
             layout=order_desk_terminal.LAYOUT,
             credentials=CREDENTIALS.__getitem__,
             sign_in=TerminalSignIn(),
+            # The desk is a module of this project, and a program is not given the variables of the process
+            # that starts it: where this process finds the project through a variable, the desk needs it.
+            variables=["PYTHONPATH"],
         )
         made.append(environment)
         return Watched(environment, show, as_on_a_terminal)
