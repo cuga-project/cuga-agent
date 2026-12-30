@@ -139,6 +139,91 @@ def _in_json(value):
     return json.dumps({"body": json.dumps(value)})
 
 
+def _as_text(value):
+    return value["request"]
+
+
+@pytest.mark.parametrize("write", [_as_text, json.dumps, repr, _in_json])
+@pytest.mark.parametrize("name", ["Authorization", "proxy-authorization"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "ApiKey SECRET",
+        "Api-Key  SECRET",
+        "Key SECRET12:x",
+        "OAuth SECRET12",
+        "Negotiate SECRET12==",
+        'Token token="SECRET", email="a@b"',
+        'Bearer token="SECRET"',
+        'Digest username="bob", realm="a, b", uri="/x?token=1", nc=1, response="SECRET"',
+        'Digest username="bob",\n    realm="r",\r\n    response="SECRET"',
+        'Digest username="o\'brien", response="SECRET"',
+        'Digest username="D\\\\rob", response="SECRET"',
+        'OAuth oauth_token="SECRET", oauth_signature="SECRET="',
+        "AWS4-HMAC-SHA256 Credential=SECRET/s3, SignedHeaders=host;date, Signature=SECRET",
+    ],
+)
+def test_the_whole_value_of_an_authorization_header(write, name, value):
+    for end in ("", "\nHost: h", "\r\nHost: h"):
+        hidden = redact_text(write({"request": f"GET /\n{name}: {value}{end}", "q": 1}))
+        assert hidden == write({"request": f"GET /\n{name}: ***{end}", "q": 1})
+        assert redact_text(hidden) == hidden
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("curl -H 'Authorization: ApiKey SECRET' https://h", "curl -H 'Authorization: ***' https://h"),
+        ("Authorization: ApiKey SECRET12, q=1", "Authorization: ***, q=1"),
+        ('Authorization: Digest a="b", response="SECRET" -> 401', "Authorization: *** -> 401"),
+        ('Authorization: Digest a="b", response="SECRET', "Authorization: ***"),  # cut
+        # The next credential keeps its name: else its value would stay.
+        ("Authorization: ApiKey token: SECRET", "Authorization: *** token: ***"),
+        ('Authorization: ApiKey [password="SECRET"', 'Authorization: *** [password="***"'),
+        (
+            'Authorization: Digest a=\\"password="SECRET"',
+            'Authorization: *** a=\\"password="***"',
+        ),
+        ("Authorization: ApiKey x=\nBearer SECRET", "Authorization: *** x=\nBearer ***"),
+        # Prose and logs: only the first word goes, as after any other name.
+        ("Authorization: ApiKey is sent in a header", "Authorization: *** is sent in a header"),
+        ("Authorization: key points\nof it", "Authorization: *** points\nof it"),
+        ("authorization: OAuth 2.0 is required", "authorization: *** 2.0 is required"),
+        ("Authorization: Negotiate it by 2026-12-30", "Authorization: *** it by 2026-12-30"),
+        ("authorization: digest user=bob status=200", "authorization: *** user=bob status=200"),
+        ("authorization: ok user=bob", "authorization: *** user=bob"),
+    ],
+)
+def test_the_text_after_an_authorization_header(text, expected):
+    assert redact_text(text) == expected
+    assert redact_text(expected) == expected
+
+
+def test_random_authorization_headers_raise_no_error():
+    # A group with a back-reference in a possessive repeat makes ``re`` raise SystemError for a few of these texts.
+    import random
+
+    pieces = [
+        'a="b"',
+        'x=\\"b\\"',
+        'x=\\\\\\"b\\\\\\"',
+        "n=1",
+        'q="',
+        'q=\\"',
+        '"',
+        '\\"',
+        "\\",
+        "'",
+        "}",
+        ", ",
+        ",\n  ",
+    ]
+    pieces += ["\\n", "\n", " ", "token: ", "Bearer ", "Authorization: ", "ApiKey ", "Digest ", "{", ":"]
+    chosen = random.Random(4711)
+    for _ in range(20_000):
+        redact_text("Authorization: Digest " + "".join(chosen.choices(pieces, k=chosen.randint(1, 12))))
+
+
 @pytest.mark.parametrize("write", [json.dumps, repr, _in_json])
 @pytest.mark.parametrize("header", ["Cookie: a=1", 'Cookie: a="1"; b=2', "Set-Cookie: a=1; Path=/"])
 def test_a_credential_in_the_field_after_a_cookie(write, header):
@@ -310,11 +395,25 @@ def test_long_text_is_redacted_in_linear_time():
         "api_key:\n" + "a" * 60,
         "cookie: '",
         "cookie:\\",
+        "Authorization: ",
+        "Authorization: ApiKey x",
+        "Authorization: ApiKey token: ",
+        'Authorization: Digest a="b", ',
+        'a="b", ',
+        'a=\\"b\\", ',
+        " ",
     )
     parts += ('credentials:{', 'credentials:{"a":', "secret:[", "secret:{'")
     # Four times the text takes about 4 times as long, 16 times when the work is quadratic.
     for part in parts:
-        for start in ("", 'password=\\"', "credentials={"):
+        for start in (
+            "",
+            'password=\\"',
+            "credentials={",
+            "Authorization: ApiKey ",
+            "Authorization: Digest ",
+            'Authorization: Digest a=\\"',
+        ):
             short, long = (seconds(start + part * count) for count in (1_000, 4_000))
             assert long < 9 * short + 0.02, (start, part, short, long)
 
@@ -351,6 +450,29 @@ def test_a_parameter_named_password_keeps_its_schema():
     expected = [{"name": "login", "parameters": {"properties": properties, "password": "***"}}]
     assert clean(tools, schemas=True) == expected
     assert "SECRET" not in str(clean(tools))
+
+
+def test_the_schema_of_a_credential_shows_no_value_at_any_depth():
+    def tools(**value):
+        leaf = {"type": "string", **value}
+        credentials = {
+            "type": "object",
+            # Parameters can have the names of keywords. These are no values.
+            "properties": {"default": leaf, "properties": leaf, "password": leaf, "pin": {"items": leaf}},
+        }
+        properties = {
+            "password": {"description": "d", "anyOf": [leaf, {"type": "null"}], **value},
+            "api_key": {"allOf": [{"anyOf": [leaf]}]},
+            "credentials": credentials,
+            "q": {"anyOf": [{"type": "string", "default": "x", "enum": ["x"]}]},
+        }
+        return [{"name": "login", "parameters": {"properties": properties}}]
+
+    for word in ("default", "example", "const"):
+        cleaned = clean(tools(**{word: "SECRET"}), schemas=True)
+        assert cleaned == tools() == clean_again(cleaned, schemas=True)
+    for word in ("examples", "enum"):
+        assert clean(tools(**{word: ["SECRET"]}), schemas=True) == tools()
 
 
 def test_pydantic_fields_that_are_excluded_stay_out():

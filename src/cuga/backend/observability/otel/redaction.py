@@ -23,6 +23,8 @@ _VALUE_WORK = 10
 _LEAST_WORK = 500  # less is not worth a message
 _LEAST_TO_CACHE = 200  # characters
 _SCHEMA_VALUES = ("default", "examples", "example", "enum", "const")
+# Below these keywords of a schema, the keys are names that its author chose.
+_SCHEMA_NAMES = ("properties", "patternProperties", "dependentSchemas", "$defs", "definitions")
 _INT64 = 2**63
 
 # A name that ends with one of these is a credential: api_key, openai_api_key, X-API-Key, dbPassword.
@@ -88,6 +90,42 @@ _COOKIE = re.compile(
     + r"((?:set-)?cookie[ \t]*:[ \t]*)(?:(?!\\[rn]|(?<!\\)\\*+[\"'][ \t]*(?:[}\]]|,\s*\\*[\"']|\Z))[^\r\n])+",
     re.IGNORECASE,
 )
+# An ``Authorization:`` header with more than one word after it. Only with a scheme that is known: after any other
+# word the text can be prose. Parameters (``Digest username="bob", response="..."``) go up to the last one, also on
+# folded lines. A quoted one needs its closing quote, or the end of the text around it, and holds no
+# other header or object: else the quote or the bracket would pair with one of the next credential.
+_CUT = r"""(?=["'][ \t]*(?:[,:}\])]|\Z)|\Z)"""
+_CLOSED = r"""(?=[\s,;&)}\]]|\\+[rn]|\\*["'](?:[\s,;:)}\]]|\Z)|\Z)"""
+_NO_HEADER = r"""(?!:\s|[:=]\s*[\[{])"""
+
+
+def _escaped(slashes: int) -> str:
+    """A quoted text inside JSON. No group with a back-reference: in a possessive repeat, ``re`` can raise SystemError."""
+    q = rf"\\{{{slashes}}}"
+    return (
+        rf"""{q}"(?:(?!{q}["rn]){_NO_HEADER}(?:[^"\\\r\n]|\\++(?:[^\\\r\n]|\Z)))*+(?:{q}"{_CLOSED}|{_CUT})"""
+    )
+
+
+_PARAMETER = (
+    r"""[\w.\-]{1,60}[ \t]*=(?!=)[ \t]*(?:"""
+    rf""""(?![ \t]*[,}}\]])(?:{_NO_HEADER}[^"'\\\r\n]|\\[^\r\nrn]|'(?![ \t]*[,:}}\])]))*+(?:"{_CLOSED}|{_CUT})"""
+    # As deep as JSON in JSON in JSON.
+    rf"""|{_escaped(1)}|{_escaped(3)}|{_escaped(7)}|(?![^\s,"'\\]*Bearer\b)[^\s,"'\\]++)"""
+)
+_WORD = r"""(?=[\w+/$])(?![^\s"'\\]*Bearer\b)[^\s"'\\,;)}\]]++(?<!:)(?!\s*Bearer\b)"""
+_AUTHORIZATION = re.compile(
+    rf"""{_START}((?:proxy-)?authorization\\*["']?[ \t]*:[ \t]*)(?:"""
+    r"""(?:AWS4-[A-Z0-9\-]{1,40}|(?:Digest|OAuth|Hawk|Signature|Bearer|Token|ApiKey)(?=[ \t]+[\w.\-]{1,60}=\\*"))[ \t]+"""
+    rf"""{_PARAMETER}(?:[ \t]*,[ \t]*(?:(?:\r?\n|(?:\\+r)?\\+n)[ \t]+)?{_PARAMETER})*+"""
+    # One word: the last of the header, or one that looks like a credential.
+    rf"""|(?:Api-?Key|SSWS|GenieKey)[ \t]+{_WORD}(?=[ \t]*(?:[\r\n"'\\]|\Z))(?:(?=[ \t])|{_CLOSED})"""
+    r"""|(?:Api-?Key|SSWS|GenieKey|OAuth|Key|Negotiate|NTLM|DPoP|Splunk)[ \t]+(?=[^\s"'\\,;)}\]]*\d)"""
+    rf"""(?=[^\s"'\\,;)}}\]]{{8}}){_WORD}{_CLOSED})""",
+    re.IGNORECASE,
+)
+_NAME_IN_TEXT = re.compile(rf"""{_START}{_NAME}\\*["']?\s*[:=]""", re.IGNORECASE)
+_NAME_GOES_ON = re.compile(r"""[\w\-]*\\*["']?\s*[:=]""")
 _BEARER = re.compile(
     r"(?:\b|(?<=\\[ntr]))(Bearer\s+)(?=[A-Za-z0-9._~+/=\-]*\d)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE
 )
@@ -118,10 +156,21 @@ def _hide_value(match: re.Match[str]) -> str:
     return match["name"] + (f"{quote[0]}{REDACTED}{quote[0]}" if closed else REDACTED)
 
 
+def _hide_authorization(match: re.Match[str]) -> str:
+    # The end can be the name of the next credential: "ApiKey token: x". Without the name, its value would stay.
+    text, end = match.string, match.end()
+    if text[end - 1] in ":=" or _NAME_GOES_ON.match(text, end, end + 80):
+        for name in _NAME_IN_TEXT.finditer(text, max(match.start(), end - 130), end + 80):
+            if name.start() < end <= name.end():
+                return match[0]
+    return match[1] + REDACTED
+
+
 def redact_text(text: str) -> str:
     # Named values last: they also cover a value that the others changed.
     text = _URL_LOGIN.sub(REDACTED, text)
     text = _COOKIE.sub(rf"\g<1>{REDACTED}", text)
+    text = _AUTHORIZATION.sub(_hide_authorization, text)
     text = _BEARER.sub(rf"\g<1>{REDACTED}", text)
     text = _BEARER_HEADER.sub(rf"\g<1>{REDACTED}", text)
     if "=) -> " in text:
@@ -195,7 +244,8 @@ class _Cleaner:
             marker = TOO_LARGE
         return truncate(_CUT_SECRET.sub(REDACTED, start) + marker, self.max_length)
 
-    def value(self, value: Any, name: Any = None) -> Any:
+    def value(self, value: Any, name: Any = None, *, secret: bool = False) -> Any:
+        """``secret``: the value is a part of the schema of a credential."""
         self.left -= _VALUE_WORK
         if self.left <= 0:
             return TOO_LARGE
@@ -215,35 +265,43 @@ class _Cleaner:
             return "..."
         self.parents.add(id(value))
         try:
-            return self._items(value, name) if isinstance(value, Mapping) else self._list(value)
+            return (
+                self._items(value, name, secret) if isinstance(value, Mapping) else self._list(value, secret)
+            )
         finally:
             self.parents.discard(id(value))
 
-    def _list(self, values: Any) -> list[Any]:
+    def _list(self, values: Any, secret: bool) -> list[Any]:
         found = []
         for value in values:
             if self.left <= 0:
                 found.append(TOO_LARGE)
                 break
-            found.append(self.value(value))
+            found.append(self.value(value, secret=secret))
         return found
 
-    def _items(self, items: Mapping[Any, Any], name: Any) -> dict[str, Any]:
+    def _items(self, items: Mapping[Any, Any], name: Any, secret: bool) -> dict[str, Any]:
         found = {}
+        names = name in _SCHEMA_NAMES
         for key, item in items.items():
             if self.left <= 0:
                 found.setdefault(TOO_LARGE, TOO_LARGE)
                 break
+            if secret and not names and key in _SCHEMA_VALUES:
+                continue
             label = self.text(str(key))  # before the value, which can use up the rest
+            below = secret
             if is_credential_name(key) and item is not None and not isinstance(item, bool):
                 if self.schemas and name == "properties" and isinstance(item, Mapping):
-                    # The description of a parameter, not its value. An example or a default could be a real one.
-                    item = {k: v for k, v in item.items() if k not in _SCHEMA_VALUES}
+                    # The description of a parameter, not its value. An example or a default could be a real one,
+                    # at any depth.
+                    below = True
                 else:
                     self.left -= _VALUE_WORK
                     found[label] = REDACTED
                     continue
-            found[label] = self.value(item, key)
+            # A parameter can have the name of a keyword, such as "properties".
+            found[label] = self.value(item, None if secret and names else key, secret=below)
         return found
 
 
