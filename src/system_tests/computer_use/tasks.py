@@ -65,7 +65,7 @@ class Task(BaseModel):
     the run: ``cancelled`` gives each order that has to be cancelled, with words that its recorded reason
     has to hold, and ``created`` each new order. ``values`` is what a procedure has to have read from the
     screen, which only a run through the SDK can be asked. ``most_calls`` and ``seconds`` are the budget:
-    a run that goes over it is done, and not as it should be. Through the SDK no run gets more than twice
+    a run that goes over it is done, and not as it should be. Through the SDK a run has the steps of twice
     ``most_calls``. Through the chat page the limit is the server's own, one for all its conversations.
 
     With ``open_early`` the loop that runs the agent opens the session, and the model has no tool to look:

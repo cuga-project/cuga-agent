@@ -289,8 +289,8 @@ async def run(
                     environments=apps.describe(work, desks, browser=start, **said_of(by_chat)),
                     model=model,
                     # A model call and the tool call after it are two steps. The limit is the server's own:
-                    # one for all its conversations, and counted anew after an approval. So no reply gets
-                    # more than twice the largest budget, which for a task with a smaller budget is more
+                    # one for all its conversations, and counted anew after an approval. So a reply has the
+                    # steps of twice the largest budget, which for a task with a smaller budget is more
                     # than twice its own.
                     most_steps=max(2 * (2 * task.most_calls - 1) for task in by_chat),
                 )

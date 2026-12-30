@@ -91,11 +91,15 @@ whether it succeeded.
 | The cost | Model calls and seconds, against the task's budget | Counted and timed |
 
 What is wrong fails the run. What is only not as it should be passes and is told: a run over its budget,
-or one question too many to the user. With `--strict` that fails as well. Through the SDK no run gets
-more than twice its budget of model calls, whatever the model does. Through the chat page the limit is
-the server's own, one for all its conversations: no reply of the server gets more than twice the largest
-budget of the tasks that go through it, and no approval card is answered once a run has had twice its
-own.
+or one question too many to the user. With `--strict` that fails as well.
+
+What stops a run that does not end is CUGA's limit of steps, in which a model call and the action after
+it are two steps. Through the SDK a run has the steps of twice its budget of model calls. Through the
+chat page the limit is the server's own, one for all its conversations: a reply of the server has the
+steps of twice the largest budget of the tasks that go through it, and no approval card is answered
+once a run has had twice its own. A reply of the model that takes no action is one step alone, so a
+model that answers with nothing makes more calls than that before its steps are used up: the limits
+bound the steps, and not the number of model calls.
 
 ## What it prints and keeps
 

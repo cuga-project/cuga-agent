@@ -640,7 +640,9 @@ async def run(args: Any, model: Any = None, terminal: Optional[TextIO] = None) -
                 # after it. What comes at a step over the limit is thrown away, an answer too. So each time
                 # the run is handed what is left, and the last model call that is left is the last step
                 # within the limit. A run that goes on after an approval has counted two steps before its
-                # next model call: the approval, and the tool call that waited for it.
+                # next model call: the approval, and the tool call that waited for it. A reply that
+                # takes no action is one step alone, so a run with such replies makes more calls than
+                # the limit names: it is a limit of steps, and CUGA has no other.
                 left = args.most_calls - show.model_calls
                 return {"configurable": {"cuga_lite_max_steps": max(1, 2 * left - 1 + (2 if goes_on else 0))}}
 

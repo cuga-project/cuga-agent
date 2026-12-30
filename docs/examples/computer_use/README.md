@@ -66,7 +66,7 @@ Add `--picture-scale 1.5` and the model is sent each picture 1.5 times larger th
 
 The context has to hold the model's own instructions and three pictures: 6,500 tokens in the longest request that was seen, and 10,500 with pictures 1.5 times larger. A program that serves with a context of 4,096 cuts them. On a laptop with an M1 Max and 64 GB of memory this run took 112 seconds: 8 model calls, 6 actions, 1 approval, and the order was cancelled. [The design page](../../design/computer-use-agent/16-a-model-made-for-computer-use.md) says what the model did on thirteen tasks.
 
-A task ends after 40 model calls whatever the model does; `--most-calls N` changes that. With a model, the last line of a task also gives the tokens that the service reported.
+A task ends after 40 model calls that each take an action; `--most-calls N` changes that. The limit is kept as CUGA's limit of steps, in which a reply that takes no action counts half: a model that answers with nothing can make more calls before the task ends. With a model, the last line of a task also gives the tokens that the service reported.
 
 Starting takes 7 to 9 seconds, and the example says so in its first lines. Only the first task pays for it. With a model, the example asks for another task when one is done, and `--task` can be given more than once:
 

@@ -108,7 +108,7 @@ async def _one(
     thread = f"{task.name}-{uuid.uuid4().hex[:8]}"
     asked_as = worded(task, variant)
     config = {"configurable": {"thread_id": thread}}
-    most = 2 * task.most_calls  # no run gets more than twice its budget, whatever the model does
+    most = 2 * task.most_calls  # a run has the steps of twice its budget: see the README on what that bounds
 
     def limit(*, goes_on: bool = False) -> Dict[str, Any]:
         # CUGA counts steps, and anew each time a run starts or goes on. A model call is a step, and so is

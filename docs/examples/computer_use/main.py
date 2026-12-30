@@ -79,7 +79,7 @@ def options(argv: Optional[List[str]] = None) -> argparse.Namespace:
         type=int,
         default=40,
         metavar="N",
-        help="the most model calls in one run, whatever the model does (default: 40)",
+        help="the limit of one run, in model calls that each take an action (default: 40)",
     )
     model = parser.add_argument_group("the model (without one, a stand-in follows a fixed plan)")
     model.add_argument("--real-model", action="store_true", help="the model that CUGA is configured with")
