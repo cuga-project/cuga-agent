@@ -295,7 +295,14 @@ def shared_out(held: Sequence[str], room: int, *, least: int = 500) -> List[str]
     return [shortened(line, size) for line, size in zip(shown, given)]
 
 
-def what_the_screen_holds(observation: Observation, *, says: int = 100, entered: int = 160) -> str:
+# Characters of the line before a terminal's cursor that a reading tells: a line is as long as a program
+# makes it. A request shows as many, so that what a terminal tells of a long line is not cut a second time.
+AT_THE_CURSOR = 200
+
+
+def what_the_screen_holds(
+    observation: Observation, *, says: int = 100, entered: int = 160, at_cursor: int = AT_THE_CURSOR
+) -> str:
     """One or two sentences for a person who is asked to approve an action on this screen.
 
     They say what the screen's own text begins with and what is filled in to its
@@ -305,6 +312,10 @@ def what_the_screen_holds(observation: Observation, *, says: int = 100, entered:
     a part of it. A field whose value the environment hides contributes nothing.
     Empty when the screen has none of these. A line that changes by itself is not
     quoted: by the time the person has read it, it says something else.
+
+    What is sent and does not fit is told by how it begins and how it ends, with the
+    number of characters between them: a person who agrees knows how much of it they
+    were not shown.
     """
     parts: List[str] = []
     rewritten = {line.strip() for line in observation.changing}
@@ -323,10 +334,8 @@ def what_the_screen_holds(observation: Observation, *, says: int = 100, entered:
     typed_into = [e for e in observation.elements if e.editable and e.value]
     filled = ", ".join(f"{e.name}={e.value}" for e in typed_into if e.role != "cursor")
     if filled:
-        cut = filled if len(filled) <= entered else filled[: entered - 3].rstrip() + "..."
-        parts.append(f"Filled in: {cut}.")
+        parts.append(f"Filled in: {shortened(filled, entered)}.")
     before = next((e.value for e in typed_into if e.role == "cursor"), "")
     if before and before not in rewritten:
-        cut = before if len(before) <= entered else before[: entered - 3].rstrip() + "..."
-        parts.append(f'Before the cursor: "{cut}".')
+        parts.append(f'Before the cursor: "{shortened(before, at_cursor)}".')
     return " ".join(parts)

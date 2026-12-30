@@ -2104,7 +2104,7 @@ async def test_a_line_that_was_typed_at_the_foot_of_the_screen_is_held_whole_tho
     assert typed.body.splitlines() == ["ready", "> " + command + ");"]
     held = typed.elements[-1].value
     assert held.startswith("> update orders set status = 'cancelled' where number in (1100, 1101")
-    assert held.endswith("1158, 1159);") and " ... " in held
+    assert held.endswith("1158, 1159);") and " more characters ...] " in held
 
 
 @needs_a_terminal
@@ -2120,8 +2120,13 @@ async def test_what_the_cursor_holds_is_told_whole_up_to_a_length_and_then_with_
 
     held = typed.elements[-1].value
     assert held.startswith("> delete from orders where xxx") and held.endswith("xxx and status = 'open'")
-    assert len(held) <= 200 and " ... " in held, (
-        "how it begins and how it ends, which is what a person looks at"
+    assert len(held) <= 200 and " [... " in held and " more characters ...] " in held, (
+        "how it begins and how it ends, which is what a person looks at, and how much stands between"
+    )
+    start, _, rest = held.partition(" [... ")
+    count, _, end = rest.partition(" more characters ...] ")
+    assert len(start) + int(count) + len(end) == len(
+        "> delete from orders where " + "x" * 300 + " and status = 'open'"
     )
     assert (
         typed.body.splitlines()[-1].endswith("x and status = 'open'")

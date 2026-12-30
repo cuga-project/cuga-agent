@@ -34,7 +34,7 @@ from .journal import (
 from .model import ActionSpec, Effect, Observation
 from .procedure import ParamError, Procedure, Step, build_action
 from .profile import LocatorError, Profile
-from .render import what_the_screen_holds
+from .render import shortened, what_the_screen_holds
 from .sessions import NotTriedAgain, Session, SessionKey, SessionRegistry, as_opened
 
 
@@ -891,7 +891,7 @@ class Executor:
             again += f"{found}, so this step asks before it changes anything. "
         # What the procedure read on its way is what the person is about to agree to: a total, a name.
         read = ", ".join(f"{k}={v}" for k, v in record.values.items())
-        read = f"Read so far: {read if len(read) <= 200 else read[:197].rstrip() + '...'}. " if read else ""
+        read = f"Read so far: {shortened(read, 200)}. " if read else ""
         request = ApprovalRequest(
             id=self._new_id(),
             run=record.run,

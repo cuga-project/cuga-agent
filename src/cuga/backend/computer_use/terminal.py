@@ -82,6 +82,7 @@ from .model import (
     content_digest,
     make_observation,
 )
+from .render import AT_THE_CURSOR, shortened
 
 _LOG = logging.getLogger("cuga.computer_use")
 
@@ -804,15 +805,14 @@ _GIVEN_BY_ITS_BEGINNING = "LC_"  # what the language is used for, one variable f
 _EXIT = 0.5  # seconds: how long the system is given to say how a program ended, once its line has gone dead
 CURSOR = "the cursor"  # what the place where the cursor stands is called, wherever it stands
 _ABOVE = 3000  # characters of what has left the screen at its top that a reading tells
-_HELD = 200  # characters of what stands before the cursor: a line is as long as a program makes it
+_HELD = AT_THE_CURSOR  # characters of what stands before the cursor: a line is as long as a program makes it
 
 
 def _held(before: str) -> str:
     """What stands before the cursor in its line, whole up to a length. A longer line is told by how it
-    begins and how it ends: of a command, those are the parts that say what it does and to what."""
-    if len(before) <= _HELD:
-        return before
-    return before[: _HELD - 60].rstrip() + " ... " + before[-50:].lstrip()
+    begins and how it ends, with the number of characters between them: of a command, the two ends are
+    the parts that say what it does and to what, and the number says how much of it is not shown."""
+    return shortened(before, _HELD)
 
 
 def _signal(status: int) -> str:

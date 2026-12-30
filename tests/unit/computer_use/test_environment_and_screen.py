@@ -18,7 +18,7 @@ from cuga.backend.computer_use import (
     render,
 )
 from cuga.backend.computer_use.model import content_digest
-from cuga.backend.computer_use.render import what_the_screen_holds
+from cuga.backend.computer_use.render import shortened, what_the_screen_holds
 from cuga.backend.computer_use.testing.contract import ContractViolation, check_environment, check_stall
 from cuga.backend.computer_use.testing.order_desk import OrderDesk
 from cuga.backend.computer_use.testing.text_screen import InMemoryTextScreen
@@ -364,7 +364,7 @@ def test_what_a_person_is_told_about_the_screen_they_approve_an_action_on():
         changing=["Time 12:00:05"],
     )
     assert what_the_screen_holds(clock) == "", "a line that will read otherwise is not what was agreed to"
-    command = "delete from orders where " + "x" * 200
+    command = "delete from orders where " + "x" * 200 + " and status = 'open'"
     endless = make_observation(
         version=1,
         stable=True,
@@ -372,9 +372,33 @@ def test_what_a_person_is_told_about_the_screen_they_approve_an_action_on():
         address="a",
         elements=[Element("e1", "cursor", "the cursor", command, editable=True)],
     )
-    assert what_the_screen_holds(endless) == f'Before the cursor: "{command[:157]}...".'
+    # What a key or a click sends is told by how it begins and how it ends, with the number of characters
+    # between them: a person who agrees to it knows how much of it they were not shown.
+    sent = what_the_screen_holds(endless).removeprefix('Before the cursor: "').removesuffix('".')
+    assert sent.startswith("delete from orders where xxx") and sent.endswith("xxx and status = 'open'")
+    assert len(sent) <= 200 and _all_of_it(sent) == len(command)
+    at_a_terminal = make_observation(
+        version=1,
+        stable=True,
+        title="t",
+        address="a",
+        elements=[Element("e1", "cursor", "the cursor", shortened(command * 3, 200), editable=True)],
+    )
+    assert shortened(command * 3, 200) in what_the_screen_holds(at_a_terminal), (
+        "what a terminal tells of a long line is not cut a second time: its number would be wrong"
+    )
     said, filled = what_the_screen_holds(long).split(" Filled in: ")
-    assert said == "The screen says: " + "y" * 97 + "..." and len(filled) == 161 and filled.endswith("....")
+    assert said == "The screen says: " + "y" * 97 + "..."
+    assert filled.startswith("Field 1=xxx") and filled.endswith("xxx.") and len(filled) <= 161
+    assert filled == shortened(", ".join(f"Field {i}=" + "x" * 30 for i in range(1, 9)), 160) + "."
+    assert " [... " in filled and " more characters ...] " in filled
+
+
+def _all_of_it(shown: str) -> int:
+    """How long a text was, from what a person is shown of it: the two ends and the number between them."""
+    start, _, rest = shown.partition(" [... ")
+    count, _, end = rest.partition(" more characters ...] ")
+    return len(start) + int(count) + len(end)
 
 
 # ── The order desk ───────────────────────────────────────────────────────────

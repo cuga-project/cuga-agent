@@ -1106,6 +1106,22 @@ async def test_the_person_who_is_asked_is_told_what_the_procedure_has_read_so_fa
     )
 
 
+async def test_what_a_procedure_has_read_is_never_cut_where_nobody_sees_it(desk_factory):
+    """A value is as long as the application makes it. What does not fit is told by its two ends and the
+    number of characters between them: the person who agrees knows how much they were not shown."""
+    steps = [dict(step) for step in desk_data.CANCEL_ORDER["steps"]]
+    steps[3]["capture"] = {"customer": {"element": {"role": "field", "name": "Customer"}}}
+    desk = desk_factory(rules=GateRules())
+    desk.app.orders["1182"].customer = "Dana " + "x" * 300 + " Levi"
+
+    asked = await desk.start(changed(desk_data.CANCEL_ORDER, steps=steps))
+
+    assert asked.status is Status.APPROVAL_NEEDED
+    read = asked.request.summary.partition("Read so far: ")[2].partition(". It may change")[0]
+    assert read.startswith("customer=Dana xxx") and read.endswith("xxx Levi") and len(read) <= 200
+    assert " [... " in read and " more characters ...] " in read
+
+
 async def another_order_shows_at_the_confirmation(desk):
     """The application ends up at the confirmation of another order than the one the procedure was started
     for, whatever the reason. Here the test makes it so, just before the last field is typed into."""
