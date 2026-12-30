@@ -15,6 +15,7 @@ from cuga.backend.activity_tracker.tracker import ActivityTracker
 from cuga.backend.cuga_graph.utils.nodes_names import NodeNames, ActionIds
 from langchain_core.messages import HumanMessage
 from cuga.backend.llm.utils.helpers import load_one_prompt
+from cuga.backend.observability.otel.hooks import agent_said
 from cuga.config import get_service_instance_id, settings
 from cuga.backend.cuga_graph.policy.models import PolicyDecisionOutcome
 from cuga.backend.cuga_graph.policy.observability import (
@@ -481,6 +482,8 @@ class CugaLiteNode(BaseNode):
             logger.warning("Empty final answer detected, using fallback")
             answer = self._generate_fallback_answer(state, new_var_names)
 
+        if state.hybrid_phase != "api":  # else the browser agent goes on
+            agent_said(state.final_answer)
         state.final_answer = answer
         state.sender = NodeNames.CUGA_LITE
         if state.hybrid_phase == "api":

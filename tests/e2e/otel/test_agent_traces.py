@@ -286,6 +286,91 @@ def test_a_tool_call_from_a_sandbox_is_in_the_trace_of_the_agent(
         assert (text in received) == capture, text
 
 
+@pytest.mark.parametrize("capture", [False, True], ids=["capture off", "capture on"])
+def test_policies_reviews_and_hooks(collector, run_cuga, service_name, capture):
+    env = _env(collector, service_name, capture=capture) | {"DYNACONF_POLICY__ENABLED": "true"}
+    env["DYNACONF_EVOLVE__ENABLED"] = "false"
+    for setting in ("REFLECTION_ENABLED", "PRE_EXECUTE_VERIFY_ENABLED", "CUGA_LITE_NL_AUTO_CONTINUE"):
+        env[f"DYNACONF_ADVANCED_FEATURES__{setting}"] = "true"
+    assert "CHECKS DONE" in run_cuga("checks.py", env=env).stdout
+    collector.settle()
+    spans = read_spans(collector.requests("traces", service_name))
+    traces = {s["attributes"]["gen_ai.conversation.id"]: s["traceId"] for s in filter(is_agent, spans)}
+    report = check_turns([Turn(thread, [], trace_id=trace_id) for thread, trace_id in traces.items()], spans)
+    assert set(traces) == {"one", "two"} and not report.broken and not report.model, report
+
+    names = {span["spanId"]: span["name"] for span in spans}
+
+    def found(thread: str, operation: str, *attributes: str) -> list[tuple]:
+        """(parent, attributes ..., is an error), in the order of time."""
+        steps = [s for s in spans if s["traceId"] == traces[thread] and s["name"].split(" ")[0] == operation]
+        return [
+            (
+                names[s["parentSpanId"]],
+                *(s["attributes"].get(name) for name in attributes),
+                s.get("status", {}).get("code") == 2,
+            )
+            for s in sorted(steps, key=lambda s: int(s["startTimeUnixNano"]))
+        ]
+
+    agent, loop = "invoke_agent CugaAgent", "cuga.node CugaLite"
+    policy = ("cuga.policy.type", "cuga.policy.name", "cuga.policy.stage", "cuga.outcome")
+    checks = found("one", "policy_check", *policy)
+    no_approval = (loop, "tool_approval", None, "tool", "no_match", False)  # of each of the two code blocks
+    assert checks[:4] == [
+        ("prepare_context", "playbook", "Steps", "input", "applied", False),
+        no_approval,
+        no_approval,
+        ("execute_tool accounts_delete", "tool_guide", None, "tool", "blocked", False),
+    ], checks
+    assert [check[1:] for check in checks[4:]] == [("output_formatter", "Nice", "output", "applied", False)]
+    assert found("two", "policy_check", *policy, "error.type") == [
+        ("prepare_context", None, None, "input", None, "ConnectionError", True),
+        (loop, "tool_approval", "Tool approval check failed", "tool", "approval_required", "ConnectionError", True),
+    ]  # fmt: skip
+    assert found("one", "review", "gen_ai.evaluation.name", "gen_ai.evaluation.score.label") == [
+        (loop, "pre_execute_verify", "revise", False),
+        (loop, "pre_execute_verify", "ok", False),
+        (loop, "reflection", None, False),
+        (loop, "auto_continue", "finalize", False),
+    ]
+    hooks = found("one", "run_hook", "cuga.hook.name", "cuga.hook.class", "cuga.outcome")
+    assert hooks == [
+        (agent, "on_user_message", "Watch", "observe", False),
+        (loop, "before_llm_call", "Watch", None, True),
+        (loop, "before_llm_call", "Watch", None, True),
+        ("execute_tool accounts_post", "after_tool_call", "Watch", "note", False),
+        (loop, "before_llm_call", "Watch", None, True),
+        (agent, "before_reply", "Watch", "rewrite", False),
+    ], hooks
+    tools = {s["name"]: s for s in spans if s["name"].startswith("execute_tool accounts_")}
+    blocked = tools["execute_tool accounts_delete"]
+    assert blocked["attributes"]["cuga.outcome"] == "blocked" and not blocked.get("status", {}).get("code")
+    # A review points to what it judged.
+    judged = [
+        names[s["links"][0]["spanId"]].split(" ")[0]
+        for s in sorted(spans, key=lambda s: int(s["startTimeUnixNano"]))
+        if s["name"].startswith("review")
+    ]
+    assert judged == ["chat", "chat", "execute_tool", "chat"], judged
+
+    received = "".join(
+        r for signal in ("traces", "metrics", "logs") for r in collector.requests(signal, service_name)
+    )
+    assert "SECRET" not in received
+    if not capture:
+        assert "TEXT" not in received
+        return
+    for text in ("ALERT", "ADVICE", "DETAIL", "BROKEN", "NOTE", "REWRITTEN", "STORE", "RESULT", "ARGUMENT"):
+        assert f"TEXT-{text}" in received, text
+    # The text of a review is on the review, and in its event.
+    (alert,) = [
+        s for s in spans if s["attributes"].get("gen_ai.evaluation.explanation") == "TEXT-ALERT password=***"
+    ]
+    (event,) = alert["events"]
+    assert event["name"] == "gen_ai.evaluation.result" and "TEXT-ALERT password=***" in json.dumps(event)
+
+
 @pytest.mark.skipif(not os.environ.get("CUGA_E2E_EXECD_URL"), reason="No execd sandbox: see README.md")
 def test_a_turn_with_code_in_a_real_execd_sandbox(collector, run_cuga, registry, service_name):
     env = _env(collector, service_name, capture=True)

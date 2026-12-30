@@ -26,6 +26,7 @@ from cuga.backend.cuga_graph.policy.observability import (
     decision_from_match,
     decision_from_metadata,
 )
+from cuga.backend.observability.otel.hooks import checks_policies, policy_decided, policy_failed
 from cuga.config import settings
 
 
@@ -33,6 +34,7 @@ class PolicyEnactment:
     """Static helper class for enacting policy decisions in graph nodes."""
 
     @staticmethod
+    @checks_policies()
     async def check_and_enact(
         state: AgentState,
         config: Optional[RunnableConfig] = None,
@@ -213,6 +215,12 @@ class PolicyEnactment:
                 # Unknown/custom actions may not produce metadata. Keep the
                 # live match only as a compatibility fallback.
                 fallback_metadata = dict(existing_metadata)
+                matched = policy_match.policy
+                policy_decided(
+                    PolicyDecisionOutcome.MATCHED.value,
+                    decision_stage.value,
+                    {"policy_id": matched.id, "policy_name": matched.name, "policy_type": matched.type},
+                )
                 append_policy_decisions(
                     fallback_metadata,
                     [
@@ -229,6 +237,7 @@ class PolicyEnactment:
             return command, metadata
 
         except Exception as e:
+            policy_failed(e)
             logger.warning(f"Policy check failed (continuing without policies): {e}", exc_info=True)
             return None, None
 
@@ -1063,7 +1072,8 @@ Important:
                     formatted_response = await llm.ainvoke(messages_fallback, config=lf_invoke_config)
                     formatted_content = formatted_response.content
 
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as e:
+                policy_failed(e)
                 logger.error(f"Invalid JSON schema in format_config: {format_config}")
                 return None, None
 
@@ -1087,5 +1097,6 @@ Important:
             return None, metadata
 
         except Exception as e:
+            policy_failed(e)
             logger.error(f"Error formatting output: {e}", exc_info=True)
             return None, None

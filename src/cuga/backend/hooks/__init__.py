@@ -36,7 +36,11 @@ is one observation ``hook.<name> (<hook class>)`` in the run's trace, with the h
 observations (the SDK's own trace, or a ``create_sdk_tool_handler()`` handler); with a caller's stock Langfuse handler
 that handler writes them, and the hook observations are children of the current observation. The observation is current
 while the hook runs, so events, model calls and tool calls that the hook records with Langfuse are nested under it.
-For a step without a model, use ``cuga.backend.observability.langfuse_sdk.observation``::
+
+With native OpenTelemetry (``observability.tracing = "otel"``), each such call is a span ``run_hook <name>`` below the
+tool call, the agent loop or the agent that it is about; see ``docs/readme/opentelemetry.md``.
+
+For a step without a model in a Langfuse trace, use ``cuga.backend.observability.langfuse_sdk.observation``::
 
     with observation("lookup_account", as_type="tool", input={"id": account_id}) as obs:
         obs.update(output=lookup(account_id))

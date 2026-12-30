@@ -5,6 +5,7 @@ from typing import Callable, Dict, List, Optional, TYPE_CHECKING
 
 from loguru import logger
 
+from cuga.backend.observability.otel.hooks import policy_failed
 from cuga.backend.storage.embedding import create_embedding_function
 
 from cuga.backend.cuga_graph.policy.models import (
@@ -436,6 +437,7 @@ class PolicyStorage:
         except Exception as e:
             if strict:
                 raise
+            policy_failed(e)
             logger.error(f"Failed to list policies: {e}")
             return []
 

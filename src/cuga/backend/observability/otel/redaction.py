@@ -1,6 +1,7 @@
 """Replaces credentials in the content that CUGA records on its own spans. Best effort.
 
-It knows a short list of names, not values: a password under another name, or passed without a name, stays.
+It knows a short list of names, and the formats of a few well-known keys. Any other credential stays when its name is
+not on the list, or when it has no name.
 Names that only contain "key" or "token" (``page_token``, ``keywords``, ``max_tokens``) are not credentials.
 """
 
@@ -103,6 +104,42 @@ _BEARER_HEADER = re.compile(
 _URL_LOGIN = re.compile(r"(?<=://)[^/\s:@\"']*:[^/\s@\"']+(?=@)")
 # At the end of a text that was cut: the start of a login or a token that the two patterns above need as a whole.
 _CUT_SECRET = re.compile(r"(?:(?<=://)[^/\s:@\"']*:[^/\s@\"']*|(?<=\bBearer\s)\s*[^\s\"']*)\Z", re.IGNORECASE)
+# Keys that show what they are, also without a name: a fixed start that the provider documents, and a least length.
+# Only formats that no ordinary text or ID has; where words joined with "-" could be long enough, with a digit in it
+# (GitLab: or a capital letter). AWS: the ID of an access key.
+_KEY_FORMATS = (
+    r"sk-(?:ant|proj|svcacct|admin|or|lf)-(?=[a-zA-Z_\-]*\d)[\w\-]{32,}",  # Anthropic, OpenAI (three), OpenRouter, Langfuse
+    r"sk-[A-Za-z0-9]{32,}",  # OpenAI, older
+    r"gsk_[A-Za-z0-9]{32,}",  # Groq
+    r"gh[pousr]_\w{36,}(?:\.[\w\-]{20,}){0,2}",  # GitHub; one kind ends with a JWT
+    r"github_pat_\w{36,}",  # GitHub
+    r"glpat-(?=[a-z_\-]*[A-Z\d])[\w\-]{20,}",  # GitLab
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}(?![\w\-])",  # AWS
+    r"AIza[\w\-]{35,}",  # Google
+    r"(?:xox[a-z]|xapp)-\d[A-Za-z0-9\-]{18,}",  # Slack
+    r"[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",  # Stripe
+    r"hf_[A-Za-z0-9]{30,}",  # Hugging Face
+    r"eyJ[\w\-]{8,}\.[\w\-]{8,}\.[\w\-]{20,}",  # JWT: header, payload and signature
+)
+# A private key in PEM form. The patterns above can have hidden its first word already: "private_key: *** PRIVATE KEY".
+_PEM_START = r"(?:-----BEGIN|\*{3}) (?:[A-Z0-9]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+# What follows is made of lines of base64, and only that goes: the marks alone can be a part of ordinary text or code.
+_GAP = r"(?:\s|\\++[nrt])*+"  # also a line break in JSON or repr text
+_PEM_HEADERS = rf"(?:{_GAP}(?:Proc-Type|DEK-Info|Version|Comment):[\w,.() \-/:+@]{{1,100}}+)*+"
+_KNOWN_KEY = re.compile(
+    rf"{_START}(?:{'|'.join(_KEY_FORMATS)})"
+    rf"|{_PEM_START}{_PEM_HEADERS}(?:{_GAP}[A-Za-z0-9+/=]{{32,}}+)++"
+    # The last line can be short, and PGP has a checksum after it. A word with other text after it stays.
+    rf"(?:{_GAP}[A-Za-z0-9+/=]{{1,31}}+(?:{_GAP}=[A-Za-z0-9+/]{{4}})?(?={_GAP}(?:-|\*{{3}}|\Z)))?"
+    rf"(?:{_GAP}-----END [A-Z0-9 ]{{1,60}}-----)?",
+    re.ASCII,
+)
+# At the end of a text that was cut: the start of such a key.
+_CUT_KEY = re.compile(
+    rf"(?:{_START}(?:sk-|gsk_|gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|AIza|xox[a-z]-|xapp-|[rs]k_|hf_|eyJ)"
+    rf"[\w\-]*(?:\.[\w\-]*){{0,2}}|{_PEM_START}{_PEM_HEADERS}{_GAP}[A-Za-z0-9+/=]{{1,31}})\Z",
+    re.ASCII,
+)
 # What the patterns above leave of an ``Authorization:`` header: they hide its first word, often only the scheme.
 # The rest is hidden when it is one word (``ApiKey abc``) or a list of parameters (``Digest a="b", response="c"``).
 # A quote after "=" is no opening one when nothing can follow it in a value: "ApiKey abc=" ends the text there.
@@ -150,9 +187,17 @@ def redact_text(text: str) -> str:
     return _NAMED_VALUE.sub(_hide_value, text)
 
 
-def _hide_rest_of_headers(text: str) -> str:
-    # Only at the end: before the other patterns, it could take away a name or a bracket that they need.
-    return _COOKIE_REST.sub(r"\g<1>", _AUTHORIZATION_REST.sub(r"\g<1>", text))
+def _hide_authorization(text: str) -> str:
+    return _AUTHORIZATION_REST.sub(r"\g<1>", text)
+
+
+def _hide_last(text: str, *, cut: bool = False) -> str:
+    # Only at the end: before the other patterns, these could take away a name or a bracket that they need.
+    text = _hide_authorization(text)
+    if cut:
+        text = _CUT_KEY.sub(REDACTED, text)
+    # The cookie as the very last: a private key with several lines can begin in the rest of its line.
+    return _COOKIE_REST.sub(r"\g<1>", _KNOWN_KEY.sub(REDACTED, text))
 
 
 class Cleaned(str):
@@ -162,7 +207,7 @@ class Cleaned(str):
 def _clean_text(text: str) -> Cleaned:
     found = redact_text(text)
     # Once more: a value that is hidden can show that the text after it is a value too (api_key=""abc").
-    return Cleaned(_hide_rest_of_headers(found if found == text else redact_text(found)))
+    return Cleaned(_hide_last(found if found == text else redact_text(found)))
 
 
 class TextCache:
@@ -217,7 +262,7 @@ class _Cleaner:
         start = redact_text(start)
         if len(text) > left:
             marker = TOO_LARGE
-        return truncate(_hide_rest_of_headers(_CUT_SECRET.sub(REDACTED, start)) + marker, self.max_length)
+        return truncate(_hide_last(_CUT_SECRET.sub(REDACTED, start), cut=True) + marker, self.max_length)
 
     def value(self, value: Any, name: Any = None, *, secret: bool = False) -> Any:
         """``secret``: the value is a part of the schema of a credential."""

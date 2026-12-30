@@ -69,7 +69,7 @@ def decision_from_metadata(
     agent_name: Optional[str] = None,
 ) -> Optional[PolicyDecision]:
     """Create a public decision from policy metadata already stored on state."""
-    policy_decided(outcome.value)
+    policy_decided(outcome.value, stage.value, metadata)
     policy_id = metadata.get("policy_id")
     policy_name = metadata.get("policy_name")
     if not policy_id or not policy_name:

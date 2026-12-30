@@ -307,6 +307,7 @@ async def require_chat_access(request: Request) -> Optional[UserInfo]:
     if not any(role in chat_roles for role in user_roles):
         raise HTTPException(status_code=403, detail=f"Access denied. Required roles: {', '.join(chat_roles)}")
 
+    request.state.chat_user_id = user.sub  # for tracing
     return user
 
 

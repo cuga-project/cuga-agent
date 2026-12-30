@@ -49,6 +49,8 @@ _OWN_CONTENT = frozenset(
         semconv.GEN_AI_MEMORY_RECORDS,
         # The release does not mark this one as sensitive, but it is free text about the answer.
         semconv.GEN_AI_EVALUATION_EXPLANATION,
+        semconv.CUGA_HOOK_INPUT,
+        semconv.CUGA_HOOK_OUTPUT,
     }
 )
 # Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.

@@ -26,6 +26,8 @@ from cuga.backend.observability.otel.spans import (
     ERROR_TYPE,
     SESSION_ID,
     SESSION_OF_CALLER,
+    STATE_OF_REQUEST,
+    USER_ID,
     error_name,
     is_cancelled,
     live_context,
@@ -33,6 +35,7 @@ from cuga.backend.observability.otel.spans import (
     run_tool,
     safe,
     session_id,
+    user_id,
 )
 
 # The tool whose span the caller already has: the registry must not record it again. A forged one only hides a span.
@@ -69,6 +72,11 @@ def _sent_session(headers: list[tuple[bytes, bytes]]) -> str | None:
     return found
 
 
+def _request_context(scope: dict[str, Any]) -> Any:
+    """Mark that this is a request: a user in the baggage does not count in it (see ``user_id``)."""
+    return otel_context.set_value(STATE_OF_REQUEST, scope.setdefault("state", {}))
+
+
 @safe
 def _open_request(scope: dict[str, Any], route: str, trust_state: bool, from_users: bool) -> Any:
     """Continue the caller's trace. A missing or malformed ``traceparent`` starts a new one.
@@ -79,7 +87,7 @@ def _open_request(scope: dict[str, Any], route: str, trust_state: bool, from_use
     if not trust_state:
         headers.pop("tracestate", None)
     current = trace.get_current_span()
-    context = otel_context.set_value(_TOOL_OF_CALLER, headers.get(_TOOL_SPAN_HEADER))
+    context = otel_context.set_value(_TOOL_OF_CALLER, headers.get(_TOOL_SPAN_HEADER), _request_context(scope))
     if from_users:  # only this value: the rest of the baggage must not reach other services
         context = otel_context.set_value(SESSION_OF_CALLER, _sent_session(scope["headers"]), context)
     if _is_of_this_request(current):
@@ -99,9 +107,12 @@ def _open_request(scope: dict[str, Any], route: str, trust_state: bool, from_use
 
 
 @safe
-def _end_request(span: Any, status: int | None, error: BaseException | None, session: str | None) -> None:
-    if session:  # not at the start: a span processor of the host sees a request that is refused later
-        span.set_attribute(SESSION_ID, session)
+def _end_request(
+    span: Any, status: int | None, error: BaseException | None, ids: dict[str, str | None]
+) -> None:
+    for name, value in ids.items():
+        if value:  # not at the start: a span processor of the host sees a request that is refused later
+            span.set_attribute(name, value)
     if is_cancelled(error):
         span.set_attribute(semconv.CUGA_OUTCOME, CANCELLED)
     elif error is not None or (status or 0) >= 500:
@@ -137,7 +148,7 @@ def _record_refused(
         attributes={"http.request.method": method, "http.route": route},
         start_time=started,
     )
-    _end_request(span, status, error, None)
+    _end_request(span, status, error, {})
 
 
 async def run_request(
@@ -152,9 +163,7 @@ async def run_request(
 ) -> None:
     started = time.time_ns()
     opened = _open_request(scope, route, trust_state, from_users)
-    if opened is None:
-        return await app(scope, receive, send)
-    span, context = opened
+    span, context = opened or (None, _request_context(scope))  # None: it failed, and the request goes on
     status = error = None
 
     async def send_and_note(message: dict[str, Any]) -> None:
@@ -175,7 +184,8 @@ async def run_request(
             # The first span never ends, so nobody gets it.
             _record_refused(scope["method"], route, status, error, started)
         elif span:
-            _end_request(span, status, error, session_id(context))
+            ids = {SESSION_ID: session_id(context), USER_ID: user_id(context)}
+            _end_request(span, status, error, ids)
 
 
 @safe

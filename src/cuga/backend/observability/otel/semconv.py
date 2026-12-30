@@ -22,6 +22,11 @@ GEN_AI_MEMORY_QUERY_TEXT = "gen_ai.memory.query.text"
 GEN_AI_MEMORY_RECORDS = "gen_ai.memory.records"
 GEN_AI_EVALUATION_EXPLANATION = "gen_ai.evaluation.explanation"
 
+# Reviews: a step that judges what the agent did
+GEN_AI_EVALUATION_NAME = "gen_ai.evaluation.name"
+GEN_AI_EVALUATION_SCORE_LABEL = "gen_ai.evaluation.score.label"
+GEN_AI_EVALUATION_RESULT = "gen_ai.evaluation.result"  # an event
+
 # Prompt templates
 GEN_AI_PROMPT_NAME = "gen_ai.prompt.name"
 GEN_AI_PROMPT_VERSION = "gen_ai.prompt.version"
@@ -66,3 +71,11 @@ CUGA_THREAD_ID = "cuga.thread.id"  # the own thread of an agent inside another a
 CUGA_OUTCOME = "cuga.outcome"  # how it ended: see the outcomes in spans.py
 CUGA_NODE_NAME = "cuga.node.name"
 CUGA_TOOLS_BOUND_COUNT = "cuga.tools.bound_count"  # tools offered to the model in this call
+CUGA_POLICY_TYPE = "cuga.policy.type"
+CUGA_POLICY_NAME = "cuga.policy.name"
+CUGA_POLICY_STAGE = "cuga.policy.stage"  # input, tool or output
+CUGA_POLICY_DECISION = "cuga.policy.decision"  # an event: one more decision of the same check
+CUGA_HOOK_NAME = "cuga.hook.name"
+CUGA_HOOK_CLASS = "cuga.hook.class"
+CUGA_HOOK_INPUT = "cuga.hook.input"  # content
+CUGA_HOOK_OUTPUT = "cuga.hook.output"  # content

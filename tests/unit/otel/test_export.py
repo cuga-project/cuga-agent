@@ -542,6 +542,8 @@ for mode in ("sync", "async"):
 
 
 CONTENT = [
+    "cuga.hook.input",
+    "cuga.hook.output",
     "gen_ai.input.messages",
     "gen_ai.output.messages",
     "gen_ai.system_instructions",
@@ -624,6 +626,14 @@ NAMES_AND_COUNTS = [
     "gen_ai.response.finish_reasons",
     "gen_ai.conversation.id",
     "cuga.thread.id",
+    "cuga.outcome",
+    "cuga.policy.name",
+    "cuga.policy.type",
+    "cuga.policy.stage",
+    "cuga.hook.name",
+    "cuga.hook.class",
+    "gen_ai.evaluation.name",
+    "gen_ai.evaluation.score.label",
     "gen_ai.tool.name",
     "gen_ai.tool.type",
     "gen_ai.tool.call.id",

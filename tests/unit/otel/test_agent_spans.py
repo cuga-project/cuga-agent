@@ -186,6 +186,99 @@ assert found["invoke_agent crm"][1] and found["invoke_agent crm"][1] != found["i
     )
 
 
+def test_the_name_of_a_sub_agent_is_its_key_in_the_roster(run_sdk):
+    # Not the name of the tool, which has to be a Python name.
+    run_sdk(
+        """
+code = '''```python
+await delegate_to_crm_h_agent(task="a")
+await delegate_to_crm_agent(task="a")
+await delegate_to_sales_20_EU(task="a")  # of an unknown kind: it never starts
+try:
+    await delegate_to_crm_h_agent(wrong=1)
+except TypeError:
+    print("ok")
+```'''
+roster = {"crm-agent": agent(), "crm_agent": agent("x"), "sales EU": object()}
+traced(CugaSupervisor(agents=roster, model=Model(answers=[code, "x"]), name="desk").invoke("x"))
+assert sorted(agents()) == [
+    ("invoke_agent crm-agent", "execute_tool delegate_to_crm_h_agent"),
+    ("invoke_agent crm_agent", "execute_tool delegate_to_crm_agent"),
+    ("invoke_agent desk", "caller"),
+], agents()
+found = [
+    (s.attributes["gen_ai.tool.name"], s.attributes["gen_ai.transfer.target.name"], s.status.status_code.name)
+    for s in recorded() if s.name.startswith("execute_tool delegate")
+]
+assert found == [
+    ("delegate_to_crm_h_agent", "crm-agent", "UNSET"), ("delegate_to_crm_agent", "crm_agent", "UNSET"),
+    ("delegate_to_sales_20_EU", "sales EU", "UNSET"), ("delegate_to_crm_h_agent", "crm-agent", "ERROR"),
+], found
+assert one("invoke_agent crm-agent").attributes["gen_ai.agent.name"] == "crm-agent"
+assert one("execute_tool lookup").attributes["gen_ai.agent.name"] == "crm-agent"
+measured = {(p.attributes["gen_ai.tool.name"], p.attributes["gen_ai.agent.name"]) for p in points("gen_ai.execute_tool.duration")}
+assert {("lookup", "crm-agent"), ("delegate_to_crm_h_agent", "desk")} <= measured, measured
+assert "crm_h_agent" not in {name for _, name in measured}, measured
+"""
+    )
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_the_user_that_the_application_names(run_sdk, capture):
+    run_sdk(
+        f"capture = {capture}"
+        + """
+from opentelemetry import baggage, context
+def users(**given):
+    memory.clear()
+    delegate = "```python\\nprint(await delegate_to_crm(task='a'))\\n```"
+    supervisor = CugaSupervisor(agents={"crm": agent()}, model=Model(answers=[delegate, "x"]))
+    traced(supervisor.invoke("x", **given))
+    own = [s for s in recorded() if s.instrumentation_scope.name == "cuga"]
+    # The agent itself, its sub-agent, their steps, tools and model calls.
+    assert {"invoke_agent CugaSupervisor", "invoke_agent crm", "execute_tool lookup"} <= {s.name for s in own}
+    return {s.attributes.get("user.id") for s in own if s.parent.span_id != one("caller").context.span_id
+            or s.name.startswith("invoke_agent")}
+
+assert users(user_id="USER") == ({"USER"} if capture else {None})
+assert "USER" not in reader.get_metrics_data().to_json()
+assert capture or "USER" not in text()
+for given in ({}, {"user_id": ""}, {"user_id": "default"}, {"user_id": "x" * 257}):
+    assert users(**given) == {None}, given
+
+# The baggage of the application. A user that the caller names wins, also one that is not recorded.
+def attached(value):
+    context.attach(baggage.set_baggage("user.id", value))
+attached("BAGGAGE")
+assert users() == users(user_id="") == ({"BAGGAGE"} if capture else {None})
+assert users(user_id="USER") == ({"USER"} if capture else {None}) and "BAGGAGE" not in text()
+for given in ("default", "x" * 257):
+    assert users(user_id=given) == {None}, given
+
+def users_of_agent(call):
+    memory.clear()
+    traced(call(agent()))
+    names = {s.name for s in recorded()}
+    assert {"invoke_agent CugaAgent", "execute_tool lookup"} <= names, names
+    return {s.attributes.get("user.id") for s in recorded()
+            if s.instrumentation_scope.name == "cuga" and s.parent.span_id != one("caller").context.span_id
+            or s.name.startswith("invoke_agent")}
+async def stream(it):
+    async for _ in it.stream("x", thread_id="t"):
+        pass
+for call in (lambda it: it.invoke("x"), stream):
+    attached("BAGGAGE")
+    assert users_of_agent(call) == ({"BAGGAGE"} if capture else {None})
+    assert capture or "BAGGAGE" not in text()
+    for value in ("", "x" * 257, "default_user", 7):
+        attached(value)
+        assert users_of_agent(call) == {None}, value
+assert "BAGGAGE" not in reader.get_metrics_data().to_json()
+""",
+        capture=capture,
+    )
+
+
 def test_the_stored_configuration_of_a_sub_agent(run_traced, the_agent):
     run_traced(
         SDK
@@ -195,11 +288,11 @@ from cuga.supervisor_utils.supervisor_config import build_agents_from_stored_sub
 
 async def turn(use_draft):
     memory.clear()
-    refs = [{"kind": "internal", "ref": ref} for ref in ("sales", "support")]
+    refs = [{"kind": "internal", "ref": ref} for ref in ("sales", "support-eu")]
     built = await build_agents_from_stored_subagents(refs, use_draft=use_draft)
     for sub_agent in built.values():
         sub_agent._model = Model(answers=["x"])
-    code = "```python\\nprint(await delegate_to_sales(task='a'), await delegate_to_support(task='a'))\\n```"
+    code = "```python\\nprint(await delegate_to_sales(task='a'), await delegate_to_support_h_eu(task='a'))\\n```"
     await CugaSupervisor(agents=built, model=Model(answers=[code, "x"])).invoke("x", thread_id="t")
     names = ("gen_ai.agent.name", "cuga.agent.id", "gen_ai.agent.version")
     return sorted(
@@ -209,10 +302,10 @@ async def turn(use_draft):
 async def main():
     for name in ("Sales one", "Sales two"):
         await config_store.save_config({"agent": {"name": name}}, "sales")
-    await config_store.save_config({"agent": {"name": "Support"}}, "support")
+    await config_store.save_config({"agent": {"name": "Support"}}, "support-eu")
     await config_store.save_draft({"agent": {"name": "Sales draft"}}, "sales")
     supervisor = ("invoke_agent CugaSupervisor", "CugaSupervisor", None, None)
-    support = ("invoke_agent support", "support", "support", "1")  # it has no draft, so the published one runs
+    support = ("invoke_agent support-eu", "support-eu", "support-eu", "1")  # it has no draft, so the published one runs
     # The name is the one that the supervisor uses.
     for use_draft, version in ((False, "2"), (True, "draft")):
         found = await turn(use_draft)
@@ -504,6 +597,18 @@ async def main():
     await agent("x").invoke("x", thread_id="a")
     assert (found := outcomes()) == {"invoke_agent CugaAgent": answered}, found
 
+    # An empty answer is no answer, and no error either.
+    for blank in ("", " \\n"):
+        for run in ("invoke", "stream"):
+            if run == "invoke":
+                assert not (await agent(blank).invoke("x", thread_id=run + blank)).answer.strip()
+            else:
+                async for _ in agent(blank).stream("x", thread_id=run + blank):
+                    pass
+            assert (found := outcomes()) == {"invoke_agent CugaAgent": ("unknown", "UNSET", None)}, (run, blank, found)
+        await CugaSupervisor(agents={"crm": agent("x")}, model=Model(answers=[blank])).invoke("x")
+        assert (found := outcomes()) == {"invoke_agent CugaSupervisor": ("unknown", "UNSET", None)}, (blank, found)
+
     guard = agent("x")
     await guard.policies.add_intent_guard(name="No", keywords=["forbidden"], response="No.")
     await guard.invoke("this is forbidden", thread_id="g")
@@ -583,6 +688,7 @@ def test_the_outcomes_that_the_supervisor_node_of_the_server_returns_as_an_answe
         """
 from types import SimpleNamespace
 from langgraph.graph import END, START, StateGraph
+from cuga.backend.cuga_graph.nodes.cuga_lite.cuga_lite_node import CugaLiteNode
 from cuga.backend.cuga_graph.nodes.cuga_supervisor.cuga_supervisor_node import CugaSupervisorNode
 from cuga.backend.cuga_graph.state.agent_state import AgentState
 
@@ -594,12 +700,16 @@ def denied():
     return {"sender": "WaitForResponse", "hitl_response": ActionResponse(
         action_id="agent_approval", response_type=ActionType.CONFIRMATION, confirmed=False, timestamp=now)}
 
-async def turn(step, subgraph=SimpleNamespace(ainvoke=fails), **state):
-    node = CugaSupervisorNode()
-    node.set_subgraph(subgraph)
+async def turn(step, subgraph=SimpleNamespace(ainvoke=fails), node=None, **state):
+    if node is None:
+        node = CugaSupervisorNode()
+        node.set_subgraph(subgraph)
     graph = StateGraph(AgentState)
     graph.add_node("CugaSupervisor", getattr(node, step))
     graph.add_node("FinalAnswerAgent", lambda state: {})
+    graph.add_node("CugaBrowser", lambda state: {"final_answer": "x"})
+    for name in ("SuggestHumanActions", "CugaLiteSubgraph"):  # the node could go there too
+        graph.add_node(name, lambda state: {})
     graph.add_edge(START, "CugaSupervisor")
     graph.add_edge("FinalAnswerAgent", END)
     result = await graph.compile().ainvoke(AgentState(input="x", **state))
@@ -608,11 +718,18 @@ async def turn(step, subgraph=SimpleNamespace(ainvoke=fails), **state):
 
 async def main():
     failed, blocked = ("failed", "ERROR", "agent_error"), ("blocked", "UNSET", None)
+    empty, answered = ("unknown", "UNSET", None), ("answered", "UNSET", None)
     for expected, step, options in (
         (failed, "node", {}),
         (failed, "node", {"subgraph": None}),
         (blocked, "node", denied()),
         (blocked, "callback_node", denied()),
+        (empty, "callback_node", {}),
+        (answered, "callback_node", {"final_answer": "x"}),
+        (empty, "callback_node", {"node": CugaLiteNode()}),
+        (empty, "callback_node", {"node": CugaLiteNode(), "final_answer": " "}),
+        (answered, "callback_node", {"node": CugaLiteNode(), "final_answer": "x"}),
+        (answered, "callback_node", {"node": CugaLiteNode(), "hybrid_phase": "api"}),  # the browser agent answers
     ):
         async for _ in hooks.traced_stream(lambda query: turn(step, **options))("x"):
             pass
@@ -657,14 +774,14 @@ def test_which_outcome_counts(run_traced):
 from langgraph.errors import GraphInterrupt
 from cuga.backend.hooks import HookBlocked
 
-def outcome(*facts, error=None, raised=None, end=True):
+def outcome(*facts, error=None, raised=None, end=True, answer="answer"):
     memory.clear()
     try:
         with hooks.agent_run("cuga.invoke", "x", "t") as run:
             for fact in facts:
                 spans.note_outcome(fact)
             if end:
-                run.end("answer", error)
+                run.end(answer, error)
             if raised:
                 raise raised
     except BaseException as e:
@@ -672,6 +789,11 @@ def outcome(*facts, error=None, raised=None, end=True):
     return one("invoke_agent CugaAgent").attributes["cuga.outcome"]
 
 assert outcome(end=False) == "unknown" and outcome() == "answered"
+for answer in (None, "", " \\n\\t"):
+    assert outcome(answer=answer) == "unknown" and outcome("paused", answer=answer) == "paused", answer
+    assert outcome(answer=answer, error="x") == "failed"
+for answer in ({"rows": 1}, {}, [], 0, False, "0"):  # an answer does not have to be text
+    assert outcome(answer=answer) == "answered", answer
 order = ["cancelled", "failed", "step_limit", "blocked", "paused"]
 for i, first in enumerate(order):
     assert outcome(*reversed(order[i:])) == first
@@ -792,6 +914,20 @@ async def main():
     await updates.aclose()
     assert one("invoke_agent CugaAgent").attributes["cuga.outcome"] == "paused"
 
+    # An empty answer, also when the client gets another text for it. The caller can stop reading there.
+    for data, own in (('{"data": " "}', "x"), ('{"data": null}', "x"), ('{"data": "TEXT-OTHER"}', " "), ("TEXT-OTHER", None)):
+        memory.clear()
+        async def empty(query):
+            hooks.agent_said(own)
+            yield StreamEvent(name="Answer", data=data).format(output_format)
+            yield "late"
+        updates = hooks.traced_stream(empty)("x")
+        await updates.__anext__()
+        await updates.aclose()
+        run = one("invoke_agent CugaAgent")
+        assert (run.attributes["cuga.outcome"], run.status.status_code.name) == ("unknown", "UNSET"), (data, own)
+        assert "TEXT-OTHER" not in text()
+
     # A caller that stops reading at the answer or the error (`/run`, A2A) got a complete turn.
     tail = [("Answer", "TEXT"), ("Error", "SECRET")]
     for last, expected in zip(tail, (("UNSET", None), ("ERROR", "agent_error"))):
@@ -817,6 +953,7 @@ async def main():
     output_format = OutputFormat.WXO
     for last, expected in (
         (("Answer", "TEXT-WXO"), ("UNSET", "TEXT-WXO")), (("Answer", '{"rows": 1}'), ("UNSET", '{"rows": 1}')),
+        (("Answer", ""), ("UNSET", None)),
         (("Error", "SECRET"), ("ERROR", None)), (("SuggestHumanActions", "TEXT-PAUSE"), ("UNSET", None)),
     ):
         memory.clear()
@@ -1057,11 +1194,12 @@ def test_a_request_continues_the_trace_of_the_caller(run_traced):
         REQUESTS
         + """
 trace_id, span_id = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
-header = {"traceparent": f"00-{trace_id}-{span_id}-01", "authorization": "SECRET"}
+header = {"traceparent": f"00-{trace_id}-{span_id}-01", "tracestate": "x=STATE", "authorization": "SECRET"}
 assert client.post("/work?q=SECRET", headers=header).text == "ok"
 span = one("POST /work")
 assert f"{span.context.trace_id:032x}" == trace_id and f"{span.parent.span_id:016x}" == span_id
 assert span.kind.name == "SERVER" and tree()["in body"] == "POST /work"
+assert {s.context.trace_state.get("x") for s in recorded()} == {"STATE"}  # as documented: it goes to the collector
 assert dict(span.attributes) == {
     "http.request.method": "POST", "http.route": "/work", "url.path": "/work", "url.scheme": "http",
     "http.response.status_code": 200,
@@ -1343,4 +1481,37 @@ everything = str([dict(span.attributes) for span in sent])
 assert everything.count("word word") and everything.count("***") and "SECRET" not in everything
 """,
         capture=True,
+    )
+
+
+def test_a_turn_of_the_server_without_an_answer(run_traced):
+    # The real event stream, with a loop that ends without an answer. The client gets "Done.".
+    run_traced(
+        """
+from types import SimpleNamespace
+from cuga.backend.cuga_graph.utils import agent_loop
+from cuga.backend.server import main as server
+
+class Loop(agent_loop.AgentLoop):
+    async def run_stream(self, state=None, resume=None):
+        yield agent_loop.AgentLoopAnswer(end=True, answer=answer, tools=[])
+agent_loop.AgentLoop = Loop
+
+async def read(state):
+    return SimpleNamespace(values={}, next=())
+server.app_state.agent_id = "cuga-default"
+server.app_state.agent = SimpleNamespace(graph=SimpleNamespace(aget_state=read), policy_system=None)
+
+async def turn():
+    options = {"thread_id": "t", "disable_history": True, "api_mode": True}
+    return "".join([event async for event in server.event_stream("x", **options)])
+
+for answer, sent, expected in ((None, "Done.", "unknown"), ("", "Done.", "unknown"), ("x", '"data": "x"', "answered")):
+    memory.clear()
+    events = asyncio.run(turn())
+    assert sent in events, events
+    run = one("invoke_agent CugaAgent")
+    assert (run.attributes["cuga.outcome"], run.status.status_code.name) == (expected, "UNSET"), (answer, events)
+""",
+        env={"CUGA_DBS_DIR": ".", "DYNACONF_POLICY__ENABLED": "false", "DYNACONF_EVOLVE__ENABLED": "false"},
     )

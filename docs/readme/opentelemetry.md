@@ -14,7 +14,7 @@ The settings are in `[observability]` and `[observability.otel]` of `src/cuga/se
 
 One turn is one trace: the HTTP request, agents, graph steps, model calls, code runs and tool calls, also those in the registry process. After a pause for the user, the next turn is a new trace.
 
-- **The caller's trace.** The server and the registry continue the trace of a caller that sends a W3C `traceparent` header. If that header says "not sampled" (it ends with `-00`), CUGA records no spans for the whole turn. The metrics still count it.
+- **The caller's trace.** The server and the registry continue the trace of a caller that sends a W3C `traceparent` header. If that header says "not sampled" (it ends with `-00`), CUGA records no spans for the whole turn. The metrics still count it. The `tracestate` of a caller that the server accepts is continued with its trace and reaches the collector, also with `capture_message_content = false`.
 - **Requests.** When your application already records the request (OpenTelemetry's FastAPI or ASGI instrumentation, or an application that mounts CUGA), the agent is directly below that span, and CUGA adds no span for the request.
 - **Agents.** Each agent that runs is one `invoke_agent <name>` span, whether the server or the SDK started it: the agent that the user asked, and each delegated or spawned sub-agent. The important steps of its graph are below it: see [Graph steps](#graph-steps).
 - **Name, ID and version of an agent.**
@@ -42,6 +42,40 @@ CUGA records a step when it can change what the agent does or knows, and its res
 | `route` | Chooses which part of CUGA continues |
 | `plan` | The planner of the browser agent |
 | `prepare_final_answer` | Makes the final answer |
+| `policy_check` | Checks the policies: the question, code before it runs, a tool call that has a guard, and the answer |
+| `review <name>` | Judges what the agent did, when a model was asked or the result is not "go on" |
+| `run_hook <hook>` | One call of a [lifecycle hook](../../src/cuga/backend/hooks/__init__.py) of your application |
+
+The model calls of a check, a review or a hook are below its span. The agent's own model calls are directly below its loop, so you can tell them apart.
+
+### Policies, reviews and hooks
+
+**Policies.** A `policy_check` has the `cuga.policy.name`, `cuga.policy.type` and `cuga.policy.stage` (`input`, `tool` or `output`) of the policy that decided, and what happened in `cuga.outcome`: `matched`, `applied`, `blocked`, `approval_required`, `approved`, `denied`, or `no_match` when no policy applied.
+
+- More decisions of the same check are events with the name `cuga.policy.decision` on the span.
+- When the user answers an approval request, that is a short `policy_check` of its own, in the trace of that turn.
+- **Each check that runs in a turn gives a span.** A normal turn has one for the question, one for each block of code, and one for the answer. On the server, a supervisor has one for its own answer only where it runs as in the SDK (`/run` and A2A); its sub-agents have one for theirs. No span means that nothing was checked: policies are off, the step has no check (for example, code that the user just approved is not checked again), or no guard exists for the tool.
+- `no_match` is not an error, and changes nothing for the agent or the tool. It has no policy name. `cuga.policy.type` is there only when the check is for one type of policy: the check of the question is for several.
+- A check that failed is an error and never `no_match`, also when CUGA goes on without policies. `error.type` is `model_unavailable` when a policy needs a model or embeddings that CUGA does not have.
+- A check that is an error can still have another `cuga.outcome`: CUGA decided without the part that failed. When the model that chooses between policies fails, CUGA takes the first one.
+- A tool guard is a `policy_check` below the tool. When it stops the call, both are `blocked`, not errors, also when your application wraps its tools in a `ToolGuardingToolProvider` itself. The check has no policy name. When the guard fails or cannot run, the call is blocked too, and the check is an error. `error.type` is `guard_unavailable` when its code is not valid, its files are missing, or a parameter of the tool is named `args`.
+
+**Reviews.** They have the names that the OpenTelemetry conventions use for evaluations. The span links to the model call or the code run that was judged, and has an event `gen_ai.evaluation.result` with the same values.
+
+| `gen_ai.evaluation.name` | What it judges | `gen_ai.evaluation.score.label` |
+|---|---|---|
+| `pre_execute_verify` | Code, before it runs | `ok`, `revise`, or `unknown` (no clear answer, or the review failed; the code runs) |
+| `reflection` | The result of a code run | None: it gives advice, not a verdict |
+| `auto_continue` | A text answer of the agent | `finalize`, `continue`, or `retry` (the agent gets a correction) |
+
+- After the user approved the code, its `pre_execute_verify` has no link: the model call that wrote the code is in the trace of the paused turn.
+- On the last allowed step, a `retry` is not carried out: CUGA drops the correction and keeps the answer.
+
+The text of a review is `gen_ai.evaluation.explanation`. It is content: see [below](#prompts-answers-and-tool-data).
+
+**Hooks.** A `run_hook` has the `cuga.hook.name`, the class of your hook in `cuga.hook.class`, and in `cuga.outcome` what it did: `observe`, `inject`, `block`, `note`, `followup`, `answer` or `rewrite`. A hook that fails is an error without `cuga.outcome`; the agent goes on. A hook method that only returns nothing gives no span. Hooks that run outside of a turn give none either.
+
+When a turn is stopped during a check, a review or a hook, that step has the `cuga.outcome` `cancelled`. Only a review that has nothing to show yet gives no span.
 
 ### How it ended
 
@@ -55,20 +89,27 @@ CUGA records a step when it can change what the agent does or knows, and its res
 | `cancelled` | The run was stopped, or the client left before the answer | No |
 | `step_limit` | It used all its steps | Yes |
 | `failed` | An error ended it | Yes |
-| `unknown` | It ended without an answer, an error or a pause | No |
+| `unknown` | It ended without an answer, an error or a pause. An empty answer is none, also when the server sends its client a text in place of it | No |
 
-A tool call or a code run has `cuga.outcome` only when it was `paused`, `cancelled` or `blocked`. None of these is an error. On any call, `unknown` means that nobody reported its end, often a model call that timed out or was cancelled. Its duration is not that of the call, and the metrics do not count it.
+Policy checks and hooks have [values of their own](#policies-reviews-and-hooks). A tool call or a code run has `cuga.outcome` only when it was `paused`, `cancelled` or `blocked`. None of these is an error. On any call, `unknown` means that nobody reported its end, often a model call that timed out or was cancelled. Its duration is not that of the call, and the metrics do not count it.
 
 Known limit: in the SDK, the user can answer an approval request with a new message instead of a yes or a no. That turn can be recorded as `paused`, although the agent answered.
 
-### Sessions and conversations
+### Sessions, conversations and users
 
 - **Send the same thread ID in every turn of a conversation** (`X-Thread-ID` on the server, `thread_id` in the SDK). Otherwise each turn looks like a new conversation.
 - **`session.id`** is recorded on the spans of the request and of the agents when the caller gives one: on the server in the W3C `baggage` header (`baggage: session.id=...`), in the SDK in the baggage of the active OpenTelemetry context. An ID with more than 256 characters is not recorded.
+- **`user.id`** is recorded only with `capture_message_content = true`. It is on the request span and on all spans of the agents, also of sub-agents. The spans of the registry process do not have it.
+  - On the server, it is the ID of the user who is logged in (`sub` in the token of the login). CUGA never takes it from a header, the baggage or the body of a request, also when your application instruments the server. The name and the email address are not recorded.
+  - In the SDK, it is `user.id` in the baggage of the active OpenTelemetry context, as with `session.id`: `context.attach(baggage.set_baggage("user.id", "..."))`. A `user_id` that you give to `CugaSupervisor.invoke()` wins. If your application takes over the baggage of its own callers, they choose the value. The same applies when CUGA runs as an ACP agent in the process of your application. The program `cuga-acp` records neither `user.id` nor `session.id`.
+  - MCP servers that your process calls directly receive this baggage too: see [What other services receive](#what-other-services-receive).
+  - CUGA records no `user.id` when login is switched off, for requests over A2A, and when a service calls `/run` with its token (also when the body has a `user_id`). So the users of channels such as Slack and Telegram are not recorded: their requests come with that token, and whoever holds it chooses the user ID in the body.
+  - An ID with more than 256 characters is not recorded.
+- When a LiteLLM, Langfuse or LangSmith callback also writes on a span of CUGA, CUGA's exporter removes `user.id` and `session.id` from that span.
 
 ### Requests that the server refuses
 
-A request to `/stream`, `/run` or `/extension/agent_query` that fails before its login has passed is one span in a trace of its own, with the method, the route and the status. CUGA records none of the IDs that the sender chose: no trace ID, session ID or conversation ID.
+A request to `/stream`, `/run` or `/extension/agent_query` that fails before its login has passed is one span in a trace of its own, with the method, the route and the status. CUGA records none of the IDs that the sender chose: no trace ID, session ID or conversation ID. It records no user ID either.
 
 - The same applies to every answer 401 or 403, also for a user who is logged in. An error of the login check counts as a failure before the login, such as a 503 when the identity provider is not configured. An error 5xx has the status ERROR. Any other request that fails after its login has passed stays in the trace of the caller.
 - When your application already records the request, CUGA adds no span for a refused request either. The span of your application is as its instrumentation writes it, also with the sender's trace ID.
@@ -78,13 +119,14 @@ A request to `/stream`, `/run` or `/extension/agent_query` that fails before its
 
 ## Prompts, answers and tool data
 
-They are sent only with `capture_message_content = true`, and can hold personal data.
+They are sent only with `capture_message_content = true`, and can hold personal data. CUGA records the ID of the user (`user.id`) only with this setting too; see [Sessions, conversations and users](#sessions-conversations-and-users).
 
-- **Credentials.** In CUGA's own spans, values under a list of credential names (such as `api_key`, `password`, `authorization`, `cookie`), bearer tokens and passwords in URLs become `***`. With CUGA's own exporter, that includes messages that a LiteLLM callback of your application writes on these spans; with a tracer provider of your application, they are sent as LiteLLM wrote them. In running text, a bearer token is found only when it has at least 8 characters and a digit; as the value of a header, always. After a `Cookie:` or `Set-Cookie:` header in a text, the rest of that line is hidden too; in JSON text on one line, that includes the fields after the cookie. After `Authorization:` or `Proxy-Authorization:` in a text, the first word is hidden, whatever the scheme is. What follows is hidden too when it is one word that ends the line or the quoted text (`ApiKey abc`), or a list of parameters separated by commas (`Digest username="bob", response="abc"`). That can also hide an ordinary word, as in "Authorization: ApiKey required", or the fields of a log line (`authorization: basic user=bob, status=200`). In the schema of a tool, the default, the examples and the allowed values of a parameter with a credential name are removed. In the list of write arguments that CUGA shows a model for a check before a run, a hidden value removes the rest of its line. This is best effort. These are sent:
+- **Credentials.** In CUGA's own spans, values under a list of credential names (such as `api_key`, `password`, `authorization`, `cookie`), bearer tokens, passwords in URLs, and keys of the formats in [Known key formats](#known-key-formats) become `***`. With CUGA's own exporter, that includes messages that a LiteLLM callback of your application writes on these spans; with a tracer provider of your application, they are sent as LiteLLM wrote them. In running text, a bearer token is found only when it has at least 8 characters and a digit; as the value of a header, always. After a `Cookie:` or `Set-Cookie:` header in a text, the rest of that line is hidden too; in JSON text on one line, that includes the fields after the cookie. After `Authorization:` or `Proxy-Authorization:` in a text, the first word is hidden, whatever the scheme is. What follows is hidden too when it is one word that ends the line or the quoted text (`ApiKey abc`), or a list of parameters separated by commas (`Digest username="bob", response="abc"`). That can also hide an ordinary word, as in "Authorization: ApiKey required", or the fields of a log line (`authorization: basic user=bob, status=200`). In the schema of a tool, the default, the examples and the allowed values of a parameter with a credential name are removed. In the list of write arguments that CUGA shows a model for a check before a run, a hidden value removes the rest of its line. This is best effort. These are sent, unless they are a key of a known format:
   - a credential under a name that is not on the list, or as plain text without a name
   - a short bearer token, or one without a digit, in running text
   - the credential in an `Authorization:` header in a text, after a scheme other than `Basic`, `Bearer` and `Token`, when more words follow it on the line (`Authorization: ApiKey abc and then`), with `.` or `!` after it, in backticks or `<...>`, on the line below, or with `=` instead of the colon (`Authorization=ApiKey abc`)
   - parameters of such a header in single quotes, with spaces around `=`, separated by a space or a semicolon, or with a backslash in a value; parameters in double quotes inside JSON that is itself in a JSON text; and parameters on the next line in JSON or `repr` output
+  - a credential in an `Authorization` header with a quote that never closes, such as a line that was cut (`Authorization: Token token="abc123`)
   - a default in a tool schema that is reached only through a `$ref`
   - a credential that is split over two messages
   - a credential in code or text whose name is not next to it: as a positional argument (`login("...")`), under another argument name, in a pair (`("api_key", "...")`), or in the approval message of a policy that prints an argument (`Send {api_key}?`)
@@ -92,13 +134,14 @@ They are sent only with `capture_message_content = true`, and can hold personal 
   - a YAML block value: `api_key: |` with the value on the next line
   - a write argument (`login(api_key=) -> "..."`) inside a text that is JSON or `repr` output
 - **Large values.** For one value (a result, a parameter list, the messages of one model call), CUGA records at most 500,000 characters, less when it has many entries. The start stays, and `...[too large to record]` shows where something is missing. Of a long conversation the newest messages stay; one message gets at most half of what is left. `max_content_length` is a second, optional limit for each text.
+- **Hooks** store what they get and return (`cuga.hook.input`, `cuga.hook.output`). With tool hooks, the arguments and the result of a tool are in the trace more than once.
 - **Spans of libraries** are sent as the library wrote them. They can hold credentials that a caller passes in the headers of a model call (seen with LiteLLM's `extra_headers`).
 
-With `capture_message_content = false`, CUGA's exporter removes the known attributes for this content from all spans, also from those of libraries. These things stay:
+With `capture_message_content = false`, CUGA's exporter removes the known attributes for this content from all spans, also from those of libraries. CUGA's own spans have no `user.id` then. These things stay:
 
 - Span names. One can hold a resource address, when an application reads a resource through a mounted FastMCP server.
 - On spans of FastMCP, the MCP SDK and the A2A SDK, an allowed list: names of tools and methods, error types, the MCP session ID.
-- The name, the ID and the version of an agent, and the names of tools. The operator chooses them.
+- The name, the ID and the version of an agent, and the names of tools, policies and hook classes. The operator or the developer chooses them, so put no private text in them.
 - On CUGA's own spans, the thread IDs (`gen_ai.conversation.id`, `cuga.thread.id`) and `session.id`. The caller can choose their values, so put no private text in them.
 - On the spans of model calls, the host and the port of the model's address (`server.address`, `server.port`).
 - On spans of other libraries, the thread ID (the caller chooses its value), and the `user.id` or `session.id` that Langfuse's `propagate_attributes` puts there alone.
@@ -106,11 +149,31 @@ With `capture_message_content = false`, CUGA's exporter removes the known attrib
 
 A tracer provider that the host application or a library (such as LangSmith) set before CUGA is used as it is. CUGA does not filter it, so it can send private text of libraries; a warning in the log says so.
 
+### Known key formats
+
+CUGA also hides these keys when no name is next to them, as in `login("ghp_...")`. It finds them by their start and their length.
+
+| Key | How it starts |
+|---|---|
+| Anthropic, OpenAI, OpenRouter, Langfuse | `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-or-`, `sk-lf-`; also `sk-` with at least 32 letters and digits |
+| Groq, Hugging Face | `gsk_`, `hf_` |
+| GitHub, GitLab | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-` |
+| AWS access key ID | `AKIA`, `ASIA` |
+| Google | `AIza` |
+| Slack | `xoxb-` and the other `xox?-` types, `xapp-`, each with a digit after it |
+| Stripe | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_` |
+| Private key | `-----BEGIN ... PRIVATE KEY-----`, with the lines of the key after it |
+| JWT | `eyJ`, with three parts |
+
+- An example key in a text, such as the one in the documentation of AWS, is hidden too.
+- These are sent: a key directly after a letter, a digit, `-` or `_`, such as `%3Dghp_...` in an encoded URL; a private key as a list of lines or in separate quoted strings; a shorter key, such as a `sk-` key of a LiteLLM proxy; and the part of a key that another program cut, when it is too short.
+- Many credentials have no format of their own, such as an AWS secret access key or the keys of Azure and IBM Cloud. CUGA finds those only by their name.
+
 ## What other services receive
 
 An MCP server that CUGA calls receives the trace ID, also an external one: the MCP client library sends it with each call.
 
-The library also sends the whole OpenTelemetry baggage of the active context:
+CUGA does not send the ID of the user who is logged in to the server with the trace. The library also sends the whole OpenTelemetry baggage of the active context:
 
 - **In the SDK,** that is the baggage that your application sets, such as `session.id` or `user.id`. Every MCP server that your process calls directly receives all of it, also an external one. MCP servers behind the registry do not. Put nothing private in it.
 - **On the server,** CUGA reads only `session.id` from the caller's baggage and does not pass the baggage on. If your application instruments the server, that instrumentation can take over the caller's baggage, and then the rule for the SDK applies.

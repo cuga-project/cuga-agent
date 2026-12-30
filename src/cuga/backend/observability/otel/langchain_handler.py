@@ -30,6 +30,7 @@ from cuga.backend.observability.otel.spans import (
     end_run,
     end_tool,
     note_conversation,
+    note_judged,
     note_outcome,
     open_run,
     open_tool,
@@ -220,6 +221,11 @@ def _provider_id(answer: Any) -> str | None:
     return found if isinstance(found, str) and not found.startswith(_LANGCHAIN_IDS) else None
 
 
+def _is_of_the_loop(run: Run) -> bool:
+    """A model call of the agent itself, not one of a review or a policy."""
+    return bool(run.parent and run.parent.name in _LOOPS)
+
+
 @safe
 def _answered(run: Run, response: Any) -> None:
     generation = response.generations[0][0] if response.generations and response.generations[0] else None
@@ -238,6 +244,9 @@ def _answered(run: Run, response: Any) -> None:
         **(counts := _usage(answer, llm_output)),
     }
     run.span.set_attributes({k: v for k, v in attributes.items() if isinstance(v, (str, int, list))})
+    if _is_of_the_loop(run):
+        response_id = attributes[semconv.GEN_AI_RESPONSE_ID]
+        note_judged(run, response_id if isinstance(response_id, str) else None)
     if isinstance(model := attributes[semconv.GEN_AI_RESPONSE_MODEL], str):
         run.metric[semconv.GEN_AI_RESPONSE_MODEL] = model
     for count, metric in (
@@ -337,6 +346,8 @@ class CugaTracingHandler(BaseCallbackHandler):
         run = open_run("chat", name, attributes, span_kind=SpanKind.CLIENT, from_callback=True)
         run.metric = attributes
         self._open(run_id, run)
+        if _is_of_the_loop(run):  # already now: CUGA can go on with the code in the error of a failed call
+            note_judged(run)
         # Not the current span: nothing would remove it, and later tools of the step are not part of the call.
         extra = {
             _REQUEST[k]: v for k, v in params.items() if k in _REQUEST and isinstance(v, (str, int, float))

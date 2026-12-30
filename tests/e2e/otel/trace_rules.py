@@ -19,8 +19,10 @@ from cuga.backend.observability.otel.hooks import REGISTRY_ROUTES, SERVER_ROUTES
 CHAT, TOOL = "chat ", "execute_tool "
 DELEGATE, SPAWN = "execute_tool delegate_to_", "execute_tool spawn_agent"
 CODE, REGISTRY = "execute_tool execute_code", "POST /functions/call"
-# The only graph steps that are recorded (langchain_handler.py).
-STEPS = {"prepare_context", "route", "prepare_final_answer", "plan"}
+# What a check, a review or a hook does wrong does not stop the turn.
+CHECKS = ("policy_check", "review", "run_hook")
+# The only steps that are recorded, besides the loops (langchain_handler.py and spans.py).
+STEPS = {"prepare_context", "route", "prepare_final_answer", "plan", *CHECKS}
 LOOPS = {"cuga.node CugaLite", "cuga.node CugaSupervisor"}
 ROUTES = frozenset(f"POST {route}" for route in SERVER_ROUTES | REGISTRY_ROUTES)
 # Where private text may be reported to be: any other key can be private itself.
@@ -187,6 +189,18 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
     elif not ended and not any(map(_failed, chats)):  # after a failed call, the answer can be the error text
         broken("answered, but there is no model call that ended")
 
+    for check in _of(spans, CHECKS):
+        operation = shown(check)
+        needed = {
+            "policy_check": ("cuga.policy.stage",),
+            "review": ("gen_ai.evaluation.name",),
+            "run_hook": ("cuga.hook.name", "cuga.hook.class"),
+        }.get(operation, ())
+        if check["attributes"].get("gen_ai.operation.name") != operation:
+            broken(f"{operation} has another operation than its name")
+        if any(not check["attributes"].get(name) for name in needed):
+            broken(f"{operation} does not say what it checked")
+
     for request in _of(spans, REGISTRY):
         if not (above := parent(request)) or not above["name"].startswith(TOOL) or above["name"] == CODE:
             broken(f"{REGISTRY!r} is not under its tool, but under {shown(above) if above else 'nothing'}")
@@ -196,7 +210,7 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
     if turn.failed_code is not None and code > turn.failed_code:
         broken(f"{code} code runs are errors, but {turn.failed_code} failed")
     # The tools themselves: see check_tools(). A failed model call can fail everything above it.
-    wrong = [span for span in failures if not span["name"].startswith((CHAT, TOOL, REGISTRY))]
+    wrong = [span for span in failures if not span["name"].startswith((CHAT, TOOL, REGISTRY, *CHECKS))]
     if wrong and not report.model:
         broken(f"the turn succeeded, but these are errors: {counts(wrong)}")
     return report

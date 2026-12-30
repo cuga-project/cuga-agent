@@ -54,6 +54,7 @@ from cuga.backend.cuga_graph.utils.context_overflow_recovery import (
     ainvoke_with_overflow_recovery,
 )
 from cuga.backend.cuga_graph.utils.tool_result_text import render_tool_result_text
+from cuga.backend.observability.otel.hooks import review
 
 
 TOOL_BUDGET_EXHAUSTED_INSTRUCTION = (
@@ -422,7 +423,9 @@ def create_call_model_node(
         should_continue = (
             False
             if budget_exhausted
-            else await adapter.classify_auto_continue(state, active_model, content, reasoning)
+            else await review(
+                "auto_continue", adapter.classify_auto_continue(state, active_model, content, reasoning)
+            )
         )
         if isinstance(should_continue, str) and not step_remains:
             # A corrective retry (search before citing, unverified blocker) replaces an answer the

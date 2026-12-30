@@ -103,6 +103,30 @@ def test_a_broken_trace_is_found(span, change, expected):
     assert any(expected in text for text in broken) if expected else not broken, broken
 
 
+def test_checks_reviews_and_hooks():
+    spans = _good()
+    extra = {
+        "policy": ("policy_check", {"cuga.policy.stage": "tool"}),
+        "review": ("review reflection", {"gen_ai.evaluation.name": "reflection"}),
+        "hook": ("run_hook after_plan", {"cuga.hook.name": "after_plan", "cuga.hook.class": "Watch"}),
+    }
+    for span_id, (name, attributes) in extra.items():
+        attributes = {"gen_ai.operation.name": name.split(" ")[0], **attributes}
+        spans[span_id] = _span(span_id, name, "node", attributes=attributes)
+    assert not _check(spans).broken
+    for span_id, (name, _) in extra.items():
+        failed = {**spans, span_id: {**spans[span_id], **FAILED}}
+        assert not _check(failed).broken  # the turn goes on
+        operation = {"gen_ai.operation.name": name.split(" ")[0]}
+        assert "does not say" in str(
+            _check({**spans, span_id: {**spans[span_id], "attributes": operation}}).broken
+        )
+        other = {**spans[span_id]["attributes"], "gen_ai.operation.name": "x"}
+        assert "another operation" in str(
+            _check({**spans, span_id: {**spans[span_id], "attributes": other}}).broken
+        )
+
+
 def test_no_trace_at_all():
     assert "no span arrived" in str(_check({}).broken) and "no span arrived" in str(
         _check({}, trace_id=None).broken

@@ -41,8 +41,11 @@ OTHER_ERROR = "_OTHER"
 _RUN = otel_context.create_key("cuga-run")
 _DELEGATE = "delegate_to_"
 _SERVER = "cuga.server"  # the entry of a turn of the server; the SDK has its own ones
-SESSION_ID = "session.id"  # the attribute, and the key in the baggage
+SESSION_ID = "session.id"  # this one and USER_ID: the attribute, and the key in the baggage
 SESSION_OF_CALLER = otel_context.create_key("cuga-session-of-caller")
+USER_ID = "user.id"
+STATE_OF_REQUEST = otel_context.create_key("cuga-state-of-request")  # the login puts the user there
+_NO_USER = ("default", "default_user")  # what CUGA calls a user who did not log in
 _MAX_ID_LENGTH = 256
 _MAX_ERROR_LENGTH = 100_000  # a longer JSON result is data, and is not parsed to look for an error
 # CUGA's own words for a failure without an exception: a tool that returned an error, a code block that did not end.
@@ -54,36 +57,59 @@ BLOCKED = "blocked"  # by a policy, a hook, or the user who denied a tool
 ANSWERED = "answered"
 FAILED = "failed"  # this one and the next are errors, the others are not
 STEP_LIMIT = "step_limit"
+DECIDED = "decided"  # not an outcome: the span of a policy check has its first decision
+_CHECK = "policy_check"  # the span, the step and its operation
+NO_MATCH = "no_match"  # a policy check that worked, and no policy applied
+_CONTINUE = {False: "finalize", True: "continue"}
+_PASSED = ("ok", "finalize")  # a review that asks no model and says this has nothing to show
+NO_ANSWER = "no_answer"  # not an outcome: the client of the server gets another text in place of the answer
 UNKNOWN = "unknown"  # nobody reported the end: the duration of the span can be wrong
 # The names of agents that have none, by entry. A turn of the server and any other agent is DEFAULT_NAME.
 DEFAULT_NAME, _DEFAULT_NAMES = "CugaAgent", {"cuga.supervisor": "CugaSupervisor"}
-_FAILURES = frozenset({_TOOL_ERROR, _AGENT_ERROR, STEP_LIMIT, "timeout", "budget", "unfinished"})
+_FAILURES = frozenset(
+    {
+        _TOOL_ERROR,
+        _AGENT_ERROR,
+        STEP_LIMIT,
+        "timeout",
+        "budget",
+        "unfinished",
+        "guard_unavailable",
+        "model_unavailable",
+    }
+)
 _DURATION_BUCKETS = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
 _TOKEN_BUCKETS = [4**n for n in range(14)]  # 1, 4, 16 ... 67108864
 
 
 @dataclass(eq=False)
 class Run:
-    kind: str  # "agent", "step", "chat", "tool" or "code"
-    span: Any
+    kind: str  # "agent", "step", "hook", "chat", "tool" or "code"
+    span: Any  # None: a silent step that has nothing to show yet
     outer: Any  # the context in which the span was opened
     name: str | None = None
     parent: Run | None = None
     agent_name: str | None = None
     conversation_id: str | None = None  # that of the outermost agent run
+    user_id: str | None = None  # the same; only while content is recorded
     thread_id: str | None = None  # an agent: its own thread
     metric: dict[str, Any] = field(default_factory=dict)
     entry: str | None = None  # an agent: how the run was started
     stored: tuple[str, str | None] | None = None  # an agent of the server: its ID and configuration version
     config_version: str | None = None  # the same version, when that configuration could be read
+    target: str | None = None  # a tool that hands over to a sub-agent: the key of that agent in the roster
     has_name_of_supervisor: bool = False  # a sub-agent: its supervisor calls it by this name, so it stays
     failure: BaseException | str | None = None  # reported by the code itself, without raising
     failure_message: Any = None
     started: float = field(default_factory=time.perf_counter)
     ended: bool = False
     answered: bool = False  # an agent: its answer or its error was reported
+    empty: bool = False  # an agent: the answer that was reported has no content
     # An agent: what its graph reported, as an outcome with the text of the error. The last word has _set_outcome().
     facts: dict[str, Any] = field(default_factory=dict)
+    answers: set[tuple[str, str]] = field(default_factory=set)  # an agent: what the user said to which policy
+    # An agent: its last "code" run and its last "chat", with the ID of the response. A review judges one of them.
+    judged: dict[str, tuple[Any, str | None]] = field(default_factory=dict)
     finished: bool = False  # an agent: the last step of its graph is done
     texts: TextCache | None = None  # the outermost agent
     # Opened by the LangChain handler, which cannot detach it: after its end it can still be the current one.
@@ -91,6 +117,8 @@ class Run:
     seen_by_langchain: bool = False  # a tool: LangChain already reported the same call
     streaming: bool = False  # a model call: its first chunk arrived
     unfinished: set[Run] = field(default_factory=set)  # callback runs below this one that have not ended
+    silent: bool = False  # a step without a span until there is something to show: see show()
+    start: Callable[..., Any] | None = None  # starts the span
 
 
 def safe(function: Callable[..., Any]) -> Callable[..., Any]:
@@ -137,27 +165,61 @@ def open_run(
     name: str | None = None,
     span_kind: SpanKind = SpanKind.INTERNAL,
     from_callback: bool = False,
+    silent: bool = False,
+    links: list[trace.Link] | None = None,
 ) -> Run:
-    """Start a span under the current one. The caller attaches it (``attach``) and ends it (``end_run``)."""
+    """Start a span under the current one. The caller attaches it (``attach``) and ends it (``end_run``).
+
+    ``silent``: no span until ``show``, and none at all without it.
+    """
     context = live_context()
     parent = context.get(_RUN)
-    run = Run(kind, None, context, name=name, parent=parent, from_callback=from_callback)
+    while parent and parent.ended and parent.span is None:  # work that outlives a step that showed nothing
+        parent = parent.parent
+    run = Run(kind, None, context, name=name, parent=parent, from_callback=from_callback, silent=silent)
     if parent:
         run.agent_name = parent.agent_name
         run.conversation_id = parent.conversation_id
+        run.user_id = parent.user_id
     if run.conversation_id:
         attributes = {**attributes, semconv.GEN_AI_CONVERSATION_ID: run.conversation_id}
-    run.span = get_tracer().start_span(span_name, context, kind=span_kind, attributes=attributes)
+    if run.user_id:
+        attributes = {**attributes, USER_ID: run.user_id}
+    run.start = functools.partial(
+        get_tracer().start_span,
+        span_name,
+        kind=span_kind,
+        attributes=attributes,
+        links=links,
+        start_time=time.time_ns() if silent else None,
+    )
+    if not silent:
+        show(run)
     if parent and from_callback:
         parent.unfinished.add(run)
     return run
 
 
+def show(run: Run) -> Any:
+    """The span of the run. That of a silent step begins here, with the time at which the step began.
+
+    The context inside a silent step was made before its span, and does not have it: a span of CUGA goes below the
+    step nevertheless, one of a library goes below the span around the step, which is always sent.
+
+    No lock: two threads in one silent step could start two spans, and one would never end. No step has that today.
+    """
+    if run.span is None:
+        # ``run.outer`` was made before the parent had a span, also when something else has shown the parent since.
+        if run.parent and run.parent.silent:
+            run.outer = trace.set_span_in_context(show(run.parent), run.outer)
+        run.span = run.start(context=run.outer)
+    return run.span
+
+
 def attach(run: Run) -> Any:
     """Make the span current for the code that runs now. Returns the token for ``detach``."""
-    return otel_context.attach(
-        otel_context.set_value(_RUN, run, trace.set_span_in_context(run.span, run.outer))
-    )
+    context = trace.set_span_in_context(run.span, run.outer) if run.span else run.outer
+    return otel_context.attach(otel_context.set_value(_RUN, run, context))
 
 
 detach = otel_context.detach
@@ -181,17 +243,21 @@ def set_content(
 ) -> None:
     """Record prompts, answers, tool data or code: only with ``capture_message_content``, without credentials.
 
-    Checked here and not only at export, because CUGA does not filter the export of a host's own provider.
     ``value`` is a function, so its work is done only when it is needed, and a failure in it cannot lose the span.
     ``newest``: a conversation. When it is too large, its newest messages stay.
     """
-    policy = bootstrap.content()
-    if policy.capture and run.span.is_recording() and (content := value()) is not None:
-        if newest:
-            content = clean_newest(content, policy.max_length, cache=_texts(run))
-        else:
-            content = clean(content, policy.max_length, schemas=schemas, cache=_texts(run))
+    if (content := _content(run, value, schemas=schemas, newest=newest)) is not None:
         run.span.set_attribute(name, content)
+
+
+def _content(run: Run, value: Callable[[], Any], *, schemas: bool = False, newest: bool = False) -> Any:
+    """Checked here and not only at export, because CUGA does not filter the export of a host's own provider."""
+    policy = bootstrap.content()
+    if not policy.capture or not run.span.is_recording() or (content := value()) is None:
+        return None
+    if newest:
+        return clean_newest(content, policy.max_length, cache=_texts(run))
+    return clean(content, policy.max_length, schemas=schemas, cache=_texts(run))
 
 
 @safe
@@ -248,7 +314,11 @@ def end_run(run: Run, error: BaseException | str | None = None, message: Any = N
     """End the span once."""
     if run.ended:
         return
+    if run.failure or (isinstance(error, Exception) and not _signal(error)):
+        show(run)  # also a silent step
     run.ended, run.texts = True, None
+    if run.span is None:
+        return
     try:
         _set_agent(run)
         _settle_unfinished(run, error)
@@ -266,11 +336,15 @@ def _set_outcome(run: Run, error: BaseException | str | None, message: Any) -> B
     failure = error if run.failure is None else run.failure
     if is_cancelled(error):
         outcome, failure = CANCELLED, None
+    elif run.kind == "hook":  # any other exception is a failure, also one that would pause or block a tool
+        outcome = None
     elif signal := _signal(error) or _signal(failure):
         outcome, failure = signal, None
     elif run.kind == "agent":
         outcome, failure = _agent_outcome(run, failure, raised=isinstance(error, BaseException))
         message = run.facts.get(outcome, message)
+    elif failure == _TOOL_ERROR and BLOCKED in run.facts:  # a policy blocked it, and the denial is its result
+        outcome, failure = BLOCKED, None
     else:
         outcome = None
     if outcome and (run.kind != "step" or outcome == CANCELLED):  # a pause passes through every step above it
@@ -303,7 +377,7 @@ def _agent_outcome(
     for outcome in (BLOCKED, PAUSED):
         if outcome in run.facts:
             return outcome, None
-    return (ANSWERED if run.answered else UNKNOWN), None
+    return (ANSWERED if run.answered and not run.empty else UNKNOWN), None
 
 
 @safe
@@ -378,18 +452,21 @@ def open_tool(
     kind: str = "tool",
     tool_type: str | None = None,
     from_callback: bool = False,
+    agent_key: str | None = None,
 ) -> Run:
     attributes = {semconv.GEN_AI_OPERATION_NAME: "execute_tool", semconv.GEN_AI_TOOL_NAME: name}
     if tool_type:
         attributes[semconv.GEN_AI_TOOL_TYPE] = tool_type
     metric = {k: v for k, v in attributes.items() if k != semconv.GEN_AI_OPERATION_NAME}
-    if name.startswith(_DELEGATE):
+    # Not from the name of the tool if possible: it is a Python name, "crm_h_agent" for "crm-agent".
+    target = agent_key or (name.removeprefix(_DELEGATE) if name.startswith(_DELEGATE) else None)
+    if target:
         attributes[semconv.GEN_AI_TRANSFER_MODE] = "return_to_caller"
-        attributes[semconv.GEN_AI_TRANSFER_TARGET_NAME] = name.removeprefix(_DELEGATE)
+        attributes[semconv.GEN_AI_TRANSFER_TARGET_NAME] = target
     if (parent := current_run()) and parent.agent_name:
         attributes[semconv.GEN_AI_AGENT_NAME] = parent.agent_name
     run = open_run(kind, f"execute_tool {name}", attributes, name=name, from_callback=from_callback)
-    run.metric = metric
+    run.metric, run.target = metric, target
     set_content(run, semconv.GEN_AI_TOOL_CALL_ARGUMENTS, arguments)
     return run
 
@@ -420,6 +497,8 @@ def end_tool(run: Run, result: Any) -> None:
     if run.kind == "code" and isinstance(result, tuple):
         result = result[0]  # the rest are the new variables
     set_content(run, semconv.GEN_AI_TOOL_CALL_RESULT, lambda: result)
+    if run.kind == "code":
+        note_judged(run)
     failed, message = _reported_error(result) or (False, None)
     end_run(run, _TOOL_ERROR if failed else None, message)
 
@@ -431,8 +510,17 @@ async def run_tool(
     *,
     kind: str = "tool",
     tool_type: str | None = None,
+    agent_key: str | None = None,
 ) -> Any:
-    run = open_tool(name, arguments, kind=kind, tool_type=tool_type)
+    run = open_tool(name, arguments, kind=kind, tool_type=tool_type, agent_key=agent_key)
+    result = await _call_in(run, call)
+    if run:
+        end_tool(run, result)
+    return result
+
+
+async def _call_in(run: Run | None, call: Callable[[], Any]) -> Any:
+    """Await the call inside the run. An exception ends the run, a result does not."""
     if run is None:
         return await call()
     token = attach(run)
@@ -443,7 +531,6 @@ async def run_tool(
         raise
     finally:
         detach(token)
-    end_tool(run, result)
     return result
 
 
@@ -517,11 +604,45 @@ def agent_of_step(run: Run | None) -> Run | None:
     return run if run and run.kind == "agent" else None
 
 
+def _valid_id(value: Any) -> str | None:
+    # A longer text is not an ID, and a cut one would be the ID of another session or user.
+    return value if isinstance(value, str) and 0 < len(value) <= _MAX_ID_LENGTH else None
+
+
 def session_id(context: Any) -> str | None:
     """The session of the caller: from the request to the server, or from the baggage of the host application."""
-    value = otel_context.get_value(SESSION_OF_CALLER, context) or baggage.get_baggage(SESSION_ID, context)
-    # A longer text is not an ID, and a cut one would be the ID of another session.
-    return value if isinstance(value, str) and 0 < len(value) <= _MAX_ID_LENGTH else None
+    return _valid_id(
+        otel_context.get_value(SESSION_OF_CALLER, context) or baggage.get_baggage(SESSION_ID, context)
+    )
+
+
+@safe
+def user_id(context: Any, given: Any = None, *, of_server: bool = False) -> str | None:
+    """The logged-in user of the request to a server of CUGA.
+
+    Outside a request: ``given``, from the caller of the SDK, or the baggage of the host application.
+
+    Only with ``capture_message_content``. In a request, these two do not count: they can come from the sender.
+    ``of_server``: it is one, also without the mark.
+    """
+    if not bootstrap.content().capture:
+        return None
+    state = otel_context.get_value(STATE_OF_REQUEST, context)
+    if state is not None:
+        value = state.get("chat_user_id")
+    else:
+        value = None if of_server else given or baggage.get_baggage(USER_ID, context)
+    return None if value in _NO_USER else _valid_id(value)
+
+
+@safe
+def _set_user(run: Run, given: Any = None) -> None:
+    """The user of the outermost agent. An agent inside it has the same one, or none."""
+    if run.user_id or _agent_around(run.parent):
+        return
+    if user := user_id(otel_context.get_current(), given, of_server=run.entry == _SERVER):
+        run.user_id = user
+        run.span.set_attribute(USER_ID, user)
 
 
 def note_outcome(outcome: str, text: Any = None) -> None:
@@ -535,12 +656,6 @@ def graph_failed(text: Any) -> None:
     from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import STEP_LIMIT_MESSAGE_PREFIX
 
     note_outcome(STEP_LIMIT if str(text).startswith(STEP_LIMIT_MESSAGE_PREFIX) else FAILED, text)
-
-
-@safe
-def policy_decided(outcome: str) -> None:
-    if outcome in ("blocked", "denied"):
-        note_outcome(BLOCKED)
 
 
 def _set_thread(run: Run, thread_id: str) -> None:
@@ -570,11 +685,14 @@ class AgentRun:
         """The caller has what it asked for: an answer, an error or a question."""
         return self._run.answered or PAUSED in self._run.facts
 
-    async def identify(self, name: str | None, stored: tuple[str, str] | None) -> None:
+    async def identify(
+        self, name: str | None, stored: tuple[str, str] | None, user_id: str | None = None
+    ) -> None:
         """The agent's own name, or the ID and version of its stored configuration, which has the name.
 
-        A sub-agent keeps the name that its supervisor uses.
+        A sub-agent keeps the name that its supervisor uses. ``user_id``: the user that the caller of the SDK names.
         """
+        _set_user(self._run, user_id)
         if stored:
             await _identify(self._run, *stored)
         elif not self._run.has_name_of_supervisor:
@@ -587,7 +705,10 @@ class AgentRun:
         """
         if self._run.ended:
             return
+        if NO_ANSWER in self._run.facts:
+            output = None  # these are the words of the server
         self._run.answered = True
+        self._run.empty = output is None or (isinstance(output, str) and not output.strip())
         if output and isinstance(output, str):
             answer = _text_message("assistant", output, finish_reason="stop")
             set_content(self._run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: answer)
@@ -626,13 +747,15 @@ def start_agent(entry: str, message: Any, thread_id: str | None) -> AgentRun | N
         return None
     run = open_run("agent", "invoke_agent", {semconv.GEN_AI_OPERATION_NAME: "invoke_agent"})
     run.entry = entry
-    delegate = parent.name if parent and parent.kind == "tool" and parent.name else ""
-    run.has_name_of_supervisor = delegate.startswith(_DELEGATE)
-    _set_agent_name(run, delegate.removeprefix(_DELEGATE) if run.has_name_of_supervisor else None)
+    key = parent.target if parent else None
+    run.has_name_of_supervisor = key is not None
+    _set_agent_name(run, key)
     if thread_id:
         _set_thread(run, thread_id)
     if session := session_id(otel_context.get_current()):
         run.span.set_attribute(SESSION_ID, session)
+    if entry != "cuga.supervisor":  # its caller can name the user, and that one wins: see identify()
+        _set_user(run)
 
     def question() -> Any:
         turn = _user_turn(message)
@@ -802,3 +925,202 @@ def in_this_context(function: Callable[..., Any]) -> Callable[..., Any]:
             otel_context.detach(token)
 
     return wrapped
+
+
+# --- Policy checks
+
+
+@safe
+def _open_check(attributes: dict[str, Any], *, silent: bool) -> Run | None:
+    if not _agent_around(current_run()):
+        return None
+    attributes = {semconv.GEN_AI_OPERATION_NAME: _CHECK, **attributes}
+    return open_run("step", _CHECK, attributes, name=_CHECK, silent=silent)
+
+
+def _current_check() -> Run | None:
+    run = current_run()
+    return run if run and run.kind == "step" and run.name == _CHECK and not run.ended else None
+
+
+@safe
+def tool_has_guard() -> None:
+    if check := _current_check():
+        show(check)
+
+
+async def run_policy_check(
+    call: Callable[[], Any], stage: str, policy_type: str | None, *, blocked_by_result: bool
+) -> Any:
+    attributes = {semconv.CUGA_POLICY_STAGE: stage}
+    if policy_type:
+        attributes[semconv.CUGA_POLICY_TYPE] = policy_type
+    # Most tools have no guard, and nothing is checked for them: see tool_has_guard().
+    run = _open_check(attributes, silent=blocked_by_result)
+    result = await _call_in(run, call)
+    if run:
+        if blocked_by_result and result:
+            _tool_is_blocked(run)
+        elif run.span and run.failure is None and DECIDED not in run.facts:
+            run.span.set_attribute(semconv.CUGA_OUTCOME, NO_MATCH)
+        end_run(run)
+    return result
+
+
+@safe
+def _tool_is_blocked(check: Run) -> None:
+    show(check).set_attribute(semconv.CUGA_OUTCOME, BLOCKED)
+    if check.parent and check.parent.kind == "tool":
+        check.parent.facts[BLOCKED] = None
+
+
+@safe
+def policy_decided(outcome: str, stage: str | None, policy: dict[str, Any] | None) -> None:
+    from cuga.backend.cuga_graph.policy.models import PolicyType
+
+    if outcome in ("blocked", "denied"):
+        note_outcome(BLOCKED)
+    check = _current_check()
+    if not policy or not policy.get("policy_id") or not policy.get("policy_name"):
+        if check and DECIDED not in check.facts:  # a policy without a name also applied
+            check.facts[DECIDED] = None
+            show(check).set_attribute(semconv.CUGA_OUTCOME, outcome)
+        return
+    try:
+        policy_type = PolicyType(policy.get("policy_type")).value
+    except ValueError:  # as in the decisions that CUGA returns
+        policy_type = PolicyType.CUSTOM.value
+    decision = {
+        semconv.CUGA_POLICY_NAME: str(policy["policy_name"]),
+        semconv.CUGA_POLICY_TYPE: policy_type,
+        semconv.CUGA_POLICY_STAGE: stage,
+        semconv.CUGA_OUTCOME: outcome,
+    }
+    if check:
+        if DECIDED in check.facts:  # a span for each of up to 100 tool guides would flood the trace
+            show(check).add_event(semconv.CUGA_POLICY_DECISION, decision)
+        else:
+            check.facts[DECIDED] = None
+            show(check).set_attributes(decision)
+        return
+    # The user answered. More than one step can report the same answer.
+    agent, answer = agent_of_step(current_run()), (str(policy["policy_id"]), outcome)
+    if agent and answer not in agent.answers:
+        agent.answers.add(answer)
+        end_run(_open_check(decision, silent=False))
+
+
+@safe
+def policy_failed(error: BaseException | str) -> None:
+    if (check := _current_check()) and check.failure is None:
+        check.failure = error
+
+
+# --- Reviews
+
+
+@safe
+def note_judged(run: Run, response_id: str | None = None) -> None:
+    """The next review of the agent can be about this code run or model call."""
+    if agent := agent_of_step(run.parent):
+        agent.judged[run.kind] = run.span.get_span_context(), response_id
+
+
+def _verdict(name: str, result: Any) -> tuple[str | None, Any]:
+    """The label and the text of a review. No score: none of the reviews gives a number."""
+    if name == "auto_continue":  # a text: a correction, sent to the agent
+        return ("retry", result) if result and isinstance(result, str) else (_CONTINUE[bool(result)], None)
+    if name == "pre_execute_verify":
+        return result.gate, result.alert or None
+    return None, getattr(result, "content", None)  # reflection: free advice
+
+
+@safe
+def _open_review(name: str) -> tuple[Run, str | None] | None:
+    agent = _agent_around(current_run())
+    if agent is None:
+        return None
+    judged, response_id = agent.judged.get("code" if name == "reflection" else "chat", (None, None))
+    attributes = {semconv.GEN_AI_OPERATION_NAME: "review", semconv.GEN_AI_EVALUATION_NAME: name}
+    links = [trace.Link(judged)] if judged else None
+    return open_run(
+        "step", f"review {name}", attributes, name="review", silent=True, links=links
+    ), response_id
+
+
+@safe
+def _judge(run: Run, name: str, result: Any, response_id: str | None) -> None:
+    label, explanation = _verdict(name, result)
+    if label in _PASSED and run.span is None:
+        return
+    found = {semconv.GEN_AI_EVALUATION_SCORE_LABEL: label} if label else {}
+    show(run)
+    if (text := _content(run, lambda: explanation)) is not None:
+        found[semconv.GEN_AI_EVALUATION_EXPLANATION] = text
+    run.span.set_attributes(found)
+    # The conventions put this event on the span that was judged, but that one has ended: hence the link to it.
+    event = {semconv.GEN_AI_EVALUATION_NAME: name, **found}
+    if response_id:
+        event[semconv.GEN_AI_RESPONSE_ID] = response_id
+    run.span.add_event(semconv.GEN_AI_EVALUATION_RESULT, event)
+
+
+async def run_review(name: str, awaitable: Any) -> Any:
+    run, response_id = _open_review(name) or (None, None)
+    result = await _call_in(run, lambda: awaitable)
+    if run:
+        _judge(run, name, result, response_id)
+        end_run(run)
+    return result
+
+
+# --- Lifecycle hooks
+
+
+class HookRun:
+    def __init__(self, run: Run) -> None:
+        self._run = run
+
+    @safe
+    def update(self, output: dict[str, Any] | None = None, error: str | None = None) -> None:
+        """What the hook decided, or that it failed: then this is called while its exception is handled."""
+        if error is not None:
+            self._run.failure = sys.exc_info()[1] or OTHER_ERROR
+            return
+        output = dict(output or {})
+        self._run.facts[DECIDED] = None
+        self._run.span.set_attribute(semconv.CUGA_OUTCOME, output.pop("outcome", UNKNOWN))
+        set_content(self._run, semconv.CUGA_HOOK_OUTPUT, lambda: output or None)
+
+
+@safe
+def _open_hook(name: str, hook_class: str, arguments: Any) -> Run | None:
+    if not _agent_around(current_run()):
+        return None
+    attributes = {
+        semconv.GEN_AI_OPERATION_NAME: "run_hook",
+        semconv.CUGA_HOOK_NAME: name,
+        semconv.CUGA_HOOK_CLASS: hook_class,
+    }
+    # Not a "step": a graph that runs in a hook is not the graph of the agent.
+    run = open_run("hook", f"run_hook {name}", attributes, name=name)
+    set_content(run, semconv.CUGA_HOOK_INPUT, lambda: arguments)
+    return run
+
+
+@contextmanager
+def run_hook(name: str, hook_class: str, arguments: Any) -> Iterator[HookRun | None]:
+    run = _open_hook(name, hook_class, arguments)
+    if run is None:
+        yield None
+        return
+    token, error = attach(run), None
+    try:
+        yield HookRun(run)
+    except BaseException as e:
+        if DECIDED not in run.facts:  # otherwise the hook blocked the call with this exception
+            error = e
+        raise
+    finally:
+        detach(token)
+        end_run(run, error)

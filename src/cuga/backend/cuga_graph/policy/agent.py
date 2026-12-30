@@ -31,6 +31,7 @@ from cuga.backend.cuga_graph.policy.models import (
     Trigger,
 )
 from cuga.backend.cuga_graph.policy.storage import PolicyStorage
+from cuga.backend.observability.otel.hooks import policy_failed
 
 
 class PlaybookEnactment(BaseModel):
@@ -270,6 +271,7 @@ class PolicyAgent:
                     reasoning = f"State '{trigger.key}' {'matches' if matched else 'does not match'} regex '{expected_value}'"
                     return matched, 1.0 if matched else 0.0, reasoning
                 except re.error as e:
+                    policy_failed(e)
                     return False, 0.0, f"Invalid regex pattern: {e}"
 
         elif isinstance(trigger, NaturalLanguageTrigger):
@@ -284,6 +286,7 @@ class PolicyAgent:
 
             # For NL triggers: use embedding-based similarity search
             if not self.embedding_function:
+                policy_failed("model_unavailable")
                 return False, 0.0, "Embedding function not available for natural language trigger matching"
 
             best_similarity = 0.0
@@ -320,6 +323,7 @@ class PolicyAgent:
                 reasoning = f"Best match: '{best_matched_value}' - Embedding similarity: {best_similarity:.2f} (threshold: {trigger.threshold})"
                 return matched, best_similarity, reasoning
             except Exception as e:
+                policy_failed(e)
                 logger.error(f"Error calculating embedding similarity for NL trigger: {e}")
                 return False, 0.0, f"Error calculating embedding similarity: {str(e)}"
 
@@ -679,6 +683,7 @@ Provide:
                 return None
 
         except Exception as e:
+            policy_failed(e)
             logger.error(f"❌ Error in LLM conflict resolution: {e}")
             logger.debug(f"    - Exception type: {type(e).__name__}")
             import traceback
@@ -866,6 +871,7 @@ Provide:
                 logger.debug(f"Vector search failed (non-critical): {e}")
 
         if not self.llm:
+            policy_failed("model_unavailable")
             logger.warning("No LLM available for NL policy evaluation")
             return None
 
@@ -1102,6 +1108,7 @@ Provide:
             )
 
         except Exception as e:
+            policy_failed(e)
             logger.error(f"Error matching policy: {e}")
             return PolicyMatch(
                 matched=False,

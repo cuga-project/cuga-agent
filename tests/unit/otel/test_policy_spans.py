@@ -1,0 +1,759 @@
+"""Each check of the policies is a ``policy_check`` span that says what came out, also when no policy applied."""
+
+from __future__ import annotations
+
+import pytest
+
+from .test_agent_spans import OUTCOMES, SDK
+
+pytestmark = pytest.mark.unit
+
+ENV = {"DYNACONF_POLICY__ENABLED": "true", "DYNACONF_EVOLVE__ENABLED": "false", "CUGA_DBS_DIR": "."}
+
+CHECKS = """
+from cuga.backend.cuga_graph.nodes.shared.base_agent import BaseAgent
+from cuga.backend.cuga_graph.policy import enactment
+from cuga.backend.cuga_graph.policy.agent import PolicyAgent, PolicyConflictResolution
+from cuga.backend.cuga_graph.policy.storage import PolicyStorage
+
+NAMES = ("cuga.policy.type", "cuga.policy.name", "cuga.policy.stage", "cuga.outcome")
+
+def facts(attributes):
+    return tuple(attributes.get(name) for name in NAMES)
+
+def checks():
+    found = [s for s in recorded() if s.name == "policy_check"]
+    assert all(s.attributes["gen_ai.operation.name"] == "policy_check" for s in found)
+    assert all(s.attributes["gen_ai.conversation.id"] for s in found)
+    return [facts(s.attributes) for s in found]
+
+# The checks of a turn in which no policy applied.
+INPUT = (None, None, "input", "no_match")
+CODE_CHECK = ("tool_approval", None, "tool", "no_match")
+OUTPUT = ("output_formatter", None, "output", "no_match")
+
+def decided():
+    # The only check in which a policy applied.
+    (span,) = [s for s in recorded() if s.name == "policy_check" and s.attributes.get("cuga.outcome") != "no_match"]
+    return span
+
+def parent_of(span):
+    (parent,) = [s for s in recorded() if s.context.span_id == span.parent.span_id]
+    return parent
+
+def no_orphans():
+    known = {s.context.span_id for s in recorded()}
+    assert not [s.name for s in recorded() if s.parent and s.parent.span_id not in known]
+
+real_chain = BaseAgent.get_chain
+
+def models_of_policies(answer=None):
+    # The model that chooses between policies, without a provider.
+    def get_chain(prompt, llm, schema=None, **options):
+        if schema is not PolicyConflictResolution:
+            return real_chain(prompt, llm, schema, **options)
+        async def choose(inputs):
+            await Model(answers=["TEXT-CHOICE"]).ainvoke("TEXT-PROMPT")
+            return PolicyConflictResolution(matched_policy_index=answer, confidence=0.9, reasoning="TEXT-REASON")
+        from langchain_core.runnables import RunnableLambda
+        return RunnableLambda(choose)
+    BaseAgent.get_chain = staticmethod(get_chain)
+    from cuga.backend.llm.models import LLMManager
+    LLMManager.get_model = lambda self, *args, **kwargs: Model(answers=["TEXT-FORMATTED"])
+models_of_policies()
+"""
+
+
+@pytest.fixture
+def run_checks(run_traced, the_agent):
+    return lambda code, **options: run_traced(
+        SDK + OUTCOMES + CHECKS + code + "\nasyncio.run(main())\n", env=ENV, imports=the_agent, **options
+    )
+
+
+def test_policies_that_find_nothing_say_so(run_checks):
+    # One check of the question, one of each code block, one of the answer. No model is asked, and the store is read
+    # as often as without tracing.
+    run_checks(
+        """
+from unittest.mock import patch
+from cuga.backend.observability.otel import hooks as tracing
+
+read = []
+async def list_policies(self, policy_type=None, *args, real=PolicyStorage.list_policies, **kwargs):
+    read.append(policy_type)
+    return await real(self, policy_type, *args, **kwargs)
+PolicyStorage.list_policies = list_policies
+
+async def ensure(self, code, context, real=PolicyAgent.check_tool_approval_for_code):
+    with host.start_as_current_span("of a library"):
+        return await real(self, code, context)
+PolicyAgent.check_tool_approval_for_code = ensure
+
+async def main():
+    turns = agent(CODE, CODE, CODE, "x"), agent(CODE, CODE, CODE, "x")
+    await turns[0].invoke("x", thread_id="t")
+    assert checks() == [INPUT, CODE_CHECK, CODE_CHECK, CODE_CHECK, OUTPUT], checks()
+    found = tree()
+    loop = "cuga.node CugaLite"
+    assert found["policy_check"][:4] == ["prepare_context", loop, loop, loop], found
+    assert found["of a library"] == ["policy_check"] * 3 and found["chat m"] == [loop] * 4, found
+    for check in [s for s in recorded() if s.name == "policy_check"]:
+        assert check.status.status_code.name == "UNSET" and not check.events, check.to_json()
+    assert {s.attributes.get("cuga.outcome") for s in recorded() if s.name.startswith("execute_tool")} == {None}
+    no_orphans()
+    assert outcomes() == {"invoke_agent CugaAgent": ("answered", "UNSET", None)}
+    with_tracing = list(read)
+    read.clear()
+    with patch.object(tracing, "is_enabled", return_value=False):
+        await turns[1].invoke("x", thread_id="t2")
+    assert read == with_tracing and not checks(), (read, with_tracing)
+"""
+    )
+
+
+def test_a_turn_without_code_has_two_checks(run_checks):
+    run_checks(
+        """
+async def main():
+    await agent("x").invoke("x", thread_id="t")
+    assert checks() == [INPUT, OUTPUT], checks()
+    memory.clear()
+    from cuga.config import settings
+    settings.policy.enabled = False
+    await agent(CODE, "x").invoke("x", thread_id="t")
+    assert not checks() and "execute_tool lookup" in tree(), checks()  # switched off: nothing is checked
+"""
+    )
+
+
+def test_an_intent_guard_that_blocks(run_checks):
+    run_checks(
+        """
+async def main():
+    guard = agent("x")
+    await guard.policies.add_intent_guard(name="No", keywords=["forbidden"], response="TEXT-RESPONSE")
+    await guard.invoke("this is forbidden", thread_id="t")
+    assert checks() == [("intent_guard", "No", "input", "blocked"), OUTPUT], checks()
+    assert parent_of(decided()).name == "prepare_context" and "TEXT" not in text()
+    assert decided().status.status_code.name == "UNSET"
+    assert outcomes() == {"invoke_agent CugaAgent": ("blocked", "UNSET", None)}
+"""
+    )
+
+
+def test_a_policy_without_a_name_that_blocks_is_not_no_match(run_checks):
+    run_checks(
+        """
+async def main():
+    guard = agent("x")
+    await guard.policies.add_intent_guard(name="", keywords=["forbidden"], response="No.")
+    await guard.invoke("this is forbidden", thread_id="t")
+    assert checks() == [(None, None, "input", "blocked"), OUTPUT], checks()
+"""
+    )
+
+
+def test_a_playbook_and_tool_guides_are_one_check(run_checks):
+    run_checks(
+        """
+async def main():
+    guided = agent("x")
+    await guided.policies.add_playbook(name="Steps", content="TEXT-STEPS", keywords=["help"])
+    for name, priority in (("Low", 1), ("High", 9)):
+        await guided.policies.add_tool_guide(name=name, content="TEXT-GUIDE", target_tools=["lookup"], priority=priority)
+    await guided.invoke("help", thread_id="t")
+    # The main policy is on the span, each other one is an event of it.
+    assert checks() == [("playbook", "Steps", "input", "applied"), OUTPUT], checks()
+    events = [(e.name, facts(e.attributes)) for e in decided().events]
+    assert events == [
+        ("cuga.policy.decision", ("tool_guide", name, "input", "applied")) for name in ("High", "Low")
+    ], events
+    assert "TEXT" not in text()
+"""
+    )
+
+
+def test_an_output_formatter_and_its_model_call(run_checks):
+    run_checks(
+        """
+async def main():
+    formatted = agent("the answer")
+    await formatted.policies.add_output_formatter(name="Nice", format_config="TEXT-FORMAT", keywords=["answer"])
+    result = await formatted.invoke("x", thread_id="t")
+    assert result.answer == "TEXT-FORMATTED", result
+    assert checks() == [INPUT, ("output_formatter", "Nice", "output", "applied")], checks()
+    assert sorted(tree()["chat m"]) == ["cuga.node CugaLite", "policy_check"], tree()
+    no_orphans()
+"""
+    )
+
+
+def test_a_model_that_finds_no_policy(run_checks):
+    run_checks(
+        """
+async def main():
+    guard = agent("x")
+    await guard.policies.add_intent_guard(name="No", intent_examples=["delete all"], response="No.")
+    await guard.invoke("hello", thread_id="t")
+    assert checks() == [INPUT, OUTPUT], checks()
+    assert sorted(tree()["chat m"]) == ["cuga.node CugaLite", "policy_check"], tree()
+    models_of_policies(answer=1)
+    memory.clear()
+    await guard.invoke("remove it all", thread_id="t2")
+    assert checks() == [("intent_guard", "No", "input", "blocked"), OUTPUT], checks()
+    assert tree()["chat m"] == "policy_check" and "TEXT" not in text(), tree()
+
+    # The same for the answer. The guard, which the model does not choose either, is asked at the input.
+    models_of_policies()
+    memory.clear()
+    await guard.policies.add_output_formatter(name="Nice", format_config="x", natural_language_trigger=["a table"])
+    await guard.invoke("hello", thread_id="t3")
+    assert checks() == [INPUT, OUTPUT], checks()
+    assert tree()["chat m"].count("policy_check") == 2, tree()
+"""
+    )
+
+
+def test_a_model_or_an_embedding_that_fails_in_a_check(run_checks):
+    # CUGA decides nevertheless: it takes the first policy, or none. The check is an error in both cases.
+    run_checks(
+        """
+from cuga.backend.cuga_graph.policy.models import NaturalLanguageTrigger, ToolGuide
+
+def found():
+    return [(*facts(s.attributes), s.attributes.get("error.type")) for s in recorded() if s.name == "policy_check"]
+
+async def main():
+    def fails(prompt, llm, schema=None, **options):
+        if schema is not PolicyConflictResolution:
+            return real(prompt, llm, schema, **options)
+        raise ConnectionError("TEXT-MODEL")
+    real, BaseAgent.get_chain = BaseAgent.get_chain, staticmethod(fails)
+    guard = agent("x")
+    await guard.policies.add_intent_guard(name="No", intent_examples=["delete all"], response="No.")
+    await guard.invoke("hello", thread_id="t")
+    assert found() == [("intent_guard", "No", "input", "blocked", "ConnectionError"), (*OUTPUT, None)], found()
+
+    memory.clear()
+    BaseAgent.get_chain = staticmethod(real)
+    async def embed(text):
+        raise TimeoutError("TEXT-EMBEDDING")
+    check = PolicyAgent._check_trigger
+    async def with_embedding(self, trigger, context):
+        self.embedding_function = embed
+        return await check(self, trigger, context)
+    PolicyAgent._check_trigger = with_embedding
+    guided = agent("x")
+    system = await guided.policies._ensure_policy_system()
+    await system.storage.add_policy(ToolGuide(
+        id="g", name="Guide", description="x", target_tools=["lookup"], guide_content="x",
+        triggers=[NaturalLanguageTrigger(value=["greeting"], target="intent")],
+    ))
+    await system.initialize()
+    await guided.invoke("hello", thread_id="t2")
+    assert found() == [(None, None, "input", None, "TimeoutError"), (*OUTPUT, None)], found()
+    assert "TEXT" not in text()
+"""
+    )
+
+
+def test_a_policy_that_is_written_wrong_is_an_error_of_the_check(run_checks):
+    # A schema that is no JSON, a model that returns no text, and a trigger with a wrong pattern. The turn goes on.
+    run_checks(
+        """
+import re
+from types import SimpleNamespace
+from cuga.backend.cuga_graph.policy.models import StateTrigger, ToolGuide
+from cuga.backend.llm.models import LLMManager
+
+def found():
+    return [(*facts(s.attributes), s.attributes.get("error.type")) for s in recorded() if s.name == "policy_check"]
+
+async def main():
+    class Silent(Model):
+        async def ainvoke(self, *args, **kwargs):
+            return SimpleNamespace(content=None)
+    for word, config, kind, error in (("one", "TEXT-CONFIG {", "json_schema", "JSONDecodeError"), ("two", "x", "markdown", "TypeError")):
+        formatted = agent(word)
+        await formatted.policies.add_output_formatter(name=word, format_config=config, format_type=kind, keywords=[word])
+        LLMManager.get_model = lambda self, *args, **kwargs: Silent(answers=["x"])
+        memory.clear()
+        result = await formatted.invoke("x", thread_id=word)
+        assert result.answer == word, result
+        assert found() == [(*INPUT, None), ("output_formatter", word, "output", "matched", error)], found()
+
+    memory.clear()
+    guided = agent("x")
+    system = await guided.policies._ensure_policy_system()
+    await system.storage.add_policy(ToolGuide(
+        id="g", name="Guide", description="x", target_tools=["lookup"], guide_content="x",
+        triggers=[StateTrigger(key="step_count", value="TEXT-PATTERN (", operator="regex")],
+    ))
+    await system.initialize()
+    await guided.invoke("hello", thread_id="t2")
+    assert found() == [(None, None, "input", None, re.error.__name__), (*OUTPUT, None)], found()
+    assert "TEXT" not in text()
+"""
+    )
+
+
+def test_a_custom_action_without_metadata_is_matched(run_checks):
+    run_checks(
+        """
+async def nothing(*args, **kwargs):
+    return None, None
+enactment.PolicyEnactment._enact_policy_action = staticmethod(nothing)
+
+async def main():
+    guided = agent("x")
+    await guided.policies.add_playbook(name="Steps", content="x", keywords=["help"])
+    await guided.invoke("help", thread_id="t")
+    assert checks() == [("playbook", "Steps", "input", "matched"), OUTPUT], checks()
+"""
+    )
+
+
+@pytest.mark.parametrize("supervisor", [False, True])
+def test_an_approval_and_the_answer_of_the_user(run_checks, supervisor):
+    run_checks(
+        f"supervisor = {supervisor}"
+        + """
+DELEGATE = "```python\\nprint(await delegate_to_crm(task='a'))\\n```"
+
+async def main():
+    if supervisor:
+        asks = CugaSupervisor(agents={"crm": agent("x")}, model=Model(answers=[DELEGATE, "x"]), name="desk")
+        await guarded(asks, "delegate_to_crm")
+        tool, node = "execute_tool delegate_to_crm", "cuga.node CugaSupervisor"
+    else:
+        asks = await guarded(agent(CODE, "x"), "lookup")
+        tool, node = "execute_tool lookup", "cuga.node CugaLite"
+    for confirmed in (True, False):
+        thread = f"ask-{confirmed}"
+        asks._model.turn = None
+        await asks.invoke("x", thread_id=thread)
+        assert checks() == [INPUT, ("tool_approval", "Ask", "tool", "approval_required")], checks()
+        assert parent_of(decided()).name == node and tool not in tree(), tree()
+        memory.clear()
+        await asks.invoke(None, thread_id=thread, action_response=user_says(confirmed))
+        # Once, although more than one step of the graph can report it.
+        expected = ("tool_approval", "Ask", "tool", "approved" if confirmed else "denied")
+        assert facts(decided().attributes) == expected, (confirmed, checks())
+        assert (tool in tree()) == confirmed, tree()
+        assert decided().status.status_code.name == "UNSET"
+        no_orphans()
+        memory.clear()
+"""
+    )
+
+
+def test_an_answer_that_two_steps_report_is_one_span(run_checks):
+    run_checks(
+        """
+from cuga.backend.cuga_graph.policy.models import PolicyDecisionOutcome
+from cuga.backend.cuga_graph.policy.observability import decision_from_metadata
+
+async def main():
+    def answer(policy_id):
+        decision_from_metadata(
+            {"policy_id": policy_id, "policy_name": policy_id, "policy_type": "tool_approval"},
+            outcome=PolicyDecisionOutcome.APPROVED,
+        )
+    answer("outside of an agent run")
+    @hooks.checks_policies("tool", "tool_guide", blocked_by_result=True)
+    async def guard():
+        return "denied"
+    assert await guard() == "denied" and not recorded()
+    for thread_id in ("a", "b"):
+        with hooks.agent_run("cuga.invoke", "x", thread_id):
+            answer("one")
+            answer("one")
+            answer("two")
+            hooks.policy_decided("denied")  # the plan of a supervisor: no policy asked
+    assert [found[1] for found in checks()] == ["one", "two"] * 2, checks()
+    assert {found[0] for found in outcomes().values()} == {"blocked"}
+"""
+    )
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_policies_that_cannot_be_checked(run_checks, capture):
+    run_checks(
+        f"capture = {capture}"
+        + """
+async def main():
+    asks = await guarded(agent(CODE, "x"), "lookup")
+    async def broken(*args, **kwargs):
+        raise ConnectionError("TEXT-STORE")
+    PolicyStorage.list_policies = broken
+    await asks.invoke("x", thread_id="t")
+    # The approval is needed, because nobody knows.
+    assert checks() == [
+        (None, None, "input", None),
+        ("tool_approval", "Tool approval check failed", "tool", "approval_required"),
+    ], checks()
+    for check in [s for s in recorded() if s.name == "policy_check"]:
+        assert check.status.status_code.name == "ERROR" and check.attributes["error.type"] == "ConnectionError"
+        assert [e.name for e in check.events] == ["exception"]
+    assert ("TEXT-STORE" in text()) == capture
+    assert outcomes() == {"invoke_agent CugaAgent": ("paused", "UNSET", None)}
+
+    # match_policy() catches its own errors, and check_and_enact() all others.
+    memory.clear()
+    async def unmatched(*args, **kwargs):
+        raise OSError("TEXT-MATCH")
+    PolicyAgent._evaluate_keyword_triggered_policies = unmatched
+    await agent("x").invoke("x", thread_id="t1")
+    assert checks() and {s.attributes["error.type"] for s in recorded() if s.name == "policy_check"} == {"OSError"}
+    memory.clear()
+    from cuga.backend.cuga_graph.policy.configurable import PolicyConfigurable
+    def fails(*args):
+        raise KeyError("TEXT-CONTEXT")
+    PolicyConfigurable.create_context_from_state = fails
+    await agent("x").invoke("x", thread_id="t2")
+    assert checks() and {s.attributes["error.type"] for s in recorded() if s.name == "policy_check"} == {"KeyError"}
+    assert outcomes() == {"invoke_agent CugaAgent": ("answered", "UNSET", None)}
+""",
+        capture=capture,
+    )
+
+
+@pytest.mark.parametrize("with_hooks", [False, True], ids=["no hooks", "hooks"])
+@pytest.mark.parametrize("guards_of", ["agent", "agent, tools of a guarded provider", "provider"])
+def test_a_tool_that_a_guard_blocks_is_not_an_error(run_checks, guards_of, with_hooks):
+    # With the real runtime and real guards: one allows, one blocks, one is broken. The application can wrap its tools
+    # in ToolGuard itself; then CUGA adds another one outside of it, and the hooks are between them.
+    run_checks(
+        f"GUARDS_OF, WITH_HOOKS = {guards_of!r}, {with_hooks}"
+        + """
+from pathlib import Path
+from types import SimpleNamespace
+from cuga.backend.cuga_graph.nodes.cuga_lite.providers.langchain import DirectLangChainToolsProvider
+from cuga.backend.cuga_graph.nodes.cuga_lite.providers.toolguard import ToolGuardingToolProvider
+from cuga.backend.hooks import AgentHooks
+from cuga.backend.cuga_graph.policy.models import AlwaysTrigger, ToolGuard, ToolGuide
+
+# The files that the generator of guards writes, with an empty API.
+domain = Path(".cuga/toolguard/domain/runtime_tools")
+domain.mkdir(parents=True)
+(domain / "runtime_tools_types.py").write_text("")
+(domain / "i_runtime_tools.py").write_text("class IRuntimeTools:\\n    pass\\n")
+(domain / "runtime_tools_impl.py").write_text("class RuntimeTools:\\n    def __init__(self, delegate):\\n        pass\\n")
+
+@tool
+async def allowed() -> str:
+    'Allowed.'
+    return "ok"
+
+@tool
+async def forbidden() -> str:
+    'Forbidden.'
+    return "ran"
+
+@tool
+async def broken() -> str:
+    'Broken.'
+    return "ran"
+
+@tool
+async def free() -> str:
+    'No policy has a guard for it.'
+    return "ok"
+
+BODIES = {
+    "allowed": "    return None",
+    "forbidden": "    raise PolicyViolationException('TEXT-DENIAL')",
+    "broken": "    raise ValueError('TEXT-BUG')",
+}
+
+class Notes(AgentHooks):
+    def after_tool_call(self, tool, args, result):
+        return "TEXT-NOTE"
+
+async def main():
+    code = "```python\\n" + "\\n".join(f"print(await {name}())" for name in (*BODIES, "free")) + "\\n```"
+    options = {"tools": [allowed, forbidden, broken, free]}
+    if GUARDS_OF != "agent":
+        provider = ToolGuardingToolProvider(DirectLangChainToolsProvider(app_name="runtime_tools", **options))
+        options = {"tool_provider": provider}
+    if WITH_HOOKS:
+        options["hooks"] = [Notes()]
+    guarded = CugaAgent(model=Model(answers=[code, "x"]), **options)
+    system = await guarded.policies._ensure_policy_system()
+    policies = []
+    for name, body in BODIES.items():
+        source = "from toolguard.runtime.data_types import PolicyViolationException\\n"
+        source += f"async def guard_{name}(api, args):\\n{body}\\n"
+        policies.append(ToolGuide(
+            id=name, name=name, description=name, triggers=[AlwaysTrigger()], target_tools=[name],
+            guide_content="", tool_guards={name: ToolGuard(policy_code=source)},
+        ))
+    if GUARDS_OF == "provider":
+        async def nothing(*args, **kwargs):
+            return None
+        async def list_policies(*args, **kwargs):
+            return policies
+        provider.set_policy_storage(SimpleNamespace(
+            list_policies=list_policies, connect=nothing, disconnect=nothing, get_policy=nothing
+        ))
+    else:
+        for policy in policies:
+            await system.storage.add_policy(policy)
+        await system.initialize()
+        guarded.policies._invalidate_toolguard_runtime()
+    result = await guarded.invoke("x", thread_id="t")
+    assert result.answer == "x", result
+
+    def shown(name):
+        span = one(f"execute_tool {name}")
+        return span.attributes.get("cuga.outcome"), span.status.status_code.name, span.attributes.get("error.type")
+    assert shown("allowed") == shown("free") == (None, "UNSET", None), shown("allowed")
+    assert shown("forbidden") == shown("broken") == ("blocked", "UNSET", None), shown("broken")
+    assert not [p for p in points("gen_ai.execute_tool.duration") if "error.type" in p.attributes]
+    below = [(parent_of(s).name, s) for s in recorded() if s.name == "policy_check"]
+    guards = {name.split()[1]: s for name, s in below if name.startswith("execute_tool")}
+    assert sorted(guards) == ["allowed", "broken", "forbidden"], guards  # one each, and none for the tool without a guard
+    assert len([name for name, _ in below if name.startswith("execute_tool")]) == 3, below
+    for name, outcome, status, error in (
+        ("allowed", "no_match", "UNSET", None),
+        ("forbidden", "blocked", "UNSET", None),
+        ("broken", "blocked", "ERROR", "ValueError"),
+    ):
+        guard = guards[name]
+        assert facts(guard.attributes) == ("tool_guide", None, "tool", outcome), guard.to_json()
+        assert (guard.status.status_code.name, guard.attributes.get("error.type")) == (status, error)
+    assert "TEXT" not in text()
+"""
+    )
+
+
+def test_a_guard_that_cannot_run_is_an_error_of_the_check(run_checks):
+    # Code that is no guard, an app without the files of a guard, and a parameter with a name that ToolGuard uses.
+    run_checks(
+        """
+from pathlib import Path
+from cuga.backend.cuga_graph.policy.models import AlwaysTrigger, ToolGuard, ToolGuide
+
+from pydantic import BaseModel
+
+class Named(BaseModel):
+    args: str = "x"
+
+@tool(args_schema=Named)
+async def look(**options) -> str:
+    'Look.'
+    return "ran"
+
+GOOD = "async def guard_look(api, args):\\n    return None\\n"
+
+async def main():
+    for case, source, files in (("invalid", "TEXT-WRONG (", True), ("no files", GOOD, False), ("name", GOOD, True)):
+        domain = Path(".cuga/toolguard/domain/runtime_tools")
+        if files:
+            domain.mkdir(parents=True, exist_ok=True)
+            (domain / "runtime_tools_types.py").write_text("")
+            (domain / "i_runtime_tools.py").write_text("class IRuntimeTools:\\n    pass\\n")
+            (domain / "runtime_tools_impl.py").write_text("class RuntimeTools:\\n    def __init__(self, delegate):\\n        pass\\n")
+        else:
+            import shutil
+            shutil.rmtree(domain, ignore_errors=True)
+        asked = CugaAgent(model=Model(answers=["```python\\nprint(await look())\\n```", "x"]), tools=[look])
+        system = await asked.policies._ensure_policy_system()
+        await system.storage.add_policy(ToolGuide(
+            id="look", name="look", description="x", triggers=[AlwaysTrigger()], target_tools=["look"],
+            guide_content="", tool_guards={"look": ToolGuard(policy_code=source)},
+        ))
+        await system.initialize()
+        asked.policies._invalidate_toolguard_runtime()
+        memory.clear()
+        await asked.invoke("x", thread_id=case)
+        call = one("execute_tool look")
+        assert call.attributes.get("cuga.outcome") == "blocked" and "error.type" not in call.attributes, (case, call.to_json())
+        assert call.status.status_code.name == "UNSET"
+        (check,) = [s for s in recorded() if s.name == "policy_check" and parent_of(s) is call]
+        assert facts(check.attributes) == ("tool_guide", None, "tool", "blocked"), case
+        assert (check.status.status_code.name, check.attributes.get("error.type")) == ("ERROR", "guard_unavailable"), case
+        assert "TEXT" not in text()
+"""
+    )
+
+
+def test_a_guard_that_does_not_run_gives_no_check(run_checks):
+    # The runtime was not started, no guard for the tool, and a guard only for the same tool of another app.
+    run_checks(
+        """
+from types import SimpleNamespace
+from cuga.backend.cuga_graph.policy.tool_guard.tool_guard_runtime import ToolGuardRuntime
+
+async def main():
+    runtime = object.__new__(ToolGuardRuntime)
+    runtime.invalid_tool_guards = {}
+    other = {"look": [SimpleNamespace(name="g", target_apps=["other"])]}
+    with hooks.agent_run("cuga.invoke", "x", "t"):
+        for started, guards in ((False, other), (True, {}), (True, other)):
+            runtime._initialized, runtime.tool_to_guards = started, guards
+            assert await runtime.guard_tool_call("app", "look", {}) is None
+    assert not checks(), checks()
+"""
+    )
+
+
+@pytest.mark.parametrize("where", ["approval", "guard"])
+def test_a_check_that_is_cancelled(run_checks, where):
+    # No model is asked: the check waits for the store, or for the code of the guard.
+    run_checks(
+        f"WHERE = {where!r}"
+        + """
+from cuga.backend.cuga_graph.policy.models import AlwaysTrigger, ToolGuard, ToolGuide
+from cuga.backend.cuga_graph.policy.tool_guard.tool_guard_runtime import ToolGuardRuntime
+
+async def main():
+    waiting = asyncio.Event()
+    async def waits(*args, **kwargs):
+        waiting.set()
+        await asyncio.sleep(60)
+    asked = agent(CODE, "x")
+    if WHERE == "approval":
+        PolicyAgent.check_tool_approval_for_code = waits
+    else:
+        ToolGuardRuntime._get_or_create_runtime_for_app = waits
+        system = await asked.policies._ensure_policy_system()
+        await system.storage.add_policy(ToolGuide(
+            id="g", name="g", description="x", triggers=[AlwaysTrigger()], target_tools=["lookup"], guide_content="",
+            tool_guards={"lookup": ToolGuard(policy_code="async def guard_lookup(api, args):\\n    return None\\n")},
+        ))
+        await system.initialize()
+        asked.policies._invalidate_toolguard_runtime()
+    turn = asyncio.create_task(asked.invoke("x", thread_id="t"))
+    await asyncio.wait_for(waiting.wait(), 60)
+    turn.cancel()
+    try:
+        await turn
+    except asyncio.CancelledError:
+        pass
+    check = [s for s in recorded() if s.name == "policy_check"][-1]
+    kind = "tool_approval" if WHERE == "approval" else "tool_guide"
+    assert facts(check.attributes) == (kind, None, "tool", "cancelled"), checks()
+    assert check.status.status_code.name == "UNSET"
+    assert outcomes() == {"invoke_agent CugaAgent": ("cancelled", "UNSET", None)}
+"""
+    )
+
+
+def test_a_failed_check_is_not_no_match(run_checks):
+    run_checks(
+        """
+from cuga.backend.cuga_graph.policy.models import NaturalLanguageTrigger, ToolGuide
+from cuga.backend.storage.policy import LocalPolicyStore
+
+def found():
+    return [(*facts(s.attributes), s.attributes.get("error.type")) for s in recorded() if s.name == "policy_check"]
+
+async def main():
+    # No model, and no embeddings, for policies that need them.
+    guard = agent("x")
+    await guard.policies.add_intent_guard(name="No", intent_examples=["delete all"], response="No.")
+    system = await guard.policies._ensure_policy_system()
+    system.agent.llm = None
+    await guard.invoke("delete all", thread_id="a")
+    assert found() == [(None, None, "input", None, "model_unavailable"), (*OUTPUT, None)], found()
+
+    memory.clear()
+    guided = agent("x")
+    system = await guided.policies._ensure_policy_system()
+    await system.storage.add_policy(ToolGuide(
+        id="g", name="Guide", description="x", target_tools=["lookup"], guide_content="x",
+        triggers=[NaturalLanguageTrigger(value=["greeting"], target="intent")],
+    ))
+    system.agent.embedding_function = None
+    await guided.invoke("hello", thread_id="b")
+    assert found() == [(None, None, "input", None, "model_unavailable"), (*OUTPUT, None)], found()
+
+    memory.clear()
+    async def broken(*args, **kwargs):
+        raise ConnectionError("TEXT-STORE")
+    LocalPolicyStore.list_policies = broken
+    result = await agent("x").invoke("x", thread_id="c")
+    assert result.answer == "x", result
+    assert found() == [
+        (None, None, "input", None, "ConnectionError"), ("output_formatter", None, "output", None, "ConnectionError")
+    ], found()
+    assert "TEXT" not in text()
+"""
+    )
+
+
+def test_a_tool_that_goes_on_after_a_guard_and_then_fails_is_an_error(run_checks):
+    run_checks(
+        """
+@hooks.checks_policies("tool", "tool_guide", blocked_by_result=True)
+async def guard():
+    return "denied"
+
+async def main():
+    async def returns(value):
+        await guard()
+        if isinstance(value, Exception):
+            raise value
+        return value
+    with hooks.agent_run("cuga.invoke", "x", "t"):
+        for name, value in (("answers", "ok"), ("raises", ValueError("x")), ("denied", {"error": "x"})):
+            try:
+                await hooks.call_tool(name, returns, (value,), {})
+            except ValueError:
+                pass
+    found = {
+        s.name.split()[1]: (s.attributes.get("cuga.outcome"), s.attributes.get("error.type"))
+        for s in recorded() if s.name.startswith("execute_tool")
+    }
+    assert found == {"answers": (None, None), "raises": (None, "ValueError"), "denied": ("blocked", None)}, found
+"""
+    )
+
+
+def test_a_check_passes_everything_through(run_python, otel_on):
+    code = """
+    import asyncio
+    from cuga.backend.observability.otel import bootstrap, hooks
+
+    @hooks.checks_policies()
+    async def check(value, policy_types=None):
+        hooks.policy_decided("applied", "input", {"policy_id": "a", "policy_name": "a"})
+        hooks.policy_failed(ValueError("x"))
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+    async def main():
+        value = object()
+        assert await check(value) is value
+        for error in (ValueError("x"), asyncio.CancelledError()):
+            try:
+                await check(error)
+            except BaseException as e:
+                assert e is error
+            else:
+                raise AssertionError
+    """
+    run_python(
+        code
+        + """
+    import sys
+    asyncio.run(main())
+    assert not [m for m in sys.modules if m.startswith("opentelemetry")]
+    """,
+        fresh=True,
+    )
+    run_python(
+        code
+        + """
+    assert bootstrap.init_otel() is True
+    asyncio.run(main())
+    async def in_agent():
+        with hooks.agent_run("cuga.invoke", "x", "t"):
+            await main()
+    asyncio.run(in_agent())
+    """,
+        otel_on,
+    )
