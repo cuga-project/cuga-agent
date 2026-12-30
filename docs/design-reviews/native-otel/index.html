@@ -93,7 +93,7 @@ table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.4}th,td{t
 <div><b>How it ended</b>Answered, paused, blocked, cancelled, step limit, failed or unknown. Only step limit and failed are errors.</div>
 <div><b>Pauses</b>When the user answers, the run continues in a new trace with a link to the paused one (part 4).</div>
 <div><b>Private text</b>Prompts, answers, tool data and the user ID are left out unless <code>capture_message_content</code> is on.</div>
-<div><b>Other services</b>Every tool service and outside agent gets the trace ID, and none of CUGA’s other IDs (part 5).</div>
+<div><b>Other services</b>Every tool service and outside agent gets the trace ID, and none of CUGA’s other IDs (part 5). In the SDK, MCP servers also get the application’s baggage.</div>
 </div>
 <p style="margin:18px 0 0;font-size:14px">Simplified example: a real turn uses only some of these, in varying order. Other steps of the graph give no span.</p>
 </div></section>

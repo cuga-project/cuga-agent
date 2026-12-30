@@ -108,6 +108,8 @@ standard defines only `plan`; it allows own values for the others. Steps of the 
 One `invoke_agent` span is one real run of an agent: the agent that was asked, and each delegated or spawned
 sub-agent. A step of a graph is never an `invoke_agent` span, on the server and in the SDK alike. So counting these spans
 counts agent runs. To count turns of users, take only the outermost ones and leave out those with the outcome `paused`.
+One known exception: a user who sends a new message instead of answering an approval request. That turn can be `paused`
+although the agent answered ([#1333](https://github.com/cuga-project/cuga-agent/issues/1333)).
 
 | Agent | `gen_ai.agent.name` | `cuga.agent.id` | `gen_ai.agent.version` |
 |---|---|---|---|
@@ -137,8 +139,10 @@ shows it.
 - An error has the status ERROR and `error.type`.
 - A tool call or a code run has `cuga.outcome` only when it was `paused`, `cancelled` or `blocked`. None of these is an
   error.
-- On any call, `unknown` means that nobody reported its end, often a model call that timed out. Its duration is not
-  that of the call, and the metrics do not count it.
+- A policy check, a review or a hook that is stopped has the outcome `cancelled`, if it has a span.
+- On a call that LangChain reports, such as a model call, `unknown` means that nobody reported its end, often because it
+  timed out. Its duration is not that of the call, and the metrics do not count it. For an outside agent, `unknown`
+  means a state that is not an end.
 
 ### Tools and code
 
@@ -158,8 +162,10 @@ Each LangChain model call of a CUGA run is one `chat {model}` span of the kind C
 
 - It has the provider, the requested and the answering model, tokens, finish reasons, request parameters and the server
   address, each when it is known. `cuga.tools.bound_count` is the number of tools that the model was offered.
-- `gen_ai.provider.name` is LangChain's name for the provider, changed to the standard value. Behind a gateway CUGA does
-  not guess: the value is then `openrouter` or `litellm`.
+- `gen_ai.provider.name` is LangChain's name for the provider, changed to the standard value. For the gateways that
+  CUGA knows, it does not guess the provider behind them: the value is `openrouter` or `litellm`. When a known provider
+  only gets another address, CUGA cannot tell that this is a gateway. The span then names the configured provider, and
+  `server.address` shows the address. The exception is MiniMax: CUGA knows its address and records `minimax`.
 - `gen_ai.response.model` comes only from the response.
 - Input tokens include cached tokens, and output tokens include reasoning tokens. The separate counts of these are
   subsets and are never added again.
@@ -191,6 +197,8 @@ means that nothing was checked, for example because policies are off.
 - The result is on the review's own span: as attributes and as the standard event `gen_ai.evaluation.result`. The span
   has a link to the model call or the code run that was judged. The standard puts the event on the judged span, but that
   span has already ended and takes no more events.
+- After the user approved the code, its `pre_execute_verify` has no link: the model call that wrote the code is in the
+  trace of the paused run.
 - There is no `gen_ai.evaluation.score.value`, because no review gives a number.
 - A review that asked no model and says "go on" gives no span.
 
@@ -233,6 +241,7 @@ does not pass a caller's baggage on. An application that instruments its HTTP cl
 
 **Outside agents.** The call is one `invoke_agent {name}` span of the kind CLIENT.
 
+- It has `gen_ai.agent.version` when the other agent says its version.
 - `gen_ai.provider.name` is `a2a` or `acp`. The standard requires a provider and has no value for these.
 - `cuga.outcome` says how the call ended. The A2A states `failed` and `rejected` are `failed`; `input-required` and
   `auth-required` are `paused`. For a state that is not an end, such as `working`, it is `unknown`.
@@ -284,7 +293,7 @@ each call, so it would say nearly the same as the duration of the call.
 |---|---|---|
 | `gen_ai.conversation.id` | The thread ID of the outermost agent. On the server, only after the check that the caller may use this conversation | All spans of the agents, except `SendMessage`. Not on requests and not in the registry |
 | `cuga.thread.id` | The own thread of an agent inside another agent | Its `invoke_agent` span |
-| `session.id` | The caller: the W3C `baggage` header on the server, the baggage of the OpenTelemetry context in the SDK | The request span and the `invoke_agent` spans |
+| `session.id` | The caller: the W3C `baggage` header on the server, the baggage of the OpenTelemetry context in the SDK | The request span and the `invoke_agent` spans of CUGA's own agents, not that of an outside agent |
 | `user.id` (part 3) | See below. **Only with content recording on** | The request and all spans of the agents |
 
 A client must send the same thread ID in every turn: the header `X-Thread-ID` on the server, `thread_id` in the SDK.
@@ -315,6 +324,8 @@ errors. It is sent only with `capture_message_content = true`. The default is of
   `langfuse.*` and `langsmith.*`, only names that are known to be safe pass.
 - Names always stay: of spans, agents, tools, policies and hook classes. So do the conversation, thread and session IDs.
   They should hold no private text.
+- So do the address of a model service or an outside agent, and what an outside agent says about itself: its name,
+  version and description, and the IDs and state of an A2A task.
 
 **With content on,** CUGA hides credentials in its own spans, as **best effort**:
 
