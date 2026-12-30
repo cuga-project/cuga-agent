@@ -92,6 +92,7 @@ ONE_KEY = (
 )
 LIST_CLOSED = "The list is closed."
 NO_KEYS_IN_A_LIST = "Keys do not move through a list here: open it, and click an option or type it."
+NOT_SCROLLED = "Nothing was scrolled: scroll by an amount other than zero."
 LAST = (
     "No more actions can be taken for this request. End now: say what was done, what was found, and what "
     "is left to do."
@@ -451,9 +452,18 @@ class Translator(BaseChatModel):
             stands_for = picture.keys.get(chosen.keys[0])
             if stands_for is not None:
                 return call("click", element=stands_for)  # as a key answers a box of a browser
+            if chosen.keys[0] == "tab":
+                # The key that moves on to the next field. The field that the model clicked no longer
+                # holds the cursor after it: the application says where its cursor is, with the next picture.
+                talk.cursor = None
             return call("press", key=chosen.keys[0])
         if chosen.kind == SCROLL:
-            return call("press", key="page_down" if chosen.amount > 0 else "page_up")
+            # An amount of nothing, or one that is no number, goes neither way: it was taken for up.
+            if chosen.amount > 0:
+                return call("press", key="page_down")
+            if chosen.amount < 0:
+                return call("press", key="page_up")
+            return NOT_SCROLLED
         if chosen.kind == BACK:
             return call("back")
         if chosen.kind == WAIT:

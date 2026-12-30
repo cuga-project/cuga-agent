@@ -22,6 +22,8 @@ from cuga.backend.computer_use import Profile
 from cuga.backend.computer_use.dialect import CLICK, DONE, Chosen, Dialect, Shown
 from cuga.backend.computer_use.dialect_fara import NEXT
 from cuga.backend.computer_use.picture import Box, Picture, rows_of_a_list, size_of
+from cuga.backend.computer_use.testing import order_desk_profile as desk_data
+from cuga.backend.computer_use.testing import text_screen
 from cuga.backend.computer_use.testing.order_desk import OrderDesk
 from cuga.backend.computer_use.testing.picture_stand_in import Answer, OffScript, PictureStandIn, Seen
 from cuga.backend.computer_use.translator import (
@@ -33,6 +35,7 @@ from cuga.backend.computer_use.translator import (
     NO_CURSOR,
     NO_PICTURE_TO_CLICK,
     NOT_APPROVED,
+    NOT_SCROLLED,
     NOTHING_THERE,
     ONE_KEY,
     Translator,
@@ -323,6 +326,40 @@ async def test_what_is_typed_goes_where_the_application_says_its_cursor_is():
     assert loop.calls == [("screen_type", {"element": bench.element("Option"), "text": "2"})]
 
 
+async def test_after_the_key_that_moves_on_what_is_typed_goes_where_the_application_says_its_cursor_is(
+    monkeypatch,
+):
+    """The model clicks a field and types, presses the key that moves on to the next field, and types
+    again. The field that it had clicked was kept as the one that holds the cursor, and what was typed
+    next replaced what stood in it."""
+    # A desk that has the key: on its form it moves from one field to the next, and sends nothing.
+    monkeypatch.setattr(text_screen, "KEYS", (*text_screen.KEYS, "tab"))
+    moves_on = {"state": "new_order", "action": "press", "where": {"key": "tab"}, "effect": "read"}
+    knows_the_key = {**desk_data.PROFILE, "effects": [*desk_data.PROFILE["effects"], moves_on]}
+    script = [
+        ("click", "field", "Option"),
+        ("type", "3"),
+        ("key", "Enter"),
+        ("click", "field", "Customer"),
+        ("type", "Ada Stone"),
+        ("key", "Tab"),
+        ("type", "dock"),
+        ("say", "Typed."),
+    ]
+    bench = await pictured(script, profile=Profile.model_validate(knows_the_key))
+    loop = Loop(bench)
+    await bench.call("screen_look")
+    bench.desk.cursor_in = "Item"  # where the desk's own cursor stands on the form, after the key
+
+    await loop.say("Enter a new order.")
+
+    assert loop.calls[-3:] == [
+        ("screen_type", {"element": bench.element("Customer"), "text": "Ada Stone"}),
+        ("screen_press", {"key": "tab"}),
+        ("screen_type", {"element": bench.element("Item"), "text": "dock"}),
+    ]
+
+
 async def test_an_action_that_the_application_has_not_is_answered_in_words():
     bench = await pictured(
         [
@@ -363,6 +400,18 @@ async def test_the_wheel_turns_the_page_by_the_keys_of_the_application():
     await loop.say(STATUS)
 
     assert loop.calls[1:] == [("screen_press", {"key": "page_down"}), ("screen_press", {"key": "page_up"})]
+
+
+@pytest.mark.parametrize("pixels", [0, float("nan")], ids=["by nothing", "by what is no number"])
+async def test_a_turn_of_the_wheel_that_goes_neither_way_turns_nothing_and_the_model_is_told(pixels):
+    """Whatever was not down was taken for up: a scroll by nothing turned the page to the part before."""
+    bench = await pictured([("scroll", pixels), ("say", "Not scrolled.")])
+    loop = Loop(bench)
+
+    await loop.say(STATUS)
+
+    assert [name for name, _ in loop.calls] == ["screen_look"], "no key was pressed for it"
+    assert told(bench.model.requests[1]) == f"Current URL: MENU\n{NOT_SCROLLED}\n{NEXT}"
 
 
 async def test_an_answer_that_cannot_be_read_is_told_and_asked_again():

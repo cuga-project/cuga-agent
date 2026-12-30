@@ -273,6 +273,28 @@ async def test_the_list_of_a_choice_is_shown_in_the_picture_and_a_click_on_an_op
     ), "the choice itself was never clicked on the page"
 
 
+async def test_what_is_typed_after_the_key_that_moves_on_goes_into_the_next_field_of_a_real_page(web):
+    """The model clicks a field and types, presses the key that moves on to the next field, and types
+    again. The page's own cursor is in the next field then. The field that the model had clicked was
+    kept as the one to type into, and the second text replaced the first."""
+    script = [
+        ("click", "field", "First Name"),
+        ("type", "Ada"),
+        ("key", "Tab"),
+        ("type", "Stone"),
+        ("say", "Filled in."),
+    ]
+    bench = await PictureBench(web, script, path="/classic", settings={"sign_in": None}).start()
+    try:
+        done, asked = await bench.until_done("Fill in the name Ada Stone.", "moves-on")
+        holds = {e.name: e.value for e in bench.seen.newest.observation.elements if e.role == "field"}
+    finally:
+        await bench.close()
+
+    assert done.answer == "Filled in." and asked == 0, "typing and that key send nothing"
+    assert (holds["First Name"], holds["Last Name"]) == ("Ada", "Stone")
+
+
 async def test_a_click_on_what_lies_under_a_layer_reaches_nothing_and_the_model_is_told(web):
     script = [("click", "button", "Save"), ("say", "The page is covered.")]
     bench = await PictureBench(web, script, path="/covered", settings={"sign_in": None}).start()

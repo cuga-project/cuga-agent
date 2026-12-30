@@ -277,10 +277,10 @@ what the reading of the page does not know as an element. A model that calls too
 | `left_click` on a link, a button, a checkbox, a row | `click` on that element | |
 | `left_click` on a field that can be typed into | No tool call. The translator notes that the cursor is there and tells the model so | A click is a change for the gate, and typing into a field is not. With a click sent first, every field of a form would ask the user. A checkbox is no such field: a click on it is a click |
 | `left_click` on a choice | No tool call. Its list is drawn into the next picture, as a browser shows one that is open. A click on a row is `choose`, and so is what is typed. A click beside the list, or a key, closes it | The list that a browser opens for a choice is in no picture of the page. Told the options in words, a real model clicked the choice again and again |
-| `type` | `type` into the field that holds the cursor, or `choose` where that is a choice | The field that the model clicked last on this screen, and else the one that holds the page's own cursor. With none, the model is told to click a field first |
+| `type` | `type` into the field that holds the cursor, or `choose` where that is a choice | The field that the model clicked last on this screen, and else the one that holds the page's own cursor. After the key that moves on to the next field it is the page's own cursor, whatever was clicked before. With none, the model is told to click a field first |
 | `key` with one key | `press` | The environment says whether it has the key. On a box of the browser, enter and escape are a click on its answers |
 | `key` with several keys | Refused, in words that also say that there is no address bar and no search of the browser's own here | Typing replaces what a field holds, so nothing has to be marked first. A real model pressed Control and L to type an address, and Control and F to search the page |
-| `scroll` | `press page_down` or `page_up` | The web kind turns a page by these keys |
+| `scroll` | `press page_down` or `page_up` | The web kind turns a page by these keys. A scroll by nothing presses no key, and the model is told so |
 | `history_back` | `back` | |
 | `wait` | The tool that waits, where the model has one. Else the translator waits and shows the screen again | |
 | `read_page_answer_question` | The text of the screen, as every model reads it, goes to the same model with the question, in a call of its own. Its answer is told with the next picture | As in the model's own loop |
