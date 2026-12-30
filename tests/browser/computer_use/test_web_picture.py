@@ -272,6 +272,83 @@ async def test_a_frame_of_another_site_is_painted_over_and_holds_no_element(web:
     assert pixel(read.image, *inside) != PAINT, "a frame of a site that the session may use is shown"
 
 
+# Puts a frame over the corner of the page, as a notice of another site stands over one, and comes back
+# when the browser has drawn it. Nothing of the page moves for it.
+_A_FRAME_OVER_THE_PAGE = """(address) => new Promise((drawn) => {
+  const frame = document.createElement('iframe');
+  frame.id = 'late';
+  frame.src = address;
+  frame.style.cssText = 'position: fixed; right: 0; bottom: 0; width: 320px; height: 200px; background: #fff';
+  frame.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+  document.body.append(frame);
+})"""
+
+
+async def test_a_frame_that_comes_while_the_picture_is_taken_is_painted_over_too(web: Web):
+    """The frames to paint over were listed before the browser drew the image, and the image was held only
+    against the places of the elements. A frame of another site that came in between, over a page that
+    did not move for it, was in the image as the browser drew it."""
+    app, environment = frames(web)
+    await environment.open()
+    page, came = environment._page, []  # noqa: SLF001 - the page that the picture is taken of
+    draw = page.screenshot
+
+    async def drawn_a_moment_late(*, type, scale, timeout):  # noqa: A002 - the names that the driver gives
+        if not came:
+            came.append(await page.evaluate(_A_FRAME_OVER_THE_PAGE, app.other_site + "/frames/form"))
+        return await draw(type=type, scale=scale, timeout=timeout)
+
+    page.screenshot = drawn_a_moment_late
+    try:
+        taken = await environment.picture()
+    finally:
+        page.screenshot = draw
+
+    late = await (await page.query_selector("#late")).bounding_box()
+    assert came and taken.image is not None
+    assert pixel(taken.image, late["x"] + late["width"] / 2, late["y"] + late["height"] / 2) == PAINT
+    assert pixel(taken.image, late["x"] + 6, late["y"] + 6) == PAINT
+    assert "is not read" in " ".join(taken.observation.messages), "and the screen of the image says so"
+
+
+# Sends the frame that holds a note to another address, and comes back when the browser has drawn it.
+_THE_NOTE_GOES = """(address) => new Promise((drawn) => {
+  const frame = document.querySelectorAll('iframe')[1];
+  frame.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+  frame.src = address;
+})"""
+
+
+async def test_a_frame_that_was_read_and_shows_another_site_when_the_picture_is_taken_is_painted_over(
+    web: Web,
+):
+    """The reading holds the note that the frame showed. The frame goes to another site after the reading
+    and before the browser draws the image: no reading holds what it shows then, and it was in the image."""
+    app, environment = frames(web, "written")
+    await environment.open()
+    page, went = environment._page, []  # noqa: SLF001 - the page that the picture is taken of
+    draw = page.screenshot
+
+    async def drawn_a_moment_late(*, type, scale, timeout):  # noqa: A002 - the names that the driver gives
+        if not went:
+            went.append(await page.evaluate(_THE_NOTE_GOES, app.other_site + "/frames/form"))
+        return await draw(type=type, scale=scale, timeout=timeout)
+
+    page.screenshot = drawn_a_moment_late
+    try:
+        taken = await environment.picture()
+    finally:
+        page.screenshot = draw
+
+    frame = await (await page.query_selector_all("iframe"))[1].bounding_box()
+    assert went and taken.image is not None
+    assert pixel(taken.image, frame["x"] + frame["width"] / 2, frame["y"] + frame["height"] / 2) == PAINT
+    assert "Note 5." not in taken.observation.body, (
+        "the screen of the image is a reading of the page as it is"
+    )
+    assert "is not read" in " ".join(taken.observation.messages)
+
+
 async def test_no_image_is_given_while_the_page_may_show_a_stored_secret(web: Web):
     environment = web.environment()
     menu = await environment.open()

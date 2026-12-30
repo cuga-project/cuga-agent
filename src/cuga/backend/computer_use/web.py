@@ -1889,9 +1889,9 @@ class WebEnvironment:
         return Picture(observation, withheld=why)
 
     async def _drawn(self, observation: Observation) -> Optional[Picture]:
-        """An image of the page with the places of ``observation``'s elements. None when an element was
-        somewhere else after the image was taken than before: the image and the places would not be
-        of one moment."""
+        """An image of the page with the places of ``observation``'s elements. None when an element, or a
+        frame that is painted over, was somewhere else after the image was taken than before: the image
+        and the places would not be of one moment."""
         main = self._page.main_frame
         kept = [(one.id, *self._places[one.id]) for one in observation.elements if one.id in self._places]
         own = [(one, at, reading) for one, frame, at, reading in kept if frame is main]
@@ -1925,7 +1925,10 @@ class WebEnvironment:
         # machine is like. The cursor of a field is not in it, as it is in no picture that the browser's
         # driver takes: it blinks, and the model's own loop takes its pictures the same way.
         image = await self._page.screenshot(type="png", scale="css", timeout=self._action_timeout * 1000)
-        if await where() != before:
+        # The frames to paint over are read again after the image as the places are. One that came or moved
+        # while the image was taken, on a page whose elements stayed where they were, would be in the image
+        # with nothing painted over it.
+        if await where() != before or await self._not_read() != covered:
             return None
         width, height = size_of(image)
         places: Dict[str, Box] = {}
@@ -1944,7 +1947,10 @@ class WebEnvironment:
         they show is in no reading, so it is in no image either."""
         boxes: List[Box] = []
         for frame in self._page.frames:
-            if frame is self._page.main_frame or frame in self._read_from:
+            # A frame that was read and has gone to a site that the session may not use since then shows
+            # what no reading holds.
+            read = frame in self._read_from and self._outside(frame.url) is None
+            if frame is self._page.main_frame or read:
                 continue
             try:
                 box = await (await frame.frame_element()).bounding_box()

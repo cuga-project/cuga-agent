@@ -230,9 +230,9 @@ Rules that code keeps:
    it, with the reason. The rule is for what a reading keeps back, and not for what a page only
    draws: a photograph or a drawing is in the image and in no reading, and a mask on text cannot
    hide what stands in one (section 7).
-4. **The image and the places are of one moment.** The places are read before the image is taken
-   and again after it. Where they differ the page moved meanwhile, and the picture is taken
-   again.
+4. **The image and the places are of one moment.** The places, and where the frames stand that
+   are painted over, are read before the image is taken and again after it. Where they differ
+   the page moved meanwhile, and the picture is taken again.
 
 For the web the browser draws the image, one pixel for one of the page, as large as its window.
 The terminal kind has no picture.
