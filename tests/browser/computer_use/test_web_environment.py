@@ -880,6 +880,7 @@ async def test_a_browser_that_ends_after_the_action_was_sent_has_refused_nothing
                 pytest.fail("the action ended, and the form was not sent")
             if time.monotonic() > deadline:
                 acting.cancel()
+                await asyncio.wait({acting}, timeout=5.0)  # it has ended before the browser is closed
                 pytest.fail("the form was not sent within five seconds of the click")
             await asyncio.sleep(0.01)
         await own_browser.aclose()  # the browser ends while the application works on the change
