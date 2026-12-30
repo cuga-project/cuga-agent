@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>What CUGA will trace</title>
+<meta name="claude:search" content="One-page summary of native OpenTelemetry for CUGA. A simplified trace, drawn as nested boxes, shows every span, with CUGA's own names in blue and planned spans dashed. Short notes cover status, privacy and key decisions.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1a1a19);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#55554f,#b4b4ac);--field:light-dark(#d8d8d4,#2b2b29);--mid:light-dark(#ebebe8,#383836);--box:light-dark(#fff,#1a1a19);--line:light-dark(#111,#8d8d85);--y:#0f62fe}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,3.5vw,52px) max(5vw,16px)}.in{max-width:1240px;margin:auto}
+h1{font-size:clamp(32px,4.4vw,50px);line-height:1.05;font-weight:500;margin:0 0 12px;letter-spacing:-.02em}
+h2{font-size:clamp(23px,2.4vw,30px);line-height:1.15;font-weight:500;margin:0 0 10px;letter-spacing:-.01em}
+p{margin:0 0 10px;max-width:68ch}a{color:inherit;text-underline-offset:3px}a:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+code{font:500 .88em ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.top{display:flex;flex-wrap:wrap;gap:8px 48px;justify-content:space-between;align-items:end}
+.top>div{flex:1 1 440px}.top>p{flex:0 1 330px;font-size:15px;color:var(--soft)}
+.field{background:var(--field)}
+/* trace: boxes inside boxes */
+.b{background:var(--box);color:var(--ink);border:1.5px solid var(--line);padding:9px 12px;flex:1 1 170px}
+.b>b,.lab b{font-weight:500;font-size:14px;display:block;line-height:1.35}
+.b code,.lab code{display:block;font-size:16px;font-weight:700;line-height:1.3;color:var(--ink)}
+.b small,.lab small{font-size:13px;color:var(--soft);display:block;line-height:1.35}
+.p{border-style:dashed}
+.c{background:var(--y);color:#fff}.c>code,.c>small,.lab code.c{color:#fff}
+.g{flex:3 1 420px}.g2{flex:2 1 300px}
+.r{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.w{border:1.5px solid var(--line);padding:12px}
+.http{background:var(--mid)}.agent{background:var(--box);margin-top:10px}
+.lab{display:flex;flex-wrap:wrap;gap:0 14px;align-items:baseline}
+.steps{background:var(--field);margin-top:10px}
+.s{display:grid;grid-template-columns:132px minmax(0,1fr);gap:8px 14px;padding:10px 0;border-top:1.5px solid var(--line);align-items:center}
+.s:first-of-type{margin-top:10px}.s:last-child{padding-bottom:0}.s>span{font-weight:500;line-height:1.2}.s .r{margin:0}.b .r{margin-top:8px}
+.key{display:flex;flex-wrap:wrap;gap:8px 24px;margin:0 0 14px;font-size:14px}.key i{display:inline-block;width:18px;height:18px;border:1.5px solid var(--line);vertical-align:-4px;margin-right:8px;background:var(--box)}.key i.y{background:var(--y)}.key i.p{border-style:dashed}
+.also{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;margin-top:20px;font-size:15px;line-height:1.4}.also b{display:block;font-weight:600}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(24px,4vw,56px)}
+.three p{font-size:16px}
+.fig{height:112px;display:flex;align-items:center;margin-bottom:14px}
+.xor{display:flex;width:100%;border:1.5px solid var(--line)}.xor span{flex:1 1 auto;padding:13px 4px;text-align:center;font-size:14px;border-left:1.5px solid var(--line)}.xor span:first-child{border:0}.xor .on{background:var(--ink);color:var(--bg)}
+.ver{font-size:68px;font-weight:500;letter-spacing:-.04em;line-height:1}
+.gap{width:100%;display:grid;gap:4px;font-size:14px}.gap div{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center}.gap code{background:var(--mid);padding:1px 7px}
+ol{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}ol b{display:block;font-weight:600;line-height:1.25;margin-bottom:4px}ol li{border-top:1.5px solid var(--line);padding-top:12px;font-size:15px}
+table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.4}th,td{text-align:left;vertical-align:top;padding:9px 20px 9px 0;border-top:1px solid var(--line);width:50%}th{font-weight:600;border-top:0}td:first-child{font-weight:500}
+.app{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(28px,4vw,64px)}
+.full{display:inline-block;margin-top:4px;font-weight:600;color:var(--ink)}
+@media(max-width:900px){.three,.app{grid-template-columns:minmax(0,1fr)}.also,ol{grid-template-columns:repeat(2,minmax(0,1fr))}.fig{height:auto}}
+@media(max-width:600px){.s{grid-template-columns:minmax(0,1fr)}.w{padding:8px}.also,ol{grid-template-columns:minmax(0,1fr)}.b{flex-basis:130px}.g,.g2{flex-basis:100%}.b code{font-size:14px}.b .b{padding:8px}}
+</style></head><body>
+
+<header class="band" style="padding-bottom:22px"><div class="in top">
+<div><h1>What CUGA traces</h1>
+<p>One turn of a user is one OpenTelemetry trace that any compatible tool can show. It is off by default and experimental.</p></div>
+<p>30 December 2026, after the design review meeting. Covers epic <a href="https://github.com/cuga-project/cuga-agent/issues/1188">#1188</a>.<br>
+<a class="full" href="https://github.com/cuga-project/cuga-agent/blob/chore/native-otel-design-doc/docs/design/native-otel.md">Read the full design document</a></p>
+</div></header>
+
+<main>
+<section class="band field" style="padding-top:24px"><div class="in">
+<div class="key"><span><i></i>Defined by the standard</span><span><i class="y"></i>CUGA’s own name</span><span><i class="p"></i>Planned, not built</span><span>Each box is a span, and the <code style="font-weight:700;font-size:15px">bold code</code> is its name. A box inside a box runs as part of it.</span><span>Part 1 (setup) is merged. Part 2 is in review. Parts 3 to 5 are built, but not in a pull request. Parts 6 and 7 are planned.</span></div>
+
+<div class="w http"><div class="lab"><code>POST /stream</code><b>Web request</b><small>Part 2 · in the SDK, the trace starts at the agent run</small></div>
+<div class="w agent"><div class="lab"><code>invoke_agent {agent}</code><b>Agent run</b><small>Part 2 · name, version, conversation ID, and how it ended: <code style="display:inline;font-size:inherit;font-weight:inherit;color:inherit">cuga.outcome</code></small></div>
+
+<div class="w steps"><div class="lab"><code class="c" style="padding:2px 8px">cuga.node CugaLite</code><b>The loop of the agent</b><small>Part 2 · or <code style="display:inline;font-size:inherit;font-weight:inherit;color:inherit">cuga.node CugaSupervisor</code></small></div>
+<div class="s"><span>Prepare</span><div class="r">
+<div class="b c g2"><code>prepare_context</code><b>Tools and prompt</b><small>Part 2</small><div class="r"><div class="b c"><code>policy_check</code><b>The question</b><small>Part 3 · says so when no policy applied</small></div></div></div>
+</div></div>
+<div class="s"><span>Look up</span><div class="r">
+<div class="b p"><code>search_memory</code><b>Memory</b><small>Part 6 · also create, update, delete</small></div>
+<div class="b p g2"><code>retrieval</code><b>Document search</b><small>Part 6</small><div class="r"><div class="b p"><code>embeddings {model}</code><b>Embedding call</b><small>Part 6</small></div></div></div>
+</div></div>
+<div class="s"><span>Think</span><div class="r">
+<div class="b"><code>chat {model}</code><b>Model call</b><small>Part 2 · model, tokens, finish reason</small></div>
+<div class="b c"><code>policy_check</code><b>The code, before it runs</b><small>Part 3</small></div>
+<div class="b c"><code>review {name}</code><b>Judges code, a result or an answer</b><small>Part 3 · with the standard evaluation fields and a link to what was judged</small></div>
+</div></div>
+<div class="s"><span>Act</span><div class="r">
+<div class="b g2"><code>execute_tool execute_code</code><b>Code that the model wrote</b><small>Part 2</small><div class="r"><div class="b"><code>execute_tool {tool}</code><b>Tool call</b><small>Part 2</small><div class="r"><div class="b c"><code>run_hook {hook}</code><b>Hook of the application</b><small>Part 3</small></div><div class="b"><code>tools/call {tool}</code><b>MCP call</b><small>Part 2 · written by the MCP library</small></div></div></div></div></div>
+<div class="b g2"><code>execute_tool delegate_to_{agent}</code><b>Give the task to another agent</b><small>Part 2</small><div class="r"><div class="b"><code>invoke_agent {agent}</code><b>Sub-agent</b><small>Part 2 · same conversation ID</small></div><div class="b"><code>invoke_agent {agent}</code><b>Outside agent</b><small>Part 5 · A2A or ACP</small><div class="r"><div class="b"><code>SendMessage</code><b>A2A request</b><small>Part 5</small></div></div></div></div></div>
+<div class="b g2"><code>execute_tool spawn_agent</code><b>Create an agent for one task</b><small>Part 2</small><div class="r"><div class="b p"><code>create_agent</code><b>Build it</b><small>Part 6</small></div><div class="b"><code>invoke_agent {agent}</code><b>Run it</b><small>Part 2</small></div></div></div>
+</div></div>
+</div>
+
+<div class="s" style="border:0;padding-bottom:0"><span>Around the loop</span><div class="r">
+<div class="b c"><code>route</code><b>Chooses what continues</b><small>Part 2</small></div>
+<div class="b c"><code>policy_check</code><b>The answer</b><small>Part 3</small></div>
+<div class="b c"><code>prepare_final_answer</code><b>Makes the final answer</b><small>Part 2</small></div>
+</div></div>
+</div></div>
+
+<div class="also">
+<div><b>How it ended</b>Answered, paused, blocked, cancelled, step limit, failed or unknown. Only step limit and failed are errors.</div>
+<div><b>Pauses</b>When the user answers, the run continues in a new trace with a link to the paused one (part 4).</div>
+<div><b>Private text</b>Prompts, answers, tool data and the user ID are left out unless <code>capture_message_content</code> is on.</div>
+<div><b>Other services</b>Every tool service and outside agent gets the trace ID, and none of CUGA’s other IDs (part 5). In the SDK, MCP servers also get the application’s baggage.</div>
+</div>
+<p style="margin:18px 0 0;font-size:14px">Simplified example: a real turn uses only some of these, in varying order. Other steps of the graph give no span.</p>
+</div></section>
+
+<section class="band"><div class="in three">
+<div><div class="fig"><div class="xor" role="img" aria-label="One tracing tool at a time: off, otel, openlit or langfuse"><span>off</span><span class="on">otel</span><span>openlit</span><span>langfuse</span></div></div>
+<h2>One tracing tool at a time</h2><p>Two tools together record the same work twice. So startup stops with a clear error when two are on.</p><p><a href="https://github.com/cuga-project/cuga-agent/pull/1291">#1291</a> plans to put all four values in one setting.</p></div>
+<div><div class="fig"><div class="ver">v0.1.0</div></div>
+<h2>Pinned, checked monthly</h2><p>We use this version of the <a href="https://github.com/open-telemetry/semantic-conventions-genai/releases/tag/v0.1.0">OpenTelemetry GenAI conventions</a>. They still change, so we make no promise about names yet.</p><p>The release notes list each change of a name.</p></div>
+<div><div class="fig"><div class="gap"><div><span>Outcome</span><code>cuga.outcome</code></div><div><span>Policy</span><code>cuga.policy.name</code></div><div><span>Hook</span><code>cuga.hook.name</code></div></div></div>
+<h2>Gaps get a name of our own</h2><p>The standard has nothing for these. Its prefix <code>gen_ai.*</code> is reserved, so our attributes start with <code>cuga.</code></p><p>If the standard adds a name, we can switch.</p></div>
+</div></section>
+
+<section class="band field"><div class="in"><h2 style="margin-bottom:20px">The order</h2>
+<ol>
+<li><b>1. Setup: merged</b>Settings, content off by default, filter for spans of libraries.</li>
+<li><b>2. One turn as one trace: in review</b><a href="https://github.com/cuga-project/cuga-agent/pull/1316">#1316</a>. Requests, agents, steps, model calls, tools.</li>
+<li><b>3. Checks: built</b>Policy checks, reviews, hooks, user ID, known key formats. In the same release as part 2.</li>
+<li><b>4. Pause and resume: built</b>A pull request of its own, because it changes stored data.</li>
+<li><b>5. Outside agents, REST tools, MCP: built</b>The trace continues in other services.</li>
+<li><b>6 and 7. Planned</b>Knowledge, memory and spawned agents. Then examples for a local collector and Helm.</li>
+</ol></div></section>
+
+<section class="band"><div class="in app">
+<div><h2>Key decisions</h2><table><thead><tr><th>Decision</th><th>Why</th></tr></thead><tbody>
+<tr><td>Only listed steps give a span</td><td>A trace shows what matters</td></tr>
+<tr><td><code>invoke_agent</code> only for a real agent run</td><td>Counting these spans counts agent runs</td></tr>
+<tr><td>Default names <code>CugaAgent</code> and <code>CugaSupervisor</code></td><td>Every run can be found by name</td></tr>
+<tr><td>The version of an agent’s configuration on its run</td><td>Shows which configuration ran</td></tr>
+<tr><td>Every policy check gives a span</td><td>The trace shows that the check ran</td></tr>
+<tr><td>The result of a review is on its own span, with a link</td><td>The judged span has already ended</td></tr>
+<tr><td>A new, linked trace after a pause</td><td>The user can answer hours later</td></tr>
+<tr><td>A refused request has a trace of its own, without the sender’s IDs</td><td>A sender without a valid login cannot write into the traces of others</td></tr>
+<tr><td>The user ID only with private text on</td><td>It is personal data</td></tr>
+<tr><td>Use the application’s OpenTelemetry setup, if there is one</td><td>CUGA’s work joins the application’s trace</td></tr>
+</tbody></table></div>
+<div><h2>Risks</h2><table><thead><tr><th>Risk</th><th>What we do</th></tr></thead><tbody>
+<tr><td>The standard renames things</td><td>Pinned version, one file of names, monthly check</td></tr>
+<tr><td>With private text on, a credential without a known name or format is sent</td><td>Best effort only. The known gaps are documented</td></tr>
+<tr><td>A newer version of a library writes private text under a name that we do not know</td><td>Tests search everything that is sent. A fix comes with the next release</td></tr>
+<tr><td>Metrics of libraries can hold private data</td><td>Not filtered, and documented</td></tr>
+<tr><td>Another company can connect the requests of one turn through the trace ID</td><td>Documented. A setting for one service is a follow-up: <a href="https://github.com/cuga-project/cuga-agent/issues/1334">#1334</a></td></tr>
+<tr><td>The same model call appears twice, from CUGA and from a library</td><td>Accepted: better a duplicate than lost data</td></tr>
+<tr><td>The collector is down</td><td>CUGA continues to work and writes one clear error</td></tr>
+</tbody></table>
+<p style="margin-top:22px"><a class="full" href="https://github.com/cuga-project/cuga-agent/blob/chore/native-otel-design-doc/docs/design/native-otel.md">Read the full design document</a><br>Comments: <a href="https://github.com/cuga-project/cuga-agent/pull/1301">pull request #1301</a></p></div>
+</div></section>
+</main></body></html>
