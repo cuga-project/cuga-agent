@@ -3557,7 +3557,22 @@ async def stream(
         runtime_llm = None
     await issue_conversation()
 
+    graph = getattr(run_agent or app_state.agent, "graph", None)
+    checkpoint_key = _checkpoint_thread_id(thread_id, user_id, agent_id_header)
+
     def body(preloaded_snapshot: Any = None, *, leased: bool = False):
+        def turn():
+            return _turn(preloaded_snapshot, leased)
+
+        if graph is None or not isinstance(query, ActionResponse):
+            return turn()
+        from cuga.backend.cuga_graph.utils.agent_loop import StreamEvent
+        from cuga.backend.server.answer_once import CLOSED, answer_once
+
+        closed = StreamEvent(name="Answer", data=CLOSED).format(app_state.output_format, thread_id=thread_id)
+        return answer_once(graph, checkpoint_key, query.action_id, turn, closed)
+
+    def _turn(preloaded_snapshot: Any, leased: bool):
         return event_stream(
             query if isinstance(query, str) else None,
             api_mode=settings.advanced_features.mode == "api",
@@ -3577,14 +3592,12 @@ async def stream(
             reset_stop_event=not leased,
         )
 
-    graph = getattr(run_agent or app_state.agent, "graph", None)
     if preview or graph is None:  # without a graph, event_stream reports "Agent not available"
         return StreamingResponse(body(), media_type="text/event-stream")
 
     from cuga.backend.server.thread_lease import ThreadBusy, get_thread_lease
     from cuga.backend.server.turn_prelude import ThreadUnavailable, check_turn_state
 
-    checkpoint_key = _checkpoint_thread_id(thread_id, user_id, agent_id_header)
     lease = get_thread_lease()
     try:
         token = await lease.acquire(checkpoint_key)

@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Optional, Tuple
 
 from cuga.backend.cuga_graph.nodes.human_in_the_loop.followup_model import ActionResponse
+from cuga.backend.cuga_graph.nodes.human_in_the_loop.hook_question import KIND
+from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import pending_from_action
 from cuga.backend.cuga_graph.utils.agent_loop import StreamEvent
 from cuga.backend.server.agent_protocol.events import AgentStreamEvent
 
@@ -59,6 +61,19 @@ _DENY = {
     "abort",
     "stop",
 }
+
+
+def _asked_by_hook(pending: dict) -> bool:
+    """A question of a lifecycle hook (``AskUser``)."""
+    found = pending_from_action(pending)
+    return found is not None and found.kind == KIND
+
+
+def _option(pending: dict, message: Optional[str]) -> Optional[str]:
+    """The option of a choice that this message names, by its label or its value."""
+    said = (message or "").strip().lower()
+    options = pending.get("options") or []
+    return next((o["value"] for o in options if said in (o["label"].lower(), o["value"].lower())), None)
 
 
 class SimpleAgentRunner:
@@ -189,7 +204,7 @@ class SimpleAgentRunner:
                 if not pending:
                     break
 
-                if not self._auto_approve:
+                if not self._auto_approve or _asked_by_hook(pending):  # a hook asks for the word of a person
                     yield self._input_required_event(pending)
                     return
 
@@ -335,6 +350,9 @@ class SimpleAgentRunner:
         """
         desc = pending.get("description") or "the agent wants to continue."
         text = f'Approval required: {desc}\n\nReply "approve" to proceed or "deny" to cancel.'
+        if _asked_by_hook(pending) and pending.get("options"):
+            labels = "\n".join(f"- {option['label']}" for option in pending["options"])
+            text = f'{desc}\n\nReply with one of these answers, or "deny" to cancel:\n{labels}'
         return AgentStreamEvent(
             "input_required",
             {"text": text, "action_id": pending.get("action_id")},
@@ -353,6 +371,10 @@ class SimpleAgentRunner:
         and always proceed.
         """
         ptype = (pending.get("type") or "confirmation").lower()
+        if _asked_by_hook(pending) and ptype != "confirmation":
+            if (message or "").strip().lower() in _DENY:
+                return False
+            return True if _option(pending, message) else None
         if ptype not in ("confirmation", "button"):
             return True
 
@@ -392,5 +414,6 @@ class SimpleAgentRunner:
             confirmed=bool(decision),
             button_clicked=bool(decision),
             text_response=message or None,
+            selected_values=[option] if (option := _option(pending, message)) and decision else None,
             additional_data=pending.get("additional_data"),
         )
