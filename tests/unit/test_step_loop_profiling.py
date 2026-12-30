@@ -198,6 +198,19 @@ def _approved(median: float) -> dict:
     }
 
 
+def test_the_number_of_steps_in_both_tables_is_the_median_of_the_repeats_too(tools):
+    """A run can stop before its last step, so the repeats can differ in it. It was the first repeat's."""
+    early = _run(200, 0.005, 1000)
+    early["summary"]["steps"] = 1
+    line = tools.measure.aggregate([early, _run(200, 0.009, 3000), _run(200, 0.007, 2000)])
+    assert line["steps"] == 3
+
+    stopped = _approved(0.001)
+    stopped["cycle_overhead"] = {**stopped["cycle_overhead"], "count": 1}
+    line = tools.measure.aggregate_approval([stopped, _approved(0.009), _approved(0.005)])
+    assert line["cycle_overhead"]["count"] == 3
+
+
 def test_the_approval_table_shows_the_median_of_the_repeats_as_well(tools, monkeypatch, capsys):
     """Every repeat ran, and the table showed the first of them."""
     repeats = iter([_approved(0.001), _approved(0.009), _approved(0.005)])

@@ -609,7 +609,7 @@ def aggregate(runs: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {
         "config": runs[0]["config"],
         "repeats": len(runs),
-        "steps": summaries[0]["steps"],
+        "steps": over(lambda s: s["steps"]),
         "overhead_median_s": over(lambda s: s["overhead"]["median"]),
         "overhead_p95_s": over(lambda s: s["overhead"]["p95"]),
         "overhead_first_s": over(lambda s: s.get("overhead_first_mean_s")),
@@ -681,7 +681,7 @@ def aggregate_approval(runs: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {
         "config": runs[0]["config"],
         "cycle_overhead": {
-            "count": runs[0]["cycle_overhead"]["count"],
+            "count": over("cycle_overhead", "count"),
             "median": over("cycle_overhead", "median"),
             "p95": over("cycle_overhead", "p95"),
         },
