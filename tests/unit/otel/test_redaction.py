@@ -290,6 +290,30 @@ def test_a_credential_in_the_field_after_a_cookie(write, header):
         assert "SECRET" not in hidden and "a=" not in hidden, hidden
 
 
+@pytest.mark.parametrize("name", ["Cookie", "Set-Cookie", "password: Cookie"])
+@pytest.mark.parametrize(
+    "cookie",
+    [
+        'prefs={"theme":"dark"}; sid=SECRET',
+        'prefs={"a":"b","c":"d"}; sid=SECRET',
+        'sid=1; prefs={"a":"b","t":"SECRET"}',
+        'prefs=["a", "SECRET"]; sid=SECRET; Path=/',
+        "prefs={'a': 'b', 'c': 'd'}; sid=SECRET",
+        'prefs="{\\"a\\":\\"b\\",\\"c\\":1}"; sid=SECRET',
+    ],
+)
+def test_a_cookie_that_holds_json(name, cookie):
+    assert clean(f"GET /\n{name}: {cookie}\nHost: h") == f"GET /\n{name}: ***\nHost: h"
+    key = "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n"
+    for write in (json.dumps, repr, _in_json):
+        for end in ("", "\r\nHost: h"):
+            for more in ({"after": 1}, {"private_key": key}, {"credentials": {"pin": key}}):
+                hidden = clean(write({"request": f"{name}: {cookie}{end}", **more}))
+                assert "SECRET" not in hidden and "***" in hidden, hidden
+                assert clean(str(hidden)) == hidden
+    assert "SECRET" not in clean(f"{name}: {cookie}" + " x" * redaction.MAX_WORK)  # a text that is cut
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -449,6 +473,9 @@ def test_long_text_is_redacted_in_linear_time():
         "api_key:\n" + "a" * 60,
         "cookie: '",
         "cookie:\\",
+        'cookie: a="b", ',
+        "cookie: ***",
+        "cookie: ***\\n",
         "Authorization: ",
         "Authorization: ApiKey x",
         "Authorization: ApiKey token: ",

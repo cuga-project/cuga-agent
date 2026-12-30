@@ -66,7 +66,8 @@ _NAMED_VALUE = re.compile(
     rf"""|{_object(5)}"""
     # In the next line, a word is no value when a name in it has its own: "if not api_key:\n    api_key = 'x'".
     rf"""|(?(below)(?![\w.(]{{0,60}}?(?<![A-Za-z0-9_\-]){_NAME}[ \t]*[:=][ \t]*[^\s=]))"""
-    r"""(?:(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+))""",
+    # A cookie header after a name stays: ``_COOKIE_REST`` needs it.
+    r"""(?!(?:set-)?cookie[ \t]*:)(?:(?:Bearer|Basic|Token)\s+[^\s"'\\]+|[^\s,;&)}\]"'\\]+))""",
     re.IGNORECASE,
 )
 # An argument in the prompt of the review before a run: "login(api_key=) -> 'x' + y  [note]" (reflection/write_args.py).
@@ -84,12 +85,13 @@ _VARIABLE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 # A header in text. A cookie holds several values, so all of the line goes; ``\\n`` ends it too, in JSON text, and
-# so does the quote that ends the text there: the next field must stay as it is.
+# so does a quote that can end the text there: the rules for names need the next field. Then the rest of the line goes.
 _COOKIE = re.compile(
     _START
     + r"((?:set-)?cookie[ \t]*:[ \t]*)(?:(?!\\[rn]|(?<!\\)\\*+[\"'][ \t]*(?:[}\]]|,\s*\\*[\"']|\Z))[^\r\n])+",
     re.IGNORECASE,
 )
+_COOKIE_REST = re.compile(r"(cookie[ \t]*:[ \t]*\*{3})(?:(?!\\[rn])[^\r\n])+", re.IGNORECASE)
 _BEARER = re.compile(
     r"(?:\b|(?<=\\[ntr]))(Bearer\s+)(?=[A-Za-z0-9._~+/=\-]*\d)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE
 )
@@ -148,9 +150,9 @@ def redact_text(text: str) -> str:
     return _NAMED_VALUE.sub(_hide_value, text)
 
 
-def _hide_authorization(text: str) -> str:
+def _hide_rest_of_headers(text: str) -> str:
     # Only at the end: before the other patterns, it could take away a name or a bracket that they need.
-    return _AUTHORIZATION_REST.sub(r"\g<1>", text)
+    return _COOKIE_REST.sub(r"\g<1>", _AUTHORIZATION_REST.sub(r"\g<1>", text))
 
 
 class Cleaned(str):
@@ -160,7 +162,7 @@ class Cleaned(str):
 def _clean_text(text: str) -> Cleaned:
     found = redact_text(text)
     # Once more: a value that is hidden can show that the text after it is a value too (api_key=""abc").
-    return Cleaned(_hide_authorization(found if found == text else redact_text(found)))
+    return Cleaned(_hide_rest_of_headers(found if found == text else redact_text(found)))
 
 
 class TextCache:
@@ -215,7 +217,7 @@ class _Cleaner:
         start = redact_text(start)
         if len(text) > left:
             marker = TOO_LARGE
-        return truncate(_hide_authorization(_CUT_SECRET.sub(REDACTED, start)) + marker, self.max_length)
+        return truncate(_hide_rest_of_headers(_CUT_SECRET.sub(REDACTED, start)) + marker, self.max_length)
 
     def value(self, value: Any, name: Any = None, *, secret: bool = False) -> Any:
         """``secret``: the value is a part of the schema of a credential."""
