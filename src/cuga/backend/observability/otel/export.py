@@ -10,7 +10,9 @@ of an allowed list. The filter works at export, on copies: other span processors
 spans.
 
 CUGA is responsible for its own spans only: with ``capture_message_content``, spans of libraries leave
-as the library wrote them, apart from the cut.
+as the library wrote them, apart from the cut. What a library adds to CUGA's own spans is different: litellm
+writes the response headers of the model provider there, and the messages under the names that CUGA uses. So these
+spans keep private text only under those names, and it is cleaned of credentials here once more.
 
 The policy covers spans only. CUGA's meter provider is global too, and metrics of other libraries leave as
 the library wrote them, also without ``capture_message_content``. litellm's, when the application turns
@@ -23,20 +25,18 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from loguru import logger
+
 from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.content import ContentPolicy, truncate
+from cuga.backend.observability.otel.facade import INSTRUMENTATION_SCOPE
+from cuga.backend.observability.otel.redaction import clean_again
 
-# Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
-_CONTENT = frozenset(
+# The private text that CUGA itself writes on its spans, or will write.
+_OWN_CONTENT = frozenset(
     {
-        # Exceptions: record_exception(), litellm
-        "error",
-        "exception",
         "exception.message",
         "exception.stacktrace",
-        "error.message",
-        "error.stack_trace",
-        # GenAI conventions
         semconv.GEN_AI_INPUT_MESSAGES,
         semconv.GEN_AI_OUTPUT_MESSAGES,
         semconv.GEN_AI_SYSTEM_INSTRUCTIONS,
@@ -49,6 +49,16 @@ _CONTENT = frozenset(
         semconv.GEN_AI_MEMORY_RECORDS,
         # The release does not mark this one as sensitive, but it is free text about the answer.
         semconv.GEN_AI_EVALUATION_EXPLANATION,
+    }
+)
+# Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
+_CONTENT = _OWN_CONTENT | frozenset(
+    {
+        # litellm's exceptions
+        "error",
+        "exception",
+        "error.message",
+        "error.stack_trace",
         # Older GenAI names
         "gen_ai.prompt",
         "gen_ai.completion",
@@ -216,6 +226,14 @@ def _exportable(attributes: Any, policy: ContentPolicy, scope: str) -> dict[str,
         # content too, because the writer cannot be told apart. On other spans, both always stay.
         content |= {"user.id", "session.id"}
     if policy.capture:
+        if scope == INSTRUMENTATION_SCOPE:
+            return {
+                k: clean_again(v, policy.max_length, schemas=k == semconv.GEN_AI_TOOL_DEFINITIONS)
+                if k in content
+                else v
+                for k, v in attributes.items()
+                if k not in content or k in _OWN_CONTENT
+            }
         return {k: _cut(v, policy.max_length) if k in content else v for k, v in attributes.items()}
     return {k: v for k, v in attributes.items() if k not in content}
 
@@ -246,14 +264,28 @@ def _filtered(span: Any, policy: ContentPolicy) -> Any:
 
 
 class SafeSpanExporter:
-    """Filters spans, then passes them to ``exporter``."""
+    """Filters spans, then passes them to ``exporter``. Says when it cannot send them."""
 
     def __init__(self, exporter: Any, policy: ContentPolicy = ContentPolicy()) -> None:
         self._exporter = exporter
         self._policy = policy
+        self._failing = False
 
     def export(self, spans: Sequence[Any]) -> Any:
-        return self._exporter.export([_filtered(span, self._policy) for span in spans])
+        result = self._exporter.export([_filtered(span, self._policy) for span in spans])
+        self._report(failed=getattr(result, "name", None) == "FAILURE")
+        return result
+
+    def _report(self, *, failed: bool) -> None:
+        """Say it once, not for every batch, and without the address: it can hold a login."""
+        if failed and not self._failing:
+            logger.error(
+                "Native OTel could not send spans, so trace data is lost. CUGA continues without it. Check that the "
+                "collector runs, and that OTEL_EXPORTER_OTLP_ENDPOINT is its address."
+            )
+        elif self._failing and not failed:
+            logger.info("Native OTel sends spans again. What it could not send before is lost.")
+        self._failing = failed
 
     def shutdown(self) -> None:
         self._exporter.shutdown()

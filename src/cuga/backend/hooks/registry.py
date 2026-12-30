@@ -73,6 +73,8 @@ class HookEvent:
 class HookBlocked(Exception):
     """Raised by a hooked tool when a before_tool_call hook blocks the call. The message reaches the model."""
 
+    trace_outcome = "blocked"  # not an error
+
 
 class AgentHooks:
     """Override any of these. Returning None means: continue unchanged."""

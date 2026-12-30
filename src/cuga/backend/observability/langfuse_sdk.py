@@ -39,6 +39,8 @@ from typing import Any, AsyncIterator, Dict, Iterator, Optional
 
 from loguru import logger
 
+from cuga.backend.observability.otel.hooks import NO_AGENT_RUN, agent_run, is_enabled
+
 _owned_trace: ContextVar[bool] = ContextVar('cuga_owned_langfuse_trace', default=False)
 
 _UNSET = object()
@@ -113,6 +115,11 @@ def caller_has_trace(config: Optional[Dict[str, Any]], default_callbacks: Any = 
         collect_langfuse_callbacks_from_config(config)
         or (default_callbacks and collect_langfuse_callbacks_from_config({"callbacks": default_callbacks}))
     )
+
+
+def cuga_owns_trace(config: Optional[Dict[str, Any]], default_callbacks: Any = None) -> bool:
+    """CUGA opens a span for this run: with native OpenTelemetry, or with Langfuse unless the caller traces it."""
+    return is_enabled() or (enabled() and not caller_has_trace(config, default_callbacks))
 
 
 def _has_current_span() -> bool:
@@ -227,10 +234,12 @@ class RunTrace:
         self.span = span
         self.nested = nested
         self.closed = False
+        self.agent_run = NO_AGENT_RUN
 
     def end(
         self, output: Any = _UNSET, *, error: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None
     ) -> None:
+        self.agent_run.end(None if output is _UNSET else output, error)
         if self.span is None or self.closed:
             return
         try:
@@ -253,6 +262,7 @@ class RunTrace:
         ``run_trace`` calls this when the run leaves its context. A stream calls it earlier when its cleanup
         outlives the grace period, so the root observation does not stay open until the detached work finishes.
         """
+        self.agent_run.close()
         if self.span is None or self.closed:
             return
         self.closed = True
@@ -273,8 +283,10 @@ async def run_trace(
 ) -> AsyncIterator[RunTrace]:
     """Preserve caller ancestry and diagnose incompatible tool observation ownership."""
     check_tool_ownership(config, default_callbacks)
-    async with _run_trace(name, message, thread_id, config, default_callbacks=default_callbacks) as trace:
-        yield trace
+    with agent_run(name, message, thread_id) as run:
+        async with _run_trace(name, message, thread_id, config, default_callbacks=default_callbacks) as trace:
+            trace.agent_run = run
+            yield trace
 
 
 @asynccontextmanager

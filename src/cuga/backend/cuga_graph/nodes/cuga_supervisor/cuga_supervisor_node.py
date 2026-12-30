@@ -15,6 +15,7 @@ from cuga.backend.cuga_graph.policy.observability import (
     append_policy_decisions,
     decision_from_metadata,
 )
+from cuga.backend.observability.otel.hooks import graph_failed, policy_decided
 
 
 class CugaSupervisorNode(BaseNode):
@@ -39,6 +40,7 @@ class CugaSupervisorNode(BaseNode):
         if not self._subgraph:
             logger.error("CugaSupervisor subgraph not set")
             state.final_answer = "Error: Supervisor subgraph not initialized"
+            graph_failed(state.final_answer)
             state.sender = self.name
             return Command(update=state.model_dump(), goto="FinalAnswerAgent")
 
@@ -90,6 +92,7 @@ class CugaSupervisorNode(BaseNode):
                 state.sender = self.name
             else:
                 logger.warning("User denied supervisor delegation plan")
+                policy_decided("denied")
                 state.final_answer = "Agent execution was cancelled by user."
                 state.sender = self.name
                 return Command(update=state.model_dump(), goto="FinalAnswerAgent")
@@ -249,6 +252,7 @@ class CugaSupervisorNode(BaseNode):
             error_msg = str(e)
             logger.error(f"Error in CugaSupervisor subgraph: {error_msg}", exc_info=True)
             state.final_answer = f"Error in supervisor execution: {error_msg}"
+            graph_failed(state.final_answer)
             state.sender = self.name
             return Command(update=state.model_dump(), goto="FinalAnswerAgent")
 
@@ -363,6 +367,7 @@ class CugaSupervisorNode(BaseNode):
                     )
                 else:
                     logger.warning("User denied agent execution")
+                    policy_decided("denied")
                     state.final_answer = "Agent execution was cancelled by user."
                     state.last_planner_answer = state.final_answer
                     state.sender = self.name

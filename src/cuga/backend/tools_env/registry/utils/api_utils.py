@@ -10,6 +10,7 @@ from cuga.backend.tools_env.registry.utils.types import AppDefinition
 from cuga.config import settings
 from loguru import logger
 from cuga.backend.activity_tracker.tracker import ActivityTracker
+from cuga.backend.observability.otel.hooks import trace_headers
 
 tracker = ActivityTracker()
 
@@ -158,7 +159,7 @@ async def post_registry_call(
 
     deadline = time.monotonic() + timeout_seconds
     body = dict(payload)
-    headers = dict(_CALL_HEADERS)
+    headers = trace_headers(_CALL_HEADERS)
     asked: set[tuple[str, ...]] = set()
     for attempt in range(_MAX_REGISTRY_POSTS):
         remaining = deadline - time.monotonic()

@@ -11,6 +11,8 @@ from typing import Dict, Any, List, Optional  # Add Any for flexible args/return
 from fastapi.responses import JSONResponse
 from cuga.config import PACKAGE_ROOT
 from cuga.backend.activity_tracker.tracker import ActivityTracker, Step
+from cuga.backend.observability.otel.bootstrap import flush_otel, init_otel
+from cuga.backend.observability.otel.hooks import REGISTRY_ROUTES, RequestSpans
 from cuga.backend.tools_env.registry.config.config_loader import (
     load_service_configs,
     load_service_configs_from_db,
@@ -197,6 +199,7 @@ async def _get_or_create_registry(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global mcp_manager, registry, database_mode, default_agent_id
+    init_otel()
     config_file = get_config_filename()
 
     # Check if using database mode
@@ -218,6 +221,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    await flush_otel()  # first: `cuga` kills this process 3 s after SIGTERM
     # Cleanup: close all agent registries
     for agent_id, (mgr, reg) in agent_registries.items():
         logger.info(f"Cleaning up registry for agent: {agent_id}")
@@ -233,6 +237,8 @@ app = FastAPI(
     version="0.1.1",  # Incremented version
     lifespan=lifespan,
 )
+# Model-written code in a sandbox calls the registry too, and could put any text in a tracestate.
+app.add_middleware(RequestSpans, routes=REGISTRY_ROUTES, trust_state=False)
 
 
 # --- API Endpoints ---

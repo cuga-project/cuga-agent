@@ -15,8 +15,8 @@ CI shards in `.github/workflows/tests.yml` (and the matching commands in `extern
 | `tests/system/` or `src/system_tests/load/tests/` | `extras` | |
 | `@pytest.mark.load` mocked load | `load` | |
 | `@pytest.mark.pgvector` | `pgvector-integration` | Needs the pgvector service job |
-| `tests/e2e/otel/` with `@pytest.mark.otel_collector` | `otel-collector` | Starts a real OpenTelemetry Collector in Docker. Without Docker, the tests that need it are skipped locally and fail in CI |
-| `@pytest.mark.stability` | stability workflow | Not the unit-tests aggregator |
+| `tests/e2e/otel/` with `@pytest.mark.otel_collector` | `otel-collector` | Starts a real OpenTelemetry Collector in Docker. Without Docker, the tests that need it are skipped locally and fail in CI. `test_real_model.py` calls the model of the workflow; without a key (forks) it is skipped |
+| `@pytest.mark.stability` | stability workflow | Not the unit-tests aggregator. The Python 3.13 job turns tracing on and checks the traces of all turns in a step of its own (`tests/e2e/otel/stability_traces.py`) |
 
 ## Known gap: directories that run in no job
 

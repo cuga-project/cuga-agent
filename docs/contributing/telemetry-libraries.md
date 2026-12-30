@@ -15,8 +15,18 @@ Four principles:
 
 1. CUGA does not change the code, the settings or the behavior of another library.
 2. With `capture_message_content` off, private text must not leave through CUGA's exporter, also not on the spans of libraries. The accepted exceptions are the known gaps below.
-3. With `capture_message_content` on, the spans of libraries leave as the library wrote them. CUGA is responsible for its own spans only.
+3. With `capture_message_content` on, the spans of libraries leave as the library wrote them. CUGA is responsible for its own spans only: it drops the content that a library adds to a span of CUGA, such as the response headers that LiteLLM writes on the active span.
 4. The metrics of a library belong to the developer of the application. CUGA does not filter them.
+
+## CUGA's own spans
+
+All tracing logic is in `src/cuga/backend/observability/otel/`. Other code imports only `hooks.py` (and `init_otel` and `flush_otel` to start and stop) and holds at most a decorator, a `with` line, one call, or a one-line fact such as "this code failed". It never asks whether tracing is on, and nothing is patched. `tests/unit/otel/test_hooks.py` checks the imports.
+
+- A new tool needs nothing: `counted_tool_call` records every tool.
+- A new graph step gives no span until you list it in `_OPERATIONS` in `langchain_handler.py`. The rule for that is in [AGENTS.md](../../AGENTS.md#libraries-that-send-telemetry). Only a real run of an agent is an `invoke_agent` span.
+- How a run or a call ended is `cuga.outcome`. An exception that is not an error has a class attribute `trace_outcome`, such as `"paused"` or `"blocked"`.
+- The name, ID and version of a server agent are read in one place, `_identify` in `spans.py`. A turn of the server reaches it through `server_agent`, the supervisor of `/run` through `AgentRun.identify`.
+- A new attribute with content (prompts, answers, tool data): add it to the content attributes in `export.py`, and write it only through the helpers in `spans.py`, which check `capture_message_content` and hide credentials.
 
 ## What to do
 
@@ -45,7 +55,7 @@ If the release notes name a new span or attribute, do the full checklist for it.
 4. **If the text arrives,** add the attribute to the filter in `export.py` and to the lists in `test_export.py`. If the library writes spans without a switch, ask whether it needs the allowed list. Do not change a setting of the library. If the text is in the name of a span, stop and ask: names always stay.
 5. **Break it once.** Remove the attribute from the filter, see the case fail, and put it back.
 6. **Add the package to `REVIEWED`** in `tests/unit/otel/test_reviewed_libraries.py`, with its cases and a reason.
-7. If what leaves the process changed, update the comments above `tracing` in `src/cuga/settings.toml`.
+7. If what leaves the process changed, update [the page for operators](../readme/opentelemetry.md).
 
 ### When no case is needed
 

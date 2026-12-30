@@ -45,6 +45,7 @@ from langchain_core.tools import StructuredTool
 from loguru import logger
 
 from cuga.backend.cuga_graph.state.agent_state import AgentState, VariablesManager
+from cuga.backend.observability.otel.hooks import code_failed, code_outcome
 from cuga.config import get_tenant_id, settings
 from ..common.benchmark_mode import is_relaxed_execution
 from ..common.run_output import format_run_command_output
@@ -1135,6 +1136,7 @@ import asyncio
 
             outcome = block_runner.parse_outcome(raw)
             if outcome is None:
+                code_failed("unfinished")
                 # The runner never reported: the kernel died or the block was cut off.
                 # Not a success — say so, with whatever it printed, as a failed block reads.
                 logger.warning(f"[execd:route] No block outcome thread={thread_id} duration_ms={elapsed}")
@@ -1147,6 +1149,7 @@ import asyncio
                 if printed.strip():
                     text = f"Output before error:\n{printed.rstrip()}\n\n{text}"
                 return text, {}
+            code_outcome(outcome)
             result_locals = outcome.get("locals") or {}
             logger.info(
                 f"[execd:route] {outcome.get('status')} execute_for_cuga_lite thread={thread_id} "

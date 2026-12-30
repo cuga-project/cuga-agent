@@ -26,6 +26,7 @@ from enum import Enum
 
 from cuga.backend.cuga_graph.state.agent_state import AgentState
 from cuga.backend.observability.openlit_init import set_session_attribute
+from cuga.backend.observability.otel.hooks import server_event
 
 
 def _native_tool_calls(messages: Any) -> list:
@@ -264,6 +265,7 @@ class StreamEvent(BaseModel):
         truncated at the first blank line and the rest is dropped by the
         client.
         """
+        server_event(self.name, self.data)
         if format is OutputFormat.WXO:
             thread_id = kwargs.get("thread_id")
             message = StreamEvent.prepare_message(self.data, thread_id)

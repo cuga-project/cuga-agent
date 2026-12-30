@@ -7,6 +7,7 @@ from contextvars import ContextVar
 import pytest
 
 from cuga.backend.observability import langfuse_sdk
+from cuga.backend.observability.otel.hooks import NO_AGENT_RUN
 from cuga.sdk import CugaAgent
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -24,6 +25,8 @@ def stream_agent(monkeypatch):
         token = context.set("sdk root")
 
         class Span:
+            agent_run = NO_AGENT_RUN
+
             def end(self, output=None, *, error=None):
                 events.append(("end", output) if error is None else ("end error", error))
 

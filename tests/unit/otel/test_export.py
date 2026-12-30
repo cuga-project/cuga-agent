@@ -360,6 +360,7 @@ sent = [
 assert any(expected.items() <= attributes.items() for attributes in sent), sent
 """,
         {**otel_on, **env, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": str(capture).lower()},
+        fresh=bool(env),  # litellm reads the name at its import
     )
 
 
@@ -622,6 +623,7 @@ NAMES_AND_COUNTS = [
     "gen_ai.response.model",
     "gen_ai.response.finish_reasons",
     "gen_ai.conversation.id",
+    "cuga.thread.id",
     "gen_ai.tool.name",
     "gen_ai.tool.type",
     "gen_ai.tool.call.id",
@@ -848,6 +850,50 @@ def test_captured_attributes_of_other_products_are_cut_too():
     assert span.attributes["llm.model"] == "gpt-4o" and span.attributes["llm.is_streaming"] is False
 
 
+def test_what_a_library_adds_to_a_span_of_cuga_never_leaves():
+    # CUGA records messages and tool data under its own names; everything else with content is of a library.
+    own = {"gen_ai.input.messages": "text", "gen_ai.tool.call.arguments": "text", "cuga.node.name": "n"}
+    foreign = {"llm.openai.extra_headers": "SECRET", "hidden_params": "SECRET", "metadata.headers": "SECRET"}
+
+    def record(provider):
+        for scope in ("cuga", "a-library"):
+            provider.get_tracer(scope).start_span(
+                scope, attributes={**own, **foreign, "llm.model": "m"}
+            ).end()
+
+    spans = {span.name: span.attributes for span in _export(record, capture=True)}
+    assert spans == {"cuga": {**own, "llm.model": "m"}, "a-library": {**own, **foreign, "llm.model": "m"}}
+
+
+def test_what_litellm_writes_on_a_span_of_cuga_is_cleaned(run_python, otel_on):
+    # litellm's own span for the raw request keeps the request headers with capture on.
+    run_python(
+        RECEIVER
+        + MODEL_SERVER
+        + """
+import litellm
+from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
+
+litellm.callbacks = [OpenTelemetry(config=OpenTelemetryConfig(exporter="in_memory"))]
+question = [{"role": "user", "content": "login with api_key='SECRET-IN-TEXT' now"}]
+with facade.get_tracer().start_as_current_span("active") as span:
+    litellm.completion(
+        model="openai/gpt-4o", messages=question, api_base=MODEL_URL, api_key="SECRET-KEY", extra_headers=HEADERS
+    )
+    deadline = time.monotonic() + 20  # litellm writes in the background
+    while "gen_ai.output.messages" not in span.attributes and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert "SECRET-HEADER" in span.attributes["hidden_params"]
+    assert "SECRET-IN-TEXT" in str(span.attributes["gen_ai.input.messages"])
+provider.force_flush()
+(sent,) = [s for s in scopes()["cuga"] if s.name == "active"]
+assert "SECRET-HEADER" not in str(sent) and "SECRET-TOKEN" not in str(sent), sent
+assert "SECRET-IN-TEXT" not in str(sent) and "login with api_key=" in str(sent), sent
+""",
+        {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": "true"},
+    )
+
+
 @pytest.mark.parametrize(("capture", "sent"), [(None, False), ("false", False), ("true", True)])
 def test_the_setting_reaches_the_exporter(run_python, otel_on, capture, sent):
     env = {"DYNACONF_OBSERVABILITY__OTEL__MAX_CONTENT_LENGTH": "300"}
@@ -991,3 +1037,82 @@ def test_exporter_calls_and_harmless_spans_pass_through():
     exporter.shutdown()
     assert [name for name, _ in calls] == ["export", "force_flush", "shutdown"] and calls[1][1] == 7
     assert encode_spans(calls[0][1]).SerializeToString() == encode_spans(spans).SerializeToString()
+
+
+def test_a_collector_that_does_not_answer_is_one_error_and_the_turn_works(run_python, otel_on, the_agent):
+    run_python(
+        """
+import asyncio, socket, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from loguru import logger
+from opentelemetry import trace
+import os
+from cuga import CugaAgent
+
+# A port where nothing listens yet. The address has a login, as some hosted collectors need.
+free = socket.socket()
+free.bind(("127.0.0.1", 0))
+port = free.getsockname()[1]
+free.close()
+os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://user:SECRET@127.0.0.1:{port}"
+os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = "api-key=SECRET"
+said = []
+logger.add(lambda m: said.append((m.record["level"].name, m.record["message"])), level="INFO")
+
+def reports():
+    return [(level, text) for level, text in said if "Native OTel" in text and " spans" in text and "private" not in text]
+
+agent = CugaAgent(model=FakeListChatModel(responses=["TEXT-ANSWER"]), tools=[])
+for turn in range(3):
+    result = asyncio.run(agent.invoke("x", thread_id=str(turn)))
+    assert result.answer == "TEXT-ANSWER" and result.error is None, result
+    trace.get_tracer_provider().force_flush()  # a batch for each turn
+((level, text),) = reports()
+assert level == "ERROR" and "OTEL_EXPORTER_OTLP_ENDPOINT" in text and "CUGA continues" in text, text
+assert "SECRET" not in text and str(port) not in text and "127.0.0.1" not in text, text
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+
+server = HTTPServer(("127.0.0.1", port), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+for turn in range(2):
+    trace.get_tracer("x").start_span("probe").end()
+    trace.get_tracer_provider().force_flush()
+assert [level for level, _ in reports()] == ["ERROR", "INFO"], reports()
+""",
+        {
+            **otel_on,
+            "DYNACONF_POLICY__ENABLED": "false",
+            "DYNACONF_EVOLVE__ENABLED": "false",
+            "DYNACONF_OBSERVABILITY__OTEL__METRICS": "false",
+        },
+        imports=the_agent,
+    )
+
+
+def test_each_time_that_the_collector_stops_is_reported_once():
+    from loguru import logger
+    from opentelemetry.sdk.trace.export import SpanExportResult
+
+    from cuga.backend.observability.otel.export import SafeSpanExporter
+
+    class Exporter:
+        def export(self, spans):
+            return next(results)
+
+    failed, sent = SpanExportResult.FAILURE, SpanExportResult.SUCCESS
+    results, levels = iter([sent, failed, failed, failed, sent, sent, failed, sent]), []
+    sink = logger.add(lambda message: levels.append(message.record["level"].name), level="INFO")
+    try:
+        exporter = SafeSpanExporter(Exporter())
+        assert [exporter.export([]) for _ in range(8)].count(failed) == 4  # the result still arrives
+    finally:
+        logger.remove(sink)
+    assert levels == ["ERROR", "INFO", "ERROR", "INFO"]

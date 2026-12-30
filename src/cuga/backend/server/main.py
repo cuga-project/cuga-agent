@@ -43,6 +43,7 @@ import cuga.backend.observability.openlit_init as _openlit_init  # noqa: F401
 
 from loguru import logger
 
+from cuga.backend.observability.otel.hooks import SERVER_ROUTES, RequestSpans, server_agent, traced_stream
 from cuga.backend.server.error_responses import (
     log_error_ref,
     safe_error_payload,
@@ -2005,6 +2006,7 @@ async def _cancel_pending_interrupt(graph: Any, checkpoint_key: str) -> bool:
         return False
 
 
+@traced_stream
 @runtime_stream
 async def event_stream(
     query: str,
@@ -2172,6 +2174,7 @@ async def event_stream(
             message = "Conversation not found"
         yield StreamEvent(name="Error", data=message).format(app_state.output_format, thread_id=thread_id)
         return
+    await server_agent(runtime_agent_id, run_agent, thread_id)
     checkpoint_thread_id = _checkpoint_thread_id(thread_id, user_id, runtime_agent_id, entry)
     # WXO renders every event as assistant text; its chunks already carry thread_id (#774).
     if issued_thread_id and app_state.output_format != "wxo":
@@ -2275,6 +2278,7 @@ async def event_stream(
     for notice in config_notices:
         yield notice
 
+    await server_agent(runtime_agent_id, run_agent)  # the checks above can replace the graph
     if local_state:
         config_version = getattr(run_agent, "_checkpoint_config_version", None)
         fingerprint = getattr(run_agent, "_config_fingerprint", None)
@@ -2796,6 +2800,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestSpans, routes=SERVER_ROUTES, from_users=True)
 
 app.include_router(manage_routes.router)
 app.include_router(secrets_routes.router)

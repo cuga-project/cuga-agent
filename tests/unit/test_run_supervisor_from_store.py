@@ -225,8 +225,10 @@ async def test_supervisor_uses_editor_instructions_and_configured_model(monkeypa
     monkeypatch.setattr("cuga.backend.llm.models.create_llm_from_config", create_model)
     monkeypatch.setattr("cuga.sdk.CugaSupervisor", factory)
 
-    await run_routes._get_supervisor()
+    supervisor = await run_routes._get_supervisor()
 
+    _, version = await config_store.load_config(None, "cuga")
+    assert supervisor._stored_agent == ("cuga", version)  # for the trace
     assert factory.call_args.kwargs["special_instructions"] == "edited instructions"
     assert factory.call_args.kwargs["model"] is model
     create_model.assert_called_once_with({"model": "parent-model"})

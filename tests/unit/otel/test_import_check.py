@@ -22,7 +22,8 @@ def test_importing_the_sdk_loads_no_exporter_and_sets_no_provider(run_python):
         assert not loaded, loaded
         assert type(trace.get_tracer_provider()).__name__ == "ProxyTracerProvider"
         assert type(metrics.get_meter_provider()).__name__ == "_ProxyMeterProvider"
-        """
+        """,
+        fresh=True,
     )
 
 
@@ -39,7 +40,8 @@ def test_otel_modules_load_no_opentelemetry_while_off(run_python):
         assert facade.get_tracer() is None and facade.get_meter() is None
         loaded = [m for m in sys.modules if m.startswith("opentelemetry")]
         assert not loaded, loaded
-        """
+        """,
+        fresh=True,
     )
 
 
@@ -62,4 +64,5 @@ def test_importing_the_server_sets_no_provider_before_init_otel(run_python, otel
             "LANGFUSE_SECRET_KEY": "sk-lf-test",  # pragma: allowlist secret
             "LANGFUSE_HOST": "http://127.0.0.1:9",
         },
+        fresh=True,
     )

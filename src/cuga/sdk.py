@@ -2080,6 +2080,8 @@ class CugaAgent:
         ```
     """
 
+    _stored_agent: Optional[Tuple[str, Optional[str]]] = None  # as in CugaSupervisor, for a sub-agent
+
     def __init__(
         self,
         tools: Optional[List[BaseTool]] = None,
@@ -3227,9 +3229,9 @@ class CugaAgent:
         """Allocate the new SDK thread before opening its trace, never for a resume."""
         if thread_id or message is None or action_response is not None:
             return thread_id
-        from cuga.backend.observability.langfuse_sdk import caller_has_trace, enabled
+        from cuga.backend.observability.langfuse_sdk import cuga_owns_trace
 
-        if not enabled() or caller_has_trace(config, getattr(self, "_callbacks", None)):
+        if not cuga_owns_trace(config, getattr(self, "_callbacks", None)):
             return thread_id
         return f"sdk_{uuid.uuid4().hex[:8]}"
 
@@ -3265,6 +3267,7 @@ class CugaAgent:
             async with run_trace(
                 "cuga.invoke", message, thread_id, config, default_callbacks=getattr(self, "_callbacks", None)
             ) as trace:
+                await trace.agent_run.identify(None, self._stored_agent)
                 result = await self._invoke_untraced(
                     message,
                     thread_id=thread_id,
@@ -3878,12 +3881,12 @@ class CugaAgent:
         from contextlib import aclosing
 
         from cuga.backend.observability.langfuse_sdk import (
-            caller_has_trace,
             check_tool_ownership,
-            enabled,
+            cuga_owns_trace,
             final_answer,
             run_trace,
         )
+        from cuga.backend.observability.otel.hooks import Cancelled
 
         config = self._trace_run_config(config)
         thread_id = self._trace_thread_id(message, thread_id, action_response, config)
@@ -3907,7 +3910,7 @@ class CugaAgent:
                 ),
             )
 
-        if not enabled() or caller_has_trace(config, getattr(self, "_callbacks", None)):
+        if not cuga_owns_trace(config, getattr(self, "_callbacks", None)):
             # Without an SDK span, preserve caller-task execution and ContextVar changes.
             check_tool_ownership(config, getattr(self, "_callbacks", None))
             async with aclosing(source()) as updates:
@@ -3935,6 +3938,7 @@ class CugaAgent:
                         async with aclosing(source()) as updates:
                             while True:
                                 if response is None:  # normal early close, not a failed agent run
+                                    trace.agent_run.left()
                                     return
                                 try:
                                     state = await updates.__anext__()
@@ -3998,7 +4002,9 @@ class CugaAgent:
                 driver.add_done_callback(_DETACHED_STREAM_DRIVERS.discard)
                 # End the root observation now; the detached cleanup may run for much longer.
                 for trace in traces:
-                    trace.end(error="cancelled: stream cleanup was still running when the caller left")
+                    trace.end(
+                        error=Cancelled("cancelled: stream cleanup was still running when the caller left")
+                    )
                     trace.close()
 
             if not driver.done():
@@ -4344,6 +4350,9 @@ class CugaSupervisor:
         sub-agents, which keep their own checkpointers.
     """
 
+    _given_name: Optional[str] = None  # ``name`` as the caller gave it, for the trace
+    _stored_agent: Optional[Tuple[str, Optional[str]]] = None  # the server sets it: agent ID and version
+
     def __init__(
         self,
         agents: Optional[Dict[str, Union[CugaAgent, Dict[str, Any]]]] = None,
@@ -4422,6 +4431,7 @@ class CugaSupervisor:
         from cuga.backend.cuga_graph.nodes.cuga_supervisor.child_checkpoint import supervisor_instance_id
 
         self._name = supervisor_instance_id(name)
+        self._given_name = name
 
         if tool_provider is not None:
             from cuga.backend.cuga_graph.nodes.cuga_lite.providers.toolguard import ensure_toolguard_provider
@@ -4663,6 +4673,7 @@ class CugaSupervisor:
 
         trace_config: Dict[str, Any] = {"callbacks": list(self._callbacks or [])}
         async with run_trace("cuga.supervisor", message, thread_id, trace_config) as trace:
+            await trace.agent_run.identify(self._given_name, self._stored_agent)
             result = await self._invoke_untraced(
                 message,
                 thread_id=thread_id,

@@ -53,6 +53,8 @@ The project is licensed under Apache-2.0 (`LICENSE`, `NOTICE`). The `Licenses` w
 
 With `observability.tracing = "otel"`, spans of every library in the process leave through CUGA's exporter. When you add or upgrade a library that contains OpenTelemetry code, or `test_reviewed_libraries.py` fails, follow [Telemetry libraries](docs/contributing/telemetry-libraries.md). New library: the full checklist. Upgrade of a library in `REVIEWED`: run the leak cases and read the release notes for telemetry changes. Never change a library's settings to stop a leak.
 
+When you add a step to an agent (a graph node, a check, a review, a hook): record a step if it can change the agent's behavior, information, context or flow, and its result can differ between runs. Do not record a wrapper whose content is already recorded.
+
 ## Lazy imports — rules for new code and tests
 
 Cold-start work (#486) made `import cuga` ~4 ms and cut SDK `import_s` ~66%. An eager import in one of the files below undoes that. [Lazy imports](docs/contributing/lazy-imports.md) has the background, the patch-target table, and test examples.
@@ -60,7 +62,7 @@ Cold-start work (#486) made `import cuga` ~4 ms and cut SDK `import_s` ~66%. An 
 - **`cuga/__init__.py`:** do not add top-level imports. Add a new public export to the `_import_map` dict (lazy), not as a bare `from cuga.xxx import Yyy` statement. The `if TYPE_CHECKING:` block is fine.
 - **`cuga/backend/llm/models.py`:** import each provider library (`langchain_openai`, `langchain_ibm`, `langchain_groq`, …) inside the `if platform == "..."` branch that uses it, never at the top of the file. Build `ReasoningChatOpenAI` only inside the `_get_reasoning_chat_openai()` factory. Never re-export provider classes (`ChatWatsonx`, `AzureChatOpenAI`, …) as module attributes.
 - **`cuga/sdk.py` and `cuga/backend/server/main.py`:** import heavy dependencies (graph, policy, provider, observability) inside the function that uses them, not at the top of the file. `openlit` must stay behind the disabled-by-default observability gate.
-- **`cuga/backend/observability/otel/`:** import `opentelemetry.sdk` and `opentelemetry.exporter` only inside `init_otel()`. `facade.py` imports only the standard library.
+- **`cuga/backend/observability/otel/`:** import `opentelemetry.sdk` and `opentelemetry.exporter` only inside `init_otel()`. `facade.py` and `hooks.py` import only the standard library.
 - **Tests:** provider classes are not attributes of `cuga.backend.llm.models`. Patch the source module (`langchain_openai.AzureChatOpenAI`, `langchain_ibm.ChatWatsonx`) or the factory (`cuga.backend.llm.models._get_reasoning_chat_openai`). If a test fails with `AttributeError: <module 'cuga.backend.llm.models' ...> does not have the attribute '…'`, update the patch target — do not re-add a module-level import to make the patch work.
 
 ## HARD RULE: a database schema change must state what happens to existing data

@@ -5,6 +5,7 @@ import traceback as tb
 from typing import Dict, List, Any, Optional
 import httpx
 from fastapi import HTTPException
+from cuga.backend.observability.otel.hooks import traced_registry_call
 from cuga.backend.tools_env.registry.mcp_manager.mcp_manager import MCPManager
 from cuga.backend.tools_env.registry.registry.authentication.appworld_auth_manager import (
     AppWorldAuthManager,
@@ -231,6 +232,7 @@ class ApiRegistry:
             logger.error(f"Error calling Tavily search: {e}")
             raise
 
+    @traced_registry_call(lambda r: {"search_web", *r.mcp_client.server_by_tool, *r.mcp_client.trm_tools})
     async def call_function(
         self,
         app_name: str,

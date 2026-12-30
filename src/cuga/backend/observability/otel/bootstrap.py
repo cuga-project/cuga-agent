@@ -13,7 +13,7 @@ from typing import Any
 
 from loguru import logger
 
-from cuga.backend.observability.otel.content import content_policy
+from cuga.backend.observability.otel.content import ContentPolicy, content_policy
 from cuga.backend.observability.otel.export import SafeSpanExporter
 from cuga.backend.observability.otel.mode import read_setting, report_tracing_change, startup_tracing
 
@@ -25,6 +25,7 @@ INSTALL_HINT = (
 _lock = threading.Lock()
 _initialized = False
 _metrics_enabled = False
+_content = ContentPolicy()
 _own_providers: list[Any] = []  # created by CUGA and in use; not the host application's
 
 # `cuga start` kills the server 8 s after SIGTERM, and the rest of the shutdown needs time too.
@@ -37,6 +38,11 @@ def is_initialized() -> bool:
 
 def metrics_enabled() -> bool:
     return _metrics_enabled
+
+
+def content() -> ContentPolicy:
+    """What CUGA may write on its own spans, also when they go through a host's provider."""
+    return _content
 
 
 def _is_unset(provider: Any) -> bool:
@@ -81,7 +87,7 @@ def _resource(settings: Any) -> Any:
     return Resource.create(attributes)
 
 
-def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
+def _set_up_providers(settings: Any, policy: ContentPolicy, *, with_metrics: bool) -> None:
     """Reuse the providers the host application set; create and set the missing ones."""
     try:
         from opentelemetry import metrics, trace
@@ -100,7 +106,6 @@ def _set_up_providers(settings: Any, *, with_metrics: bool) -> None:
         if _is_unset(trace.get_tracer_provider()):
             _warn_unsupported_protocol("TRACES")
             tracer_provider = TracerProvider(resource=_resource(settings))
-            policy = content_policy(settings)
             exporter = SafeSpanExporter(OTLPSpanExporter(), policy)
             tracer_provider.add_span_processor(BatchSpanProcessor(exporter))
         else:
@@ -168,7 +173,7 @@ def init_otel() -> bool:
     Does nothing unless ``tracing`` was ``otel`` at startup. Raises ImportError with an install hint
     when ``cuga[otel]`` is missing, also when the host application set both providers.
     """
-    global _initialized, _metrics_enabled
+    global _initialized, _metrics_enabled, _content
     from cuga.config import settings
 
     conflict = report_tracing_change(settings, running=_initialized)
@@ -182,7 +187,9 @@ def init_otel() -> bool:
     with _lock:
         if not _initialized:
             with_metrics = _metrics_on(settings)
-            _set_up_providers(settings, with_metrics=with_metrics)
+            policy = content_policy(settings)
+            _set_up_providers(settings, policy, with_metrics=with_metrics)
+            _content = policy
             _metrics_enabled = with_metrics
             _initialized = True
             logger.info("Native OTel is on.")

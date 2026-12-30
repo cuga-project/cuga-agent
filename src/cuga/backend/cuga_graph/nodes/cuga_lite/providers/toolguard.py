@@ -26,6 +26,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import (
     tool_callback_recording,
 )
 from cuga.backend.observability.langfuse_sdk import caller_handler_records_tool
+from cuga.backend.observability.otel.hooks import hands_over
 
 
 _METADATA_ATTRS = (
@@ -308,6 +309,7 @@ class ToolGuardingToolProvider(ToolProviderInterface):
                     )
                     return denial
 
+            hands_over(tool_name)
             recorder = getattr(tool, "coroutine", None) or getattr(tool, "func", None)
             with tool_callback_recording(
                 tool_name,

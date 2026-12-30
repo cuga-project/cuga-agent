@@ -13,6 +13,7 @@ from ..common.pause_gate import PauseGate, guard_namespace, has_pause_tool
 from ..common.restricted_environment import RestrictedEnvironment
 from ..common.security import CodeSyntaxError, SecurityValidator
 from ..common.benchmark_mode import is_relaxed_execution, warn_if_relaxed
+from cuga.backend.observability.otel.hooks import code_failed
 from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import (
     BlockToolCallCounter,
     ToolCallBudgetExceeded,
@@ -180,6 +181,7 @@ class LocalExecutor(BaseExecutor):
                         pause_waiter.cancel()
                         await asyncio.gather(pause_waiter, return_exceptions=True)
                 if not done:
+                    code_failed("timeout")
                     recovered = self._locals_from_coro(task.get_coro(), "_async_main")
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)

@@ -55,9 +55,19 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # This job also records traces; the other two run with tracing off, the default. The check of the
+      # traces is a step of its own: the threshold below is for the answers of the model, not for traces.
+      - name: Turn tracing on, with an OpenTelemetry Collector
+        if: matrix.python-version == '3.13'
+        run: uv run python tests/e2e/otel/stability_traces.py start
+
       - name: Run stability tests
         # 9 tests: 87% still allows one LLM flake (8/9=88.9%). 88% required a clean sweep.
         run: uv run pytest src/system_tests/e2e -m stability --stability-threshold 87 -n0 --durations=20
+
+      - name: Check the traces of all turns
+        if: always() && matrix.python-version == '3.13'
+        run: uv run python tests/e2e/otel/stability_traces.py check
 
       - name: Upload test logs
         if: always()

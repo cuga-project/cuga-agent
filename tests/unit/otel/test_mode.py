@@ -76,9 +76,21 @@ def test_settings_file_without_the_new_keys_gets_the_defaults(run_python, tmp_pa
         ({TRACING: "otel", OPENLIT: "true", LANGFUSE: "true"}, [f"{OPENLIT}=false", f"{LANGFUSE}=false"]),
     ],
 )
-@pytest.mark.parametrize("entry", ["from cuga import CugaAgent", "import cuga.backend.server.main"])
-def test_invalid_settings_stop_the_import(run_python, env, expected, entry):
-    result = run_python(f"import cuga\n{entry}", env, exit_code=1)
+def test_invalid_settings_stop_the_import(run_python, env, expected):
+    _import_fails(run_python, "from cuga import CugaAgent", env, expected)
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [({TRACING: "jaeger"}, "'jaeger'"), ({TRACING: "otel", OPENLIT: "true"}, f"{OPENLIT}=false")],
+)
+def test_invalid_settings_stop_the_import_of_the_server(run_python, env, expected):
+    # The same check in cuga.config as above, so not every value again.
+    _import_fails(run_python, "import cuga.backend.server.main", env, [expected])
+
+
+def _import_fails(run_python, entry, env, expected):
+    result = run_python(f"import cuga\n{entry}", env, exit_code=1, fresh=True)
     error = result.stderr.strip().splitlines()[-1]
     assert "ObservabilityConfigError" in error
     for text in expected:

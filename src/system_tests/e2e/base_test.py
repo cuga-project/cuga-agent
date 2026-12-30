@@ -2,6 +2,7 @@ import json
 import os
 import traceback
 import unittest
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -53,6 +54,14 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
             response.raise_for_status()
             return response.json()["id"]
 
+    def _record_turn(self, trace_id: str, **facts: Any) -> None:
+        """For the check of the traces, in the CI job that turns tracing on."""
+        if path := os.environ.get("CUGA_STABILITY_TURNS_FILE"):
+            test = {"test": self.id(), "class": type(self).__name__, "stack": self._stability_stack}
+            entry = {"trace_id": trace_id, **test, **facts}
+            with open(path, "a", encoding="utf-8") as file:
+                file.write(json.dumps(entry, default=str) + "\n")
+
     def get_event_at(self, all_data: List[Dict[str, Any]], n: int) -> Tuple[str, str]:
         last_event = all_data[n]
         last_event_key = last_event['event']
@@ -68,7 +77,8 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
         verbose: bool = True,
         thread_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        all_events = []
+        all_events, complete = [], False
+        trace_id, span_id = uuid.uuid4().hex, uuid.uuid4().hex[:16]
 
         if verbose:
             print(f"\n--- Running task for query: '{query}' ---")
@@ -83,6 +93,9 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
             headers = {"Accept": "text/event-stream"}
             if thread_id:
                 headers["X-Thread-ID"] = thread_id
+            if os.environ.get("CUGA_STABILITY_TURNS_FILE"):
+                headers["traceparent"] = f"00-{trace_id}-{span_id}-01"
+                self._record_turn(trace_id, span_id=span_id, question=query or "")
 
             async with httpx.AsyncClient(timeout=client_timeout) as client:
                 async with client.stream(
@@ -139,6 +152,7 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
                                 if stop_on_answer and event_data.get("event") == "Answer":
                                     if verbose:
                                         print("--- 'Answer' event received, stopping stream. ---")
+            complete = True
 
         except httpx.RequestError as exc:
             print(f"Request URL: {exc.request.url!r}")
@@ -155,6 +169,7 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
             print("Full Traceback:")
             raise Exception(f"An unexpected error occurred during stream processing: {e}")
 
+        self._record_turn(trace_id, events=all_events, complete=complete)
         if verbose:
             print(f"\n--- Task completed. Total events received: {len(all_events)} ---")
 
