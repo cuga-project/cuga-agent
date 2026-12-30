@@ -209,6 +209,7 @@ class TestLLMOverrideMechanism:
             for kw in ("auth", "api key", "invalid", "401", "403", "incorrect", "connection")
         ), f"Expected an auth/connection error, got: {error_msg}"
 
+    @pytest.mark.unit
     def test_watsonx_uses_default_endpoint_when_url_unset(self):
         """When WATSONX_URL is absent, ChatWatsonx should rely on its default endpoint."""
         env = {

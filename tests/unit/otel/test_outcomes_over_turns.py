@@ -54,14 +54,17 @@ from cuga.config import settings
 settings.advanced_features.cuga_lite_max_steps = 3
 CALL = "```python\\ntry:\\n    print(await delegate_to_crm(task='forbidden'))\\nexcept Exception:\\n    print('caught')\\n```"
 
-async def turn(crm, thread_id, pause=0):
-    crm._model.pause = pause
+started = asyncio.Event()
+class Working(Model):
+    async def _agenerate(self, *args, **kwargs):
+        started.set()
+        await asyncio.sleep(60)
+
+async def turn(crm, thread_id, stop=False):
     desk = CugaSupervisor(agents={"crm": crm}, model=Model(answers=[CALL, "x"]), name="desk")
     task = asyncio.ensure_future(desk.invoke("x", thread_id=thread_id))
-    if pause:
-        while not any(s.name.startswith("chat") for s in recorded()):  # the supervisor's own model call is done
-            await asyncio.sleep(0.05)
-        await asyncio.sleep(0.5)
+    if stop:
+        await asyncio.wait_for(started.wait(), 60)
         task.cancel()
     try:
         await task
@@ -74,7 +77,8 @@ async def main():
     assert (found := await turn(agent(ConnectionError("x")), "fails")) == ("failed", "answered"), found
     assert (found := await turn(agent(CODE), "limit")) == ("step_limit", "answered"), found
     # The user stops the turn while the sub-agent works: both were cancelled.
-    assert (found := await turn(agent("x"), "stop", pause=30)) == ("cancelled", "cancelled"), found
+    works = CugaAgent(model=Working(answers=["x"]), tools=[lookup])
+    assert (found := await turn(works, "stop", stop=True)) == ("cancelled", "cancelled"), found
     guard = agent("x")
     await guard.policies.add_intent_guard(name="No", keywords=["forbidden"], response="No.")
     assert (found := await turn(guard, "guard")) == ("blocked", "answered"), found
