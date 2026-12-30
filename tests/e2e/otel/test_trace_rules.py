@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 
+import httpx
 import pytest
 
 from .trace_rules import Turn, check_content, check_tools, check_turns, read_spans
@@ -230,7 +233,12 @@ def test_a_code_run_without_an_output_may_have_failed(events, at_most, tmp_path,
     # The question and the answer are CodeAgent events too, with a text as data.
     sent = [{"event": "CodeAgent", "data": data} for data in (QUESTION, *events, ANSWER)]
     turn = {"trace_id": "t", "span_id": "caller", "test": "test_it", "class": "Tests", "stack": "crm"}
-    entry = {**turn, "question": QUESTION, "events": [*sent, {"event": "Answer", "data": ANSWER}]}
+    entry = {
+        **turn,
+        "question": QUESTION,
+        "events": [*sent, {"event": "Answer", "data": ANSWER}],
+        "complete": True,
+    }
     stability_traces.TURNS.write_text(json.dumps(entry) + "\n")
     ((turn,),) = stability_traces._turns().values()
 
@@ -242,6 +250,38 @@ def test_a_code_run_without_an_output_may_have_failed(events, at_most, tmp_path,
         expected = [f"turn: {failed} code runs are errors, but {at_most} failed"] if failed > at_most else []
         assert broken == expected
         spans[f"code{failed}"] = _span(f"code{failed}", "execute_tool execute_code", "inner", **FAILED)
+
+
+@pytest.mark.parametrize(
+    ("error", "failed_code"), [(None, 0), (httpx.ReadError("broken"), None), (ValueError("broken"), None)]
+)
+async def test_a_turn_whose_stream_broke_does_not_count_code_runs(error, failed_code, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    import stability_traces
+    from system_tests.e2e import base_test
+
+    async def stream():
+        for data in (CODE, GOOD):
+            yield f"event: CodeAgent\ndata: {json.dumps(data)}\n\n".encode()
+        if error:
+            raise error
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=stream()))
+    monkeypatch.setattr(base_test.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+    monkeypatch.setattr(stability_traces, "TURNS", tmp_path / "turns.jsonl")
+    monkeypatch.setenv("CUGA_STABILITY_TURNS_FILE", str(stability_traces.TURNS))
+    # Only a RequestError lets the test go on, with a line for the end of the turn.
+    with pytest.raises(Exception, match="broken") if isinstance(error, ValueError) else nullcontext():
+        await base_test.BaseTestServerStream().run_task(QUESTION)
+    ((turn,),) = stability_traces._turns().values()
+    assert turn.failed_code == failed_code
+
+    # The other rules still run.
+    spans = _good()
+    spans["code"] |= FAILED
+    spans["agent"]["name"] = "invoke_agent"
+    broken = str(_check(spans, failed_code=turn.failed_code).broken)
+    assert "not the configured name" in broken and ("code runs" in broken) == (error is None)
 
 
 def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys):
@@ -285,7 +325,9 @@ def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys)
     (folder / "traces.jsonl").write_text(json.dumps(request) + "\n")
     turn = {"trace_id": "t", "span_id": "caller", "test": "test_it", "class": "Tests", "stack": "crm"}
     events = [{"event": "Answer", "data": ANSWER}]
-    (folder / "turns.jsonl").write_text(json.dumps({**turn, "question": QUESTION, "events": events}) + "\n")
+    (folder / "turns.jsonl").write_text(
+        json.dumps({**turn, "question": QUESTION, "events": events, "complete": True}) + "\n"
+    )
 
     assert stability_traces.check() == 1
     (report,) = logs.iterdir()  # the job uploads this folder, and nothing else of the traces

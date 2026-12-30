@@ -63,7 +63,10 @@ def _failed_code(events: list[dict]) -> int:
 
 
 def _turns() -> dict[str, list[Turn]]:
-    """Test class -> its turns, as the tests wrote them: one line when a turn starts, one when it ends."""
+    """Test class -> its turns, as the tests wrote them: one line when a turn starts, one when it ends.
+
+    Without the second line, or when its stream broke, code runs can be missing: then nobody knows how many failed.
+    """
     found: dict[str, dict] = {}
     for line in TURNS.read_text(encoding="utf-8").splitlines() if TURNS.exists() else ():
         entry = json.loads(line)
@@ -81,7 +84,7 @@ def _turns() -> dict[str, list[Turn]]:
             agent=AGENTS[entry["stack"]],
             trace_id=entry["trace_id"],
             parent=entry["span_id"],
-            failed_code=_failed_code(code),
+            failed_code=_failed_code(code) if entry.get("complete") else None,
         )
         classes.setdefault(entry["class"], []).append(turn)
     return classes
