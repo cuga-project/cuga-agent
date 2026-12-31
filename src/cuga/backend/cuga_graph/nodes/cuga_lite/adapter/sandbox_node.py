@@ -62,6 +62,7 @@ from cuga.backend.cuga_graph.utils.context_management_utils import (
 )
 from cuga.backend.cuga_graph.utils.token_counter import clamp_watsonx_completion_for_messages
 from cuga.backend.llm.models import LLMManager
+from cuga.backend.observability.otel.hooks import review
 from cuga.config import settings
 
 _llm_manager = LLMManager()
@@ -360,7 +361,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                         var_snapshot = ordered_variables_summary(state.variables_manager, state.script)
                     except Exception:
                         var_snapshot = ""
-                    decision = await decide_pre_execute_verify(
+                    verify = decide_pre_execute_verify(
                         enabled=True,
                         streak=int(getattr(state, "verify_revise_streak", 0) or 0),
                         total_revises=int(getattr(state, "verify_revise_total", 0) or 0),
@@ -376,6 +377,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                         ),
                         config=config or {},
                     )
+                    decision = await review("pre_execute_verify", verify)
                 except Exception as e:
                     logger.warning("Pre-execute VERIFY setup failed: {}", e)
                     decision = VerifyDecision(gate="unknown", alert=str(e))
@@ -564,7 +566,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                             }
                         ],
                     )
-                    reflection_result = await reflection_agent.ainvoke(
+                    reflection = reflection_agent.ainvoke(
                         {
                             **reflection_inputs,
                             "agent_history": agent_history,
@@ -573,6 +575,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                         },
                         config=config or {},
                     )
+                    reflection_result = await review("reflection", reflection)
                     reflection_output = reflection_result.content
                     logger.debug(f"Reflection output:\n{reflection_output}")
                 except Exception as e:

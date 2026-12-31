@@ -32,7 +32,7 @@ Do not leave tests unmarked when a type marker applies.
 
 CI shards in `.github/workflows/tests.yml` (and the matching commands in `external-fork-tests.yml`) select **directories and markers**, not individual `test_*.py` files. [CI test discovery](docs/contributing/ci-test-discovery.md) lists which directory and marker runs in which job.
 
-1. Put a new unit test in `tests/unit/` or `tests/integration/` (job `unit-b`), or in a colocated dir that the `unit-a` step already lists. Do not list an individual file in a workflow.
+1. Put a new unit test in `tests/unit/` or `tests/integration/` (job `unit-b`; `tests/unit/otel/` has the job `unit-otel`), or in a colocated dir that the `unit-a` step already lists. Do not list an individual file in a workflow.
 2. `unit-a` is an explicit list of directories, not a `src/**/tests/` glob. Some colocated suites and `tests/e2e/` (except `tests/e2e/otel/`) run in **no** job (see the known gap in that file): a test there runs locally but never in CI. For coverage, add the directory (not a file) to the `unit-a` list.
 3. Opt a test out of default PR CI with a marker (`manual`, `pgvector`, `load`, `e2e`, `stability`) — not by omitting it from YAML.
 4. If a suite cannot share a process with others, give it its own **job** (or its own `pytest` invocation of a directory). Do not start a file allowlist.

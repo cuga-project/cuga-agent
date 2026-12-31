@@ -21,7 +21,17 @@ from collections import Counter
 from pathlib import Path
 
 from collector import OtelCollector
-from trace_rules import REGISTRY, Turn, check_content, check_tools, check_turns, counts, read_spans
+from trace_rules import (
+    NO_ANSWER,
+    REGISTRY,
+    Turn,
+    check_content,
+    check_tools,
+    check_turns,
+    counts,
+    is_step_limit_notice,
+    read_spans,
+)
 
 LOGS = Path(__file__).resolve().parents[3] / "src" / "system_tests" / "e2e" / "logs"
 FOLDER = Path(tempfile.gettempdir()) / "cuga-stability-traces"
@@ -46,6 +56,12 @@ def start(env_file: str) -> None:
     }
     with open(env_file, "a", encoding="utf-8") as file:
         file.writelines(f"{name}={value}\n" for name, value in env.items())
+
+
+def _is_no_answer(event: dict) -> bool:
+    """The agent can say "Done." itself. Only as plain text, not in JSON, it is the text of the server."""
+    answer = str(event["data"])
+    return answer in NO_ANSWER and (answer != "Done." or bool(event.get("plain")))
 
 
 def _failed_code(events: list[dict]) -> int:
@@ -75,7 +91,10 @@ def _turns() -> dict[str, list[Turn]]:
     for entry in found.values():
         events = [(event.get("event"), event.get("data")) for event in entry["events"]]
         code = [data for name, data in events if name == "CodeAgent" and isinstance(data, dict)]
-        answers = [str(data) for name, data in events if name == "Answer" and data]
+        answered = [
+            event for event in entry["events"] if event.get("event") == "Answer" and event.get("data")
+        ]
+        answers = [str(event["data"]) for event in answered]
         outputs = [str(data.get("execution_output") or "") for data in code]
         turn = Turn(
             name=entry["test"],
@@ -85,6 +104,8 @@ def _turns() -> dict[str, list[Turn]]:
             trace_id=entry["trace_id"],
             parent=entry["span_id"],
             failed_code=_failed_code(code) if entry.get("complete") else None,
+            step_limit=any(map(is_step_limit_notice, answers)),
+            no_answer=bool(answered) and all(map(_is_no_answer, answered)),
         )
         classes.setdefault(entry["class"], []).append(turn)
     return classes
@@ -123,7 +144,7 @@ def check() -> int:
     no_answer = bool(turns) and not any(turn.answered for turn in turns)
     if no_answer:
         report.model.append("no turn got an answer, so the traces of a good turn are not checked")
-    lines += [f"MODEL PROVIDER, not tracing: {text}" for text in report.model]
+    lines += [f"NOTE, no broken trace: {text}" for text in report.model]
     lines += [f"BROKEN TRACE: {text}" for text in report.broken]
     print("\n".join(lines))
     LOGS.mkdir(parents=True, exist_ok=True)

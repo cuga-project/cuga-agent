@@ -43,7 +43,13 @@ import cuga.backend.observability.openlit_init as _openlit_init  # noqa: F401
 
 from loguru import logger
 
-from cuga.backend.observability.otel.hooks import SERVER_ROUTES, RequestSpans, server_agent, traced_stream
+from cuga.backend.observability.otel.hooks import (
+    SERVER_ROUTES,
+    RequestSpans,
+    agent_said,
+    server_agent,
+    traced_stream,
+)
 from cuga.backend.server.error_responses import (
     log_error_ref,
     safe_error_payload,
@@ -2572,6 +2578,7 @@ async def event_stream(
                                     logger.warning(f"Memory usage disclosure unavailable (non-fatal): {exc}")
                             final_answer_text = json.dumps(answer_payload)
                         else:
+                            agent_said(event.answer)
                             final_answer_text = "Done."
                         # Preserve WXO's raw response while retaining the turn ID for history enrichment.
                         persisted_answer_text = (

@@ -83,7 +83,22 @@ jobs:
       - uses: ./.github/actions/setup-cuga
       - name: Run tests/unit and tests/integration
         run: >
-          uv run pytest tests/unit tests/integration
+          uv run pytest tests/unit tests/integration --ignore=tests/unit/otel
+          -m "not manual and not pgvector and not load and not e2e and not stability"
+
+  unit-otel:
+    name: Unit (OTel)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-cuga
+      - name: Run tests/unit/otel
+        run: >
+          uv run pytest tests/unit/otel
           -m "not manual and not pgvector and not load and not e2e and not stability"
 
   events:
@@ -194,7 +209,7 @@ jobs:
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: [lint, unit-a, unit-b, policy-a, policy-b, sdk, extras, load, otel-collector]
+    needs: [lint, unit-a, unit-b, unit-otel, policy-a, policy-b, sdk, extras, load, otel-collector]
     steps:
       - name: Require parallel jobs
         run: |
@@ -203,6 +218,7 @@ jobs:
             "${{ needs.lint.result }}" \
             "${{ needs.unit-a.result }}" \
             "${{ needs.unit-b.result }}" \
+            "${{ needs.unit-otel.result }}" \
             "${{ needs.policy-a.result }}" \
             "${{ needs.policy-b.result }}" \
             "${{ needs.sdk.result }}" \

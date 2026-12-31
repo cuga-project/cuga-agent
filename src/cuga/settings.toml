@@ -441,9 +441,10 @@ litellm_local_model_cost_map = true
 [observability.otel]
 service_name = "cuga"  # Wins over OTEL_SERVICE_NAME; a tracer provider set by the host application keeps its own
 metrics = true  # Set up metrics export. Metrics are not filtered (see the page above)
-# Export prompts, answers, tool data, code and its output, and exception text. They can hold personal data.
-# CUGA hides values under known credential names in its own spans, as best effort. Spans of libraries are sent as the
-# library wrote them, and can hold credentials. Details: docs/readme/opentelemetry.md
+# Export prompts, answers, tool data, code and its output, exception text, and the ID of the logged-in user. They can
+# hold personal data.
+# CUGA hides values under known credential names, and known key formats, in its own spans, as best effort. Spans of
+# libraries are sent as the library wrote them, and can hold credentials. Details: docs/readme/opentelemetry.md
 # Env: DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT
 capture_message_content = false
 # Longest text, in characters, in the known content attributes and the status text of spans; other text is not cut.

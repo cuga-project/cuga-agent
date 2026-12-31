@@ -194,6 +194,7 @@ assert isinstance(metrics.get_meter_provider(), MeterProvider)
 
 @pytest.mark.parametrize("value", ["false", "off"])
 def test_metrics_off(run_python, otel_on, value):
+    # "off" as CUGA itself reads it from the variable.
     run_python(
         IMPORTS
         + """
@@ -202,6 +203,7 @@ assert facade.get_tracer() is not None and facade.get_meter() is None
 assert type(metrics.get_meter_provider()).__name__ == "_ProxyMeterProvider"
 """,
         {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__METRICS": value},
+        env_at_import=value == "off",
     )
 
 

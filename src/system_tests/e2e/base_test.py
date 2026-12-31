@@ -130,6 +130,8 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
                                     try:
                                         data_str = line[len(b"data: ") :].decode("utf-8").strip()
                                         event_data["data"] = self._parse_event_data(data_str)
+                                        # The server sends an answer of the agent in JSON, its own "Done." as text.
+                                        event_data["plain"] = event_data["data"] == data_str
                                     except UnicodeDecodeError:
                                         event_data["data"] = line[len(b"data: ") :].strip()
                                 else:

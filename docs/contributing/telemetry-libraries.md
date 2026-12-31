@@ -24,6 +24,11 @@ All tracing logic is in `src/cuga/backend/observability/otel/`. Other code impor
 
 - A new tool needs nothing: `counted_tool_call` records every tool.
 - A new graph step gives no span until you list it in `_OPERATIONS` in `langchain_handler.py`. The rule for that is in [AGENTS.md](../../AGENTS.md#libraries-that-send-telemetry). Only a real run of an agent is an `invoke_agent` span.
+- A new policy check: put `@checks_policies(...)` on the function, and make its decision with `decision_from_metadata`, which records it. Call `policy_failed(error)` where the function, or the code that it calls, catches an error: otherwise the trace says `no_match`.
+- A new review, which judges what the agent did: `await review("name", call)`. Add its label and text to `_verdict` in `spans.py`, and the name and the labels to [the page for operators](../readme/opentelemetry.md#policies-reviews-and-hooks).
+- A check always has a span. The exception is a check with `blocked_by_result=True`, for the guards of a tool: call `tool_has_guard()` where it knows that a guard applies, otherwise a guard that passes gives no span.
+- A review has a span only when there is something to show. A span of CUGA inside it, such as a model call, is enough.
+- A new lifecycle hook needs nothing: the registry records every hook.
 - How a run or a call ended is `cuga.outcome`. An exception that is not an error has a class attribute `trace_outcome`, such as `"paused"` or `"blocked"`.
 - The name, ID and version of a server agent are read in one place, `_identify` in `spans.py`. A turn of the server reaches it through `server_agent`, the supervisor of `/run` through `AgentRun.identify`.
 - A new attribute with content (prompts, answers, tool data): add it to the content attributes in `export.py`, and write it only through the helpers in `spans.py`, which check `capture_message_content` and hide credentials.

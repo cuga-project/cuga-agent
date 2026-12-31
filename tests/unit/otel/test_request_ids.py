@@ -276,3 +276,229 @@ with hooks.agent_run("cuga.invoke", "x", "t"):
 assert one("invoke_agent CugaAgent").attributes["session.id"] == "HOST"
 """
     )
+
+
+USERS = """
+from cuga.backend.server import run_routes
+
+def login_as(sub, *roles):
+    # The identity provider: any token is good, and belongs to this user.
+    user = SimpleNamespace(sub=sub, name="NAME", email="EMAIL", roles=list(roles))
+    validator = SimpleNamespace(jwks_uri="x", validate_and_decode=lambda token: {}, to_user_info=lambda payload: user)
+    async def found(token):
+        return validator
+    auth._auth_enabled, auth._get_validator_for_token = lambda: True, found
+
+async def tool():
+    sent.append((hooks.trace_headers({}), dict(baggage.get_all())))
+@hooks.traced_stream
+async def turn(query, **more):  # stands for the event stream: a turn with a tool
+    users.append(more.get("user_id"))
+    await hooks.server_agent("cuga-default", None, "CONVERSATION")
+    await hooks.call_tool("lookup", tool, (), {})
+    yield 'event: Answer\\ndata: x\\n\\n'
+from opentelemetry import baggage
+sent, users = [], []
+async def nothing(*args, **kwargs):
+    return None
+server.event_stream = run_routes._EVENT_STREAM = turn
+server._require_continuable_conversation = server._assert_run_thread_access = nothing
+server._assert_thread_access = run_routes._ASSERT_THREAD_ACCESS = nothing
+server.app_state.agent = SimpleNamespace(graph=None)
+if not any(getattr(route, "path", None) == "/extension/agent_query" for route in server.app.routes):
+    server.app.add_api_route("/extension/agent_query", server.extension_agent_query, methods=["POST"])
+
+BODY = {"query": "x", "thread_id": "t", "request_id": "t", "user_id": "BODY"}
+LOGIN = {"Authorization": "Bearer x", "X-Thread-ID": "t", "X-User-Id": "HEADER"}
+def found(path, **headers):
+    response = post(path, BODY, **{**LOGIN, **headers})
+    assert response.status_code == 200, (path, response.status_code, response.text)
+    ids = {s.name: s.attributes.get("user.id") for s in recorded()}
+    assert set(ids) == {f"POST {path}", "invoke_agent CugaAgent", "execute_tool lookup"}, ids
+    for other in ("BODY", "HEADER", "SECRET", "NAME", "EMAIL"):
+        assert other not in text(), (path, other)
+    return set(ids.values())
+PATHS = ("/stream", "/run", "/extension/agent_query")
+"""
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_the_user_who_is_logged_in(run_traced, capture):
+    run_traced(
+        SERVER
+        + USERS
+        + f"capture = {capture}"
+        + """
+login_as("USER", "ServiceUser")
+for path in PATHS:
+    assert found(path) == ({"USER"} if capture else {None}), path
+    assert capture or "USER" not in text()
+assert users == ["USER"] * 3, users  # the same one that CUGA works with
+# What goes to the registry, and the baggage, do not have it. The metrics neither.
+for headers, values in sent:
+    assert set(headers) == {"traceparent", "x-cuga-tool-span"} and "USER" not in str(headers) and not values
+assert "USER" not in reader.get_metrics_data().to_json()
+
+if capture:
+    login_as("x" * 256, "ServiceUser")
+    assert found("/stream") == {"x" * 256}
+    for sub in ("x" * 257, "default_user"):
+        login_as(sub, "ServiceUser")
+        assert found("/stream") == {None}, sub
+""",
+        capture=capture,
+        env=RUN_API,
+    )
+
+
+def test_no_user_without_a_login(run_traced):
+    run_traced(
+        SERVER
+        + USERS
+        + """
+# The token of /run belongs to a service. The user in the body is the word of the sender.
+login_as("USER", "other")  # may not chat, so it is not the user of the run
+assert found("/run", **{"X-Gateway-Token": "x"}) == {None}
+assert users == ["BODY"] and "USER" not in text()
+for path in PATHS[:1] + PATHS[2:]:
+    assert post(path, BODY, **LOGIN).status_code == 403
+    (span,) = recorded()
+    assert "USER" not in text() and "user.id" not in span.attributes, path
+
+auth._auth_enabled = lambda: False
+for path in PATHS:
+    assert found(path, **{"X-Gateway-Token": "x"}) == {None}, path
+
+# A supervisor that the server runs gets the same user from /run. It is no login there either.
+login_as("USER", "ServiceUser")
+class Supervisor:
+    async def invoke(self, query, *, user_id, **more):
+        with hooks.agent_run("cuga.supervisor", query, "t") as run:
+            await run.identify("desk", None, user_id)
+        return SimpleNamespace(answer="x")
+async def supervisor(retain):
+    return Supervisor()
+run_routes._get_supervisor, run_routes._release_supervisor = supervisor, nothing
+for token, expected in (({}, "USER"), ({"X-Gateway-Token": "x", "Authorization": ""}, None)):
+    response = post("/run", BODY, **{**LOGIN, **token})
+    assert response.status_code == 200, response.text
+    assert one("invoke_agent desk").attributes.get("user.id") == expected, text()
+    assert one("POST /run").attributes.get("user.id") == expected and "BODY" not in text()
+""",
+        capture=True,
+        env=RUN_API,
+    )
+
+
+def test_the_user_in_the_baggage_of_a_request_is_never_recorded(run_traced):
+    run_traced(
+        SERVER
+        + USERS
+        + """
+from fastapi import FastAPI
+from opentelemetry.instrumentation.asgi import OpenTelemetryMiddleware
+from cuga.backend.server.a2a.runner import build_a2a_router_for_settings
+from cuga.backend.observability.otel import http
+
+class Supervisor:  # with a sub-agent and a tool. The caller names a user, which counts only outside a server.
+    async def invoke(self, query, **more):
+        async def crm():
+            with hooks.agent_run("cuga.invoke", query, "own") as run:
+                await run.identify(None, None)
+                await hooks.call_tool("lookup", tool, (), {})
+        with hooks.agent_run("cuga.supervisor", query, "t") as run:
+            await run.identify("desk", None, "BODY")
+            await hooks.call_tool("delegate_to_crm", crm, (), {})
+        return SimpleNamespace(answer="x", error=None)
+
+# The turn of the server with an agent of the SDK below it.
+plain_turn = turn
+async def turn_with_agent(query, **more):
+    await Supervisor().invoke(query)
+    async for event in plain_turn(query, **more):
+        yield event
+server.event_stream = run_routes._EVENT_STREAM = hooks.traced_stream(turn_with_agent)
+
+server.app_state.a2a_supervisor = Supervisor()
+get_conversation_db().claim_thread = nothing
+server.app.include_router(
+    build_a2a_router_for_settings(SimpleNamespace(supervisor_config_path="x.yaml"), server.app_state)
+)
+MESSAGE = {"role": "user", "messageId": "m", "parts": [{"kind": "text", "text": "x"}]}
+CALL = {"jsonrpc": "2.0", "id": "1", "method": "message/send", "params": {"message": MESSAGE}}
+
+def check(path, user, body=BODY, **headers):
+    sent.clear()
+    response = post(path, body, **headers)
+    assert response.status_code == 200, (path, response.text)
+    # The application took over the baggage: it reaches the tools. That is not CUGA's doing.
+    assert sent and all(values == {"session.id": "SESSION", "user.id": "SECRET"} for _, values in sent), sent
+    own = {s.name for s in recorded() if s.instrumentation_scope.name == "cuga"}
+    assert {"invoke_agent desk", "invoke_agent crm", "execute_tool lookup"} <= own, own
+    for private in ("SECRET", "BODY"):
+        assert private not in text(), (path, private)
+    found = {s.attributes.get("user.id") for s in recorded() if s.instrumentation_scope.name == "cuga"}
+    assert found == {user}, (path, found)
+
+plain = server.app
+def mounted():
+    outer = FastAPI()
+    outer.mount("/", plain)
+    return outer
+for app in (OpenTelemetryMiddleware(plain), OpenTelemetryMiddleware(mounted())):
+    client = TestClient(app, raise_server_exceptions=False)
+    login_as("USER", "ServiceUser")
+    for path in PATHS:
+        check(path, "USER", **LOGIN)
+    check("/run", None, **{"X-Gateway-Token": "x"})
+    auth._auth_enabled = lambda: False
+    for path in PATHS:
+        check(path, None, **{"X-Gateway-Token": "x"})
+    for path in ("/a2a", "/"):
+        check(path, None, CALL)
+
+# Also when the span of the request cannot be made.
+def fails(*args):
+    raise ValueError
+http._is_of_this_request = fails
+check("/a2a", None, CALL)
+""",
+        capture=True,
+        env=RUN_API,
+    )
+
+
+def test_the_registry_does_not_record_the_user_in_the_baggage(run_traced):
+    run_traced(
+        SERVER
+        + """
+from opentelemetry.baggage.propagation import W3CBaggagePropagator
+from opentelemetry.context import attach
+from cuga.backend.tools_env.registry.registry.api_registry_server import app
+async def host_app(scope, receive, send):  # took over the baggage, without a span of its own
+    attach(W3CBaggagePropagator().extract(IDS))
+    await app(scope, receive, send)
+TestClient(host_app, raise_server_exceptions=False).post("/functions/call", json={}, headers=IDS)
+assert one("POST /functions/call") and "SECRET" not in text(), text()
+""",
+        capture=True,
+    )
+
+
+def test_a_turn_of_the_server_never_reads_the_user_from_the_baggage(run_traced):
+    run_traced(
+        SERVER
+        + """
+from opentelemetry import baggage, context
+server.app_state.agent_id = "cuga-default"
+server.app_state.agent = SimpleNamespace(graph=None)  # the turn stops right after the checks
+context.attach(baggage.set_baggage("user.id", "SECRET"))  # no middleware marked this as a request
+async def turn():
+    async for _ in server.event_stream("x", thread_id="t", user_id="u"):
+        pass
+asyncio.run(turn())
+assert "user.id" not in one("invoke_agent CugaAgent").attributes and "SECRET" not in text()
+""",
+        capture=True,
+        env={**RUN_API, "CUGA_DBS_DIR": ".", "DYNACONF_POLICY__ENABLED": "false"},
+    )

@@ -15,7 +15,7 @@ from cuga.backend.cuga_graph.policy.observability import (
     append_policy_decisions,
     decision_from_metadata,
 )
-from cuga.backend.observability.otel.hooks import graph_failed, policy_decided
+from cuga.backend.observability.otel.hooks import agent_said, graph_failed, policy_decided
 
 
 class CugaSupervisorNode(BaseNode):
@@ -411,6 +411,7 @@ class CugaSupervisorNode(BaseNode):
 
         # Fallback: no answer found
         logger.warning("Supervisor callback: no final answer found")
+        agent_said(None)
         state.final_answer = "Supervisor execution completed but no answer was generated."
         state.sender = self.name
         return Command(update=state.model_dump(), goto="FinalAnswerAgent")
