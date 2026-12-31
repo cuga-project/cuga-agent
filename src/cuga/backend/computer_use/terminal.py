@@ -1139,7 +1139,12 @@ class TerminalEnvironment:
                     await process.wait()
 
             try:
-                process.send_signal(signal.SIGHUP)
+                try:
+                    # The line is hung up for all that runs in front of it: the program and what it has
+                    # started. The program leads its session, so its number is the one of their group.
+                    os.killpg(process.pid, signal.SIGHUP)
+                except PermissionError:
+                    pass  # all of the group has ended and waits to be seen out
                 leaving = asyncio.get_running_loop().create_task(see_it_out())
                 leaving.add_done_callback(lambda done: done.cancelled() or done.exception())
                 return leaving

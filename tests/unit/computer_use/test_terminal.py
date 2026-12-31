@@ -1004,6 +1004,48 @@ async def test_the_program_is_gone_when_the_session_has_been_closed(hangup):
             os.kill(pid, 0)
 
 
+TOLD_TO_GO = """
+import pathlib, signal, sys, time
+
+def told(*_):
+    pathlib.Path(sys.argv[1]).write_text("told")
+    raise SystemExit
+
+signal.signal(signal.SIGHUP, told)
+print("ready", flush=True)
+time.sleep(60)
+"""
+STARTS_ANOTHER = f"""
+import os, subprocess, sys, time
+
+other = subprocess.Popen([sys.executable, "-c", {TOLD_TO_GO!r}, sys.argv[1]], stdout=subprocess.PIPE)
+other.stdout.readline()  # it listens for the hangup now
+print(os.getpid(), other.pid, flush=True)
+time.sleep(60)
+"""
+
+
+@needs_a_terminal
+async def test_what_the_program_started_is_told_to_go_with_it(tmp_path):
+    """A line that is hung up is hung up for all that runs in front of it. A program that ended at once
+    left what it had started running, because only the program was told."""
+    told = tmp_path / "told"
+    environment = TerminalEnvironment([sys.executable, "-c", STARTS_ANOTHER, str(told)])
+    await environment.open()
+    pid, other = (int(word) for word in environment.lines()[0].split())
+
+    with ended_whatever_happens(pid), ended_whatever_happens(other):
+        await asyncio.wait_for(environment.close(), timeout=10.0)
+
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        for _ in range(100):
+            if told.exists():
+                break
+            await asyncio.sleep(0.05)
+        assert told.exists(), "what the program had started was not told that the line is hung up"
+
+
 @needs_a_terminal
 async def test_the_program_is_gone_when_a_session_could_not_be_opened():
     program = (
