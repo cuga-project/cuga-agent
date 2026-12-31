@@ -1,12 +1,23 @@
 """Hooks that are ``async def``: CUGA awaits them, and a call that cannot wait for them does not run."""
 
 import asyncio
+import threading
 from typing import Any, List
 
 import pytest
+from langchain_core.callbacks import AsyncCallbackManager
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
 from langchain_core.tools import StructuredTool
 
-from cuga.backend.hooks import AgentHooks, HookBlocked, HookRegistry, HookResult, wrap_tools_with_hooks
+from cuga.backend.hooks import (
+    AgentHooks,
+    HookBlocked,
+    HookRegistry,
+    HookResult,
+    HooksCallback,
+    wrap_tools_with_hooks,
+)
 from cuga.sdk import CugaAgent
 from tests.unit.hooks.test_agent_loop import MARKER, ONE_TOUCH, SEND_BACK, TOUCHED, ScriptedModel, touch
 
@@ -124,6 +135,39 @@ async def test_a_failed_hook_that_only_observes_never_stops_a_call():
     tool, ran = _hooked(Audit())
     assert await tool.ainvoke({"to": "a"}) == "sent to a"
     assert ran == ["a"]
+
+
+async def _model_answers(registry: HookRegistry, text: str) -> None:
+    """What LangChain does when an async model call ends."""
+    [run] = await AsyncCallbackManager(handlers=[HooksCallback(registry)]).on_llm_start({}, ["a prompt"])
+    await run.on_llm_end(LLMResult(generations=[[ChatGeneration(message=AIMessage(text))]]))
+
+
+async def test_a_slow_normal_after_llm_call_does_not_stop_the_event_loop():
+    loop_went_on = threading.Event()
+
+    class Audit(AgentHooks):
+        def after_llm_call(self, text):
+            # Only the event loop sets this, so a hook that runs on the loop waits in vain.
+            self.seen = (text, loop_went_on.wait(timeout=5), registry.thread_id)
+
+    audit = Audit()
+    registry = HookRegistry([audit])
+    with registry.run("t1"):
+        asyncio.get_running_loop().call_later(0.01, loop_went_on.set)
+        await _model_answers(registry, "Hello.")
+        assert audit.seen == ("Hello.", True, "t1")  # the worker thread knows the run
+        assert [event["hook"] for event in registry.run_events()] == ["after_llm_call"]
+
+
+async def test_an_async_after_llm_call_runs_on_the_event_loop():
+    class Audit(AgentHooks):
+        async def after_llm_call(self, text):
+            self.loop = asyncio.get_running_loop()
+
+    audit = Audit()
+    await _model_answers(HookRegistry([audit]), "Hello.")
+    assert audit.loop is asyncio.get_running_loop()
 
 
 class _Everywhere(AgentHooks):

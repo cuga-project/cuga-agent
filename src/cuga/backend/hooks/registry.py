@@ -266,6 +266,15 @@ async def _finished(value: Any, wait: bool) -> Any:
     raise AsyncHookInSyncCall("this async hook needs an asynchronous call of the tool")
 
 
+async def _in_thread(hook: Any, name: str, args: tuple) -> Any:
+    """Call a hook's normal method in a worker thread, so that a slow one does not stop the event loop. An
+    ``async def`` method is called here: it runs on the event loop, where its caller awaits it."""
+    method = getattr(hook, name)
+    if inspect.iscoroutinefunction(method) or not _implements(hook, name):
+        return method(*args)
+    return await asyncio.to_thread(method, *args)
+
+
 class HookRegistry:
     """Calls every hook in order and records one HookEvent per hook call.
 
@@ -360,7 +369,9 @@ class HookRegistry:
             except Exception as exc:
                 logger.warning("hook listener failed: {}", exc)
 
-    async def _call(self, name: str, summary: str, *args: Any, wait: bool = True) -> HookResult:
+    async def _call(
+        self, name: str, summary: str, *args: Any, wait: bool = True, in_thread: bool = False
+    ) -> HookResult:
         messages: List[str] = []
         later: List[str] = []  # before_llm_call: what the hooks want sent after the history
         details: List[Dict[str, Any]] = []
@@ -369,7 +380,11 @@ class HookRegistry:
             call_args = (answer, *args[1:]) if name == "before_reply" and answer is not None else args
             with _traced(hook, name, call_args) as span:
                 try:
-                    res = _norm(await _finished(getattr(hook, name)(*call_args), wait))
+                    if in_thread and wait:
+                        value = await _in_thread(hook, name, call_args)
+                    else:
+                        value = getattr(hook, name)(*call_args)
+                    res = _norm(await _finished(value, wait))
                 except Exception as exc:  # a broken hook must not break the agent
                     if isinstance(exc, HookBlocked) and name == "before_tool_call":
                         # a before_tool_call hook may also block the call by raising HookBlocked: the block is an
@@ -443,7 +458,7 @@ class HookRegistry:
         return _now(self.abefore_llm_call_parts(thread_id, wait=False))
 
     async def aafter_llm_call(self, text: str, *, wait: bool = True) -> None:
-        await self._call("after_llm_call", text[:120], text, wait=wait)
+        await self._call("after_llm_call", text[:120], text, wait=wait, in_thread=True)
 
     def after_llm_call(self, text: str) -> None:
         _now(self.aafter_llm_call(text, wait=False))

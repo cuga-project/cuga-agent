@@ -24,8 +24,13 @@ A hook is a normal method or an ``async def`` method, which CUGA awaits, for exa
             decision = await client.check(tool, args)
             return None if decision.allowed else decision.reason
 
-Hooks run one after the other, and a tool call starts only after every ``before_tool_call`` returned. While an async
-hook waits, other conversations go on; a normal method that waits stops them all. A hook sets its own time limit.
+For one event, such as one tool call, the hooks run one after the other, and a tool call starts only after every
+``before_tool_call`` returned. Tool calls that run at the same time (``asyncio.gather``) are checked at the same time:
+their async hooks overlap at each ``await``, and events come in the order in which the checks end. A hook that keeps
+state for several calls, such as "at most 2 writes", needs its own ``asyncio.Lock`` around reading and changing it.
+
+While an async hook waits, other conversations go on. A normal method that waits stops them all, except
+``after_llm_call``, which runs in a worker thread. A hook sets its own time limit.
 An async hook cannot run when a tool is called synchronously (``tool.invoke``): that call is blocked.
 
 When a hook raises an error, CUGA logs it and goes on. With ``on_error = "block"``, an error in ``before_tool_call`` or
