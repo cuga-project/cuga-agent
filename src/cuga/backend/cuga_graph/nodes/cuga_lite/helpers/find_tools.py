@@ -294,7 +294,7 @@ def _load_default_find_tools_few_shot_examples() -> List[Dict[str, str]]:
     path = _resolve_find_tools_few_shot_json_path()
     if path is None:
         logger.debug(
-            "Find-tools few-shot JSON not found (expected packaged %s or repo samples copy); skipping",
+            "Find-tools few-shot JSON not found (expected packaged {} or repo samples copy); skipping",
             _BUNDLED_FIND_TOOLS_FEW_SHOT_JSON,
         )
         return []

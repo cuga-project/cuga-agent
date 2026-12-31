@@ -158,7 +158,7 @@ async def _indexed_provider_tools_first_wins(
         by_name[n] = t
     if duplicates:
         logger.debug(
-            "bind_tools: duplicate tool names from provider (using first): %s",
+            "bind_tools: duplicate tool names from provider (using first): {}",
             sorted(duplicates),
         )
     return by_name
@@ -333,7 +333,7 @@ async def resolve_model_with_bind_tools(
                     bound.append(t)
                 if missing:
                     logger.warning(
-                        "cuga_lite_bind_tools_tool_names not found among provider tools (skipped): %s",
+                        "cuga_lite_bind_tools_tool_names not found among provider tools (skipped): {}",
                         missing,
                     )
 
@@ -403,7 +403,7 @@ async def resolve_model_with_bind_tools(
                     bound.append(t)
             if missing:
                 logger.warning(
-                    "cuga_lite_bind_tools_tool_names not found among provider tools (skipped): %s",
+                    "cuga_lite_bind_tools_tool_names not found among provider tools (skipped): {}",
                     missing,
                 )
             bound = await _cap_merge_bound(bound)
@@ -412,7 +412,7 @@ async def resolve_model_with_bind_tools(
             return _safe_bind(active_model, bound)
 
         logger.warning(
-            "Unknown cuga_lite_bind_tools_mode: %s (use none|find_tools|all|apps|tools|apps_and_tools)",
+            "Unknown cuga_lite_bind_tools_mode: {} (use none|find_tools|all|apps|tools|apps_and_tools)",
             mode,
         )
     except BindToolsUnsupportedError as e:

@@ -380,7 +380,7 @@ def create_execute_agent_tool_node(adapter: Any) -> Callable:
             exec_plan = ExecutionRouter.resolve(settings)
             if exec_plan.split_execution_active:
                 logger.info(
-                    "Supervisor split execution: python=%s shell=%s fs=%s",
+                    "Supervisor split execution: python={} shell={} fs={}",
                     exec_plan.python_backend,
                     exec_plan.shell_backend,
                     exec_plan.filesystem_backend,

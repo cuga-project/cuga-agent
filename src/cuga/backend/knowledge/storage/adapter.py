@@ -723,7 +723,7 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
                 conn.close()
         except Exception as exc:  # noqa: BLE001 — best-effort
             logger.warning(
-                "BM25 FTS delete_by_source failed for collection=%s source=%s: %s",
+                "BM25 FTS delete_by_source failed for collection={} source={}: {}",
                 self._collection,
                 source_id,
                 exc,
@@ -741,7 +741,7 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
                 conn.close()
         except Exception as exc:  # noqa: BLE001 — best-effort
             logger.debug(
-                "BM25 FTS drop noop for collection=%s: %s",
+                "BM25 FTS drop noop for collection={}: {}",
                 self._collection,
                 exc,
             )
@@ -804,14 +804,14 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
             # staying empty until the next write.
             self._fts_ready = False
             logger.debug(
-                "BM25 FTS not available for collection=%s (query degrades to dense-only): %s",
+                "BM25 FTS not available for collection={} (query degrades to dense-only): {}",
                 self._collection,
                 exc,
             )
             return []
         except Exception as exc:  # noqa: BLE001 — defensive
             logger.warning(
-                "BM25 FTS search failed for collection=%s query=%r: %s",
+                "BM25 FTS search failed for collection={} query={!r}: {}",
                 self._collection,
                 query[:40],
                 exc,
@@ -1069,8 +1069,8 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
                                 self._fts_delete_by_source(source_for_rollback)
                             except Exception as _fts_err:  # noqa: BLE001
                                 logger.warning(
-                                    "FTS compensating delete failed for %r "
-                                    "after partial-insert rollback: %s — "
+                                    "FTS compensating delete failed for {!r} "
+                                    "after partial-insert rollback: {} — "
                                     "dense + FTS state may have diverged; "
                                     "the next re-ingest of the same source "
                                     "will resync via delete_by_source.",
@@ -1078,16 +1078,16 @@ class StorageBackedKnowledgeVectorStore(VectorStoreAdapter):
                                     _fts_err,
                                 )
                             logger.warning(
-                                "Rolled back %d orphan vectors for %r after "
-                                "partial-insert failure at batch offset %d",
+                                "Rolled back {} orphan vectors for {!r} after "
+                                "partial-insert failure at batch offset {}",
                                 n,
                                 source_for_rollback,
                                 i,
                             )
                         except Exception as rb_err:  # noqa: BLE001
                             logger.error(
-                                "Compensating rollback for %r failed after "
-                                "partial-insert at batch offset %d: %s — "
+                                "Compensating rollback for {!r} failed after "
+                                "partial-insert at batch offset {}: {} — "
                                 "orphan vectors may persist. The next "
                                 "re-ingest of the same source will replace "
                                 "them via delete_by_source.",
