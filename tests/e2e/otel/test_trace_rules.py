@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from .trace_rules import Turn, check_content, check_tools, check_turns, read_spans
+from .trace_rules import NO_ANSWER, Turn, check_content, check_tools, check_turns, is_agent, read_spans
 
 pytestmark = [pytest.mark.e2e, pytest.mark.otel_collector]
 
@@ -159,8 +159,8 @@ def test_an_empty_answer_of_the_model_is_not_a_broken_trace():
         assert "no output tokens" in str(_check(spans, answered=answered).broken)
 
 
-def test_one_call_of_the_run_must_have_output_tokens():
-    good, nothing = _good(), "no model call of the whole run"
+def test_one_call_of_each_conversation_must_have_output_tokens():
+    good, nothing = _good(), "no model call of the conversation"
     empty = {**good["chat"], "attributes": {**good["chat"]["attributes"], "gen_ai.usage.output_tokens": "0"}}
     spans = {**good, "chat": empty}
     assert nothing in str(_check(spans).broken)
@@ -171,18 +171,30 @@ def test_one_call_of_the_run_must_have_output_tokens():
 
     # The notice of the step limit is no answer of the model, and a cancelled call does not tell its tokens.
     assert nothing not in str(_check({**spans, "agent": _stopped(good["agent"])}, step_limit=True).broken)
+    assert not _check(spans, no_answer=True).broken
     stopped = {"gen_ai.request.model": "m", "cuga.outcome": "cancelled"}
     cancelled = _span("cancelled", "chat m", "inner", attributes=stopped)
     assert not _check({**spans, "cancelled": cancelled}).broken
 
+    def of(conversation, trace_id, some):
+        def attributes(span):
+            more = {"gen_ai.conversation.id": conversation} if is_agent(span) and conversation else {}
+            return {**span["attributes"], **more}
+
+        return [{**span, "traceId": trace_id, "attributes": attributes(span)} for span in some]
+
     # A later turn is answered with the output of an earlier one.
     turns = [Turn(name, [], trace_id=name, parent="caller") for name in ("t", "later")]
-    later = [{**span, "traceId": "later"} for span in spans.values()]
-    assert not check_turns(turns, [*good.values(), *later]).broken
-    assert nothing in str(check_turns(turns, [*spans.values(), *later]).broken)
+    first, later = of("one", "t", good.values()), of("one", "later", spans.values())
+    assert not check_turns(turns, [*first, *later]).broken
+    assert nothing in str(check_turns(turns, [*of("one", "t", spans.values()), *later]).broken)
+    # But not with the output of another conversation. Without an ID, a turn is a conversation of its own.
+    for conversation in ("two", None):
+        (broken,) = check_turns(turns, [*first, *of(conversation, "later", spans.values())]).broken
+        assert broken.startswith("later: ") and nothing in broken
 
     # A cancelled call excuses only its own turn.
-    both = [*spans.values(), cancelled, *later]
+    both = [*of("one", "t", [*spans.values(), cancelled]), *later]
     assert nothing in str(check_turns(turns, both).broken)
     turns[1].answered = False
     assert not check_turns(turns, both).broken
@@ -229,12 +241,25 @@ def test_the_notice_of_the_step_limit(tmp_path, monkeypatch):
 
     monkeypatch.setattr(stability_traces, "TURNS", tmp_path / "turns.jsonl")
     notice = f"{STEP_LIMIT_MESSAGE_PREFIX}70) reached. "
-    for answer, expected in ((notice, True), (ANSWER, False), (f"It said: {notice}", False)):
+    for answer, expected in (
+        (notice, True),
+        (ANSWER, False),
+        (f"It said: {notice}", False),
+        ("No answer found", False),
+    ):
         turn = {"trace_id": "t", "span_id": "caller", "test": "test_it", "class": "Tests", "stack": "crm"}
         events = [{"event": "Answer", "data": answer}]
         stability_traces.TURNS.write_text(json.dumps({**turn, "question": QUESTION, "events": events}) + "\n")
         ((found,),) = stability_traces._turns().values()
-        assert found.step_limit == expected, answer
+        assert found.step_limit == expected and found.no_answer == (answer in NO_ANSWER), answer
+
+
+def test_the_server_still_has_the_texts_for_no_answer():
+    folder = Path(__file__).parents[3] / "src" / "cuga" / "backend"
+    files = ("cuga_graph/nodes/cuga_lite/cuga_lite_node.py", "server/main.py")
+    files += ("cuga_graph/nodes/cuga_supervisor/cuga_supervisor_node.py",)
+    sources = "".join((folder / file).read_text(encoding="utf-8") for file in files)
+    assert not [text for text in NO_ANSWER if f'"{text}"' not in sources]
 
 
 def test_private_text_is_found_anywhere():

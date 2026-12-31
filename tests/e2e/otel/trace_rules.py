@@ -38,6 +38,12 @@ PLACES |= {name for key, name in vars(semconv).items() if key.startswith(("GEN_A
 
 
 DEFAULT_NAME = "CugaAgent"  # of an agent without a name
+# What the server answers when the model said nothing, even after it was asked once more.
+NO_ANSWER = {
+    "No answer found",
+    "Supervisor execution completed but no answer was generated.",
+    "Done.",
+}
 
 
 @dataclass
@@ -50,6 +56,7 @@ class Turn:
     parent: str = ""  # the span of the caller, when that is not exported
     failed_code: int | None = None  # code runs that may have failed, an upper bound; None: not known
     step_limit: bool = False  # the answer is the notice of the step limit: see is_step_limit_notice()
+    no_answer: bool = False  # the answer is one of NO_ANSWER
 
 
 @dataclass
@@ -263,21 +270,27 @@ def check_turns(turns: list[Turn], spans: list[dict]) -> Report:
     for extra in sorted(traces - known):
         names = counts(s for s in spans if s["traceId"] == extra)
         total.broken.append(f"a trace that belongs to no turn, one turn must be one trace: {names}")
-    answered, written = False, 0
+    answered, written = {}, Counter()  # conversation -> the name of an answered turn, its output tokens
     for turn in turns:
         of_turn = [s for s in spans if s["traceId"] == turn.trace_id]
         report = check_turn(turn, of_turn)
         ended = [chat for chat in _of(of_turn, CHAT) if _has_end(chat)]
-        written += sum(int(chat["attributes"].get("gen_ai.usage.output_tokens") or 0) for chat in ended)
-        # The notice of the step limit is no answer of the model, and a cancelled call does not tell its tokens.
+        ids = (s["attributes"].get("gen_ai.conversation.id") for s in of_turn if is_agent(s))
+        conversation = next(filter(None, ids), turn.trace_id)
+        written[conversation] += sum(
+            int(chat["attributes"].get("gen_ai.usage.output_tokens") or 0) for chat in ended
+        )
+        # A notice of CUGA is no answer of the model, and a cancelled call does not tell its tokens.
         cancelled = any(c["attributes"].get("cuga.outcome") == "cancelled" for c in _of(of_turn, CHAT))
-        answered |= turn.answered and not (report.model_failed or turn.step_limit or cancelled)
+        if turn.answered and not (report.model_failed or turn.step_limit or turn.no_answer or cancelled):
+            answered.setdefault(conversation, turn.name)
         total.broken += report.broken
         total.model += report.model
         total.model_failed |= report.model_failed
-    # Not for each turn: CUGA can answer a later one with an old output, after empty calls only.
-    if answered and not written:
-        total.broken.append("answered, but no model call of the whole run has output tokens")
+    # Not for each turn: CUGA can answer a later one of the conversation with an old output, after empty calls only.
+    for conversation, name in answered.items():
+        if not written[conversation]:
+            total.broken.append(f"{name}: answered, but no model call of the conversation has output tokens")
     return total
 
 

@@ -22,6 +22,7 @@ from pathlib import Path
 
 from collector import OtelCollector
 from trace_rules import (
+    NO_ANSWER,
     REGISTRY,
     Turn,
     check_content,
@@ -95,6 +96,7 @@ def _turns() -> dict[str, list[Turn]]:
             parent=entry["span_id"],
             failed_code=_failed_code(code) if entry.get("complete") else None,
             step_limit=any(map(is_step_limit_notice, answers)),
+            no_answer=bool(answers) and NO_ANSWER.issuperset(answers),
         )
         classes.setdefault(entry["class"], []).append(turn)
     return classes

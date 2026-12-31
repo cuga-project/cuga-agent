@@ -185,7 +185,10 @@ _APPROVAL = re.compile(
     rf"|{_HEADING}|\Z)"
 )
 _SIGNS = r"`*_\[\]<>#|~&\-+=.)"
-_ESCAPED = re.compile(rf"\\([\\{_SIGNS}])")
+# A value has each of its own backslashes twice. So an odd number of them before anything else than such a sign is
+# text of the policy, and stays (the first group): JSON in it can have a quote there that is a part of a credential.
+# In JSON or repr text, the rules for hidden values find the same without this.
+_ESCAPED = re.compile(rf"(?<!\\)((?:\\\\)*\\(?![\\{_SIGNS}]))|\\([\\{_SIGNS}])")
 _ESCAPED_IN_JSON = re.compile(rf"\\\\(\\\\|[{_SIGNS}])")
 
 
@@ -194,7 +197,7 @@ def _as_called(approval: re.Match[str]) -> str:
     line = approval[0].split("\n", 1)[0]
     if "\\n\\n" in line:
         return _ESCAPED_IN_JSON.sub(r"\1", line) + approval[0][len(line) :]
-    return _ESCAPED.sub(r"\1", approval[0])
+    return _ESCAPED.sub(r"\1\2", approval[0])
 
 
 def _without_markdown_escapes(text: str) -> str:

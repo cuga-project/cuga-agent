@@ -520,6 +520,12 @@ async def main():
     found = clean(request(r"\*Now\* in D:\temp, password={v}?", v="hun_QQ*22zz"))
     assert r"*Now* in D:\temp, password=***" in found, found
 
+    # JSON of the policy itself: a quote inside a credential has a backslash more than CUGA writes, and it stays.
+    login = json.dumps({"password": 'ab\\"SECRETPART'})
+    for write in (str, json.dumps):
+        found = clean(write(request(f"Log in with {login} as {{v}}?", v="a_b")))
+        assert "SECRETPART" not in found and "as a_b?" in found, found
+
     # A long value is cut before the backslashes are written. A text that is cut has no end of the message.
     long = request("password={v}?", v="a_" * approval.VALUE_LIMIT)
     assert "password=***" in clean(long) and "a_a" not in clean(long), clean(long)

@@ -8,6 +8,8 @@ these layers is loaded once, and no test sees what another one did.
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import os
 import subprocess
@@ -150,8 +152,9 @@ _SET_LATER = (
 # Reads one request per line and forks for each. The child leaves the loop, so its code runs, fails and exits as that
 # of ``python -c``. ``layers`` are modules to load before: each layer is a process with the same loop, a fork of the
 # one before it, and stays for the next request with the same key. The first process has only the libraries.
+# Requests and replies have pipes of their own: what a module prints at its import goes to the log.
 _WARM_PYTHON = """
-import atexit, gc, importlib, inspect, json, os, signal, sys, threading
+import atexit, gc, importlib, inspect, json, os, signal, sys, threading, traceback
 import a2a.client, asyncpg, browsergym.core, docker, dynaconf.vendor.dotenv.cli, fastapi, fastmcp.client
 import fastmcp.server.auth, ibm_watsonx_ai, key_value.aio, langchain.agents, langchain_groq, langchain_ibm
 import langchain_litellm, langchain_openai, langfuse.langchain, langgraph.checkpoint.memory, langgraph.graph
@@ -166,40 +169,75 @@ def ready_to_fork():
     assert threading.active_count() == 1, threading.enumerate()
     gc.collect()
     gc.freeze()
+    sys.stdout.flush()  # else each fork has this text too, and prints it
+    sys.stderr.flush()
 
 def set_env(env):
     os.environ.clear()
     os.environ.update(env)
 
+def reply(**content):
+    print(json.dumps(content), file=replies, flush=True)
+
+def ask(key, request):
+    # The reply of a layer, as it is. A layer that failed gives its error to every request for it, and to no other one.
+    if isinstance(loaded[key], str):
+        return json.dumps({"id": request["id"], "error": loaded[key]})
+    pid, to_child, from_child = loaded[key]
+    try:
+        if request["id"] is not None:
+            print(json.dumps(request), file=to_child, flush=True)
+        line = from_child.readline()
+    except BrokenPipeError:
+        line = ""
+    if not line or json.loads(line).get("layer") == "failed":
+        exit_code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        loaded[key] = json.loads(line)["error"] if line else f"The process of {key} ended: {exit_code}"
+        return ask(key, request)
+    return line.strip()
+
 inspect.stack()  # dynaconf calls it. The first call looks up the files of all these modules, in 0.3 s.
 
 assert not [name for name in sys.modules if name.split(".")[0] == "cuga"]
 ready_to_fork()
-requests, replies, loaded = sys.stdin, sys.stdout, {}
-print("ready", file=replies, flush=True)
+requests, replies, loaded = os.fdopen(int(sys.argv[1])), os.fdopen(int(sys.argv[2]), "w"), {}
+for file in (requests, replies):
+    os.set_inheritable(file.fileno(), False)
+del sys.argv[1:]
+reply(id=None)
 while line := requests.readline():
     request = json.loads(line)
     if request["layers"]:
         key, imports = request["layers"].pop(0)
         if key not in loaded:
             down, up = os.pipe(), os.pipe()
-            if not os.fork():
+            if not (pid := os.fork()):
                 requests, replies, loaded = os.fdopen(down[0]), os.fdopen(up[1], "w"), {}
                 os.close(down[1])
-                set_env({name: value for name, value in request["env"].items() if name not in request["later"]})
-                for name in imports:
-                    importlib.import_module(name)
-                ready_to_fork()
+                os.close(up[0])
+                signal.alarm(180)
+                try:
+                    set_env({name: value for name, value in request["env"].items() if name not in request["later"]})
+                    for name in imports:
+                        importlib.import_module(name)
+                    ready_to_fork()
+                except BaseException:
+                    reply(layer="failed", error=traceback.format_exc())
+                    os._exit(1)
+                signal.alarm(0)
+                reply(layer="ready")
                 continue
             os.close(down[0])
             os.close(up[1])
-            loaded[key] = os.fdopen(down[1], "w"), os.fdopen(up[0])
-        to_child, from_child = loaded[key]
-        print(json.dumps(request), file=to_child, flush=True)
-        print(from_child.readline().strip(), file=replies, flush=True)
+            loaded[key] = pid, os.fdopen(down[1], "w"), os.fdopen(up[0])
+            ask(key, {"id": None})  # wait until it is ready
+        print(ask(key, request), file=replies, flush=True)
     elif pid := os.fork():
-        print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), file=replies, flush=True)
+        reply(id=request["id"], exit_code=os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     else:
+        # The code of the test cannot reach the pipes.
+        for file in (requests, replies, *(f for layer in loaded.values() if type(layer) is tuple for f in layer[1:])):
+            file.close()
         for fd, path in enumerate((os.devnull, request["stdout"], request["stderr"])):
             os.dup2(os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600), fd)
         os.chdir(request["cwd"])
@@ -230,6 +268,7 @@ def _child_env(home: Path) -> dict[str, str]:
     home.mkdir(exist_ok=True)
     child.update(HOME=str(home), ENV_FILE_PATH=os.devnull, OPENAI_API_KEY="sk-test-dummy")
     child["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"  # else litellm loads its price list from the internet
+    child["PYTHONIOENCODING"] = "utf-8"  # CUGA prints an emoji
     child["CUGA_DBS_DIR"] = "."  # the empty working directory of the test
     # One certificate, not all: each client of a model reads this file, also when it never connects.
     authorities = Path(certifi.where()).read_text(encoding="utf-8")
@@ -245,18 +284,44 @@ def warm_python(tmp_path_factory):
     if sys.platform == "win32":
         yield None
         return
-    folder = tmp_path_factory.mktemp("warm")
+    with start_warm_python(tmp_path_factory.mktemp("warm"), _WARM_PYTHON) as run:
+        yield run
+
+
+@contextlib.contextmanager
+def start_warm_python(folder: Path, program: str):
     env = {**_child_env(folder / "home"), "ENV_FILE": os.devnull, "PYTHON_DOTENV_DISABLED": "1"}
-    parent = subprocess.Popen(
-        [sys.executable, "-c", _WARM_PYTHON],
-        env=env,
-        cwd=folder,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=(folder / "log").open("w"),
-        text=True,
-    )
-    assert parent.stdout.readline() == "ready\n", (folder / "log").read_text()
+    log = folder / "log"
+    (requests_in, requests_out), (replies_in, replies_out) = os.pipe(), os.pipe()
+    with log.open("w") as output:
+        parent = subprocess.Popen(
+            [sys.executable, "-c", program, str(requests_in), str(replies_out)],
+            env=env,
+            cwd=folder,
+            pass_fds=(requests_in, replies_out),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+        )
+    os.close(requests_in)
+    os.close(replies_out)
+    requests, replies = os.fdopen(requests_out, "w"), os.fdopen(replies_in)
+    ids, broken = itertools.count(), []
+
+    def read_reply(expected: int | None) -> dict:
+        """After a wrong reply the next ones could belong to other requests, so all of them fail."""
+        if not broken:
+            line = replies.readline()
+            try:
+                reply = json.loads(line)
+                if reply["id"] == expected:
+                    return reply
+            except (ValueError, TypeError, KeyError):
+                pass
+            broken.append(f"The warm process gave {line!r} as the reply to request {expected}. Its log:")
+        pytest.fail(f"{broken[0]}\n{_end_of(log)}", pytrace=False)
+
+    read_reply(None)
 
     def run(
         code: str, env: dict[str, str], cwd: Path, layers: list[tuple[str, ...]], later: tuple[str, ...]
@@ -269,6 +334,7 @@ def warm_python(tmp_path_factory):
             k: v for k, v in sorted(env.items()) if k not in ("HOME", *later) and not k.startswith("OTEL_")
         }
         request = {
+            "id": next(ids),
             "layers": [(json.dumps([imports, fixed]), imports) for imports in layers],
             "later": later,
             "code": code,
@@ -277,15 +343,25 @@ def warm_python(tmp_path_factory):
             "stdout": str(out),
             "stderr": str(err),
         }
-        parent.stdin.write(json.dumps(request) + "\n")
-        parent.stdin.flush()
-        exit_code = parent.stdout.readline().strip()
-        assert exit_code, (folder / "log").read_text()  # no answer: the warm process itself failed
-        return subprocess.CompletedProcess([], int(exit_code), out.read_text(), err.read_text())
+        try:
+            print(json.dumps(request), file=requests, flush=True)
+        except BrokenPipeError:
+            pass  # read_reply() says it
+        reply = read_reply(request["id"])
+        if "error" in reply:
+            pytest.fail(f"{layers} cannot be loaded:\n{reply['error']}\n{_end_of(log)}", pytrace=False)
+        texts = (path.read_text(encoding="utf-8") for path in (out, err))
+        return subprocess.CompletedProcess([], reply["exit_code"], *texts)
 
     yield run
-    parent.stdin.close()
-    parent.wait(timeout=10)
+    with contextlib.suppress(BrokenPipeError):
+        requests.close()
+    parent.wait(timeout=30)
+    replies.close()
+
+
+def _end_of(log: Path) -> str:
+    return log.read_text(encoding="utf-8", errors="replace")[-10_000:]
 
 
 @pytest.fixture
@@ -340,7 +416,7 @@ def _python_in(folder: Path, warm_python):
                 env=child,
                 cwd=folder,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=180,
             )
         else:
