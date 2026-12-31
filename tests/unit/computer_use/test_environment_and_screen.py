@@ -401,6 +401,17 @@ def _all_of_it(shown: str) -> int:
     return len(start) + int(count) + len(end)
 
 
+def test_the_count_of_a_shortened_text_is_of_all_that_is_not_shown():
+    """A cut that falls among blanks leaves them out of both parts. They are not shown either, so they
+    are counted: the two parts and the count come to the length of the text."""
+    among_blanks = "a" * 100 + " " * 100 + "b" * 100
+    assert _all_of_it(shortened(among_blanks, 200)) == len(among_blanks)
+    for text in ("word " * 90, "x" * 400, "  " + "y " * 300, "one  two   three    " * 30):
+        for room in (120, 160, 200):
+            cut = shortened(text, room)
+            assert _all_of_it(cut) == len(text) and len(cut) <= room, (text[:12], room)
+
+
 # ── The order desk ───────────────────────────────────────────────────────────
 
 

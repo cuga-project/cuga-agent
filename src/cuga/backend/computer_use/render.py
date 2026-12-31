@@ -265,9 +265,9 @@ def shortened(text: str, room: int) -> str:
         return text[: max(room, 0)]  # no room to say what is gone and to show something beside it
     end = left // 3
     start = left - end
-    return (
-        f"{text[:start].rstrip()} [... {len(text) - start - end} more characters ...] {text[-end:].lstrip()}"
-    )
+    # A blank at the cut is not shown either: the count is of all that stands between the two parts.
+    beginning, its_end = text[:start].rstrip(), text[-end:].lstrip()
+    return f"{beginning} [... {len(text) - len(beginning) - len(its_end)} more characters ...] {its_end}"
 
 
 def shared_out(held: Sequence[str], room: int, *, least: int = 500) -> List[str]:
