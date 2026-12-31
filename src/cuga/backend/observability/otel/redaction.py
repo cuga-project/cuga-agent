@@ -126,7 +126,14 @@ _KEY_FORMATS = (
 _PEM_START = r"(?:-----BEGIN|\*{3}) (?:[A-Z0-9]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----"
 # What follows is made of lines of base64, and only that goes: the marks alone can be a part of ordinary text or code.
 _GAP = r"(?:\s|\\++[nrt])*+"  # also a line break in JSON or repr text
-_PEM_HEADERS = rf"(?:{_GAP}(?:Proc-Type|DEK-Info|Version|Comment):[\w,.() \-/:+@]{{1,100}}+)*+"
+_PEM_HEADER = rf"{_GAP}(?:Proc-Type|DEK-Info|Version|Comment):"
+_NO_PEM_START = rf"(?:(?!{_PEM_START})[\w,.() \-/:+@]){{1,100}}+"
+# Any number of header lines. After the tenth, only up to the next start: if each start read all the lines after it,
+# the time would not be linear. Such a start can be inside a header line, so the rest of that line can come first.
+_PEM_HEADERS = (
+    rf"(?:{_NO_PEM_START})??(?:{_PEM_HEADER}[\w,.() \-/:+@]{{1,100}}+){{0,10}}+"
+    rf"(?:{_PEM_HEADER}{_NO_PEM_START})*+"
+)
 _KNOWN_KEY = re.compile(
     rf"{_START}(?:{'|'.join(_KEY_FORMATS)})"
     rf"|{_PEM_START}{_PEM_HEADERS}(?:{_GAP}[A-Za-z0-9+/=]{{32,}}+)++"

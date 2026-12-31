@@ -577,6 +577,18 @@ def test_the_parts_of_a_private_key():
             assert clean(write(f"{key}\n[cut] next")) == write("***\n[cut] next"), key
 
 
+@pytest.mark.parametrize("count", [1, 10, 11, 1000])
+def test_a_private_key_with_many_header_lines(count):
+    end = f"\n\n{_KEY[:64]}\nSECRETab1==\n{END}"
+    for line in ("Comment: x\n", "Proc-Type: 4,ENCRYPTED\n", f"Comment: {BEGIN}\n", f"Comment: {BEGIN} x\n"):
+        for write in (str, json.dumps, repr):
+            text = write(f"{BEGIN}\n{line * count}{end}, b")
+            for cleaned in (clean(text), redaction._hide_last(text, cut=True)):
+                assert "SECRET" not in cleaned and _KEY[:64] not in cleaned, (line, cleaned[-200:])
+    text = f"{BEGIN}\n{'Comment: x' + chr(10)}" * count + "SECRETab1"  # cut in its first line
+    assert "SECRET" not in redaction._hide_last(text, cut=True)
+
+
 def test_the_known_formats_only_hide_more(monkeypatch):
     import random
 
@@ -637,6 +649,7 @@ def test_long_text_is_redacted_in_linear_time():
     def seconds(text: str) -> float:
         started = process_time()
         redaction._clean_text(text)
+        redaction._hide_last(text, cut=True)
         return process_time() - started
 
     def is_linear(start: str, part: str, tries: list[list[float]]) -> bool:
@@ -691,6 +704,11 @@ def test_long_text_is_redacted_in_linear_time():
         "eyJaaaaaaaa-",
         "-----BEGIN PRIVATE" + " KEY-----\n",
         "*** PRIVATE KEY-----a",
+        "Version:-----BEGIN PRIVATE" + " KEY-----\n",
+        "Version:-----BEGIN PRIVATE" + " KEY-----\\n",
+        "Version:-----BEGIN PRIVATE" + " KEY-----",
+        "Proc-Type: 4-----BEGIN PRIVATE" + " KEY-----\n",
+        "Version: 1\n",
         "-----BEGIN PRIVATE" + " KEY-----\n" + "a" * 32 + "\n",
         "-",
     )
