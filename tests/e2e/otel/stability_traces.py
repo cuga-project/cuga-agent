@@ -58,6 +58,12 @@ def start(env_file: str) -> None:
         file.writelines(f"{name}={value}\n" for name, value in env.items())
 
 
+def _is_no_answer(event: dict) -> bool:
+    """The agent can say "Done." itself. Only as plain text, not in JSON, it is the text of the server."""
+    answer = str(event["data"])
+    return answer in NO_ANSWER and (answer != "Done." or bool(event.get("plain")))
+
+
 def _failed_code(events: list[dict]) -> int:
     """At most so many code runs failed. The server sends an event with the code, then one with its output, but none
     when the run ended with an exception or a pause: so a code run without an output may have failed."""
@@ -85,7 +91,10 @@ def _turns() -> dict[str, list[Turn]]:
     for entry in found.values():
         events = [(event.get("event"), event.get("data")) for event in entry["events"]]
         code = [data for name, data in events if name == "CodeAgent" and isinstance(data, dict)]
-        answers = [str(data) for name, data in events if name == "Answer" and data]
+        answered = [
+            event for event in entry["events"] if event.get("event") == "Answer" and event.get("data")
+        ]
+        answers = [str(event["data"]) for event in answered]
         outputs = [str(data.get("execution_output") or "") for data in code]
         turn = Turn(
             name=entry["test"],
@@ -96,7 +105,7 @@ def _turns() -> dict[str, list[Turn]]:
             parent=entry["span_id"],
             failed_code=_failed_code(code) if entry.get("complete") else None,
             step_limit=any(map(is_step_limit_notice, answers)),
-            no_answer=bool(answers) and NO_ANSWER.issuperset(answers),
+            no_answer=bool(answered) and all(map(_is_no_answer, answered)),
         )
         classes.setdefault(entry["class"], []).append(turn)
     return classes

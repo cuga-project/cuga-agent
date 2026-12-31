@@ -254,6 +254,32 @@ def test_the_notice_of_the_step_limit(tmp_path, monkeypatch):
         assert found.step_limit == expected and found.no_answer == (answer in NO_ANSWER), answer
 
 
+@pytest.mark.parametrize(
+    ("sent", "no_answer"),
+    [
+        ("Done.", True),
+        (json.dumps({"data": "Done.", "variables": {}, "active_policies": []}), False),
+        (json.dumps({"data": "No answer found", "variables": {}, "active_policies": []}), True),
+        (json.dumps({"rows": 1}), False),
+    ],
+    ids=["text of the server", "answer of the agent", "text of the agent loop", "an object"],
+)
+async def test_done_can_be_an_answer(sent, no_answer, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    import stability_traces
+    from cuga.backend.cuga_graph.utils.agent_loop import StreamEvent
+    from system_tests.e2e import base_test
+
+    body = StreamEvent(name="Answer", data=sent).format()
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
+    monkeypatch.setattr(base_test.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+    monkeypatch.setattr(stability_traces, "TURNS", tmp_path / "turns.jsonl")
+    monkeypatch.setenv("CUGA_STABILITY_TURNS_FILE", str(stability_traces.TURNS))
+    await base_test.BaseTestServerStream().run_task(QUESTION)
+    ((turn,),) = stability_traces._turns().values()
+    assert turn.answered and turn.no_answer == no_answer
+
+
 def test_the_server_still_has_the_texts_for_no_answer():
     folder = Path(__file__).parents[3] / "src" / "cuga" / "backend"
     files = ("cuga_graph/nodes/cuga_lite/cuga_lite_node.py", "server/main.py")
