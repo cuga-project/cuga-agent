@@ -342,10 +342,26 @@ class ChatAgent(BaseAgent):
         tool_name = tool_call.get("name")
         tool_args = tool_call.get("args", {})
 
+        from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.user_interaction_pause import (
+            UserInteractionPause,
+        )
+        from cuga.backend.hooks import HookBlocked, wrap_tools_with_hooks
+        from cuga.backend.hooks.server import server_hooks
+
+        async def run(tool: BaseTool):
+            if server_hooks():
+                (tool,) = wrap_tools_with_hooks([tool], server_hooks())
+            try:
+                return await tool.ainvoke(tool_args)
+            except HookBlocked as blocked:
+                return str(blocked)  # the model reads why the call did not run
+            except UserInteractionPause:  # this mode has no pause
+                return "Not run: it needs a yes of the user, who cannot be asked here."
+
         for tool_i in self.tools or self.base_tools or []:
             if tool_i.name == tool_name:
                 try:
-                    return await tool_i.ainvoke(tool_args)
+                    return await run(tool_i)
                 except Exception as e:
                     logger.error(f"Error executing tool {tool_name}: {e}")
                     # If it's a connection error and we're using MCP, try to reconnect once
@@ -355,7 +371,7 @@ class ChatAgent(BaseAgent):
                         # Retry the tool execution with fresh session
                         for fresh_tool in self.tools or self.base_tools or []:
                             if fresh_tool.name == tool_name:
-                                return await fresh_tool.ainvoke(tool_args)
+                                return await run(fresh_tool)
                     raise e
 
         logger.error(f"Tool {tool_name} not found in available tools")

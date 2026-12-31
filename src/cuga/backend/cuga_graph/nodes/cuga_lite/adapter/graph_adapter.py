@@ -349,6 +349,28 @@ class AgentGraphAdapter(CoreGraphAdapter):
     def prepare_call_content(
         self, state: Any, configurable: dict, base_prompt: str
     ) -> Tuple[str, Optional[str]]:
+        content = self._content_without_hooks(state, base_prompt)
+        hooks = (configurable or {}).get("cuga_hooks")
+        if not hooks:
+            return content, None
+        extra, ephemeral_user_message = hooks.before_llm_call_parts(configurable.get("thread_id"))
+        return content + "\n\n" + extra if extra else content, ephemeral_user_message
+
+    async def aprepare_call_content(
+        self, state: Any, configurable: dict, base_prompt: str
+    ) -> Tuple[str, Optional[str]]:
+        # Lifecycle hooks (before_llm_call): hooks attached to the run may add text to the system
+        # prompt on every model call (e.g. a checklist or a reminder), and text that is sent after
+        # the history of this call (e.g. a state that is new on every call). No-op when the run has
+        # no hooks.
+        content = self._content_without_hooks(state, base_prompt)
+        hooks = (configurable or {}).get("cuga_hooks")
+        if not hooks:
+            return content, None
+        extra, ephemeral_user_message = await hooks.abefore_llm_call_parts(configurable.get("thread_id"))
+        return content + "\n\n" + extra if extra else content, ephemeral_user_message
+
+    def _content_without_hooks(self, state: Any, base_prompt: str) -> str:
         if self._task_todos_ref:
             content = base_prompt + format_task_todos_system_block(self._task_todos_ref)
         else:
@@ -357,17 +379,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
 
         if self._observed_tool_shapes:
             content += _format_observed_tool_shapes_block(self._observed_tool_shapes)
-        # Lifecycle hooks (before_llm_call): hooks attached to the run may add text to the system
-        # prompt on every model call (e.g. a checklist or a reminder), and text that is sent after
-        # the history of this call (e.g. a state that is new on every call). No-op when the run has
-        # no hooks.
-        ephemeral_user_message = None
-        hooks = (configurable or {}).get("cuga_hooks")
-        if hooks:
-            extra, ephemeral_user_message = hooks.before_llm_call_parts((configurable or {}).get("thread_id"))
-            if extra:
-                content += "\n\n" + extra
-        return content, ephemeral_user_message
+        return content
 
     def get_tools_needing_probing(self) -> frozenset[str]:
         return self._weak_schema_tool_names - self._observed_tool_shapes.keys()

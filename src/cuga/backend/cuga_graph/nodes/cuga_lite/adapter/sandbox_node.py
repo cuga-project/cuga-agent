@@ -149,6 +149,7 @@ def _user_interaction_pause_command(
     comes back through ``user_interaction.apply_resume`` as the result of the paused call.
     """
     from cuga.backend.cuga_graph.nodes.cuga_lite.tracking.tracker import ToolCallTracker
+    from cuga.backend.cuga_graph.nodes.human_in_the_loop.hook_question import as_card
     from cuga.backend.cuga_graph.nodes.human_in_the_loop.user_interaction import (
         assigned_variable,
         interaction_action,
@@ -188,6 +189,7 @@ def _user_interaction_pause_command(
         variable=variable,
         return_to=adapter.sender_name,
     )
+    hitl_action = as_card(hitl_action, pending)
     logger.info(
         f"{pause.tool_name} started the {pending.kind!r} user interaction {pending.id}: pausing the run"
     )
@@ -325,7 +327,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
             # it runs and may block it; the block is then not executed and the hook's message goes
             # back to the model. No-op when the run has no hooks.
             hooks = configurable.get("cuga_hooks")
-            gate_message = hooks.after_plan(state.script) if hooks and state.script else None
+            gate_message = await hooks.aafter_plan(state.script) if hooks and state.script else None
             if gate_message:
                 ToolCallTracker.stop_tracking()
                 new_messages = (

@@ -4,6 +4,7 @@ from langgraph.types import Command
 from loguru import logger
 
 from cuga.backend.activity_tracker.tracker import ActivityTracker, Step
+from cuga.backend.cuga_graph.nodes.human_in_the_loop.hook_question import forget_unanswered
 from cuga.backend.cuga_graph.nodes.shared.base_agent import create_partial
 from cuga.backend.cuga_graph.nodes.shared.base_node import BaseNode
 from cuga.backend.cuga_graph.state.agent_state import AgentState
@@ -43,6 +44,7 @@ class EntryRouter(BaseNode):
     @staticmethod
     async def node_handler(state: AgentState, name: str) -> Command:
         await state.manage_message_context()
+        forget_unanswered(state)
 
         # Non-chat mode treats each *thread* as the conversation scope. Only
         # reset variables at the start of a thread; follow-up turns must keep

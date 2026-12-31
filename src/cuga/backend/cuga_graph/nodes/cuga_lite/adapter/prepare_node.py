@@ -442,6 +442,9 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
         _sdk_tools = _sdk_provider.tools if isinstance(_sdk_provider, DirectLangChainToolsProvider) else []
         _sdk_tool_names = {t.name for t in _sdk_tools}
         _interaction_tool_names = {t.name for t in _sdk_tools if starts_user_interactions(t)}
+        # A hook that may ask the user can pause every tool.
+        _hooks = configurable.get("cuga_hooks")
+        _hooks_ask = getattr(_hooks, "asks_user", False)
 
         for tool in tools_for_execution:
             # Extract tool function - StructuredTool may use .func, .coroutine, or ._run
@@ -481,7 +484,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                         can_pause=tool.name in _interaction_tool_names,
                     )
                 awaitable_tool = make_tool_awaitable(tool_func)
-                if tool.name in _interaction_tool_names:
+                if _hooks_ask or tool.name in _interaction_tool_names:
                     # Calls to this tool run alone in a code block (PauseGate); other calls stay parallel.
                     awaitable_tool._cuga_can_pause = True
                 if tool.name in _direct_tool_names and not _decorator_records:
@@ -581,6 +584,20 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 f"(depth={_spawn_depth_now}, max={_max_spawn_depth})"
             )
         # ── end agent_spawn ────────────────────────────────────────────────────────
+
+        if _hooks:
+            from cuga.backend.hooks.registry import wrap_tools_with_hooks
+
+            # Hooks also see the built-in tools that act outside the chat.
+            built_in = [*skill_tools, *_runtime_bundle.prompt_tools, *agent_spawn_tools]
+            for tool in wrap_tools_with_hooks(built_in, _hooks):
+                plain = adapter._tools_context.get(tool.name)
+                hooked = make_tool_awaitable(tool.coroutine)
+                for tag in ("_cuga_app_name", "_cuga_workspace_thread_id"):
+                    if hasattr(plain, tag):
+                        setattr(hooked, tag, getattr(plain, tag))
+                hooked._cuga_can_pause = _hooks_ask
+                adapter._tools_context[tool.name] = hooked
 
         from cuga.backend.evolve.memory import build_evolve_special_instructions_extension
 

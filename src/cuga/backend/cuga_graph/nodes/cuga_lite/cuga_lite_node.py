@@ -9,6 +9,7 @@ from langchain_core.runnables import RunnableConfig
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from cuga.backend.cuga_graph.nodes.human_in_the_loop.hook_question import continue_after_answer
 from cuga.backend.cuga_graph.nodes.shared.base_node import BaseNode
 from cuga.backend.cuga_graph.state.agent_state import AgentState
 from cuga.backend.activity_tracker.tracker import ActivityTracker
@@ -246,7 +247,7 @@ class CugaLiteNode(BaseNode):
         return any(indicator in answer for indicator in error_indicators)
 
     async def node(
-        self, state: AgentState
+        self, state: AgentState, config: Optional[RunnableConfig] = None
     ) -> Command[Literal["FinalAnswerAgent", "CugaLiteSubgraph", "SuggestHumanActions"]]:
         """Execute CugaLite graph wrapper and process results.
 
@@ -260,6 +261,13 @@ class CugaLiteNode(BaseNode):
 
         if state.sender == NodeNames.WAIT_FOR_RESPONSE and state.hitl_response:
             logger.info(f"Handling HITL response with action_id: {state.hitl_response.action_id}")
+            if state.hitl_response.action_id == ActionIds.USER_INTERACTION:
+                await continue_after_answer(
+                    state, ((config or {}).get("configurable") or {}).get("cuga_hooks")
+                )
+                state.hitl_response = None
+                state.sender = self.name
+                return Command(update=state.model_dump(), goto="CugaLiteSubgraph")
             return self.hitl_handler.handle_human_response(state, self.name)
 
         logger.info(f"CugaLite executing - state.input: {state.input}")
@@ -383,9 +391,12 @@ class CugaLiteNode(BaseNode):
             logger.info(f"Callback handling HITL response with action_id: {state.hitl_response.action_id}")
             return self.hitl_handler.handle_human_response(state, self.name)
 
-        # Check if we need to route to HITL for tool approval (first time, after subgraph)
-        if state.hitl_action and state.hitl_action.action_id == ActionIds.TOOL_APPROVAL:
-            logger.info("Tool approval required - routing to SuggestHumanActions")
+        # Check if we need to route to HITL for tool approval or a hook's question (first time, after subgraph)
+        if state.hitl_action and state.hitl_action.action_id in (
+            ActionIds.TOOL_APPROVAL,
+            ActionIds.USER_INTERACTION,
+        ):
+            logger.info(f"{state.hitl_action.action_id} - routing to SuggestHumanActions")
             # IMPORTANT: Set sender so WaitForResponse knows where to return to
             state.sender = self.name  # Update state object directly
             logger.info(f"Set sender to: {state.sender}")

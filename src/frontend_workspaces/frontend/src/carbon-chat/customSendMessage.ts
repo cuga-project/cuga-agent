@@ -562,40 +562,32 @@ export async function customSendMessage(
               buttonKind = BUTTON_KIND.PRIMARY;
             }
 
+            const answerButton = (label: string, kind: string, answer: { approved: boolean; selected?: string }) => ({
+              kind: kind as any,
+              label,
+              button_type: ButtonItemType.CUSTOM_EVENT as any,
+              response_type: MessageResponseTypes.BUTTON,
+              custom_event_name: 'suggest_human_action',
+              user_defined: {
+                action_id: actionData.action_id,
+                ...answer,
+                thread_id: threadId,
+                callback_url: actionData.callback_url,
+                return_to: actionData.return_to,
+                additional_data: actionData.additional_data,
+              },
+            });
             const footer: any[] = [];
             if (actionData.button_text) {
-              footer.push({
-                kind: buttonKind as any,
-                label: actionData.button_text,
-                button_type: ButtonItemType.CUSTOM_EVENT as any,
-                response_type: MessageResponseTypes.BUTTON,
-                custom_event_name: 'suggest_human_action',
-                user_defined: {
-                  action_id: actionData.action_id,
-                  approved: true,
-                  thread_id: threadId,
-                  callback_url: actionData.callback_url,
-                  return_to: actionData.return_to,
-                  additional_data: actionData.additional_data,
-                },
-              });
+              footer.push(answerButton(actionData.button_text, buttonKind, { approved: true }));
             }
-            if (actionData.type === 'confirmation') {
-              footer.push({
-                kind: BUTTON_KIND.SECONDARY as any,
-                label: 'Cancel',
-                button_type: ButtonItemType.CUSTOM_EVENT as any,
-                response_type: MessageResponseTypes.BUTTON,
-                custom_event_name: 'suggest_human_action',
-                user_defined: {
-                  action_id: actionData.action_id,
-                  approved: false,
-                  thread_id: threadId,
-                  callback_url: actionData.callback_url,
-                  return_to: actionData.return_to,
-                  additional_data: actionData.additional_data,
-                },
-              });
+            if (actionData.type === 'single_select') {
+              for (const option of actionData.options ?? []) {
+                footer.push(answerButton(option.label, BUTTON_KIND.GHOST, { approved: true, selected: option.value }));
+              }
+            }
+            if (actionData.type === 'confirmation' || actionData.type === 'single_select') {
+              footer.push(answerButton(actionData.cancel_text || 'Cancel', BUTTON_KIND.SECONDARY, { approved: false }));
             }
 
             instance.messaging.addMessage({

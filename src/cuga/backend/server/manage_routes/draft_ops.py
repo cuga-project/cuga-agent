@@ -55,9 +55,9 @@ async def _apply_config_and_rebuild(
     )
 
     if tp is not None:
-        from cuga.backend.cuga_graph.nodes.cuga_lite.providers.toolguard import unwrap_tool_provider
+        from cuga.backend.hooks.registry import base_tool_provider
 
-        scoped_provider = unwrap_tool_provider(tp)
+        scoped_provider = base_tool_provider(tp)
         if hasattr(scoped_provider, "app_names"):
             scoped_provider.app_names = configured_tool_apps(config)
     agent.special_instructions = agent_special_instructions(config)
