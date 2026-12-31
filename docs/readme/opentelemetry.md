@@ -10,6 +10,8 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318   # http/protobuf only
 
 The settings are in `[observability]` and `[observability.otel]` of `src/cuga/settings.toml`. A change needs a restart. It cannot run together with `openlit` or `advanced_features.langfuse_tracing`: startup stops.
 
+**Using Langfuse?** Set `content_format = "json"` (`export DYNACONF_OBSERVABILITY__OTEL__CONTENT_FORMAT=json`). Otherwise prompts, answers and tool data are hard to read there: see [When a tool shows `kvlistValue`](#when-a-tool-shows-kvlistvalue).
+
 ## What you get
 
 One turn is one trace: the HTTP request, agents, graph steps, model calls, code runs and tool calls, also those in the registry process. After a pause for the user, the next turn is a new trace.
@@ -56,6 +58,7 @@ The model calls of a check, a review or a hook are below its span. The agent's o
   - A policy that your code adds has the `policy_id` that you pass. Without it, the SDK makes a random ID each time the policy is added, so set `policy_id` if the ID must stay the same after a restart.
   - A policy from a file has the `id` at the top of the file. Without it, the ID is made of the type and the file name, such as `playbook_refunds`, and changes when you rename the file.
   - A policy made in the UI gets its ID when it is created, and keeps it when you change its name.
+- `cuga.policy.confidence` (0 to 1) says how sure CUGA was that the policy matches. For keywords it is the share of the keywords that were found, and for a model that chose the policy usually the model's own estimate. When that model fails and CUGA takes the first policy, it is a fixed value, not recorded when that is 0. It is not there when CUGA has no such value, for example when the check itself failed. The reason for the match is in `output.value`, only [with content](#input-and-output-of-steps).
 - When the check for tool approvals itself fails, the policy ID is `tool_approval_check_failed`, which is CUGA's own and not one of your policies.
 - The name and the ID are recorded without content too, so put nothing private in them or in the file name.
 - More decisions of the same check are events with the name `cuga.policy.decision` on the span.
@@ -77,7 +80,7 @@ The model calls of a check, a review or a hook are below its span. The agent's o
 - After the user approved the code, its `pre_execute_verify` has no link: the model call that wrote the code is in the trace of the paused turn.
 - On the last allowed step, a `retry` is not carried out: CUGA drops the correction and keeps the answer.
 
-The text of a review is `gen_ai.evaluation.explanation`. It is content: see [below](#prompts-answers-and-tool-data).
+The text of a review is `gen_ai.evaluation.explanation`. What was judged is in `input.value`. Both are content: see [below](#prompts-answers-and-tool-data).
 
 **Hooks.** A `run_hook` has the `cuga.hook.name`, the class of your hook in `cuga.hook.class`, and in `cuga.outcome` what it did: `observe`, `inject`, `block`, `note`, `followup`, `answer` or `rewrite`. A hook that fails is an error without `cuga.outcome`; the agent goes on. A hook method that only returns nothing gives no span. Hooks that run outside of a turn give none either.
 
@@ -127,7 +130,7 @@ A request to `/stream`, `/run` or `/extension/agent_query` that fails before its
 
 They are sent only with `capture_message_content = true`, and can hold personal data. CUGA records the ID of the user (`user.id`) only with this setting too; see [Sessions, conversations and users](#sessions-conversations-and-users).
 
-- **Credentials.** In CUGA's own spans, values under a list of credential names (such as `api_key`, `password`, `authorization`, `cookie`), bearer tokens, passwords in URLs, and keys of the formats in [Known key formats](#known-key-formats) become `***`. With CUGA's own exporter, that includes messages that a LiteLLM callback of your application writes on these spans; with a tracer provider of your application, they are sent as LiteLLM wrote them. In running text, a bearer token is found only when it has at least 8 characters and a digit; as the value of a header, always. After a `Cookie:` or `Set-Cookie:` header in a text, the rest of that line is hidden too; in JSON text on one line, that includes the fields after the cookie. After `Authorization:` or `Proxy-Authorization:` in a text, the first word is hidden, whatever the scheme is. What follows is hidden too when it is one word that ends the line or the quoted text (`ApiKey abc`), or a list of parameters separated by commas (`Digest username="bob", response="abc"`). That can also hide an ordinary word, as in "Authorization: ApiKey required", or the fields of a log line (`authorization: basic user=bob, status=200`). In the schema of a tool, the default, the examples and the allowed values of a parameter with a credential name are removed. In the list of write arguments that CUGA shows a model for a check before a run, a hidden value removes the rest of its line. This is best effort. These are sent, unless they are a key of a known format:
+- **Credentials.** In CUGA's own spans, values under a list of credential names (such as `api_key`, `password`, `authorization`, `cookie`), bearer tokens, passwords in URLs, and keys of the formats in [Known key formats](#known-key-formats) become `***`. Messages that a LiteLLM callback of your application writes on these spans are [dropped](#input-and-output-of-steps). Only on the span of the HTTP request do they stay: CUGA's own exporter hides credentials in them, a tracer provider of your application sends them as LiteLLM wrote them. In running text, a bearer token is found only when it has at least 8 characters and a digit; as the value of a header, always. After a `Cookie:` or `Set-Cookie:` header in a text, the rest of that line is hidden too; in JSON text on one line, that includes the fields after the cookie. After `Authorization:` or `Proxy-Authorization:` in a text, the first word is hidden, whatever the scheme is. What follows is hidden too when it is one word that ends the line or the quoted text (`ApiKey abc`), or a list of parameters separated by commas (`Digest username="bob", response="abc"`). That can also hide an ordinary word, as in "Authorization: ApiKey required", or the fields of a log line (`authorization: basic user=bob, status=200`). In the schema of a tool, the default, the examples and the allowed values of a parameter with a credential name are removed. In the list of write arguments that CUGA shows a model for a check before a run, a hidden value removes the rest of its line. This is best effort. These are sent, unless they are a key of a known format:
   - a credential under a name that is not on the list, or as plain text without a name
   - a short bearer token, or one without a digit, in running text
   - the credential in an `Authorization:` header in a text, after a scheme other than `Basic`, `Bearer` and `Token`, when more words follow it on the line (`Authorization: ApiKey abc and then`), with `.` or `!` after it, in backticks or `<...>`, on the line below, or with `=` instead of the colon (`Authorization=ApiKey abc`)
@@ -141,8 +144,10 @@ They are sent only with `capture_message_content = true`, and can hold personal 
   - a credential that an expression puts together, such as `password = prefix + "..."`
   - a YAML block value: `api_key: |` with the value on the next line
   - a write argument (`login(api_key=) -> "..."`) inside a text that is JSON or `repr` output
+- **Messages, instructions and tool data** are in the attributes of the OpenTelemetry conventions, such as `gen_ai.input.messages` and `gen_ai.tool.call.result`. See [When a tool shows `kvlistValue`](#when-a-tool-shows-kvlistvalue).
+- **Steps** have their input and output in `input.value` and `output.value`: see [Input and output of steps](#input-and-output-of-steps).
 - **Large values.** For one value (a result, a parameter list, the messages of one model call), CUGA records at most 500,000 characters, less when it has many entries. The start stays, and `...[too large to record]` shows where something is missing. Of a long conversation the newest messages stay; one message gets at most half of what is left. `max_content_length` is a second, optional limit for each text.
-- **Hooks** store what they get and return (`cuga.hook.input`, `cuga.hook.output`). With tool hooks, the arguments and the result of a tool are in the trace more than once.
+- **Hooks** store what they get and return (`input.value`, `output.value`). With tool hooks, the arguments and the result of a tool are in the trace more than once.
 - **Spans of libraries** are sent as the library wrote them. They can hold credentials that a caller passes in the headers of a model call (seen with LiteLLM's `extra_headers`).
 
 With `capture_message_content = false`, CUGA's exporter removes the known attributes for this content from all spans, also from those of libraries. CUGA's own spans have no `user.id` then. These things stay:
@@ -156,6 +161,54 @@ With `capture_message_content = false`, CUGA's exporter removes the known attrib
 - Metrics. They are not filtered, whatever the setting says. LiteLLM's OTel metrics, if your application turns them on, hold the response headers of the model provider and can hold user data and tool data.
 
 A tracer provider that the host application or a library (such as LangSmith) set before CUGA is used as it is. CUGA does not filter it, so it can send private text of libraries; a warning in the log says so.
+
+### Input and output of steps
+
+The OpenTelemetry conventions have no names for the input and output of these steps. CUGA uses `input.value` and `output.value` from [OpenInference](https://github.com/Arize-ai/openinference), which tools such as Langfuse show as input and output. The value is always text. `input.mime_type` and `output.mime_type` say which kind: `text/plain`, or `application/json` for a list or an object.
+
+| Step | Input | Output |
+|---|---|---|
+| `policy_check` | What was checked: the question, the code, `question` and `answer` (the check of an answer judges both), or a tool with its arguments. For the user's reply to an approval request, the code that it was about | `decision` (as in `cuga.outcome`, or `failed`), `policy` and `policy_id`, `confidence` and `reasoning` (why it matched), and the text of the policy: `guidance`, `message`, `context` or `answer`. When no policy applied, `reasoning` says why, and `candidate_policy` is the policy that the model chose, although it does not apply: `policy`, `policy_id`, `confidence`, and `threshold` when the confidence was too low. Both only if CUGA knows them. Also `error` when a part of the check failed, and `further_decisions` when more policies applied |
+| `review <name>` | What was judged. For an `auto_continue` with reasoning of the model: `content` and `reasoning` | `verdict` and `explanation`; only the text for `reflection` |
+| `run_hook <hook>` | The arguments of the hook | `decision`, and what the hook returned: `message`, `ephemeral_user_message`, `answer` or `details`. The decision is `allowed` when an `after_plan` or `before_tool_call` did not block, otherwise as in `cuga.outcome` |
+| `prepare_context` | The user's question | `tools` (the names of the tools that were prepared at the start) and `prompt`. What a model call really got is in its `gen_ai.system_instructions` and, when tools are bound to the model (function calling), in `gen_ai.tool.definitions`. Only `final_answer` when a policy answered instead |
+| `route` | The user's question | The next step |
+| `prepare_final_answer` | The raw answer | The answer after cleanup and with its citations. Often the same. With sources: `answer` and `sources`, each with `n` (its number in the answer), `filename`, `page` and `snippet`, and with `support` and `support_quote` when the citation was checked |
+
+- A step that raised an error, was stopped or paused has no output.
+- `cuga.node ...` has neither: the agent around it has the same question and answer. `plan` has neither.
+- A tool call that a hook blocks has the message of the hook as its `gen_ai.tool.call.result`, as the code of the agent gets it.
+- A tool call that waits for the user has there what it asks for, such as `kind` and `data`.
+- When a run goes on after a pause, the `gen_ai.input.messages` of its `invoke_agent` are the user's reply: a text, or a part of the type `user_reply` with for example `confirmed`, `selected_values`, or `status` and `result`.
+- The `gen_ai.output.messages` of a `chat` also have the thinking of the model (type `reasoning`), a refusal (type `refusal`), and a tool call with arguments that are not valid (with `error`), if the provider gives them to CUGA. `finish_reason` is there only when the provider gave one, and never on an `invoke_agent`: see its `cuga.outcome`.
+- Some callbacks of LiteLLM write the messages of a model call on the span that is open, under these names (`arize`) or as `gen_ai.input.messages` and `gen_ai.output.messages` (`otel`). On the spans of agents, steps, model calls and tools, CUGA keeps only its own content. Content that your own application sets there under these names is dropped too. To see such a call, read the next section.
+- With a tracer provider of your application, CUGA's exporter does not run, and such a callback leaves more on CUGA's spans. This is the same with `capture_message_content` on and off:
+  - **Removed** (the value becomes an empty text): prompts, answers and raw requests. These are the names above, `hidden_params`, `guardrail_response`, `image.url.*`, and every `llm.*` name except known safe ones, such as the model, the token counts and the cost. A name of your own such as `llm.foo` becomes empty too.
+  - **Stays**, so filter it in your application if it is private: data about the user and the request (`metadata`, `metadata.*`, `user.id`, `session.id`, `litellm.trace_id`), names of tracing products (`langfuse.*`, `langsmith.*`, `wandb.*`), and the error text of a failed call: in `error.message`, `error.stack_trace`, the description of the span's status and the `exception` event.
+  - With a span of your own around the call, the callback writes all of this there, and not on CUGA's span.
+- `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` can cut the JSON in these values too, also with `content_format = "structured"`. Use `max_content_length` instead.
+
+### Your tool or hook calls a model itself
+
+When a tool or a hook calls a model without LangChain, for example with `litellm.completion(...)`, CUGA has no `chat` span for that call. The best way to see it is a span of your own around the call. A library such as LiteLLM then writes its data there:
+
+```python
+from opentelemetry import trace
+with trace.get_tracer("my-app").start_as_current_span("summarize"):
+    answer = litellm.completion(model=..., messages=...)
+```
+
+With LiteLLM's callback `otel`, the environment variable `USE_OTEL_LITELLM_REQUEST_SPAN=true` also gives the call a span of its own, `litellm_request`. That does not help for a callback that sends to its own service, such as `arize`: its span is not in CUGA's trace.
+
+### When a tool shows `kvlistValue`
+
+The conventions require messages and tool data as lists and objects, not as text. Some tools do not support that yet, and show raw `kvlistValue` or `arrayValue`, or nothing. Then set:
+
+```bash
+export DYNACONF_OBSERVABILITY__OTEL__CONTENT_FORMAT=json   # default: structured
+```
+
+CUGA then records the same content as JSON text, under the same names. A value that is text already stays as it is. The setting also applies in the registry process, and when your application set the tracer provider. It does not change spans of libraries. `max_content_length` applies to each text inside the JSON, so the JSON stays valid. The standard variable `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` cuts the whole JSON text, so do not use it with this. Any other value of the setting gives a warning and means `structured`.
 
 ### Known key formats
 

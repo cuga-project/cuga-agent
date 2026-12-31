@@ -759,7 +759,12 @@ class ToolGuardRuntime:
             )
             return arguments
 
-    @checks_policies("tool", "tool_guide", blocked_by_result=True)
+    @checks_policies(
+        "tool",
+        "tool_guide",
+        checked=lambda call: {"tool": call["function_name"], "arguments": call["arguments"]},
+        blocked_by_result=True,
+    )
     async def guard_tool_call(
         self, app_name: str, function_name: str, arguments: Dict[str, Any]
     ) -> Optional[str]:

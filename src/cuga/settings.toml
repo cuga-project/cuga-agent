@@ -450,8 +450,11 @@ capture_message_content = false
 # Longest text, in characters, in the known content attributes and the status text of spans; other text is not cut.
 # 0 = no limit from this setting (CUGA still cuts very large values, see the page above); 1-255 are raised to 256.
 # The limit applies to each text value, also to each one inside a list or a message, not to their total.
-# A JSON string that was cut is no longer valid JSON.
+# A JSON string that was cut is no longer valid JSON. What CUGA writes as JSON text (see content_format) stays valid.
 max_content_length = 0  # Env: DYNACONF_OBSERVABILITY__OTEL__MAX_CONTENT_LENGTH
+# How CUGA records messages, instructions and tool data: "structured" (lists and objects, as the OpenTelemetry
+# conventions require) or "json" (the same as JSON text, for a tool that shows raw "kvlistValue" or "arrayValue").
+content_format = "structured"  # Env: DYNACONF_OBSERVABILITY__OTEL__CONTENT_FORMAT
 
 [evolve]
 enabled = true             # Master toggle for Evolve integration

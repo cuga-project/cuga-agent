@@ -88,13 +88,17 @@ assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 values = {s.name: dict(s.attributes) for s in recorded()}
 if capture:
     note = json.loads(one("run_hook after_tool_call").to_json())["attributes"]
-    assert note["cuga.hook.input"] == {"tool": "lookup", "args": {}, "result": {"found": 1}}, note
-    assert note["cuga.hook.output"] == {"message": "TEXT-NOTE"}, note
-    assert "password=***" in str(values["run_hook before_llm_call"]["cuga.hook.output"])
+    assert json.loads(note["input.value"]) == {"tool": "lookup", "args": {}, "result": {"found": 1}}, note
+    assert json.loads(note["output.value"]) == {"decision": "note", "message": "TEXT-NOTE"}, note
+    assert note["input.mime_type"] == note["output.mime_type"] == "application/json", note
+    assert "password=***" in str(values["run_hook before_llm_call"]["output.value"])
     assert "hunter22" not in "".join(s.to_json() for s in recorded() if s.name.startswith("run_hook"))
+    decisions = {n: json.loads(v["output.value"]) for n, v in values.items() if n.startswith("run_hook")}
+    assert decisions["run_hook before_tool_call"] == {"decision": "allowed", "details": ["TEXT-BEFORE"]}, decisions
+    assert decisions["run_hook on_task_end"] == {"decision": "observe", "details": ["TEXT-END"]}, decisions
 else:
     assert "TEXT" not in text() and "hunter22" not in text()
-    assert not [k for v in values.values() for k in v if k in ("cuga.hook.input", "cuga.hook.output")]
+    assert not [k for v in values.values() for k in v if k.startswith(("input.", "output."))]
 """,
         capture=capture,
     )
@@ -127,11 +131,11 @@ if not capture:
 else:
     assert "hunter22" not in text() and "TEXT-LOST" not in text()
     after, both = [
-        json.loads(s.to_json())["attributes"]["cuga.hook.output"]
+        json.loads(s.attributes["output.value"])
         for s in sorted(recorded(), key=lambda s: s.start_time) if s.name == "run_hook before_llm_call"
     ][:2]
-    assert after == {"ephemeral_user_message": "TEXT-AFTER password=***"}, after
-    assert both == {"message": "TEXT-SYSTEM", "ephemeral_user_message": "TEXT-LAST"}, both
+    assert after == {"decision": "inject", "ephemeral_user_message": "TEXT-AFTER password=***"}, after
+    assert both == {"decision": "inject", "message": "TEXT-SYSTEM", "ephemeral_user_message": "TEXT-LAST"}, both
     for chat in [json.loads(s.to_json())["attributes"] for s in recorded() if s.name == "chat m"]:
         last = chat["gen_ai.input.messages"][-1]
         assert last["role"] == "user", last
@@ -168,6 +172,72 @@ ask(CODE, CODE, "x", hooks=[Plan()])
 assert [found[2] for found in calls()] == ["block", "observe"], calls()
 assert tree()["execute_tool execute_code"] == "cuga.node CugaLite"  # only the second one ran
 """
+    )
+
+
+def test_what_a_hook_decided_about_a_tool_call(run_hooks):
+    # A hook that returns nothing says that it allowed the call. The call has the text that the code of the agent gets.
+    run_hooks(
+        """
+class Guard(AgentHooks):
+    def before_tool_call(self, tool, args):
+        text = "TEXT-NO password=hunter22"
+        if args["query"] == "raise":
+            raise HookBlocked(text)
+        return text if args["query"] == "return" else None
+
+@tool
+async def find(query: str) -> str:
+    'Find.'
+    return "TEXT-FOUND"
+
+THREE = (
+    "```python\\nfor query in ('ok', 'return', 'raise'):\\n    try:\\n        print(await find(query=query))\\n"
+    "    except Exception as e:\\n        print('said', e)\\n```"
+)
+asked = CugaAgent(model=Model(answers=[THREE, "x"]), tools=[find], hooks=[Guard()])
+asyncio.run(asked.invoke("x", thread_id="t"))
+found = sorted(recorded(), key=lambda s: s.start_time)
+hooks = [s.attributes for s in found if s.name == "run_hook before_tool_call"]
+blocked = {"decision": "block", "message": "TEXT-NO password=***"}
+assert [json.loads(a["output.value"]) for a in hooks] == [{"decision": "allowed"}, blocked, blocked], hooks
+assert [a["cuga.outcome"] for a in hooks] == ["observe", "block", "block"], hooks
+tools = [s.attributes for s in found if s.name == "execute_tool find"]
+results = [(a["gen_ai.tool.call.result"], a.get("cuga.outcome")) for a in tools]
+assert results == [("TEXT-FOUND", None)] + [("TEXT-NO password=***", "blocked")] * 2, results
+assert "said TEXT-NO" in one("execute_tool execute_code").attributes["gen_ai.tool.call.result"]
+assert "hunter22" not in text()
+""",
+        capture=True,
+    )
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_a_blocked_call_that_langchain_reports(run_hooks, capture):
+    # A tool that code calls through LangChain, not through the wrapper of CUGA.
+    run_hooks(
+        f"capture = {capture}"
+        + """
+from cuga.backend.observability.otel import hooks
+
+@tool
+async def find(query: str) -> str:
+    'Find.'
+    raise HookBlocked("TEXT-NO password=hunter22")
+
+async def main():
+    with hooks.agent_run("cuga.invoke", "x", "t"):
+        try:
+            await find.ainvoke({"query": "x"})
+        except HookBlocked:
+            pass
+
+asyncio.run(main())
+attributes = one("execute_tool find").attributes
+assert attributes.get("gen_ai.tool.call.result") == ("TEXT-NO password=***" if capture else None), dict(attributes)
+assert attributes["cuga.outcome"] == "blocked"
+""",
+        capture=capture,
     )
 
 

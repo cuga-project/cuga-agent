@@ -108,11 +108,45 @@ texts = [s.attributes.get(TEXT) for s in sorted(recorded(), key=lambda s: s.star
 if capture:
     assert texts == ["TEXT-ALERT password=***", None, "TEXT-ADVICE", None, None], texts
     assert "hunter22" not in "".join(s.to_json() for s in recorded() if s.name.startswith("review"))
+    # What was judged, and the verdict.
+    steps = [s.attributes for s in sorted(recorded(), key=lambda s: s.start_time) if s.name.startswith("review")]
+    code = "print(await accounts_post(name='x'))"
+    judged = [a["input.value"] for a in steps]
+    assert judged[:2] == [code] * 2 and "made" in judged[2], judged
+    assert judged[3:] == ["We need to search for more.", "Done."], judged
+    assert [a["output.value"] if a["output.mime_type"] == "text/plain" else json.loads(a["output.value"]) for a in steps] == [
+        {"verdict": "revise", "explanation": "TEXT-ALERT password=***"}, {"verdict": "ok"}, "TEXT-ADVICE",
+        {"verdict": "continue"}, {"verdict": "finalize"},
+    ], steps
 else:
     assert texts == [None] * 5 and "TEXT" not in text()
+    assert not [k for s in recorded() for k in s.attributes if k.startswith(("input.", "output."))]
 assert {s.status.status_code.name for s in recorded()} == {"UNSET"}
 """,
         capture=capture,
+    )
+
+
+def test_the_review_of_an_answer_with_reasoning_has_both(run_reviews):
+    # The model of the review gets both.
+    run_reviews(
+        """
+class Thinks(Numbered):
+    def _generate(self, *args, **kwargs):
+        result = super()._generate(*args, **kwargs)
+        reply = result.generations[0].message
+        if reply.content == "Done.":
+            reply.additional_kwargs["reasoning_content"] = "TEXT-REASON password=hunter22"
+        return result
+
+Numbered = Thinks
+run("Done.", '{"auto_continue": false}')
+review = one("review auto_continue").attributes
+assert json.loads(review["input.value"]) == {"content": "Done.", "reasoning": "TEXT-REASON password=***"}, dict(review)
+(asked,) = [s for s in recorded() if s.name.startswith("chat") and s.parent.span_id == one("review auto_continue").context.span_id]
+assert "TEXT-REASON" in str(json.loads(asked.to_json())["attributes"]["gen_ai.input.messages"])
+""",
+        capture=True,
     )
 
 

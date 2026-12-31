@@ -8,6 +8,8 @@ Names that only contain "key" or "token" (``page_token``, ``keywords``, ``max_to
 from __future__ import annotations
 
 import hashlib
+import json
+import math
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -248,6 +250,26 @@ class Cleaned(str):
     """A whole text that is clean. Every change, also a cut, makes a plain ``str`` of it."""
 
 
+class JsonText(Cleaned):
+    """A clean value as JSON text. Its texts are cut already: a cut of the whole would make it invalid."""
+
+
+def json_text(value: Any) -> JsonText:
+    """``value`` comes from ``clean``: hiding and cutting must come first, because both work on the texts in it."""
+    try:
+        return JsonText(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    except ValueError:  # JSON has no NaN and no Infinity
+        return JsonText(json.dumps(_finite(value), ensure_ascii=False))
+
+
+def _finite(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_finite(item) for item in value]
+    return str(value) if isinstance(value, float) and not math.isfinite(value) else value
+
+
 def _clean_text(text: str) -> Cleaned:
     found = redact_text(text)
     # Once more: a value that is hidden can show that the text after it is a value too (api_key=""abc").
@@ -291,6 +313,8 @@ class _Cleaner:
         self.parents: set[int] = set()
 
     def text(self, text: str) -> str:
+        if type(text) is JsonText and self.again:
+            return text
         if type(text) is Cleaned and self.again and len(text) <= self.left:
             self.left -= len(text)
             return truncate(text, self.max_length)
@@ -400,6 +424,6 @@ def clean(value: Any, max_length: int = 0, *, schemas: bool = False, cache: Text
 def clean_again(value: Any, max_length: int = 0, *, schemas: bool = False) -> Any:
     """``clean`` for a value that can be clean already: that one stays as it is.
 
-    A ``Cleaned`` text is not cleaned a second time. Any other one is: a library can have written it.
+    A ``Cleaned`` text is not cleaned a second time, and a ``JsonText`` is not cut either. Any other one is: a library can have written it.
     """
     return _Cleaner(max_length, schemas=schemas, again=True).value(value)

@@ -31,7 +31,7 @@ from cuga.backend.cuga_graph.policy.models import (
     Trigger,
 )
 from cuga.backend.cuga_graph.policy.storage import PolicyStorage
-from cuga.backend.observability.otel.hooks import policy_failed
+from cuga.backend.observability.otel.hooks import no_policy_matched, policy_failed
 
 
 class PlaybookEnactment(BaseModel):
@@ -668,6 +668,12 @@ Provide:
                         f"    - Confidence: {confidence:.2f}, Threshold: {min_threshold:.2f}, "
                         f"Policy: {policy.name}"
                     )
+                    no_policy_matched(
+                        f"Confidence {confidence:.2f} is below {min_threshold:.2f} for policy '{policy.name}': {reasoning}",
+                        policy,
+                        confidence,
+                        min_threshold,
+                    )
                     return None
                 logger.debug(f"    - Confidence {confidence:.2f} meets threshold {min_threshold:.2f}")
 
@@ -680,6 +686,7 @@ Provide:
                 logger.info(
                     f"❌ LLM determined no policy matches (index {matched_index} out of range 1-{len(policies_with_nl_triggers)})"
                 )
+                no_policy_matched(reasoning)
                 return None
 
         except Exception as e:
@@ -919,6 +926,11 @@ Provide:
 
         if not all_matched:
             logger.debug(f"Resolved policy '{resolved_policy.name}' did not match all non-NL triggers")
+            no_policy_matched(
+                f"The other triggers of policy '{resolved_policy.name}' do not match: {reasoning}",
+                resolved_policy,
+                confidence,
+            )
             return None
 
         final_confidence = max(confidence, full_confidence)

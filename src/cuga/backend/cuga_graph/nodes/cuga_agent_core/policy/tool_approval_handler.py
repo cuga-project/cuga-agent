@@ -167,7 +167,7 @@ class ToolApprovalHandler:
         )
 
     @staticmethod
-    @checks_policies("tool", "tool_approval")
+    @checks_policies("tool", "tool_approval", checked=lambda call: call["code"])
     async def check_and_create_approval_interrupt(
         adapter: CoreGraphAdapter,
         state: Any,

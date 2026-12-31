@@ -22,6 +22,13 @@ GEN_AI_MEMORY_QUERY_TEXT = "gen_ai.memory.query.text"
 GEN_AI_MEMORY_RECORDS = "gen_ai.memory.records"
 GEN_AI_EVALUATION_EXPLANATION = "gen_ai.evaluation.explanation"
 
+# From OpenInference (https://github.com/Arize-ai/openinference), for steps whose input and output the conventions have
+# no name for. The values are always text.
+INPUT_VALUE = "input.value"  # content
+INPUT_MIME_TYPE = "input.mime_type"
+OUTPUT_VALUE = "output.value"  # content
+OUTPUT_MIME_TYPE = "output.mime_type"
+
 # Reviews: a step that judges what the agent did
 GEN_AI_EVALUATION_NAME = "gen_ai.evaluation.name"
 GEN_AI_EVALUATION_SCORE_LABEL = "gen_ai.evaluation.score.label"
@@ -74,9 +81,8 @@ CUGA_TOOLS_BOUND_COUNT = "cuga.tools.bound_count"  # tools offered to the model 
 CUGA_POLICY_TYPE = "cuga.policy.type"
 CUGA_POLICY_NAME = "cuga.policy.name"
 CUGA_POLICY_ID = "cuga.policy.id"  # names can change, and two policies can have the same one
+CUGA_POLICY_CONFIDENCE = "cuga.policy.confidence"  # of the match, 0 to 1
 CUGA_POLICY_STAGE = "cuga.policy.stage"  # input, tool or output
 CUGA_POLICY_DECISION = "cuga.policy.decision"  # an event: one more decision of the same check
 CUGA_HOOK_NAME = "cuga.hook.name"
 CUGA_HOOK_CLASS = "cuga.hook.class"
-CUGA_HOOK_INPUT = "cuga.hook.input"  # content
-CUGA_HOOK_OUTPUT = "cuga.hook.output"  # content

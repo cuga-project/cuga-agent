@@ -167,6 +167,12 @@ Each LangChain model call of a CUGA run is one `chat {model}` span of the kind C
   only gets another address, CUGA cannot tell that this is a gateway. The span then names the configured provider, and
   `server.address` shows the address. The exception is MiniMax: CUGA knows its address and records `minimax`.
 - `gen_ai.response.model` comes only from the response.
+- The output message has the thinking of the model too. CUGA reads it from the content blocks `thinking`, `reasoning`
+  (also OpenAI's summary) and `reasoning_content` (Bedrock Converse), and from the fields `reasoning_content`,
+  `reasoning` and `thinking_blocks` beside the content. A refusal is read from the block or the field `refusal`, a tool
+  call that is not valid from LangChain's `invalid_tool_calls`. Of any other block without a text, only the type is
+  recorded. The next calls do not repeat what is not in the content. `finish_reason` is optional in the conventions, so
+  it is missing when the provider gives none, and in the answer of an agent.
 - Input tokens include cached tokens, and output tokens include reasoning tokens. The separate counts of these are
   subsets and are never added again.
 - The agent's own model calls are directly below its loop. Those of a check, a review or a hook are below that span.
@@ -182,7 +188,11 @@ means that nothing was checked, for example because policies are off.
 - Attributes: `cuga.policy.name`, `cuga.policy.id`, `cuga.policy.type`, `cuga.policy.stage` (`input`, `tool` or
   `output`). The ID tells policies with the same name apart. It comes from the `policy_id` in the SDK, the `id` in a policy
   file, or the UI, which sets it once. Without `policy_id`, the SDK makes a random ID each time the policy is added;
-  without `id`, the ID is made of the type and the file name. A check in which no policy applied has no name and no ID.
+  without `id`, the ID is made of the type and the file name. A check in which no policy applied has no name and no ID,
+  with one exception: a failed check for tool approvals pauses for the user as `Tool approval check failed`
+  (`tool_approval_check_failed`).
+- `cuga.policy.confidence`: how sure the match is. It is only a number, so it is recorded without content too. The
+  reasoning can hold text of the user, so it is only in `output.value`, with content on.
 - `cuga.outcome`: `matched`, `applied`, `blocked`, `approval_required`, `approved`, `denied`, or `no_match`.
 - More decisions of the same check are events with the name `cuga.policy.decision`. The user's answer to an approval
   request is a short check of its own.
@@ -209,11 +219,24 @@ means that nothing was checked, for example because policies are off.
 (`observe`, `inject`, `block`, `note`, `followup`, `answer` or `rewrite`). A hook method that is not implemented gives no
 span. A hook that fails is an error without an outcome, and the agent goes on.
 
+**Input and output.** The conventions have no field for the input and output of these steps. So checks, reviews, hooks,
+`prepare_context`, `route` and `prepare_final_answer` have them in `input.value` and `output.value`, with
+`input.mime_type` and `output.mime_type`. These names are from OpenInference, which defines the values as strings: a list
+or an object is JSON text there, whatever `content_format` says. A callback of a library can write these names on the
+current span, so CUGA writes its own values again when the span ends. The policy that the model chose, although it does
+not apply, is only in `output.value`, as `candidate_policy`: an attribute such as `cuga.policy.name` would say that it
+applied. The internal state of a graph is never recorded: it would bury what matters. The [page for
+operators](../readme/opentelemetry.md#input-and-output-of-steps) lists the values.
+
 ### Pause and resume (part 4)
 
 A run can stop and wait for the user: for an approval, or for a tool that asks a question. The run that waits is
 `paused`. The run that continues after the answer is a **new trace**, unless the caller sends the same trace ID. Its
 `invoke_agent` span has a link to the one that asked, and the same conversation ID. The wait itself has no span.
+
+With content on, the tool call that waits has what it asks for as its result, and the next run has the user's reply as
+its input message. A reply that is not text is a part of the type `user_reply`, because the conventions have no type for
+it. The IDs and the client data that come with a reply are not recorded.
 
 **What is stored.** While a run waits, CUGA saves its trace ID, span ID and trace flags with the conversation: the key
 `paused_trace` in the field `service_scope` of the graph state. It holds no text of the user, and a request cannot set
@@ -316,8 +339,8 @@ When login is switched off, every request is accepted, and so are its IDs. Never
 
 ## Content and credentials
 
-Content is prompts, answers, tool data, code and its output, tool definitions, hook data, texts of reviews, and texts of
-errors. It is sent only with `capture_message_content = true`. The default is off.
+Content is prompts, answers, tool data, code and its output, tool definitions, the input and output of steps and hooks,
+texts of reviews, and texts of errors. It is sent only with `capture_message_content = true`. The default is off.
 
 **With content off,** CUGA's exporter also filters the spans of libraries:
 
@@ -343,6 +366,11 @@ developer adds to a model call. A warning at startup says so.
 Of a long conversation, the newest messages stay. `max_content_length` is a second, optional limit for each text. Tools
 that analyze traces usually need the full text, so its default is no limit.
 
+**Form.** With `content_format = "structured"`, messages and tool data are lists and objects, as the conventions
+require. With `"json"`, they are the same as JSON text under the same names, for tools that cannot show structured values.
+CUGA hides credentials first, then cuts long texts, then makes the JSON text, so the text is always valid JSON. This
+happens when the value is recorded, so it also works with the provider of an application.
+
 **Not filtered:** metrics, and everything that goes through a tracer provider that the application or a library set
 before CUGA. CUGA still hides credentials in its own spans there.
 
@@ -357,6 +385,7 @@ service_name = "cuga"            # wins over OTEL_SERVICE_NAME, when CUGA create
 metrics = true
 capture_message_content = false  # content, and the ID of the user
 max_content_length = 0           # 0 = no limit from this setting; 1 to 255 are raised to 256
+content_format = "structured"    # or "json": messages and tool data as JSON text
 ```
 
 - Install the packages with `cuga[otel]`. Each setting also has its usual `DYNACONF_...` variable. A change needs a
@@ -410,6 +439,8 @@ The Python API gets no new parameter.
 | Every tool service and outside agent gets the trace ID | One trace shows both sides, and CUGA cannot know who owns a service | Only services of the own organization |
 | CUGA's conversation ID is not sent to outside agents | The [A2A specification](https://a2a-protocol.org/latest/specification/#341-context-identifier-semantics) advises against an ID that the client made up | Sending it as `contextId` |
 | A refused request has a trace of its own | A sender without a valid login cannot write into the traces of others | Continuing the sender's trace |
+| Structured messages and tool data by default, JSON text as an option | The conventions require structured values, but not every tool can show them | JSON text only; both at the same time |
+| `input.value` and `output.value` for steps | The conventions have no names for these, and common tools read these ones | Names of our own, such as `cuga.hook.input` |
 | `user.id` only with content on | It is personal data | Recording it like the session ID |
 | Own names start with `cuga.` | OpenTelemetry reserves `gen_ai.*` | New `gen_ai.*` names |
 | Names are constants in one module, tested against the pinned release | The names in the official Python package can change in any release | Importing them from the private `_incubating` module |

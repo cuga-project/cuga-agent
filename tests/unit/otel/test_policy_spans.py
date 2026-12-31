@@ -195,6 +195,75 @@ async def main():
     )
 
 
+@pytest.mark.parametrize("capture", [False, True])
+def test_why_a_policy_matched_or_did_not(run_checks, capture):
+    # The confidence is a number, and always recorded. The reasoning can hold text of the user: only with content on.
+    run_checks(
+        f"capture = {capture}"
+        + """
+REASON = "TEXT-REASON the user wrote password=hunter22"
+chosen = {}
+
+def why(attributes):
+    return attributes.get("cuga.policy.name"), attributes.get("cuga.policy.confidence")
+
+def found():
+    # The checks of the question: (name, confidence) of each decision, and the output.
+    (check,) = [s for s in recorded() if s.name == "policy_check" and s.attributes["cuga.policy.stage"] == "input"]
+    assert "hunter22" not in text() and (capture or "TEXT" not in text()), text()
+    output = json.loads(check.attributes["output.value"]) if capture else None
+    assert capture or "output.value" not in check.attributes
+    return [why(check.attributes), *(why(event.attributes) for event in check.events)], output
+
+async def main():
+    def get_chain(prompt, llm, schema=None, **options):
+        from langchain_core.runnables import RunnableLambda
+        async def choose(inputs):
+            return PolicyConflictResolution(reasoning=REASON, **chosen)
+        return RunnableLambda(choose)
+    BaseAgent.get_chain = staticmethod(get_chain)
+
+    async def ask(policies, **answer):
+        chosen.clear()
+        chosen.update(answer)
+        memory.clear()
+        asked = agent("x")
+        await policies(asked.policies)
+        await asked.invoke("help", thread_id=str(answer))
+        return found()
+
+    async def guard(policies):
+        await policies.add_intent_guard(name="No", intent_examples=["delete"], response="No.", policy_id="no")
+    decisions, output = await ask(guard, matched_policy_index=1, confidence=0.8)
+    assert decisions == [("No", 0.8)], decisions
+    if capture:
+        assert output["confidence"] == 0.8, output
+        assert "TEXT-REASON the user wrote password=***" in output["reasoning"], output
+
+    for answer, reasoning in (
+        ({"matched_policy_index": None, "confidence": 0.9}, "TEXT-REASON the user wrote password=***"),
+        ({"matched_policy_index": 1, "confidence": 0.1}, "Confidence 0.10 is below "),
+    ):
+        decisions, output = await ask(guard, **answer)
+        assert decisions == [(None, None)], decisions
+        if capture:
+            assert output["decision"] == "no_match" and "confidence" not in output, output
+            assert output["reasoning"].startswith(reasoning) and "TEXT-REASON" in output["reasoning"], output
+
+    async def steps(policies):
+        await policies.add_playbook(name="Steps", content="x", keywords=["help", "other"], policy_id="steps")
+        await policies.add_tool_guide(name="Guide", content="x", target_tools=["lookup"], policy_id="guide")
+    # The guard is still there: the policies of all agents of a process are in one store.
+    decisions, output = await ask(steps, matched_policy_index=None, confidence=0.9)
+    assert decisions == [("Steps", 0.5), ("Guide", 1.0)], decisions
+    if capture:
+        assert (output["confidence"], output["further_decisions"][0]["confidence"]) == (0.5, 1.0), output
+        assert "Steps" in output["reasoning"] and output["further_decisions"][0]["reasoning"], output
+""",
+        capture=capture,
+    )
+
+
 def test_an_output_formatter_and_its_model_call(run_checks):
     run_checks(
         """
@@ -331,6 +400,7 @@ async def main():
     await guided.policies.add_playbook(name="Steps", content="x", keywords=["help"])
     await guided.invoke("help", thread_id="t")
     assert checks() == [("playbook", "Steps", "input", "matched"), OUTPUT], checks()
+    assert decided().attributes["cuga.policy.confidence"] == 1.0
 """
     )
 
@@ -404,7 +474,9 @@ async def main():
         assert "execute_tool send" not in tree() and "hunter22" not in text(), text()
         if capture:
             assert "Send to TEXT-TO with api_key=***" in one("invoke_agent CugaAgent").to_json()
-            assert not [s.name for s in recorded() if s.name == "policy_check" and "TEXT" in s.to_json()]
+            # The check that asks has the same message.
+            (asked,) = [s for s in recorded() if s.attributes.get("cuga.outcome") == "approval_required"]
+            assert "Send to TEXT-TO with api_key=***" in json.loads(asked.attributes["output.value"])["message"]
         else:
             assert "TEXT" not in text(), text()
         assert {found[:2] for found in outcomes().values()} == {("paused", "UNSET")}
@@ -460,6 +532,8 @@ def places(as_text=str):
     found = set()
     for span in recorded():
         for name, value in json.loads(span.to_json())["attributes"].items():
+            if name == "output.value":  # JSON text
+                value = json.loads(value) if span.attributes["output.mime_type"] == "application/json" else value
             if as_text(RECORDED) in "".join(strings(value)):
                 found.add((span.name.split(" ")[-1], name))
     memory.clear()
@@ -471,17 +545,18 @@ def strings(value):
     return [str(value)]
 
 async def main():
+    asked = ("policy_check", "output.value")
     output, called, result = "gen_ai.output.messages", "gen_ai.input.messages", "gen_ai.tool.call.result"
     asks = await asking()
     for confirmed in (True, False):
         asks._model.turn = None
         assert SEEN in (await asks.invoke("x", thread_id=str(confirmed))).answer
-        assert (found := places()) == ({("CugaAgent", output)} if capture else set()), found
+        assert (found := places()) == ({("CugaAgent", output), asked} if capture else set()), found
         await asks.invoke(None, thread_id=str(confirmed), action_response=user_says(confirmed))
         assert not (found := places()), found
     async for _ in (await asking()).stream("x", thread_id="stream"):
         pass
-    assert not (found := places()), found  # a paused stream has no answer
+    assert (found := places()) == ({asked} if capture else set()), found  # a paused stream has no answer
 
     # The server sends it as JSON.
     from cuga.backend.cuga_graph.utils.agent_loop import StreamEvent
@@ -505,7 +580,7 @@ async def main():
     ):
         model = Model(answers=[f"```python\n{code}\n```", "TEXT-DONE"])
         await CugaSupervisor(agents={"crm": await asking()}, model=model, name="desk").invoke("x", thread_id=code)
-        found = places(as_text) if as_text is not str else places() - {("crm", output), ("delegate_to_crm", result)}
+        found = places(as_text) - {("crm", output), ("delegate_to_crm", result), asked}
         assert found == ({("execute_code", result), ("m", called)} if capture else set()), (code, found)
 """,
         capture=capture,

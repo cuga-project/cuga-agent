@@ -21,7 +21,7 @@ def traces(monkeypatch):
     events = []
 
     @asynccontextmanager
-    async def run_trace(name, message, thread_id, config, *, default_callbacks=None):
+    async def run_trace(name, message, thread_id, config, *, default_callbacks=None, reply=None):
         token = _CURRENT.set(thread_id)
         events.append((thread_id, "start"))
 

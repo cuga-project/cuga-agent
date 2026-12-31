@@ -3265,7 +3265,12 @@ class CugaAgent:
             config = self._trace_run_config(config)
             thread_id = self._trace_thread_id(message, thread_id, action_response, config)
             async with run_trace(
-                "cuga.invoke", message, thread_id, config, default_callbacks=getattr(self, "_callbacks", None)
+                "cuga.invoke",
+                message,
+                thread_id,
+                config,
+                default_callbacks=getattr(self, "_callbacks", None),
+                reply=resume or action_response,
             ) as trace:
                 await trace.agent_run.identify(None, self._stored_agent)
                 result = await self._invoke_untraced(
@@ -3931,6 +3936,7 @@ class CugaAgent:
                     thread_id,
                     config,
                     default_callbacks=getattr(self, "_callbacks", None),
+                    reply=resume or action_response,
                 ) as trace:
                     traces.append(trace)
                     last = None
@@ -4672,7 +4678,9 @@ class CugaSupervisor:
         from cuga.backend.observability.langfuse_sdk import run_trace
 
         trace_config: Dict[str, Any] = {"callbacks": list(self._callbacks or [])}
-        async with run_trace("cuga.supervisor", message, thread_id, trace_config) as trace:
+        async with run_trace(
+            "cuga.supervisor", message, thread_id, trace_config, reply=action_response
+        ) as trace:
             await trace.agent_run.identify(self._given_name, self._stored_agent, user_id)
             result = await self._invoke_untraced(
                 message,
