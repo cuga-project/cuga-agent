@@ -1584,6 +1584,12 @@ async def _app_lifespan(app: FastAPI):
         )
     except Exception:
         logger.exception("close_graph_owners failed during shutdown (non-fatal)")
+    try:
+        from cuga.backend.cuga_graph.entry_graph import close_hosted_environments
+
+        await close_hosted_environments()  # the applications the graphs operate are the process's
+    except Exception:
+        logger.exception("close_hosted_environments failed during shutdown (non-fatal)")
     app_state.agent_graphs_cache.clear()
     snapshot = getattr(app_state.agent, "_runtime_policy_snapshot", None)
     if snapshot is not None:
@@ -2435,6 +2441,7 @@ async def event_stream(
         upload_context=_upload_ctx,
         special_instructions=getattr(run_agent, "special_instructions", None),
         child_checkpoint_recorder=child_recorder,
+        run_configurable=getattr(run_agent, "run_configurable", None),
     )
     logger.debug(f"Resume: {resume.model_dump_json() if resume else ''}")
 
@@ -3738,6 +3745,53 @@ async def stop(request: Request, current_user: Optional[UserInfo] = Depends(requ
         except Exception as e:
             logger.warning(f"Failed to clear spawn caches on stop for {thread_id}: {e}")
         return {"status": "success", "message": f"Stop request received for thread_id: {thread_id}"}
+
+
+async def _screens_of(request: Request, thread_id: Optional[str], current_user: Optional[UserInfo]):
+    """What hosts the applications the agent operates, and the conversation as its runs carry it. (None,
+    None) when this server operates no application, or when the caller may not read the conversation."""
+    import sys
+
+    hosting = sys.modules.get("cuga.backend.computer_use.hosting")  # imported once a graph operates one
+    tid = _workspace_thread_id(request, thread_id)
+    if hosting is None or not tid:
+        return None, None
+    user_id = _workspace_user_id(current_user)
+    owner_agent = await _assert_thread_access(tid, user_id, _runtime_agent_id(request), create=False)
+    if owner_agent is None:
+        return None, None
+    return hosting, _checkpoint_thread_id(
+        tid, user_id, owner_agent or _runtime_agent_id(request) or "cuga-default"
+    )
+
+
+@app.get("/api/computer-use/screens")
+async def computer_use_screens(
+    request: Request,
+    thread_id: Optional[str] = None,
+    current_user: Optional[UserInfo] = Depends(require_chat_access),
+):
+    """The applications whose screen the agent has open in a conversation, which the chat page may show."""
+    hosting, conversation = await _screens_of(request, thread_id, current_user)
+    return {"screens": hosting.screens(conversation) if hosting is not None else []}
+
+
+@app.get("/api/computer-use/screens/{environment}")
+async def computer_use_screen(
+    request: Request,
+    environment: str,
+    thread_id: Optional[str] = None,
+    current_user: Optional[UserInfo] = Depends(require_chat_access),
+):
+    """An application's screen in a conversation as it changes: JPEG pictures one after another, which an
+    img element shows as they come. It ends when the session ends. Watching changes nothing in it."""
+    hosting, conversation = await _screens_of(request, thread_id, current_user)
+    pictures = hosting.pictures(conversation, environment) if hosting is not None else None
+    if pictures is None:
+        raise HTTPException(status_code=404, detail="No screen to show")
+    return StreamingResponse(
+        hosting.stream(pictures), media_type=hosting.STREAM_TYPE, headers={"Cache-Control": "no-store"}
+    )
 
 
 @app.post("/reset")

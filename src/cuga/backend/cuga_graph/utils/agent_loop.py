@@ -38,19 +38,45 @@ def _native_tool_calls(messages: Any) -> list:
     return list(calls or [])
 
 
-def _tool_results_step_output(messages: Any) -> str:
-    """Render the trailing run of tool results (one per native call) as execution output.
+def _tool_results_of_step(messages: Any) -> list:
+    """``(tool name, content)`` of the trailing run of tool results (one per native call), in order.
 
     Empty when the step did not end on tool results, e.g. a CodeAct block."""
-    lines: list = []
+    results: list = []
     for msg in reversed(messages or []):
         role = msg.get("type") if isinstance(msg, dict) else getattr(msg, "type", None)
         if role != "tool":
             break
         name = (msg.get("name") if isinstance(msg, dict) else getattr(msg, "name", None)) or "tool"
         content = msg.get("content", "") if isinstance(msg, dict) else getattr(msg, "content", "")
-        lines.append(f"{name}: {content}")
-    return "\n".join(reversed(lines))
+        results.append((name, content))
+    return list(reversed(results))
+
+
+def _tool_results_step_output(messages: Any) -> str:
+    """Render the trailing run of tool results (one per native call) as execution output.
+
+    Empty when the step did not end on tool results, e.g. a CodeAct block."""
+    return "\n".join(f"{name}: {content}" for name, content in _tool_results_of_step(messages))
+
+
+# The key under which a run carries the tools that act on an environment through its screen, as
+# ``{tool name: (environment, action)}``. A step whose tools all act on one environment names the
+# environment and each action in its event, so the chat page can show the step as that environment's.
+ENVIRONMENT_TOOLS = "cuga_environment_tools"
+
+
+def _on_one_environment(named: list, environment_tools: Any) -> dict:
+    """``{"environment": ..., "actions": [...]}`` when every ``(tool name, details)`` of a step is a tool of
+    one environment, each action with its details. Empty otherwise."""
+    known = environment_tools if isinstance(environment_tools, dict) else {}
+    found = [known.get(name) for name, _ in named]
+    if not found or None in found or len({environment for environment, _ in found}) != 1:
+        return {}
+    return {
+        "environment": found[0][0],
+        "actions": [{"action": action, **details} for (_, action), (_, details) in zip(found, named)],
+    }
 
 
 class OutputFormat(str, Enum):
@@ -359,6 +385,7 @@ class AgentLoop:
         knowledge_user_id: Optional[str] = None,
         checkpoint_thread_id: Optional[str] = None,
         child_checkpoint_recorder: Optional[Callable[[str], Awaitable[None]]] = None,
+        run_configurable: Optional[dict[str, Any]] = None,
     ):
         self.env_pointer = env_pointer
         self.thread_id = thread_id
@@ -380,6 +407,9 @@ class AgentLoop:
         self.agent_id = agent_id
         self.knowledge_user_id = knowledge_user_id
         self.child_checkpoint_recorder = child_checkpoint_recorder
+        # What the graph says every run of it carries, such as the hooks and the way of calling tools of
+        # the environments it operates. A key that this loop sets from the request is never replaced.
+        self.run_configurable = dict(run_configurable or {})
 
     async def stream_event(self, event: StreamEvent) -> Generator[str, None, None]:
         yield event.format()
@@ -432,6 +462,14 @@ class AgentLoop:
                             "steps_summary": [],
                             "summary": "Tool calls issued, preparing to execute",
                             "variables": state_data.get("variables_storage", {}),
+                            **_on_one_environment(
+                                [
+                                    (c.get("name"), {"args": c.get("args") or {}})
+                                    for c in native_calls
+                                    if isinstance(c, dict)
+                                ],
+                                self.run_configurable.get(ENVIRONMENT_TOOLS),
+                            ),
                         }
                         return StreamEvent(name="CodeAgent", data=json.dumps(output))
                     elif "script" in state_data and state_data["script"] and state_data["script"].strip():
@@ -493,7 +531,8 @@ class AgentLoop:
                         return StreamEvent(name="CodeAgent", data=json.dumps(output))
                     # Function-calling turn through the sandbox: the step appended one
                     # ToolMessage per native call instead of an "Execution output:" message.
-                    tool_output = _tool_results_step_output(subgraph_messages or [])
+                    results = _tool_results_of_step(subgraph_messages or [])
+                    tool_output = "\n".join(f"{name}: {content}" for name, content in results)
                     if tool_output.strip():
                         output = {
                             "code": "",
@@ -501,6 +540,10 @@ class AgentLoop:
                             "steps_summary": [],
                             "summary": "Tool calls completed",
                             "variables": state_data.get("variables_storage", {}),
+                            **_on_one_environment(
+                                [(name, {"said": content}) for name, content in results],
+                                self.run_configurable.get(ENVIRONMENT_TOOLS),
+                            ),
                         }
                         return StreamEvent(name="CodeAgent", data=json.dumps(output))
                     # Skip empty sandbox events
@@ -630,13 +673,21 @@ class AgentLoop:
                 config["configurable"]["session_knowledge"] = self.knowledge_context["session_knowledge"]
         if self.upload_context:
             config["configurable"]["upload_context"] = self.upload_context
+        for key, value in self.run_configurable.items():
+            config["configurable"].setdefault(key, value)
 
-        return self.graph.astream(
+        stream = self.graph.astream(
             state if state else Command(resume=resume.model_dump()) if not both_none else None,
             config=config,
             stream_mode="updates",
             subgraphs=True,
         )
+        hooks = config["configurable"].get("cuga_hooks")
+        if hooks:
+            # The hooks get a run of their own, as the SDK gives one to invoke() and stream(): a tool then
+            # reads the conversation of its own request, and not of one that is under way next to it.
+            return hooks.run_stream(stream, self.checkpoint_thread_id)
+        return stream
 
     def get_langfuse_trace_id(self) -> Optional[str]:
         """Get the current Langfuse trace ID if available."""

@@ -1,6 +1,7 @@
 """Runtime ownership contracts using signed JWTs, SQLite, and a real LangGraph."""
 
 import asyncio
+import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -116,6 +117,28 @@ async def runtime(monkeypatch, request):
     drop = Mock()
     monkeypatch.setattr(agent_spawn, "clear_runtime_caches", clear)
     monkeypatch.setattr(sources, "drop_ledger", drop)
+    # The applications this server operates: one, "desk", with a screen open in every conversation.
+    from cuga.backend.computer_use import hosting
+
+    screens_asked = []
+
+    async def pictures_of(conversation):
+        yield b"\xff\xd8 the first picture of " + conversation.encode()
+        yield b"\xff\xd8 the second picture"
+
+    monkeypatch.setitem(
+        sys.modules,
+        "cuga.backend.computer_use.hosting",
+        SimpleNamespace(
+            screens=lambda conversation: screens_asked.append(conversation) or ["desk"],
+            pictures=lambda conversation, environment: (
+                screens_asked.append((conversation, environment))
+                or (pictures_of(conversation) if environment == "desk" else None)
+            ),
+            stream=hosting.stream,
+            STREAM_TYPE=hosting.STREAM_TYPE,
+        ),
+    )
     app = FastAPI()
     # Real auth dependency and JWT signature validation; only JWKS network lookup is stubbed.
     for path, handler, method in [
@@ -123,6 +146,8 @@ async def runtime(monkeypatch, request):
         ("/api/agent/state", main.get_agent_state, "GET"),
         ("/stop", main.stop, "POST"),
         ("/reset", main.reset_agent_state, "POST"),
+        ("/api/computer-use/screens", main.computer_use_screens, "GET"),
+        ("/api/computer-use/screens/{environment}", main.computer_use_screen, "GET"),
     ]:
         app.add_api_route(path, handler, methods=[method])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -142,6 +167,7 @@ async def runtime(monkeypatch, request):
             app=app,
             clear=clear,
             drop=drop,
+            screens_asked=screens_asked,
         )
 
 
@@ -153,6 +179,9 @@ async def runtime(monkeypatch, request):
         ("/api/agent/state", "GET", None),
         ("/stop", "POST", {}),
         ("/reset", "POST", {}),
+        ("/api/computer-use/screens", "GET", None),
+        ("/api/computer-use/screens/desk", "GET", None),
+        ("/api/computer-use/screens/desk?thread_id=owned", "GET", None),
     ],
 )
 async def test_authenticated_foreign_runtime_access_is_denied(runtime, path, method, body):
@@ -167,8 +196,70 @@ async def test_authenticated_foreign_runtime_access_is_denied(runtime, path, met
     assert "USER_A_PRIVATE" not in response.text
     assert event.is_set() == before
     assert not runtime.seen
+    assert not runtime.screens_asked, "nobody else is shown the screen, or told whether there is one"
     runtime.clear.assert_not_called()
     runtime.drop.assert_not_called()
+
+
+@pytest.mark.parametrize("agent", ["cuga-default", "sales"])
+async def test_the_owner_watches_the_screen_of_the_conversation_as_its_runs_carry_it(runtime, agent):
+    await runtime.conversation(agent=agent)
+    await runtime.db.claim_thread("owned", "user-a", agent)  # the first run binds the agent
+    runs_carry = runtime.main._checkpoint_thread_id("owned", "user-a", agent)
+
+    listed = await runtime.client.get("/api/computer-use/screens", headers=runtime.headers(agent=agent))
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {"screens": ["desk"]}
+    assert runtime.screens_asked == [runs_carry]
+    # An img element sends no headers of its own: the conversation is named in the address.
+    watched = await runtime.client.get(
+        "/api/computer-use/screens/desk?thread_id=owned", headers=runtime.headers(thread=None)
+    )
+    assert watched.status_code == 200, watched.text
+    assert watched.headers["content-type"] == "multipart/x-mixed-replace; boundary=picture"
+    parts = watched.content.split(b"--picture")
+    assert parts[0] == b"" and parts[-1] == b"--\r\n", "the stream begins with a part and ends as it should"
+    heads_and_pictures = [part.split(b"\r\n\r\n", 1) for part in parts[1:-1]]
+    assert all(head == b"\r\nContent-Type: image/jpeg" for head, _ in heads_and_pictures)
+    assert [picture.removesuffix(b"\r\n") for _, picture in heads_and_pictures] == [
+        b"\xff\xd8 the first picture of " + runs_carry.encode(),
+        b"\xff\xd8 the second picture",
+        b"",  # the head of the next picture goes with each one: a browser shows a picture when it comes
+    ]
+    assert runtime.screens_asked[-1] == (runs_carry, "desk")
+    other = await runtime.client.get(
+        "/api/computer-use/screens/another?thread_id=owned", headers=runtime.headers(thread=None)
+    )
+    assert other.status_code == 404
+
+
+async def test_a_conversation_nobody_started_has_no_screen_to_watch(runtime):
+    listed = await runtime.client.get("/api/computer-use/screens", headers=runtime.headers(thread="unknown"))
+    watched = await runtime.client.get(
+        "/api/computer-use/screens/desk?thread_id=unknown", headers=runtime.headers(thread=None)
+    )
+
+    assert listed.json() == {"screens": []}
+    assert watched.status_code == 404
+    assert not runtime.screens_asked
+
+
+async def test_a_server_that_operates_no_application_shows_no_screen_and_loads_nothing_for_it(
+    runtime, monkeypatch
+):
+    monkeypatch.delitem(sys.modules, "cuga.backend.computer_use.hosting")
+    await runtime.conversation()
+    await runtime.db.claim_thread("owned", "user-a", "cuga-default")
+
+    listed = await runtime.client.get("/api/computer-use/screens", headers=runtime.headers())
+    watched = await runtime.client.get(
+        "/api/computer-use/screens/desk?thread_id=owned", headers=runtime.headers(thread=None)
+    )
+
+    assert listed.json() == {"screens": []}
+    assert watched.status_code == 404
+    assert "cuga.backend.computer_use.hosting" not in sys.modules
 
 
 async def test_owner_followup_state_and_controls_use_bound_agent(runtime):

@@ -39,3 +39,7 @@ memory/results/*.html
 memory/findings.md
 memory/*.bin
 memory/memray-*.html
+
+# step-loop measurements
+step_loop/results/*.json
+!step_loop/results/.gitkeep

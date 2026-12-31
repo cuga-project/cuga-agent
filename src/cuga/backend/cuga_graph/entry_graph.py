@@ -1,3 +1,4 @@
+import sys
 from typing import TYPE_CHECKING, Optional
 
 from langgraph.checkpoint.memory import MemorySaver
@@ -61,6 +62,7 @@ class CugaEntryGraph:
         supervisor_plan_approval: bool = False,
         supervisor_interactive: bool = True,
         supervisor_id: Optional[str] = None,
+        environments: Optional[list] = None,
     ):
         self.final_answer_agent = FinalAnswerNode(FinalAnswerAgent.create())
         self.followup = SuggestHumanActions()
@@ -96,7 +98,25 @@ class CugaEntryGraph:
         self.supervisor_id = supervisor_id
         self.supervisor_interactive = supervisor_interactive
         self._pending_acp_registry = None
+        # Applications that the graph's agent operates through their screens (computer use): adapters, or
+        # the folders that describe them. None: the ones named in the settings, which name none by default.
+        self.environments: Optional[list] = environments
+        self._hosted_environments = None
+        # What every run of this graph carries in its configuration. The server's loop adds it.
+        self.run_configurable: dict = {}
         self.graph = None
+
+    @property
+    def special_instructions(self) -> Optional[str]:
+        """The graph's own instructions, and those of the environments it operates. The manage pages set the
+        graph's own in place, without building it again: the environments' are kept apart from them."""
+        own = self._own_special_instructions
+        hosted = getattr(self, "_hosted_environments", None)
+        return hosted.with_instructions(own) if hosted is not None else own
+
+    @special_instructions.setter
+    def special_instructions(self, value: Optional[str]) -> None:
+        self._own_special_instructions = value
 
     def _supervisor_is_enabled(self) -> bool:
         supervisor_enabled = getattr(self, "supervisor_enabled", None)
@@ -208,6 +228,8 @@ class CugaEntryGraph:
         )
         self.tool_provider = tool_provider
         await tool_provider.initialize()
+        # The environments' tools are added for the tool loop only: self.tool_provider stays the server's own.
+        tool_provider = await self._with_environments(tool_provider)
 
         apps = await tool_provider.get_apps()
         apps_list = [app.name for app in apps] if apps else None
@@ -268,6 +290,37 @@ class CugaEntryGraph:
 
             graph.add_node(self.cuga_supervisor.name, _cuga_supervisor_stub)
 
+    async def _with_environments(self, tool_provider):
+        """``tool_provider`` with the tools of the environments this graph operates, or as it is when
+        there are none. The first build makes the environments ready; a later build keeps their sessions."""
+        named = self.environments
+        if named is None:
+            named = list(getattr(getattr(settings, "computer_use", None), "environments", None) or [])
+        if not named:
+            return tool_provider
+        if self._supervisor_is_enabled():
+            logger.warning(
+                "Computer use: the environments {} are not operated, because this graph hands its tasks to a "
+                "supervisor's agents. Give an environment to one of them: CugaAgent(environments=[...]).",
+                [getattr(one, "name", one) for one in named],
+            )
+            return tool_provider
+        if getattr(settings.advanced_features, "mode", "api") == "web":
+            logger.warning(
+                "Computer use: the environments {} are not operated, because advanced_features.mode is 'web' "
+                "and every task goes to the existing browser path, which asks nobody before a change. Set the "
+                "mode to 'api' to operate them.",
+                [getattr(one, "name", one) for one in named],
+            )
+            return tool_provider
+        # Imported here, so that a server that operates no environment loads nothing of it.
+        from cuga.backend.computer_use.hosting import host
+
+        # The process's: a graph that replaces this one gets the same, with what waits in them.
+        hosted = self._hosted_environments = await host(named, policy_system=self.policy_system)
+        self.run_configurable = hosted.run_configurable_for(self.policy_system)
+        return hosted.on_top_of(tool_provider)
+
     async def _load_supervisor_agents(self, llm_manager, model_config):
         import os
 
@@ -321,6 +374,7 @@ class CugaEntryGraph:
         return agents, supervisor_special_instructions
 
     async def aclose(self) -> None:
+        # The environments it operates are the process's: close_hosted_environments() closes them.
         if self._pending_acp_registry is not None:
             await self._pending_acp_registry.aclose()
 
@@ -342,3 +396,11 @@ class CugaEntryGraph:
 
 # Backwards-compatible alias while callers migrate.
 DynamicAgentGraph = CugaEntryGraph
+
+
+async def close_hosted_environments() -> None:
+    """Close the applications that the graphs of this process operate, and their sessions: at shutdown.
+    Nothing to do, and nothing of computer use is loaded, when the process operates none."""
+    hosting = sys.modules.get("cuga.backend.computer_use.hosting")
+    if hosting is not None:
+        await hosting.close_all()

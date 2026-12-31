@@ -75,6 +75,33 @@ jobs:
           uv run pytest src/system_tests/load/load_test_with_mocked_llm.py -m load --load-test-users 5
           uv run pytest tests/e2e/otel -m otel_collector --maxfail=3
 
+  # The job `browser` of tests.yml. It is a job of its own here as well, because it needs another image
+  # than the unit tests: the Playwright that CUGA pins has no Chromium for ubuntu-latest (Ubuntu 26.04).
+  browser:
+    name: Browser (computer use, fork, external-testing)
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: external-testing
+    steps:
+      - name: Checkout fork head
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --all-extras --dev --frozen
+      - name: Install Chromium for Playwright
+        run: uv run playwright install --with-deps chromium
+      # Without a browser these tests skip. Here a missing browser has to fail instead.
+      - name: Run tests/browser
+        run: uv run pytest tests/browser -q
+        env:
+          CUGA_REQUIRE_BROWSER: "1"
+
   smoke-pip-isolated:
     name: Wheel install + demo_crm OpenAPI (fork, external-testing)
     if: github.event.pull_request.head.repo.full_name != github.repository

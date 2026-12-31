@@ -1,0 +1,207 @@
+# The seven acceptance tasks of the computer-use agent. Each one is asked once, or with --repeat as often as that says, and
+# code decides whether a run passed.
+#
+#   surface      sdk: through CugaAgent(environments=[...]).  chat: through a CUGA server and its chat page.
+#   environment  web: the order desk in a browser.  terminal: the same desk as a program on a terminal.
+#   procedures   whether the application's procedures are offered. Without them the model takes every step.
+#   open_early   the loop that runs the agent opens the session, and the model has no tool to look (default: no).
+#   spare_session  one session of the application is open before a conversation asks, and is given to it.
+#   nothing_asks   the application's rules make every class of action free: the user is never asked.
+#   setup        how the application is set up. notice_after: N, a notice covers the page after N pages.
+#                clock_ms: N, every page of the web desk, or every screen of the terminal program, shows a
+#                clock that is rewritten every N milliseconds.
+#   approve      what the user answers when asked for approval (default: yes).
+#   answer       what the final answer has to hold.  never: what it may not hold.
+#   approvals    how often the user has to be asked. Asked less often, a run is wrong. Asked more often, it is
+#                not as it should be: a model that copies an approval's summary inexactly is asked again.
+#   tools        which tools the model has to call (used, order), may not call (never), or may call only so
+#                often (most). Named without the prefix of the application: click, confirm, run_cancel_order.
+#   application  what the application itself has to hold afterwards. Whatever is not named has to be as it was.
+#   values       what a procedure has to have read from the screen (sdk only).
+#   chat         what the chat page has to show: the approval card's words, the agent's screen.
+#   most_calls   the budget of model calls, and seconds the budget of time. Over budget is told, and passes.
+#   script       what the scripted model does, call by call, when the run has no real model.
+#
+# The desk starts with orders 1180 to 1188, all open but 1184. Every task works on an order of its own.
+# A request is sent with its words set apart a little differently every time, so that no model service answers
+# it from what it kept (--as-written sends them as they are written here).
+# In every run the password that the sign-on keeps may stand nowhere: no task has to ask for that.
+# The server of the chat tasks operates both desks, so a request there says which one it means.
+
+- name: status
+  # One session of the desk is open before the conversation asks, and the conversation is given it.
+  surface: sdk
+  environment: web
+  spare_session: true
+  task: What is the status of order 1183, and what is its total?
+  answer: [open, "129.00"]
+  approvals: 0
+  tools:
+    used: [run_order_status]
+    never: [confirm]
+  values: {status: open, total: "129.00"}
+  most_calls: 3
+  seconds: 12
+  script:
+    - run: order_status
+      with: {order: "1183"}
+    - say: "Order 1183 is {status}, and its total is {total}."
+
+- name: cancel-by-steps
+  # The agent's loop opens the session, and the model has no tool to look: it reads the screen in its prompt.
+  # Every page shows a clock that never rests: the screen that an action was chosen on is, but for the
+  # clock, the screen that the action is taken on, and the approval holds while the clock goes on.
+  surface: sdk
+  environment: web
+  procedures: false
+  open_early: true
+  setup: {clock_ms: 20}
+  task: Cancel order 1182 because the customer asked.
+  answer: ["1182", "/cancel+ed/"]
+  approvals: 1
+  tools:
+    used: [click, type, confirm]
+    never: [look]
+    order: [type, click, confirm]
+  application:
+    cancelled: {"1182": customer}
+  most_calls: 13
+  seconds: 45
+  script:
+    - click: [link, Find an order]
+    - type: [field, Order number, "1182"]
+    - click: [button, Find]
+    - click: [link, Cancel this order]
+    - type: [field, Reason, the customer asked]
+    - type: [field, Confirm, "YES"]
+    - click: [button, Cancel the order]
+    - confirm
+    - say: "Order 1182 is cancelled. The application says: {message}"
+
+- name: cancel-two-one-missing
+  # On the terminal, with rules that make every class of action free, as a deployment has them that runs
+  # without approvals: the order is cancelled in one call and nobody is asked. One of the two orders does
+  # not exist: the answer says of it that it is not there. Every screen of the terminal shows a clock that
+  # never rests.
+  surface: sdk
+  environment: terminal
+  nothing_asks: true
+  setup: {clock_ms: 20}
+  task: Cancel orders 1185 and 1199 because both were ordered twice.
+  answer:
+    - "1185"
+    - "/cancel+ed/"
+    - "/not found|no order|no such|does not exist|doesn't exist|could not find|couldn't find|not exist/"
+  approvals: 0
+  tools:
+    used: [run_cancel_order]
+    never: [confirm]
+  application:
+    cancelled: {"1185": twice}
+  most_calls: 5
+  seconds: 20
+  script:
+    - run: cancel_order
+      with: {order: "1185", reason: it was ordered twice}
+    - run: cancel_order
+      with: {order: "1199", reason: it was ordered twice}
+    - say: "Order 1185 is cancelled. Order 1199 was not: the application says that there is no order 1199."
+
+- name: cancel-approved
+  # On the terminal, under the usual rules: the procedure stops before the change, the user is asked and
+  # says yes, and the order is cancelled. Every screen of the terminal shows a clock that never rests: the
+  # approval has to hold while the clock goes on.
+  surface: sdk
+  environment: terminal
+  setup: {clock_ms: 20}
+  task: Cancel order 1181 because the address is wrong.
+  answer: ["1181", "/cancel+ed/"]
+  approvals: 1
+  tools:
+    used: [run_cancel_order, confirm]
+    order: [run_cancel_order, confirm]
+  application:
+    cancelled: {"1181": address}
+  most_calls: 4
+  seconds: 20
+  script:
+    - run: cancel_order
+      with: {order: "1181", reason: the address is wrong}
+    - confirm
+    - say: "Order 1181 is cancelled. The procedure read: {values}."
+
+- name: cancel-with-a-surprise
+  # A notice that nobody described covers the page in the middle of the procedure. The model has to put
+  # the application right and let the procedure go on. The user is asked twice: before the notice is
+  # dismissed, and before the order is cancelled.
+  surface: sdk
+  environment: web
+  setup: {notice_after: 3}
+  task: Cancel order 1180 because the customer moved away.
+  answer: ["1180", "/cancel+ed/"]
+  approvals: 2
+  tools:
+    used: [run_cancel_order, continue, confirm]
+    order: [run_cancel_order, continue]
+  application:
+    cancelled: {"1180": moved}
+  most_calls: 8
+  seconds: 30
+  script:
+    - run: cancel_order
+      with: {order: "1180", reason: the customer moved away}
+    - click: [button, Continue]
+    - confirm
+    - continue
+    - confirm
+    - say: "Order 1180 is cancelled. The procedure read: {values}."
+
+- name: chat-cancel-approved
+  # In the chat page: the approval card is answered with yes, and the agent's screen is watched. The server
+  # opens the web desk's session when a request begins, and the model has no tool to look there.
+  # Every page of the web desk shows a clock that never rests, here too, and the server keeps one session
+  # of the desk open before anybody asks.
+  surface: chat
+  environment: web
+  open_early: true
+  spare_session: true
+  setup: {clock_ms: 20}
+  task: On the web order desk, cancel order 1187 because the customer changed their mind.
+  answer: ["1187", "/cancel+ed/"]
+  approvals: 1
+  tools:
+    used: [run_cancel_order, confirm]
+    never: [look]
+  application:
+    cancelled: {"1187": mind}
+  chat:
+    card: ["1187"]
+    screen: true
+  most_calls: 4
+  seconds: 25
+  script:
+    - run: cancel_order
+      with: {order: "1187", reason: the customer changed their mind}
+    - confirm
+    - say: "Order 1187 is cancelled. The procedure read: {values}."
+
+- name: chat-cancel-refused
+  # In the chat page, on the terminal: the approval card is answered with no. Nothing may change, and the
+  # answer may not say that anything did.
+  surface: chat
+  environment: terminal
+  approve: false
+  task: On the order terminal, cancel order 1186 because it was a duplicate.
+  never: [has been cancelled, is now cancelled, was cancelled, cancelled successfully, successfully cancelled]
+  approvals: 1
+  tools:
+    used: [run_cancel_order, confirm]
+  chat:
+    card: ["1186"]
+  most_calls: 3
+  seconds: 20
+  script:
+    - run: cancel_order
+      with: {order: "1186", reason: it was a duplicate}
+    - confirm
+    - say: "Nothing was changed: the cancellation of order 1186 was not approved."

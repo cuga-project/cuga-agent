@@ -152,6 +152,7 @@ validators = [
     Validator("final_answer.instructions", default=""),
     Validator("final_answer.function", default=""),
     Validator("advanced_features.tracker_enabled", default=False),
+    Validator("computer_use.environments", default=[]),
     Validator("advanced_features.run_receipt", default=False),
     Validator("advanced_features.litellm_prompt_caching", default=False),
     Validator("advanced_features.local_sandbox", default=True),

@@ -298,6 +298,7 @@ Configure a model before running the example. Replace the sample tool with your 
 | Memory and guidance from previous runs | [Evolve integration](docs/readme/configuration-guide.md#optional-use-evolve-with-cuga) |
 | Agent-level and session-level knowledge | [Knowledge demo](docs/examples/knowledge_demo/README.md) |
 | MCP and OpenAPI integration | [Tool registry](src/cuga/backend/tools_env/registry/README.md) |
+| Applications with no API, operated through their screens (experimental) | [Computer use guide](docs/readme/computer-use.md) · [Example](docs/examples/computer_use/README.md) |
 | Expose CUGA to other agents | [CUGA as MCP](docs/examples/cuga_as_mcp/README.md) · [A2A example](docs/examples/a2a_two_cuga/README.md) · [ACP over stdio](docs/examples/acp_stdio/README.md) |
 | Event-driven automation | [Events service](events/deploy/README.md) — deployed as a separate service beside CUGA |
 | Low-code workflows | [Langflow example](docs/examples/langflow/) |
