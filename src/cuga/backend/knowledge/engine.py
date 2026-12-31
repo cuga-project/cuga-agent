@@ -204,6 +204,19 @@ def _iter_exception_messages(exc: BaseException) -> list[str]:
     return messages
 
 
+def _strip_nul(value: Any) -> Any:
+    """Return ``value`` with NUL removed from every string, recursing into dicts, lists and tuples."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {_strip_nul(k): _strip_nul(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_strip_nul(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_strip_nul(v) for v in value)
+    return value
+
+
 def _docling_not_installed_error(file_path: Path) -> ImportError:
     """Document parsing requires the optional docling stack, absent in the slim image."""
     return ImportError(
@@ -5635,6 +5648,13 @@ class KnowledgeEngine:
                 _forget_semchunk_counters()
 
         logger.info(f"Loaded {len(docs)} raw chunks from {file_path.name}")
+
+        # Postgres text and jsonb reject NUL, SQLite keeps it, and some PDFs
+        # yield it for glyphs the parser cannot map (#1270). Strip it here so
+        # both backends index the same chunks.
+        for doc in docs:
+            doc.page_content = _strip_nul(doc.page_content)
+            doc.metadata = _strip_nul(doc.metadata)
 
         # Post-process re-split (issue #387 follow-up). The old version of
         # this block fired whenever any chunk's CHAR length exceeded
