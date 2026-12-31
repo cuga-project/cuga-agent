@@ -27,11 +27,15 @@ EXPORTED = {
 }
 
 
+# From OpenInference: the conventions have no names for the input and the output of these steps.
+OPENINFERENCE = {"input.value", "input.mime_type", "output.value", "output.mime_type"}
+
+
 def test_every_name_is_in_the_pinned_release():
     assert semconv.GENAI_SEMCONV_VERSION == RELEASE["version"]
     names = {k: v for k, v in vars(semconv).items() if k.isupper() and k != "GENAI_SEMCONV_VERSION"}
     known = {*RELEASE["attributes"], *RELEASE["metrics"], *RELEASE["events"]}
-    unknown = {k: v for k, v in names.items() if v not in known and not v.startswith("cuga.")}
+    unknown = {k: v for k, v in names.items() if v not in known | OPENINFERENCE and not v.startswith("cuga.")}
     assert names and not unknown, unknown
 
 

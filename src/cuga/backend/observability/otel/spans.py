@@ -30,9 +30,10 @@ from opentelemetry import context as otel_context
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
 from cuga.backend.observability.otel import bootstrap, semconv
+from cuga.backend.observability.otel.export import is_own_name
 from cuga.backend.observability.otel.facade import get_meter, get_tracer
 from cuga.backend.observability.otel.hooks import NO_AGENT_RUN, Cancelled
-from cuga.backend.observability.otel.redaction import TextCache, clean, clean_newest
+from cuga.backend.observability.otel.redaction import JsonText, TextCache, clean, clean_newest, json_text
 
 # From the core conventions, which semconv.py does not pin.
 ERROR_TYPE = "error.type"
@@ -59,9 +60,26 @@ FAILED = "failed"  # this one and the next are errors, the others are not
 STEP_LIMIT = "step_limit"
 DECIDED = "decided"  # not an outcome: the span of a policy check has its first decision
 _CHECK = "policy_check"  # the span, the step and its operation
+# The type of a policy -> where its metadata has the text that it adds, and what the output of the check calls it.
+_POLICY_TEXTS = {
+    "playbook": ("playbook_guidance", "guidance"),
+    "tool_guide": ("guide_content", "guidance"),
+    "tool_restriction": ("restriction_message", "message"),
+    "context_injection": ("injected_context", "context"),
+    "output_formatter": ("formatted_response", "answer"),
+}
 NO_MATCH = "no_match"  # a policy check that worked, and no policy applied
+REASONING = "reasoning"  # not an outcome: why no policy applied
+CANDIDATE = "candidate_policy"  # not an outcome: the policy that the model chose, and that did not apply
+# What the user answered, in an ActionResponse or an InteractionResume. The rest of them is CUGA's own.
+_REPLY = ("confirmed", "button_clicked", "selected_values", "status", "result", "reason")
+# What a tool that pauses asks for, in the request of its exception.
+_REQUEST = ("kind", "title", "description", "data", "locations")
+ALLOWED = "allowed"  # not an outcome: the decision of a hook that can block, and did not
+_CAN_BLOCK = ("after_plan", "before_tool_call")  # hooks
 _CONTINUE = {False: "finalize", True: "continue"}
 _PASSED = ("ok", "finalize")  # a review that asks no model and says this has nothing to show
+TOOLS = "tools"  # not an outcome: the names of the tools that a step offers to the model
 NO_ANSWER = "no_answer"  # not an outcome: the client of the server gets another text in place of the answer
 UNKNOWN = "unknown"  # nobody reported the end: the duration of the span can be wrong
 # The names of agents that have none, by entry. A turn of the server and any other agent is DEFAULT_NAME.
@@ -119,6 +137,8 @@ class Run:
     unfinished: set[Run] = field(default_factory=set)  # callback runs below this one that have not ended
     silent: bool = False  # a step without a span until there is something to show: see show()
     start: Callable[..., Any] | None = None  # starts the span
+    given: Callable[[], Any] | None = None  # a step or a hook: its input, until the span has it
+    values: dict[str, Any] = field(default_factory=dict)  # no library may replace these: _keep_values()
 
 
 def safe(function: Callable[..., Any]) -> Callable[..., Any]:
@@ -167,16 +187,22 @@ def open_run(
     from_callback: bool = False,
     silent: bool = False,
     links: list[trace.Link] | None = None,
+    given: Callable[[], Any] | None = None,
 ) -> Run:
     """Start a span under the current one. The caller attaches it (``attach``) and ends it (``end_run``).
 
     ``silent``: no span until ``show``, and none at all without it.
+    ``given``: what a step or a hook gets, for ``input.value``. It is called when there is a span, and only for content.
     """
     context = live_context()
     parent = context.get(_RUN)
     while parent and parent.ended and parent.span is None:  # work that outlives a step that showed nothing
         parent = parent.parent
-    run = Run(kind, None, context, name=name, parent=parent, from_callback=from_callback, silent=silent)
+    run = Run(
+        kind, None, context, name=name, parent=parent, from_callback=from_callback, silent=silent, given=given
+    )
+    if operation := attributes.get(semconv.GEN_AI_OPERATION_NAME):
+        run.values[semconv.GEN_AI_OPERATION_NAME] = operation
     if parent:
         run.agent_name = parent.agent_name
         run.conversation_id = parent.conversation_id
@@ -213,6 +239,9 @@ def show(run: Run) -> Any:
         if run.parent and run.parent.silent:
             run.outer = trace.set_span_in_context(show(run.parent), run.outer)
         run.span = run.start(context=run.outer)
+        if run.given:
+            set_value(run, semconv.INPUT_VALUE, run.given)
+            run.given = None
     return run.span
 
 
@@ -247,17 +276,55 @@ def set_content(
     ``newest``: a conversation. When it is too large, its newest messages stay.
     """
     if (content := _content(run, value, schemas=schemas, newest=newest)) is not None:
+        run.values[name] = content
         run.span.set_attribute(name, content)
 
 
-def _content(run: Run, value: Callable[[], Any], *, schemas: bool = False, newest: bool = False) -> Any:
-    """Checked here and not only at export, because CUGA does not filter the export of a host's own provider."""
+@safe
+def set_value(run: Run, name: str, value: Callable[[], Any]) -> None:
+    """Record what a step got or gave, as ``set_content`` does: ``name`` is ``INPUT_VALUE`` or ``OUTPUT_VALUE``."""
+    if (content := _content(run, value, as_text=True)) is not None:
+        mime_type = semconv.INPUT_MIME_TYPE if name == semconv.INPUT_VALUE else semconv.OUTPUT_MIME_TYPE
+        kind = "application/json" if isinstance(content, JsonText) else "text/plain"
+        found = {name: content, mime_type: kind}
+        run.values |= found
+        run.span.set_attributes(found)
+
+
+@safe
+def _keep_values(run: Run) -> None:
+    """At the end of the span: only CUGA's own content and operation stay.
+
+    A callback of litellm writes those of its model call on the current span. An attribute cannot be removed, so content
+    that CUGA did not record becomes an empty text, which CUGA's exporter leaves out.
+    """
+    found = getattr(run.span, "attributes", None) or {}
+    run.span.set_attributes({**{name: "" for name in found if is_own_name(name)}, **run.values})
+    run.values = {}
+
+
+def _content(
+    run: Run,
+    value: Callable[[], Any],
+    *,
+    schemas: bool = False,
+    newest: bool = False,
+    as_text: bool = False,
+) -> Any:
+    """Checked here and not only at export, because CUGA does not filter the export of a host's own provider.
+
+    ``as_text``: a list or an object becomes JSON text, whatever ``content_format`` says.
+    """
     policy = bootstrap.content()
     if not policy.capture or not run.span.is_recording() or (content := value()) is None:
         return None
     if newest:
-        return clean_newest(content, policy.max_length, cache=_texts(run))
-    return clean(content, policy.max_length, schemas=schemas, cache=_texts(run))
+        found = clean_newest(content, policy.max_length, cache=_texts(run))
+    else:
+        found = clean(content, policy.max_length, schemas=schemas, cache=_texts(run))
+    if isinstance(found, str) or not (as_text or policy.as_json):
+        return found
+    return json_text(found)
 
 
 @safe
@@ -284,6 +351,15 @@ def _signal(error: Any) -> str | None:
     return PAUSED if langgraph and isinstance(error, langgraph.GraphBubbleUp) else None
 
 
+def _asked(pause: Any) -> dict[str, Any] | None:
+    """What a tool that waits for the user asks for."""
+    request = getattr(pause, "request", None)
+    found = {name: value for name in _REQUEST if (value := getattr(request, name, None))}
+    if options := getattr(request, "options", None):  # the ID of an option is internal
+        found["options"] = [option.name for option in options]
+    return found or None
+
+
 def is_cancelled(error: Any) -> bool:
     return isinstance(error, (asyncio.CancelledError, GeneratorExit))
 
@@ -303,6 +379,7 @@ def _settle_unfinished(run: Run, error: Any) -> None:
         if is_cancelled(error) or run.kind == "agent":
             child.ended = True
             child.span.set_attribute(semconv.CUGA_OUTCOME, UNKNOWN)
+            _keep_values(child)
             child.span.end()
             _settle_unfinished(child, asyncio.CancelledError())
         elif run.parent:
@@ -316,17 +393,22 @@ def end_run(run: Run, error: BaseException | str | None = None, message: Any = N
         return
     if run.failure or (isinstance(error, Exception) and not _signal(error)):
         show(run)  # also a silent step
-    run.ended, run.texts = True, None
+    run.ended, run.texts, run.given = True, None, None
     if run.span is None:
         return
     try:
         _set_agent(run)
         _settle_unfinished(run, error)
+        if run.kind == "tool" and _signal(error) == BLOCKED:  # the code that called the tool gets this text
+            set_content(run, semconv.GEN_AI_TOOL_CALL_RESULT, lambda: str(error) or None)
+        elif run.kind == "tool" and _signal(error) == PAUSED:
+            set_content(run, semconv.GEN_AI_TOOL_CALL_RESULT, lambda: _asked(error))
         failure = _set_outcome(run, error, message)
         _record_duration(run)
         if isinstance(failure, BaseException):
             _record_exception(run, failure)
     finally:
+        _keep_values(run)
         run.span.end()
 
 
@@ -395,6 +477,12 @@ def _record_exception(run: Run, error: BaseException) -> None:
         attributes["exception.message"] = _error_text(error) or ""
         attributes["exception.stacktrace"] = clean(text, policy.max_length)
     run.span.add_event("exception", attributes)
+
+
+@safe
+def tools_offered(tools: Any) -> None:
+    if (run := current_run()) and run.kind == "step" and bootstrap.content().capture:
+        run.facts[TOOLS] = [t["name"] if isinstance(t, dict) else getattr(t, "name", str(t)) for t in tools]
 
 
 # --- Metrics
@@ -587,8 +675,22 @@ def _user_turn(message: Any) -> Any:
     return message.get("content") if isinstance(message, dict) else getattr(message, "content", message)
 
 
-def _text_message(role: str, text: Any, **more: str) -> list[dict[str, Any]]:
-    return [{"role": role, "parts": [{"type": "text", "content": text}], **more}]
+def _text_message(role: str, text: Any) -> list[dict[str, Any]]:
+    return [{"role": role, "parts": [{"type": "text", "content": text}]}]
+
+
+def _user_reply(reply: Any) -> list[dict[str, Any]] | None:
+    """The answer of the user that continues a paused run. The conventions have no part for one that is not text."""
+    given = reply
+    if getattr(reply, "response_type", None) == "user_interaction":  # it holds an InteractionResume
+        given = types.SimpleNamespace(**(reply.metadata or {}))
+    parts = [{"type": "text", "content": text}] if (text := getattr(given, "text_response", None)) else []
+    found = {name: value for name in _REPLY if (value := getattr(given, name, None)) is not None}
+    if options := getattr(given, "selected_options", None):
+        found["selected_options"] = [{"value": o.value, "label": o.label} for o in options]
+    if found:
+        parts.append({"type": "user_reply", **found})
+    return [{"role": "user", "parts": parts}] if parts else None
 
 
 def _agent_around(run: Run | None) -> Run | None:
@@ -710,7 +812,7 @@ class AgentRun:
         self._run.answered = True
         self._run.empty = output is None or (isinstance(output, str) and not output.strip())
         if output and isinstance(output, str):
-            answer = _text_message("assistant", output, finish_reason="stop")
+            answer = _text_message("assistant", output)
             set_content(self._run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: answer)
         if isinstance(error, Cancelled):  # ends the span now: ``close`` does not know why the run ended
             self.close(asyncio.CancelledError())
@@ -729,7 +831,7 @@ class AgentRun:
 
 
 @safe
-def start_agent(entry: str, message: Any, thread_id: str | None) -> AgentRun | None:
+def start_agent(entry: str, message: Any, thread_id: str | None, reply: Any = None) -> AgentRun | None:
     """Open the span of an agent run, and record its graph. Changes the current context.
 
     None when this call is already part of a run: ``invoke`` calls itself again when a hook sends an answer back.
@@ -758,6 +860,8 @@ def start_agent(entry: str, message: Any, thread_id: str | None) -> AgentRun | N
         _set_user(run)
 
     def question() -> Any:
+        if reply is not None and (answer := _user_reply(reply)):
+            return answer
         turn = _user_turn(message)
         return _text_message("user", turn) if turn is not None else None
 
@@ -769,13 +873,13 @@ def start_agent(entry: str, message: Any, thread_id: str | None) -> AgentRun | N
 
 
 @contextmanager
-def agent_run(entry: str, message: Any, thread_id: str | None) -> Iterator[Any]:
+def agent_run(entry: str, message: Any, thread_id: str | None, reply: Any = None) -> Iterator[Any]:
     """An ``invoke_agent`` span around the block. After it, the caller has its own context again."""
     from cuga.backend.observability.otel.langchain_handler import active_handler
 
     context, handler = otel_context.get_current(), active_handler.get()
     token = otel_context.attach(context)
-    run = start_agent(entry, message, thread_id)
+    run = start_agent(entry, message, thread_id, reply)
     try:
         yield run or NO_AGENT_RUN
     except BaseException as e:
@@ -877,14 +981,14 @@ def _in_context(context: contextvars.Context, awaitable: Any) -> Any:
             step, value = iterator.throw, e
 
 
-async def trace_stream(stream: Any, message: Any) -> Any:
+async def trace_stream(stream: Any, message: Any, reply: Any = None) -> Any:
     """The events of ``stream``, recorded as one agent run.
 
     A generator has no context of its own: it runs in that of whoever asks for the next event, and an early close
     can come from another task. So all its steps run in one saved context.
     """
     context = contextvars.copy_context()
-    run = context.run(start_agent, _SERVER, message, None)  # server_agent() has the conversation
+    run = context.run(start_agent, _SERVER, message, None, reply)  # server_agent() has the conversation
     error = None
     try:
         while True:
@@ -931,11 +1035,13 @@ def in_this_context(function: Callable[..., Any]) -> Callable[..., Any]:
 
 
 @safe
-def _open_check(attributes: dict[str, Any], *, silent: bool) -> Run | None:
+def _open_check(
+    attributes: dict[str, Any], *, silent: bool, given: Callable[[], Any] | None = None
+) -> Run | None:
     if not _agent_around(current_run()):
         return None
     attributes = {semconv.GEN_AI_OPERATION_NAME: _CHECK, **attributes}
-    return open_run("step", _CHECK, attributes, name=_CHECK, silent=silent)
+    return open_run("step", _CHECK, attributes, name=_CHECK, silent=silent, given=given)
 
 
 def _current_check() -> Run | None:
@@ -950,21 +1056,57 @@ def tool_has_guard() -> None:
 
 
 async def run_policy_check(
-    call: Callable[[], Any], stage: str, policy_type: str | None, *, blocked_by_result: bool
+    call: Callable[[], Any],
+    stage: str,
+    policy_type: str | None,
+    *,
+    blocked_by_result: bool,
+    checked: Callable[[], Any] | None = None,
 ) -> Any:
     attributes = {semconv.CUGA_POLICY_STAGE: stage}
     if policy_type:
         attributes[semconv.CUGA_POLICY_TYPE] = policy_type
     # Most tools have no guard, and nothing is checked for them: see tool_has_guard().
-    run = _open_check(attributes, silent=blocked_by_result)
+    run = _open_check(attributes, silent=blocked_by_result, given=checked)
     result = await _call_in(run, call)
     if run:
         if blocked_by_result and result:
             _tool_is_blocked(run)
         elif run.span and run.failure is None and DECIDED not in run.facts:
             run.span.set_attribute(semconv.CUGA_OUTCOME, NO_MATCH)
+        _set_found(run, result)
         end_run(run)
     return result
+
+
+@safe
+def _set_found(check: Run, result: Any) -> None:
+    if check.span or check.failure:
+        show(check)
+        set_value(check, semconv.OUTPUT_VALUE, lambda: _found(check, result))
+
+
+def _found(check: Run, result: Any) -> dict[str, Any]:
+    """What a check decided, with the text that the policy added, changed or answered with."""
+    if decisions := check.facts.get(DECIDED) or []:
+        found = dict(decisions[0])
+    else:
+        found = {"decision": FAILED if check.failure else NO_MATCH}
+        if reasoning := check.facts.get(REASONING):
+            found[REASONING] = reasoning
+        if candidate := check.facts.get(CANDIDATE):
+            found[CANDIDATE] = candidate
+    # When the check ends the turn or pauses it, the user gets this text.
+    command = result[0] if isinstance(result, tuple) else result
+    if isinstance(command, str) and command:  # the denial of a tool guard
+        found = {"decision": BLOCKED, "message": command}
+    elif isinstance(update := getattr(command, "update", None), dict) and update.get("final_answer"):
+        found["message"] = update["final_answer"]
+    if check.failure:
+        found["error"] = error_name(check.failure)
+    if decisions[1:]:
+        found["further_decisions"] = decisions[1:]
+    return found
 
 
 @safe
@@ -974,6 +1116,12 @@ def _tool_is_blocked(check: Run) -> None:
         check.parent.facts[BLOCKED] = None
 
 
+def _approval_check_failed() -> str:
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy import tool_approval_handler
+
+    return tool_approval_handler.APPROVAL_CHECK_FAILED_POLICY_ID
+
+
 @safe
 def policy_decided(outcome: str, stage: str | None, policy: dict[str, Any] | None) -> None:
     from cuga.backend.cuga_graph.policy.models import PolicyType
@@ -981,9 +1129,23 @@ def policy_decided(outcome: str, stage: str | None, policy: dict[str, Any] | Non
     if outcome in ("blocked", "denied"):
         note_outcome(BLOCKED)
     check = _current_check()
+    found = {"decision": outcome}
+    for name, label in (("policy_name", "policy"), ("policy_id", "policy_id")):
+        if value := (policy or {}).get(name):
+            found[label] = str(value)
+    confidence = (policy or {}).get("policy_confidence")
+    if confidence == 0 and ((check and check.failure) or policy.get("policy_id") == _approval_check_failed()):
+        confidence = None  # nothing was measured
+    if confidence is not None:
+        found["confidence"] = confidence
+    if reasoning := (policy or {}).get("policy_reasoning"):
+        found[REASONING] = reasoning
+    source, label = _POLICY_TEXTS.get((policy or {}).get("policy_type"), (None, None))
+    if source and policy.get(source):
+        found[label] = policy[source]
     if not policy or not policy.get("policy_id") or not policy.get("policy_name"):
         if check and DECIDED not in check.facts:  # a policy without a name also applied
-            check.facts[DECIDED] = None
+            check.facts[DECIDED] = [found]
             show(check).set_attribute(semconv.CUGA_OUTCOME, outcome)
         return
     try:
@@ -997,18 +1159,42 @@ def policy_decided(outcome: str, stage: str | None, policy: dict[str, Any] | Non
         semconv.CUGA_POLICY_STAGE: stage,
         semconv.CUGA_OUTCOME: outcome,
     }
+    if confidence is not None:
+        decision[semconv.CUGA_POLICY_CONFIDENCE] = confidence
     if check:
         if DECIDED in check.facts:  # a span for each of up to 100 tool guides would flood the trace
+            check.facts[DECIDED].append(found)
             show(check).add_event(semconv.CUGA_POLICY_DECISION, decision)
         else:
-            check.facts[DECIDED] = None
+            check.facts[DECIDED] = [found]
             show(check).set_attributes(decision)
         return
     # The user answered. More than one step can report the same answer.
     agent, answer = agent_of_step(current_run()), (str(policy["policy_id"]), outcome)
     if agent and answer not in agent.answers:
         agent.answers.add(answer)
-        end_run(_open_check(decision, silent=False))
+        # The request was about this code. Its message is on the check that asked.
+        code = policy.get("code_preview")
+        run = _open_check(decision, silent=False, given=(lambda: "\n".join(code)) if code else None)
+        set_value(run, semconv.OUTPUT_VALUE, lambda: found)
+        end_run(run)
+
+
+@safe
+def no_policy_matched(
+    reasoning: str, candidate: Any, confidence: float | None, threshold: float | None
+) -> None:
+    if (check := _current_check()) and REASONING not in check.facts:
+        check.facts[REASONING] = reasoning
+        # When the model fails, the engine takes the first policy of its list: nothing chose that one.
+        if candidate is not None and check.failure is None:
+            found = {
+                "policy": candidate.name,
+                "policy_id": candidate.id,
+                "confidence": confidence,
+                "threshold": threshold,
+            }
+            check.facts[CANDIDATE] = {name: value for name, value in found.items() if value is not None}
 
 
 @safe
@@ -1037,7 +1223,7 @@ def _verdict(name: str, result: Any) -> tuple[str | None, Any]:
 
 
 @safe
-def _open_review(name: str) -> tuple[Run, str | None] | None:
+def _open_review(name: str, judged_text: Any) -> tuple[Run, str | None] | None:
     agent = _agent_around(current_run())
     if agent is None:
         return None
@@ -1045,7 +1231,13 @@ def _open_review(name: str) -> tuple[Run, str | None] | None:
     attributes = {semconv.GEN_AI_OPERATION_NAME: "review", semconv.GEN_AI_EVALUATION_NAME: name}
     links = [trace.Link(judged)] if judged else None
     return open_run(
-        "step", f"review {name}", attributes, name="review", silent=True, links=links
+        "step",
+        f"review {name}",
+        attributes,
+        name="review",
+        silent=True,
+        links=links,
+        given=lambda: judged_text,
     ), response_id
 
 
@@ -1058,6 +1250,14 @@ def _judge(run: Run, name: str, result: Any, response_id: str | None) -> None:
     show(run)
     if (text := _content(run, lambda: explanation)) is not None:
         found[semconv.GEN_AI_EVALUATION_EXPLANATION] = text
+
+    def verdict() -> Any:
+        if not label:
+            return explanation
+        return {"verdict": label, **({"explanation": explanation} if explanation else {})}
+
+    set_value(run, semconv.OUTPUT_VALUE, verdict)
+    run.values |= found
     run.span.set_attributes(found)
     # The conventions put this event on the span that was judged, but that one has ended: hence the link to it.
     event = {semconv.GEN_AI_EVALUATION_NAME: name, **found}
@@ -1066,8 +1266,8 @@ def _judge(run: Run, name: str, result: Any, response_id: str | None) -> None:
     run.span.add_event(semconv.GEN_AI_EVALUATION_RESULT, event)
 
 
-async def run_review(name: str, awaitable: Any) -> Any:
-    run, response_id = _open_review(name) or (None, None)
+async def run_review(name: str, awaitable: Any, judged_text: Any) -> Any:
+    run, response_id = _open_review(name, judged_text) or (None, None)
     result = await _call_in(run, lambda: awaitable)
     if run:
         _judge(run, name, result, response_id)
@@ -1090,8 +1290,10 @@ class HookRun:
             return
         output = dict(output or {})
         self._run.facts[DECIDED] = None
-        self._run.span.set_attribute(semconv.CUGA_OUTCOME, output.pop("outcome", UNKNOWN))
-        set_content(self._run, semconv.CUGA_HOOK_OUTPUT, lambda: output or None)
+        outcome = output.pop("outcome", UNKNOWN)
+        self._run.span.set_attribute(semconv.CUGA_OUTCOME, outcome)
+        decision = ALLOWED if outcome == "observe" and self._run.name in _CAN_BLOCK else outcome
+        set_value(self._run, semconv.OUTPUT_VALUE, lambda: {"decision": decision, **output})
 
 
 @safe
@@ -1104,9 +1306,7 @@ def _open_hook(name: str, hook_class: str, arguments: Any) -> Run | None:
         semconv.CUGA_HOOK_CLASS: hook_class,
     }
     # Not a "step": a graph that runs in a hook is not the graph of the agent.
-    run = open_run("hook", f"run_hook {name}", attributes, name=name)
-    set_content(run, semconv.CUGA_HOOK_INPUT, lambda: arguments)
-    return run
+    return open_run("hook", f"run_hook {name}", attributes, name=name, given=lambda: arguments)
 
 
 @contextmanager

@@ -29,6 +29,7 @@ from cuga.backend.cuga_graph.nodes.cuga_supervisor.delegation import create_agen
 from cuga.backend.cuga_graph.nodes.cuga_supervisor.execution_context import (
     resolve_supervisor_execution_context,
 )
+from cuga.backend.observability.otel.hooks import tools_offered
 from cuga.config import settings
 from cuga.configurations.instructions_manager import get_all_instructions_formatted
 
@@ -353,6 +354,7 @@ def create_prepare_agents_and_prompt_node(adapter: Any) -> Callable:
             special_instructions=effective_special_instructions,
         )
 
+        tools_offered(agent_tools_for_prompt)
         update_payload = {
             "tools_prepared": True,
             "prepared_prompt": dynamic_prompt,

@@ -280,10 +280,14 @@ async def run_trace(
     config: Dict[str, Any],
     *,
     default_callbacks: Any = None,
+    reply: Any = None,
 ) -> AsyncIterator[RunTrace]:
-    """Preserve caller ancestry and diagnose incompatible tool observation ownership."""
+    """Preserve caller ancestry and diagnose incompatible tool observation ownership.
+
+    ``reply``: the user's answer that resumes a paused run. Only native OTel records it.
+    """
     check_tool_ownership(config, default_callbacks)
-    with agent_run(name, message, thread_id) as run:
+    with agent_run(name, message, thread_id, reply) as run:
         async with _run_trace(name, message, thread_id, config, default_callbacks=default_callbacks) as trace:
             trace.agent_run = run
             yield trace

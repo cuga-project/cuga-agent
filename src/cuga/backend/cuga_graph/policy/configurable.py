@@ -356,25 +356,8 @@ class PolicyConfigurable:
         return {"policy_system": self}
 
     @staticmethod
-    def create_context_from_state(
-        state: Any,
-        config: RunnableConfig,
-        additional_context: Optional[Dict[str, Any]] = None,
-    ) -> PolicyContext:
-        """
-        Create PolicyContext from AgentState and config.
-
-        Args:
-            state: AgentState or similar state object
-            config: LangGraph RunnableConfig
-            additional_context: Additional context to include
-
-        Returns:
-            PolicyContext instance
-        """
-        configurable = config.get("configurable", {}) if config else {}
-
-        # Extract common fields from state (supervisor uses input + supervisor_chat_messages)
+    def get_user_input(state: Any) -> Any:
+        """The question of the user in a graph state (supervisor uses input + supervisor_chat_messages)."""
         user_input = (
             getattr(state, "intent", None) or getattr(state, "goal", None) or getattr(state, "input", None)
         )
@@ -407,6 +390,33 @@ class PolicyConfigurable:
                     ):
                         user_input = content
                         break
+
+        return user_input
+
+    @staticmethod
+    def create_context_from_state(
+        state: Any,
+        config: RunnableConfig,
+        additional_context: Optional[Dict[str, Any]] = None,
+    ) -> PolicyContext:
+        """
+        Create PolicyContext from AgentState and config.
+
+        Args:
+            state: AgentState or similar state object
+            config: LangGraph RunnableConfig
+            additional_context: Additional context to include
+
+        Returns:
+            PolicyContext instance
+        """
+        configurable = config.get("configurable", {}) if config else {}
+
+        # Extract common fields from state
+        user_input = PolicyConfigurable.get_user_input(state)
+        chat_messages = getattr(state, "chat_messages", None) or getattr(
+            state, "supervisor_chat_messages", None
+        )
 
         if chat_messages:
             # Convert message objects to strings

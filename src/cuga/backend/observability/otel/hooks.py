@@ -110,17 +110,24 @@ def graph_failed(text: Any) -> None:
 
 
 def checks_policies(
-    stage: str | None = None, policy_type: str | None = None, *, blocked_by_result: bool = False
+    stage: str | None = None,
+    policy_type: str | None = None,
+    *,
+    checked: Callable[[dict[str, Any]], Any] | None = None,
+    blocked_by_result: bool = False,
 ) -> Callable[..., Any]:
     """Decorator for a function that checks policies: each call in an agent run is a ``policy_check`` span.
 
     Its outcome is ``no_match``, unless the function reports a decision or a failure.
     ``stage`` and ``policy_type``: when all policies of the check have the same ones.
+    ``checked``: gets the arguments of the call by name and returns what the policies judge. Used only for content.
     ``blocked_by_result``: for the guards of a tool. A result that is not empty means that the current tool call is
     blocked. There is no span without ``tool_has_guard``, a failure or such a result.
     """
 
     def decorate(function: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        signature = inspect.signature(function)
+
         @functools.wraps(function)
         async def wrapped(*args: Any, **kwargs: Any) -> Any:
             if not is_enabled():
@@ -131,7 +138,11 @@ def checks_policies(
             if "output_formatter" in (kwargs.get("policy_types") or ()):
                 at, kind = "output", "output_formatter"
             return await run_policy_check(
-                lambda: function(*args, **kwargs), at, kind, blocked_by_result=blocked_by_result
+                lambda: function(*args, **kwargs),
+                at,
+                kind,
+                blocked_by_result=blocked_by_result,
+                checked=(lambda: checked(signature.bind(*args, **kwargs).arguments)) if checked else None,
             )
 
         return wrapped
@@ -142,12 +153,27 @@ def checks_policies(
 def policy_decided(outcome: str, stage: str | None = None, policy: dict[str, Any] | None = None) -> None:
     """Fact about the current policy check and agent run: a policy, or the user whom it asked, decided this.
 
-    ``policy``: has ``policy_id``, ``policy_name`` and ``policy_type``. None when no policy asked the user.
+    ``policy``: has ``policy_id``, ``policy_name`` and ``policy_type``, and ``policy_confidence`` and
+    ``policy_reasoning`` if known. None when no policy asked the user.
     """
     if is_enabled():
         from cuga.backend.observability.otel import spans
 
         spans.policy_decided(outcome, stage, policy)
+
+
+def no_policy_matched(
+    reasoning: str, candidate: Any = None, confidence: float | None = None, threshold: float | None = None
+) -> None:
+    """Fact about the current policy check: why no policy applied. Of several, the first one counts. Only content.
+
+    ``candidate``: the policy that the model chose, although it does not apply, with its ``confidence``, and the
+    ``threshold`` if it missed that.
+    """
+    if is_enabled():
+        from cuga.backend.observability.otel import spans
+
+        spans.no_policy_matched(reasoning, candidate, confidence, threshold)
 
 
 def tool_has_guard() -> None:
@@ -169,16 +195,25 @@ def policy_failed(error: BaseException | str) -> None:
         spans.policy_failed(error)
 
 
-def review(name: str, awaitable: Awaitable[Any]) -> Awaitable[Any]:
+def tools_offered(tools: list[Any]) -> None:
+    """Fact about the current graph step: the prompt that it prepares offers these tools, each with a ``name``."""
+    if is_enabled():
+        from cuga.backend.observability.otel import spans
+
+        spans.tools_offered(tools)
+
+
+def review(name: str, awaitable: Awaitable[Any], judged: Any = None) -> Awaitable[Any]:
     """Await a step that judges what the agent did: a ``review`` span, when it asks a model or does not pass.
 
     ``name``: ``reflection``, ``pre_execute_verify`` or ``auto_continue``. A new one needs a line in ``_verdict``.
+    ``judged``: what the step judges, such as the code. Recorded only as content.
     """
     if not is_enabled():
         return awaitable
     from cuga.backend.observability.otel.spans import run_review
 
-    return run_review(name, awaitable)
+    return run_review(name, awaitable, judged)
 
 
 def run_hook(name: str, hook_class: str, arguments: Any) -> AbstractContextManager[Any] | None:
@@ -218,16 +253,18 @@ class _NoAgentRun:
 NO_AGENT_RUN = _NoAgentRun()
 
 
-def agent_run(entry: str, message: Any, thread_id: str | None) -> AbstractContextManager[Any]:
+def agent_run(
+    entry: str, message: Any, thread_id: str | None, reply: Any = None
+) -> AbstractContextManager[Any]:
     """One agent run of the SDK as an ``invoke_agent`` span; ``entry`` is ``cuga.invoke``, ``cuga.stream`` or
     ``cuga.supervisor``. Use it in the task that runs the agent. The value has ``identify(name, stored, user_id)``,
-    ``end(output, error)``, ``left()`` and ``close()``.
+    ``end(output, error)``, ``left()`` and ``close()``. ``reply``: what the user answered, when it resumes a run.
     """
     if not is_enabled():
         return nullcontext(NO_AGENT_RUN)
     from cuga.backend.observability.otel import spans
 
-    return spans.agent_run(entry, message, thread_id)
+    return spans.agent_run(entry, message, thread_id, reply)
 
 
 def traced_stream(function: Callable[..., AsyncIterator[str]]) -> Callable[..., AsyncIterator[str]]:
@@ -242,7 +279,7 @@ def traced_stream(function: Callable[..., AsyncIterator[str]]) -> Callable[..., 
         from cuga.backend.observability.otel.spans import trace_stream
 
         arguments = signature.bind(*args, **kwargs).arguments
-        return trace_stream(stream, arguments.get("query"))
+        return trace_stream(stream, arguments.get("query"), arguments.get("resume"))
 
     return wrapped
 

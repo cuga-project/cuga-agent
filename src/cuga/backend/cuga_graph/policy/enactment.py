@@ -26,15 +26,28 @@ from cuga.backend.cuga_graph.policy.observability import (
     decision_from_match,
     decision_from_metadata,
 )
-from cuga.backend.observability.otel.hooks import checks_policies, policy_decided, policy_failed
+from cuga.backend.observability.otel.hooks import (
+    checks_policies,
+    no_policy_matched,
+    policy_decided,
+    policy_failed,
+)
 from cuga.config import settings
+
+
+def _checked_text(call: Dict[str, Any]) -> Any:
+    """What ``check_and_enact`` judges, for tracing: the question of the user, for an answer together with it."""
+    question = PolicyConfigurable.get_user_input(call["state"])
+    if PolicyType.OUTPUT_FORMATTER in (call.get("policy_types") or ()):
+        return {"question": question, "answer": call["state"].final_answer}
+    return question
 
 
 class PolicyEnactment:
     """Static helper class for enacting policy decisions in graph nodes."""
 
     @staticmethod
-    @checks_policies()
+    @checks_policies(checked=_checked_text)
     async def check_and_enact(
         state: AgentState,
         config: Optional[RunnableConfig] = None,
@@ -102,6 +115,9 @@ class PolicyEnactment:
             logger.debug(
                 f"PolicyEnactment: Policy match result: matched={policy_match.matched}, reasoning={policy_match.reasoning}"
             )
+
+            if not policy_match.matched:
+                no_policy_matched(policy_match.reasoning)
 
             # Check for Tool Guide policies only if explicitly requested in policy_types
             # Guides are independent and can have multiple matches
@@ -219,7 +235,13 @@ class PolicyEnactment:
                 policy_decided(
                     PolicyDecisionOutcome.MATCHED.value,
                     decision_stage.value,
-                    {"policy_id": matched.id, "policy_name": matched.name, "policy_type": matched.type},
+                    {
+                        "policy_id": matched.id,
+                        "policy_name": matched.name,
+                        "policy_type": matched.type,
+                        "policy_confidence": policy_match.confidence,
+                        "policy_reasoning": policy_match.reasoning,
+                    },
                 )
                 append_policy_decisions(
                     fallback_metadata,

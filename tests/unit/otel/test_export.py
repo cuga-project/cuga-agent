@@ -638,6 +638,7 @@ NAMES_AND_COUNTS = [
     "cuga.outcome",
     "cuga.policy.name",
     "cuga.policy.id",
+    "cuga.policy.confidence",
     "cuga.policy.type",
     "cuga.policy.stage",
     "cuga.hook.name",
@@ -883,6 +884,17 @@ def test_what_a_library_adds_to_a_span_of_cuga_never_leaves():
 
     spans = {span.name: span.attributes for span in _export(record, capture=True)}
     assert spans == {"cuga": {**own, "llm.model": "m"}, "a-library": {**own, **foreign, "llm.model": "m"}}
+
+
+def test_the_ids_of_a_library_do_not_leave_when_its_content_was_made_empty():
+    # litellm writes both. CUGA made the prompt empty at the end of the span.
+    attributes = {"llm.input_messages.0.message.content": "", "user.id": "SECRET", "cuga.node.name": "n"}
+
+    def record(provider):
+        provider.get_tracer("cuga").start_span("x", attributes=attributes).end()
+
+    (span,) = _export(record, capture=True)
+    assert span.attributes == {"cuga.node.name": "n"}
 
 
 def test_what_litellm_writes_on_a_span_of_cuga_is_cleaned(run_python, otel_on):

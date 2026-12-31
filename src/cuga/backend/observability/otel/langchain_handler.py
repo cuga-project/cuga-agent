@@ -7,6 +7,7 @@ them are not recorded.
 
 from __future__ import annotations
 
+import functools
 import os
 import time
 from contextvars import ContextVar
@@ -23,6 +24,7 @@ from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.hooks import MODEL_URL
 from cuga.backend.observability.otel.spans import (
     PAUSED,
+    TOOLS,
     Run,
     agent_of_step,
     attach,
@@ -37,6 +39,7 @@ from cuga.backend.observability.otel.spans import (
     record_metric,
     safe,
     set_content,
+    set_value,
 )
 
 # The names of LangChain -> the names of the conventions. Any other name is recorded as it is; "litellm" and
@@ -83,6 +86,9 @@ _LOOPS = {  # node -> the agent loop that it runs, a "cuga.node" span
 }
 _BEFORE_EVERY_PAUSE = "SuggestHumanActions"  # the graph stops after it, without an exception
 _LAST = "FinalAnswerAgent"
+# The senders that leave their answer in ``final_answer``: see final_answer.py.
+_HAVE_FINAL_ANSWER = ("ChatAgent", "CugaLite", "CugaSupervisor", "EntryRouter")
+_SOURCE = ("n", "filename", "page", "snippet", "support", "support_quote")  # of a citation: "n" is its [n]
 _ROLES = {"human": "user", "ai": "assistant"}
 _HIDDEN = "langsmith:hidden"
 _LANGCHAIN_IDS = ("lc_", "run-")  # a message without an ID of the provider gets the run ID of LangChain
@@ -92,21 +98,59 @@ def _first(source: dict[str, Any], *names: str) -> Any:
     return next((source[name] for name in names if source.get(name)), None)
 
 
-def _open_step(node: str, agent: Run) -> Run | None:
-    attributes = {semconv.CUGA_NODE_NAME: node}
+def _field(source: Any, name: str) -> Any:
+    return source.get(name) if isinstance(source, dict) else getattr(source, name, None)
+
+
+def _step_input(node: str, state: Any) -> Any:
+    """Never the whole state: it is large, and would bury what matters."""
+    if _OPERATIONS[node] == "prepare_final_answer":
+        # The same choice as in the step: the other field can hold the answer of an earlier turn.
+        sender = _field(state, "sender")
+        answer = _field(state, "final_answer")
+        if sender not in _HAVE_FINAL_ANSWER or (sender == "CugaSupervisor" and not answer):
+            answer = _field(state, "last_planner_answer")
+        return answer or None
+    from cuga.backend.cuga_graph.policy.configurable import PolicyConfigurable
+
+    return PolicyConfigurable.get_user_input(state)
+
+
+def _step_output(run: Run, result: Any) -> Any:
+    operation = _OPERATIONS.get(run.name)
+    if operation == "route":
+        return getattr(result, "goto", None) or None
+    update = getattr(result, "update", result)  # of a Command
+    if operation == "prepare_final_answer":
+        answer = _field(update, "final_answer")
+        if not (sources := _field(update, "sources")):
+            return answer
+        return {"answer": answer, "sources": [{k: s[k] for k in _SOURCE if k in s} for s in sources]}
+    if operation == "prepare_context":
+        if (prompt := _field(update, "prepared_prompt")) is not None:
+            return {"tools": run.facts.get(TOOLS), "prompt": prompt}
+        if answer := _field(update, "final_answer"):  # a policy answered in place of the agent
+            return {"final_answer": answer}
+    return None
+
+
+def _open_step(node: str, agent: Run, state: Any) -> Run | None:
+    attributes, given = {semconv.CUGA_NODE_NAME: node}, None
     if loop := _LOOPS.get(node):
         name = f"cuga.node {loop}"
     elif name := _OPERATIONS.get(node):
         if node == "ChatAgent" and not _chat_is_on():
             return None
         attributes[semconv.GEN_AI_OPERATION_NAME] = name
+        if name != "plan":
+            given = functools.partial(_step_input, node, state)
         if (
             name == "plan" and agent.agent_name
         ):  # the conventions have this operation, with this name of the span
             name = f"plan {agent.agent_name}"
     else:
         return None
-    return open_run("step", name, attributes, name=node, from_callback=True)
+    return open_run("step", name, attributes, name=node, from_callback=True, given=given)
 
 
 def _chat_is_on() -> bool:
@@ -134,14 +178,25 @@ def _parts(content: Any) -> list[dict[str, Any]]:
             kind = block.get("type")
             if "text" in block:
                 parts.append(_text_part(block["text"]))
-            elif kind in ("thinking", "reasoning"):
-                parts.append({"type": "reasoning", "content": block.get(kind)})
+            elif kind in ("thinking", "reasoning", "reasoning_content"):
+                found = block.get(kind) or _summary(block)
+                if isinstance(found, dict):  # Bedrock Converse
+                    found = found.get("text")
+                parts.append({"type": "reasoning", "content": found})
+            elif kind == "refusal":
+                parts.append({"type": kind, "content": block.get(kind)})
             elif kind not in ("tool_use", "tool_call"):  # those are in message.tool_calls
                 parts.append({"type": str(kind)})  # an image or a file: only that it was there
     return parts
 
 
-def message(item: BaseMessage, finish_reason: str | None = None) -> dict[str, Any]:
+def _summary(reasoning: dict[str, Any]) -> str | None:
+    """OpenAI gives a summary of the reasoning, in parts."""
+    texts = [part.get("text") for part in reasoning.get("summary") or [] if isinstance(part, dict)]
+    return "\n\n".join(text for text in texts if text) or None
+
+
+def message(item: BaseMessage) -> dict[str, Any]:
     if item.type == "tool":
         parts = [{"type": "tool_call_response", "id": item.tool_call_id, "response": item.content}]
     else:
@@ -155,8 +210,33 @@ def message(item: BaseMessage, finish_reason: str | None = None) -> dict[str, An
             }
             for call in getattr(item, "tool_calls", None) or []
         ]
-    found = {"role": _ROLES.get(item.type, item.type), "parts": parts}
-    return {**found, "finish_reason": finish_reason} if finish_reason else found
+    return {"role": _ROLES.get(item.type, item.type), "parts": parts}
+
+
+def _thinking(extra: dict[str, Any]) -> str | None:
+    """The reasoning of the model, from the fields that CUGA and LangChain have for it beside the content."""
+    if found := extra.get("reasoning_content") or extra.get("reasoning"):
+        return _summary(found) if isinstance(found, dict) else found
+    blocks = [block for block in extra.get("thinking_blocks") or [] if isinstance(block, dict)]
+    return "\n\n".join(block["thinking"] for block in blocks if block.get("thinking")) or None
+
+
+def answer_message(item: BaseMessage, finish_reason: Any) -> dict[str, Any]:
+    """The answer of a model, also with what is not in its content. Not used for a history, which would repeat it."""
+    found, extra = message(item), item.additional_kwargs
+    parts = found["parts"]
+    has = {part["type"] for part in parts if part.get("content")}
+    if "reasoning" not in has and (text := _thinking(extra)):
+        parts[:] = [{"type": "reasoning", "content": text}, *(p for p in parts if p["type"] != "reasoning")]
+    if "refusal" not in has and (text := extra.get("refusal")):
+        parts.append({"type": "refusal", "content": text})
+    for call in getattr(item, "invalid_tool_calls", None) or []:
+        # The arguments are the text of the model, which is not valid JSON.
+        part = {"type": "tool_call", "id": call.get("id"), "name": call.get("name") or "unknown"}
+        part["arguments"] = call.get("args")
+        parts.append({**part, "error": call["error"]} if call.get("error") else part)
+    # Optional in the conventions. "stop" would hide that the provider gave none.
+    return {**found, "finish_reason": str(finish_reason)} if finish_reason else found
 
 
 # --- Model calls
@@ -256,7 +336,7 @@ def _answered(run: Run, response: Any) -> None:
         if count in counts:
             record_metric(run, metric, counts[count])
     if answer is not None:
-        set_content(run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: [message(answer, str(reason or "stop"))])
+        set_content(run, semconv.GEN_AI_OUTPUT_MESSAGES, lambda: [answer_message(answer, reason)])
 
 
 # --- The handler
@@ -297,11 +377,12 @@ class CugaTracingHandler(BaseCallbackHandler):
         note_conversation(agent, metadata.get("thread_id"))
         if node == _BEFORE_EVERY_PAUSE:
             note_outcome(PAUSED)
-        if run := self._open(run_id, _open_step(node, agent)):
+        if run := self._open(run_id, _open_step(node, agent, inputs)):
             attach(run)
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
         if run := self._runs.pop(run_id, None):
+            set_value(run, semconv.OUTPUT_VALUE, lambda: _step_output(run, outputs))
             end_run(run)
             if run.name == _LAST and (agent := agent_of_step(run)):
                 agent.finished = True

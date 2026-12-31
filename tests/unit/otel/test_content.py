@@ -54,6 +54,21 @@ def test_other_lengths_give_one_warning(warnings, value, used):
     assert "observability.otel.max_content_length" in message
 
 
+@pytest.mark.parametrize(
+    ("value", "as_json"), [("structured", False), ("json", True), (" JSON ", True), ("Structured", False)]
+)
+def test_the_format_of_content(warnings, value, as_json):
+    assert _policy(content_format=value).as_json is as_json
+    assert not warnings
+
+
+@pytest.mark.parametrize("value", ["yaml", "", True])
+def test_an_unknown_format_gives_a_warning_and_the_default(warnings, value):
+    assert _policy(content_format=value).as_json is False
+    (message,) = warnings
+    assert "observability.otel.content_format" in message
+
+
 def test_truncate_counts_the_marker():
     assert truncate("x" * 256, 256) == "x" * 256
     cut = truncate("x" * 257, 256)

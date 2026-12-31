@@ -117,7 +117,7 @@ if capture:
         {"role": "user", "parts": [{"type": "text", "content": "TEXT-QUESTION"}]}
     ]
     assert run["gen_ai.output.messages"] == [
-        {"role": "assistant", "parts": [{"type": "text", "content": "TEXT-ANSWER"}], "finish_reason": "stop"}
+        {"role": "assistant", "parts": [{"type": "text", "content": "TEXT-ANSWER"}]}
     ]
 else:
     assert "TEXT" not in text()

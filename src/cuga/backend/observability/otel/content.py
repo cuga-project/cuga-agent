@@ -21,6 +21,7 @@ TRUNCATION_MARKER = "...[truncated]"
 class ContentPolicy:
     capture: bool = False
     max_length: int = 0  # 0 = no limit from this setting
+    as_json: bool = False  # lists and objects as JSON text; else in the form of the conventions
 
 
 def _max_length(value: Any) -> int:
@@ -41,6 +42,15 @@ def _max_length(value: Any) -> int:
     return length
 
 
+def _as_json(value: Any) -> bool:
+    name = str(value).strip().lower()
+    if name not in ("structured", "json"):
+        logger.warning(
+            f"observability.otel.content_format = {value!r} is not 'structured' or 'json': using 'structured'."
+        )
+    return name == "json"
+
+
 def content_policy(settings: Any) -> ContentPolicy:
     # Dynaconf parses true/false; other words from an environment variable stay strings. Only a
     # clear yes turns capture on.
@@ -48,6 +58,7 @@ def content_policy(settings: Any) -> ContentPolicy:
     return ContentPolicy(
         capture=str(capture).strip().lower() in ("true", "1", "on", "yes"),
         max_length=_max_length(read_setting(settings, "observability.otel.max_content_length", 0)),
+        as_json=_as_json(read_setting(settings, "observability.otel.content_format", "structured")),
     )
 
 

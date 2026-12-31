@@ -377,7 +377,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                         ),
                         config=config or {},
                     )
-                    decision = await review("pre_execute_verify", verify)
+                    decision = await review("pre_execute_verify", verify, state.script)
                 except Exception as e:
                     logger.warning("Pre-execute VERIFY setup failed: {}", e)
                     decision = VerifyDecision(gate="unknown", alert=str(e))
@@ -575,7 +575,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
                         },
                         config=config or {},
                     )
-                    reflection_result = await review("reflection", reflection)
+                    reflection_result = await review("reflection", reflection, coder_output)
                     reflection_output = reflection_result.content
                     logger.debug(f"Reflection output:\n{reflection_output}")
                 except Exception as e:

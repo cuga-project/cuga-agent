@@ -34,6 +34,7 @@ PLACES = {
 }  # not in an attribute: a name, a status or a body
 PLACES |= {"service.name", "service.version", "service.instance.id", "tenant.id"}
 PLACES |= {"exception.message", "exception.stacktrace", "url.full"}
+PLACES |= {"input.value", "output.value"}
 PLACES |= {name for key, name in vars(semconv).items() if key.startswith(("GEN_AI_", "CUGA_"))}
 
 

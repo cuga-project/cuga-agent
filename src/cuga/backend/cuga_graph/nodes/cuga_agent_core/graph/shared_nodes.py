@@ -424,7 +424,9 @@ def create_call_model_node(
             False
             if budget_exhausted
             else await review(
-                "auto_continue", adapter.classify_auto_continue(state, active_model, content, reasoning)
+                "auto_continue",
+                adapter.classify_auto_continue(state, active_model, content, reasoning),
+                {"content": content, "reasoning": reasoning} if reasoning else content,
             )
         )
         if isinstance(should_continue, str) and not step_remains:

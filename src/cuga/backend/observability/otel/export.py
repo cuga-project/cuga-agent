@@ -12,7 +12,7 @@ spans.
 CUGA is responsible for its own spans only: with ``capture_message_content``, spans of libraries leave
 as the library wrote them, apart from the cut. What a library adds to CUGA's own spans is different: litellm
 writes the response headers of the model provider there, and the messages under the names that CUGA uses. So these
-spans keep private text only under those names, and it is cleaned of credentials here once more.
+spans keep private text only under the names of ``_OWN_CONTENT``, and it is cleaned of credentials here once more.
 
 The policy covers spans only. CUGA's meter provider is global too, and metrics of other libraries leave as
 the library wrote them, also without ``capture_message_content``. litellm's, when the application turns
@@ -49,10 +49,11 @@ _OWN_CONTENT = frozenset(
         semconv.GEN_AI_MEMORY_RECORDS,
         # The release does not mark this one as sensitive, but it is free text about the answer.
         semconv.GEN_AI_EVALUATION_EXPLANATION,
-        semconv.CUGA_HOOK_INPUT,
-        semconv.CUGA_HOOK_OUTPUT,
+        semconv.INPUT_VALUE,
+        semconv.OUTPUT_VALUE,
     }
 )
+_STEP_VALUES = (semconv.INPUT_VALUE, semconv.INPUT_MIME_TYPE, semconv.OUTPUT_VALUE, semconv.OUTPUT_MIME_TYPE)
 # Attributes that hold prompts, answers, tool data, exception text or user data, on spans and on events.
 _CONTENT = _OWN_CONTENT | frozenset(
     {
@@ -72,10 +73,11 @@ _CONTENT = _OWN_CONTENT | frozenset(
         # litellm; hidden_params includes the response headers of the model provider
         "guardrail_response",
         "hidden_params",
-        # litellm's callbacks for Arize and Weave
+        # Older names of CUGA
+        "cuga.hook.input",
+        "cuga.hook.output",
+        # litellm's callbacks for Arize and Weave; they also write input.value and output.value
         "metadata",
-        "input.value",
-        "output.value",
         "weave.output",
         # The same callbacks: the session ID (litellm uses it as trace ID too) and a name, both from the caller
         "litellm.trace_id",
@@ -158,6 +160,10 @@ _TOOL_NAME = re.compile(
     r"|llm\.output_messages\.\d+\.message\.tool_calls\.\d+\.tool_call\.function\.name"
 )
 
+# Content under these names stays on a span of CUGA that goes through the provider of a host application, because the
+# application itself can have set it there, for example with the SDK of Langfuse.
+_OF_THE_HOST = ("langfuse.", "langsmith.", "metadata", "error", "exception", "wandb.", "litellm.trace_id")
+
 # Spans of these scopes keep only the attributes of _ALLOWED, also on events and links, unless content is
 # captured. A new attribute of these libraries is held back until it is added here.
 _ALLOWED_LIST_SCOPES = frozenset({"fastmcp", "mcp-python-sdk", "a2a-python-sdk"})
@@ -203,6 +209,11 @@ def _is_content(key: str) -> bool:
     return key in _CONTENT or (key.startswith(_CONTENT_PREFIXES) and key not in _NOT_CONTENT)
 
 
+def is_own_name(key: str) -> bool:
+    """On a span of CUGA, only CUGA itself records content under this name: see ``_keep_values`` in ``spans.py``."""
+    return key in _STEP_VALUES or (_is_content(key) and not key.startswith(_OF_THE_HOST))
+
+
 def _cut(value: Any, max_length: int) -> Any:
     """Cut every text in the value. Messages and tool data can be nested lists and mappings; they keep their form."""
     if not max_length:
@@ -220,10 +231,14 @@ def _cut(value: Any, max_length: int) -> Any:
 
 def _exportable(attributes: Any, policy: ContentPolicy, scope: str) -> dict[str, Any]:
     attributes = attributes or {}
+    of_product = any(key.startswith(_PRODUCT_NAMESPACES) for key in attributes)
+    if scope == INSTRUMENTATION_SCOPE:
+        # An empty plain text is in place of what a library wrote. CUGA's own is Cleaned.
+        attributes = {k: v for k, v in attributes.items() if v or type(v) is not str or not is_own_name(k)}
     if scope in _ALLOWED_LIST_SCOPES and not policy.capture:
         return {key: value for key, value in attributes.items() if key in _ALLOWED}
     content = {key for key in attributes if _is_content(key)}
-    if any(key.startswith(_PRODUCT_NAMESPACES) for key in attributes):
+    if of_product:
         # Langfuse and litellm write these two next to their own. A host's own value on such a span counts as
         # content too, because the writer cannot be told apart. On other spans, both always stay.
         content |= {"user.id", "session.id"}

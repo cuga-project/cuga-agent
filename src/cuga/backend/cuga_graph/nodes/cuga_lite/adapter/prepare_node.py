@@ -64,6 +64,7 @@ from cuga.backend.cuga_graph.nodes.cuga_lite.prompt_utils import (
 from cuga.backend.cuga_graph.nodes.cuga_lite.adapter.fc_actions import FC_PENDING_KEY
 from cuga.backend.cuga_graph.nodes.cuga_lite.helpers.app_auth import call_authenticate_apps
 from cuga.backend.cuga_graph.policy.enactment import PolicyEnactment
+from cuga.backend.observability.otel.hooks import tools_offered
 from cuga.backend.skills import (
     SkillRegistry,
     create_skill_tools,
@@ -895,6 +896,7 @@ def create_prepare_tools_and_apps_node(adapter: Any, lc_bind_tools_meta: dict) -
                 len(few_shot_examples),
             )
 
+        tools_offered(tools_for_prompt)
         reflection_apps_snapshot = format_apps_for_prompt(apps_for_prompt or [])
 
         # The function-calling one-correction cap is per turn. Metadata is carried
