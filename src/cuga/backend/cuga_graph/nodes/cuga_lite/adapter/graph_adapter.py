@@ -340,15 +340,22 @@ class AgentGraphAdapter(CoreGraphAdapter):
     def get_pi(self, state: Any) -> Optional[str]:
         return getattr(state, "pi", None)
 
-    def prepare_system_content(self, state: Any, configurable: dict, base_prompt: str) -> str:
-        """The system prompt for a caller that has no place after the history: what a
-        hook wanted sent there ends the system prompt instead, so nothing a hook said is lost."""
-        content, ephemeral_user_message = self.prepare_call_content(state, configurable, base_prompt)
-        return content + "\n\n" + ephemeral_user_message if ephemeral_user_message else content
-
-    def prepare_call_content(
+    async def aprepare_call_content(
         self, state: Any, configurable: dict, base_prompt: str
     ) -> Tuple[str, Optional[str]]:
+        # Lifecycle hooks (before_llm_call): hooks attached to the run may add text to the system
+        # prompt on every model call (e.g. a checklist or a reminder), and text that is sent after
+        # the history of this call (e.g. a state that is new on every call). No-op when the run has
+        # no hooks.
+        content = self.prepare_system_content(state, configurable, base_prompt)
+        hooks = (configurable or {}).get("cuga_hooks")
+        if not hooks:
+            return content, None
+        extra, ephemeral_user_message = await hooks.abefore_llm_call_parts(configurable.get("thread_id"))
+        return content + "\n\n" + extra if extra else content, ephemeral_user_message
+
+    def prepare_system_content(self, state: Any, configurable: dict, base_prompt: str) -> str:
+        """The system prompt without what the hooks add: ``aprepare_call_content`` asks them."""
         if self._task_todos_ref:
             content = base_prompt + format_task_todos_system_block(self._task_todos_ref)
         else:
@@ -357,17 +364,7 @@ class AgentGraphAdapter(CoreGraphAdapter):
 
         if self._observed_tool_shapes:
             content += _format_observed_tool_shapes_block(self._observed_tool_shapes)
-        # Lifecycle hooks (before_llm_call): hooks attached to the run may add text to the system
-        # prompt on every model call (e.g. a checklist or a reminder), and text that is sent after
-        # the history of this call (e.g. a state that is new on every call). No-op when the run has
-        # no hooks.
-        ephemeral_user_message = None
-        hooks = (configurable or {}).get("cuga_hooks")
-        if hooks:
-            extra, ephemeral_user_message = hooks.before_llm_call_parts((configurable or {}).get("thread_id"))
-            if extra:
-                content += "\n\n" + extra
-        return content, ephemeral_user_message
+        return content
 
     def get_tools_needing_probing(self) -> frozenset[str]:
         return self._weak_schema_tool_names - self._observed_tool_shapes.keys()

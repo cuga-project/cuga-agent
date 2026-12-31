@@ -143,3 +143,26 @@ async def test_a_hook_that_allows_the_block_lets_it_run():
     _, eval_mock = await _run_node(_adapter(), _state('await update(record="r1", value="v")'), Allow())
 
     eval_mock.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("on_error", "runs"), [("continue", True), ("block", False)])
+@pytest.mark.parametrize("is_async", [True, False])
+async def test_a_failed_check_stops_the_block_only_when_the_hook_wants_this(on_error, runs, is_async):
+    class Sync(AgentHooks):
+        def after_plan(self, code):
+            raise TimeoutError("http://internal-address")
+
+    class Async(AgentHooks):
+        async def after_plan(self, code):
+            raise TimeoutError("http://internal-address")
+
+    hook = Async() if is_async else Sync()
+    hook.on_error = on_error
+    out, eval_mock = await _run_node(_adapter(), _state('await update(record="r1", value="v")'), hook)
+
+    assert eval_mock.call_count == (1 if runs else 0)
+    if not runs:
+        told = out["chat_messages"][-1].content
+        assert f"the check of {type(hook).__name__} failed" in told
+        assert "internal-address" not in told

@@ -16,6 +16,7 @@ those are covered by the existing Lite integration tests.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -460,50 +461,34 @@ def test_prepare_system_content_combines_todos_and_observed_shapes():
     assert result.startswith("You are an agent.")
 
 
-def _hooked(*said):
-    """A run's configuration with hooks that say these things before every model call."""
-    from cuga.backend.hooks import AgentHooks, HookRegistry
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_aprepare_call_content_waits_for_the_hooks():
+    from cuga.backend.hooks import AgentHooks, HookRegistry, HookResult
 
-    class _Says(AgentHooks):
+    class _SaysLater(AgentHooks):
         def __init__(self, text):
             self._text = text
 
-        def before_llm_call(self, thread_id):
+        async def before_llm_call(self, thread_id):
+            await asyncio.sleep(0)
             return self._text
 
-    return {"cuga_hooks": HookRegistry([_Says(text) for text in said]), "thread_id": "t1"}
-
-
-@pytest.mark.unit
-def test_prepare_call_content_keeps_what_a_hook_wants_after_the_history_apart():
-    from cuga.backend.hooks import HookResult
+    async def content(*said):
+        configurable = {"cuga_hooks": HookRegistry([_SaysLater(text) for text in said]), "thread_id": "t1"}
+        state = SimpleNamespace(task_todos=None)
+        return await adapter.aprepare_call_content(state, configurable if said else {}, "You are an agent.")
 
     adapter = _make_adapter(task_todos_ref=[])
-    state = SimpleNamespace(task_todos=None)
-    configurable = _hooked("A reminder.", HookResult(ephemeral_user_message="The state now."))
+    after_the_history = HookResult(ephemeral_user_message="The state now.")
 
-    assert adapter.prepare_call_content(state, configurable, "You are an agent.") == (
+    assert await content() == ("You are an agent.", None)
+    assert await content("A reminder.") == ("You are an agent.\n\nA reminder.", None)
+    assert await content(after_the_history) == ("You are an agent.", "The state now.")
+    assert await content("A reminder.", after_the_history) == (
         "You are an agent.\n\nA reminder.",
         "The state now.",
     )
-    assert adapter.prepare_call_content(state, {}, "You are an agent.") == ("You are an agent.", None)
-    assert adapter.prepare_call_content(state, _hooked("A reminder."), "You are an agent.") == (
-        "You are an agent.\n\nA reminder.",
-        None,
-    )
-
-
-@pytest.mark.unit
-def test_prepare_system_content_puts_it_last_for_a_caller_with_no_place_after_the_history():
-    from cuga.backend.hooks import HookResult
-
-    adapter = _make_adapter(task_todos_ref=[])
-    state = SimpleNamespace(task_todos=None)
-    configurable = _hooked(HookResult(ephemeral_user_message="The state now."), "A reminder.")
-
-    result = adapter.prepare_system_content(state, configurable, "You are an agent.")
-
-    assert result == "You are an agent.\n\nA reminder.\n\nThe state now."
 
 
 def test_new_adapter_has_empty_weak_schema_state_by_default():

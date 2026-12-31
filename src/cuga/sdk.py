@@ -3186,10 +3186,10 @@ class CugaAgent:
         with reg.run(thread_id):
             if isinstance(message, str):
                 if not reg.thread_started(thread_id):
-                    reg.session_start(thread_id)
-                guard = reg.on_user_message(message, thread_id)
+                    await reg.asession_start(thread_id)
+                guard = await reg.aon_user_message(message, thread_id)
                 if guard.answer is not None:  # a hook answered (e.g. an intent guard): the agent does not run
-                    reg.on_task_end(guard.answer)
+                    await reg.aon_task_end(guard.answer)
                     return InvokeResult(
                         answer=guard.answer, thread_id=thread_id, hook_events=reg.run_events()
                     )
@@ -3199,7 +3199,7 @@ class CugaAgent:
                 if not result.error and await self._approval_pending(result.thread_id):
                     result.hook_events = reg.run_events()  # the task is not over
                     return result
-                reply = reg.before_reply(result.answer or "")
+                reply = await reg.abefore_reply(result.answer or "")
                 if reply.message and not result.error and attempt < 2:  # sent back to work (at most twice)
                     # a send-back is a new user turn in the same thread, not another resume
                     result, before = await run(reply.message, result.thread_id, None)
@@ -3208,7 +3208,7 @@ class CugaAgent:
                     await self._save_rewritten_answer(result.thread_id, result.answer, reply.answer, before)
                     result.answer = reply.answer
                 break
-            reg.on_task_end(result.answer or "")
+            await reg.aon_task_end(result.answer or "")
             result.hook_events = reg.run_events()
             return result
 

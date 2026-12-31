@@ -98,13 +98,19 @@ class CoreGraphAdapter(ABC):
     def prepare_call_content(
         self, state: Any, configurable: dict, base_prompt: str
     ) -> Tuple[str, Optional[str]]:
-        """What ``call_model`` asks for before every model call: the system prompt of
+        """What ``call_model`` needs before every model call: the system prompt of
         the call, and text to send after the history. That text is the last message
         of this one call and is never kept in the history.
 
         Default: ``prepare_system_content`` and nothing after the history, so an
         adapter that only augments the system prompt needs no change."""
         return self.prepare_system_content(state, configurable, base_prompt), None
+
+    async def aprepare_call_content(
+        self, state: Any, configurable: dict, base_prompt: str
+    ) -> Tuple[str, Optional[str]]:
+        """``prepare_call_content`` for an adapter that waits for something, such as an async hook."""
+        return self.prepare_call_content(state, configurable, base_prompt)
 
     def get_variables_storage(self, state: Any) -> Optional[Any]:
         """Return the variables-storage dict for context summarisation.
