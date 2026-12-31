@@ -6,6 +6,7 @@ from types import ModuleType, SimpleNamespace
 from typing import List
 
 import pytest
+from fastapi.testclient import TestClient
 
 from cuga.backend.activity_tracker.tracker import ActivityTracker
 from cuga.backend.cuga_graph.graph import DynamicAgentGraph
@@ -221,3 +222,33 @@ async def test_hooks_see_the_file_tools(configure, monkeypatch, tmp_path):
     await _turn(graph, "Write.", "ana")
     assert Closed.saw == ["write_file"]
     assert not list(tmp_path.rglob("proof.txt"))
+
+
+def test_nobody_calls_a_tool_past_the_hooks(configure, monkeypatch):
+    """Without hooks, ``/functions/call`` forwards the call to the registry as before."""
+    from cuga.backend.server import main
+    from cuga.backend.server.auth import require_auth
+
+    sent = []
+
+    class Registry:
+        def __init__(self, **_):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def post(self, url, **_):
+            sent.append(url)
+            return SimpleNamespace(headers={"content-type": "application/json"}, status_code=200, json=dict)
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", Registry)
+    monkeypatch.setitem(main.app.dependency_overrides, require_auth, lambda: None)
+    client = TestClient(main.app)  # not started: only the address is needed
+    call = {"app_name": "shop", "function_name": "touch", "args": {}}
+    assert (client.post("/functions/call", json=call).status_code, len(sent)) == (200, 1)
+    configure(Gate)
+    assert (client.post("/functions/call", json=call).status_code, len(sent)) == (403, 1)

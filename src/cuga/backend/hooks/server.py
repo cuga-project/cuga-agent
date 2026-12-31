@@ -4,6 +4,8 @@ from functools import lru_cache
 from importlib import import_module
 from typing import Any, List
 
+from fastapi import HTTPException
+
 from cuga.backend.hooks.registry import AgentHooks, HookRegistry
 
 
@@ -33,6 +35,14 @@ def _load(path: str) -> List[Any]:
     if not hooks or not all(isinstance(hook, AgentHooks) for hook in hooks):
         raise HookSetupError(f"hooks.load: {path!r} must return AgentHooks, one or a list")
     return hooks
+
+
+def refuse_direct_calls() -> None:
+    """``POST /functions/call`` sends a call straight to the registry. With hooks configured, nobody may use it."""
+    if server_hooks():
+        raise HTTPException(
+            403, "This server checks every tool call, so tools can only be used through the agent."
+        )
 
 
 def refuse_tools_without_hooks(*, supervisor: bool) -> None:

@@ -5669,6 +5669,9 @@ async def proxy_function_call(
     Proxy endpoint that forwards function call requests to the registry server.
     Exposes the registry's /functions/call endpoint through the main HuggingFace Space URL.
     """
+    from cuga.backend.hooks.server import refuse_direct_calls
+
+    refuse_direct_calls()
     try:
         from cuga.backend.tools_env.registry.utils.api_utils import get_registry_base_url
 
