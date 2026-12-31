@@ -169,6 +169,27 @@ def test_cuga_processes_do_not_inherit_the_shell(monkeypatch, tmp_path, name):
     assert conftest.child_env(tmp_path)["ENV_FILE"] == os.devnull
 
 
+@pytest.mark.parametrize("failures", [0, 2, 3])
+def test_the_pull_of_the_image_is_tried_three_times(monkeypatch, failures):
+    pulls = []
+
+    def docker(*args, timeout=60):
+        if args[0] == "pull":
+            pulls.append(args)
+        failed = args[0] == "image" or (args[0] == "pull" and len(pulls) <= failures)
+        return subprocess.CompletedProcess(args, int(failed), "", "bad gateway")
+
+    monkeypatch.setattr(collector_module, "_docker", docker)
+    monkeypatch.setattr(collector_module.shutil, "which", lambda name: name)
+    monkeypatch.setattr(collector_module.time, "sleep", lambda seconds: None)
+    if failures == 3:
+        with pytest.raises(collector_module.CollectorUnavailable, match="bad gateway"):
+            collector_module._ensure_image()
+    else:
+        collector_module._ensure_image()
+    assert len(pulls) == min(failures + 1, 3)
+
+
 @pytest.mark.parametrize(
     ("command", "result", "reason"),
     [

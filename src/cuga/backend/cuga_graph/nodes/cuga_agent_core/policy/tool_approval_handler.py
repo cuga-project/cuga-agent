@@ -22,6 +22,7 @@ from cuga.backend.cuga_graph.policy.observability import (
     append_policy_decisions,
     decision_from_metadata,
 )
+from cuga.backend.observability.otel.hooks import checks_policies, policy_failed
 
 # The approval asked for when the tool-approval check could not run (#880). The
 # id stands in for a policy in the recorded decision; no stored policy has it.
@@ -166,6 +167,7 @@ class ToolApprovalHandler:
         )
 
     @staticmethod
+    @checks_policies("tool", "tool_approval")
     async def check_and_create_approval_interrupt(
         adapter: CoreGraphAdapter,
         state: Any,
@@ -207,6 +209,7 @@ class ToolApprovalHandler:
             logger.debug(f"Policy match result: {policy_match}")
 
         except Exception as e:
+            policy_failed(e)
             # The error and traceback go in as arguments, not into the template: loguru
             # formats the message, and braces in them (a pydantic error's input_value)
             # would otherwise raise here and skip the pause. The traceback is plain

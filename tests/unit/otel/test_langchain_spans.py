@@ -543,6 +543,8 @@ from cuga.backend.llm.models import LLMManager
 def no_network(*args, **kwargs):
     raise AssertionError("a request")
 socket.socket.connect = socket.socket.connect_ex = socket.getaddrinfo = no_network
+for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE", "GROQ_BASE_URL", "GROQ_API_BASE", "WATSONX_URL"):
+    os.environ.pop(name, None)  # from the shell of the developer
 
 class Watsonx(Model):  # the real one logs in when it is created
     def _get_ls_params(self, **kwargs):

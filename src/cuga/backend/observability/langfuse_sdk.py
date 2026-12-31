@@ -39,7 +39,7 @@ from typing import Any, AsyncIterator, Dict, Iterator, Optional
 
 from loguru import logger
 
-from cuga.backend.observability.otel.hooks import NO_AGENT_RUN, agent_run, is_enabled
+from cuga.backend.observability.otel.hooks import NO_AGENT_RUN, agent_run, is_enabled, run_hook
 
 _owned_trace: ContextVar[bool] = ContextVar('cuga_owned_langfuse_trace', default=False)
 
@@ -703,6 +703,12 @@ def hook_observation(hook_name: str, hook: Any, input: Any) -> Iterator[Observat
     """The observation of one lifecycle hook call: ``hook.<hook_name> (<hook class>)``. The caller sets the output
     (the hook's decision) or the error."""
     owner = type(hook).__name__
+    if (
+        recorded := run_hook(hook_name, owner, input)
+    ) is not None:  # native OTel, never on together with Langfuse
+        with recorded as opened:
+            yield opened
+        return
     started = _start(
         f"hook.{hook_name} ({owner})", "span", "hook", input, {"hook": hook_name, "hook_class": owner}
     )

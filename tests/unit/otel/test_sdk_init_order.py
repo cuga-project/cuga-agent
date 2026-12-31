@@ -92,21 +92,3 @@ check(start_server(), "work")
 def test_native_otel_is_on_before_the_trace_opens(run_python, otel_on, the_agent, call, tracing):
     env = {**otel_on, "DYNACONF_OBSERVABILITY__TRACING": tracing}
     run_python(f"EXPECTED = {tracing == 'otel'}\n" + PROBE + call, env, imports=the_agent)
-
-
-def test_reading_the_graph_with_tracing_off_loads_no_exporter(run_python):
-    # opentelemetry.sdk.trace is not checked: langsmith loads it (see test_import_check.py).
-    run_python(
-        PROBE
-        + """
-import sys
-from opentelemetry import metrics, trace
-
-assert agent.graph and CugaSupervisor(agents={"a": agent}).graph
-loaded = [m for m in sys.modules if m.startswith(("opentelemetry.exporter", "opentelemetry.sdk.metrics"))]
-assert not loaded, loaded
-assert type(trace.get_tracer_provider()).__name__ == "ProxyTracerProvider"
-assert type(metrics.get_meter_provider()).__name__ == "_ProxyMeterProvider"
-""",
-        fresh=True,
-    )

@@ -1,6 +1,7 @@
 """Replaces credentials in the content that CUGA records on its own spans. Best effort.
 
-It knows a short list of names, not values: a password under another name, or passed without a name, stays.
+It knows a short list of names, and the formats of a few well-known keys. Any other credential stays when its name is
+not on the list, or when it has no name.
 Names that only contain "key" or "token" (``page_token``, ``keywords``, ``max_tokens``) are not credentials.
 """
 
@@ -15,8 +16,9 @@ from cuga.backend.observability.otel.content import TRUNCATION_MARKER, truncate
 
 REDACTED = "***"
 MAX_DEPTH = 20
-# The most text, in characters, that is cleaned for one value: it happens on the event loop, and this much takes up to
-# about 250 ms. Each entry of a list or a dict counts as ``_VALUE_WORK`` characters more.
+# The most text, in characters, that is cleaned for one value: it happens on the event loop, and this much usually
+# takes up to about 250 ms, about 500 ms in the worst case. Each entry of a list or a dict counts as ``_VALUE_WORK``
+# characters more.
 MAX_WORK = 500_000
 TOO_LARGE = "...[too large to record]"
 _VALUE_WORK = 10
@@ -103,6 +105,49 @@ _BEARER_HEADER = re.compile(
 _URL_LOGIN = re.compile(r"(?<=://)[^/\s:@\"']*:[^/\s@\"']+(?=@)")
 # At the end of a text that was cut: the start of a login or a token that the two patterns above need as a whole.
 _CUT_SECRET = re.compile(r"(?:(?<=://)[^/\s:@\"']*:[^/\s@\"']*|(?<=\bBearer\s)\s*[^\s\"']*)\Z", re.IGNORECASE)
+# Keys that show what they are, also without a name: a fixed start that the provider documents, and a least length.
+# Only formats that no ordinary text or ID has; where words joined with "-" could be long enough, with a digit in it
+# (GitLab: or a capital letter). AWS: the ID of an access key.
+_KEY_FORMATS = (
+    r"sk-(?:ant|proj|svcacct|admin|or|lf)-(?=[a-zA-Z_\-]*\d)[\w\-]{32,}",  # Anthropic, OpenAI (three), OpenRouter, Langfuse
+    r"sk-[A-Za-z0-9]{32,}",  # OpenAI, older
+    r"gsk_[A-Za-z0-9]{32,}",  # Groq
+    r"gh[pousr]_\w{36,}(?:\.[\w\-]{20,}){0,2}",  # GitHub; one kind ends with a JWT
+    r"github_pat_\w{36,}",  # GitHub
+    r"glpat-(?=[a-z_\-]*[A-Z\d])[\w\-]{20,}",  # GitLab
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}(?![\w\-])",  # AWS
+    r"AIza[\w\-]{35,}",  # Google
+    r"(?:xox[a-z]|xapp)-\d[A-Za-z0-9\-]{18,}",  # Slack
+    r"[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",  # Stripe
+    r"hf_[A-Za-z0-9]{30,}",  # Hugging Face
+    r"eyJ[\w\-]{8,}\.[\w\-]{8,}\.[\w\-]{20,}",  # JWT: header, payload and signature
+)
+# A private key in PEM form. The patterns above can have hidden its first word already: "private_key: *** PRIVATE KEY".
+_PEM_START = r"(?:-----BEGIN|\*{3}) (?:[A-Z0-9]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+# What follows is made of lines of base64, and only that goes: the marks alone can be a part of ordinary text or code.
+_GAP = r"(?:\s|\\++[nrt])*+"  # also a line break in JSON or repr text
+_PEM_HEADER = rf"{_GAP}(?:Proc-Type|DEK-Info|Version|Comment):"
+_NO_PEM_START = rf"(?:(?!{_PEM_START})[\w,.() \-/:+@]){{1,100}}+"
+# Any number of header lines. After the tenth, only up to the next start: if each start read all the lines after it,
+# the time would not be linear. Such a start can be inside a header line, so the rest of that line can come first.
+_PEM_HEADERS = (
+    rf"(?:{_NO_PEM_START})??(?:{_PEM_HEADER}[\w,.() \-/:+@]{{1,100}}+){{0,10}}+"
+    rf"(?:{_PEM_HEADER}{_NO_PEM_START})*+"
+)
+_KNOWN_KEY = re.compile(
+    rf"{_START}(?:{'|'.join(_KEY_FORMATS)})"
+    rf"|{_PEM_START}{_PEM_HEADERS}(?:{_GAP}[A-Za-z0-9+/=]{{32,}}+)++"
+    # The last line can be short, and PGP has a checksum after it. A word with other text after it stays.
+    rf"(?:{_GAP}[A-Za-z0-9+/=]{{1,31}}+(?:{_GAP}=[A-Za-z0-9+/]{{4}})?(?={_GAP}(?:-|\*{{3}}|\Z)))?"
+    rf"(?:{_GAP}-----END [A-Z0-9 ]{{1,60}}-----)?",
+    re.ASCII,
+)
+# At the end of a text that was cut: the start of such a key.
+_CUT_KEY = re.compile(
+    rf"(?:{_START}(?:sk-|gsk_|gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|AIza|xox[a-z]-|xapp-|[rs]k_|hf_|eyJ)"
+    rf"[\w\-]*(?:\.[\w\-]*){{0,2}}|{_PEM_START}{_PEM_HEADERS}{_GAP}[A-Za-z0-9+/=]{{1,31}})\Z",
+    re.ASCII,
+)
 # What the patterns above leave of an ``Authorization:`` header: they hide its first word, often only the scheme.
 # The rest is hidden when it is one word (``ApiKey abc``) or a list of parameters (``Digest a="b", response="c"``).
 # A quote after "=" is no opening one when nothing can follow it in a value: "ApiKey abc=" ends the text there.
@@ -137,6 +182,42 @@ def _hide_value(match: re.Match[str]) -> str:
     return match["name"] + (f"{quote[0]}{REDACTED}{quote[0]}" if closed else REDACTED)
 
 
+# CUGA's request for an approval (tool_approval_handler.py, agent_loop.py): a heading, an empty line and the message
+# of the policy, where each value of an argument has a backslash before a sign that Markdown reads as formatting. It
+# ends at the list of tools or apps, or at the code. Without such an ``end`` it was cut, or it is another text.
+_HEADING = r"(?<!#)## (?:✋|\\u270b) "
+_APPROVAL = re.compile(
+    rf"{_HEADING}(?:(?!\\n|{_HEADING})[^\n])*+(?:\n\n|\\n\\n)[\s\S]*?"
+    r"(?=(?P<end>(?:\n\n|\\n\\n)(?:\*\*(?:Tools|Apps) requiring approval:|### Code Preview))"
+    rf"|{_HEADING}|\Z)"
+)
+_SIGNS = r"`*_\[\]<>#|~&\-+=.)"
+# A value has each of its own backslashes twice. So an odd number of them before anything else than such a sign is
+# text of the policy, and stays (the first group): JSON in it can have a quote there that is a part of a credential.
+# In JSON or repr text, the rules for hidden values find the same without this.
+_ESCAPED = re.compile(rf"(?<!\\)((?:\\\\)*\\(?![\\{_SIGNS}]))|\\([\\{_SIGNS}])")
+_ESCAPED_IN_JSON = re.compile(rf"\\\\(\\\\|[{_SIGNS}])")
+
+
+def _as_called(approval: re.Match[str]) -> str:
+    # In JSON or repr text, the message is in one line, and each of its backslashes is written twice.
+    line = approval[0].split("\n", 1)[0]
+    if "\\n\\n" in line:
+        return _ESCAPED_IN_JSON.sub(r"\1", line) + approval[0][len(line) :]
+    return _ESCAPED.sub(r"\1\2", approval[0])
+
+
+def _without_markdown_escapes(text: str) -> str:
+    """The same text, with the values in an approval message as the call has them.
+
+    A backslash that the author of the policy wrote before such a sign goes too: nothing tells it apart.
+    """
+    if any(not approval["end"] for approval in _APPROVAL.finditer(text)):
+        # Maybe another text, where a backslash can keep a quote inside a value: hide what the rules find with it.
+        text = redact_text(text)
+    return _APPROVAL.sub(_as_called, text)
+
+
 def redact_text(text: str) -> str:
     # Named values last: they also cover a value that the others changed.
     text = _URL_LOGIN.sub(REDACTED, text)
@@ -150,9 +231,17 @@ def redact_text(text: str) -> str:
     return _NAMED_VALUE.sub(_hide_value, text)
 
 
-def _hide_rest_of_headers(text: str) -> str:
-    # Only at the end: before the other patterns, it could take away a name or a bracket that they need.
-    return _COOKIE_REST.sub(r"\g<1>", _AUTHORIZATION_REST.sub(r"\g<1>", text))
+def _hide_authorization(text: str) -> str:
+    return _AUTHORIZATION_REST.sub(r"\g<1>", text)
+
+
+def _hide_last(text: str, *, cut: bool = False) -> str:
+    # Only at the end: before the other patterns, these could take away a name or a bracket that they need.
+    text = _hide_authorization(text)
+    if cut:
+        text = _CUT_KEY.sub(REDACTED, text)
+    # The cookie as the very last: a private key with several lines can begin in the rest of its line.
+    return _COOKIE_REST.sub(r"\g<1>", _KNOWN_KEY.sub(REDACTED, text))
 
 
 class Cleaned(str):
@@ -162,7 +251,7 @@ class Cleaned(str):
 def _clean_text(text: str) -> Cleaned:
     found = redact_text(text)
     # Once more: a value that is hidden can show that the text after it is a value too (api_key=""abc").
-    return Cleaned(_hide_rest_of_headers(found if found == text else redact_text(found)))
+    return Cleaned(_hide_last(found if found == text else redact_text(found)))
 
 
 class TextCache:
@@ -212,12 +301,14 @@ class _Cleaner:
         left, self.left = max(self.left, 0), self.left - len(text)
         # A character that UTF-8 cannot encode (a lone surrogate) would make the exporter drop the whole batch.
         start = text[:left].encode("utf-8", "replace").decode("utf-8")
+        if not marker:  # with it, the text was cleaned before: a backslash that is left is part of a value
+            start = _without_markdown_escapes(start)
         if not marker and len(text) <= left:
             return truncate(self.cache.clean(start), self.max_length)
         start = redact_text(start)
         if len(text) > left:
             marker = TOO_LARGE
-        return truncate(_hide_rest_of_headers(_CUT_SECRET.sub(REDACTED, start)) + marker, self.max_length)
+        return truncate(_hide_last(_CUT_SECRET.sub(REDACTED, start), cut=True) + marker, self.max_length)
 
     def value(self, value: Any, name: Any = None, *, secret: bool = False) -> Any:
         """``secret``: the value is a part of the schema of a credential."""

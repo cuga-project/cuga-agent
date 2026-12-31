@@ -4673,7 +4673,7 @@ class CugaSupervisor:
 
         trace_config: Dict[str, Any] = {"callbacks": list(self._callbacks or [])}
         async with run_trace("cuga.supervisor", message, thread_id, trace_config) as trace:
-            await trace.agent_run.identify(self._given_name, self._stored_agent)
+            await trace.agent_run.identify(self._given_name, self._stored_agent, user_id)
             result = await self._invoke_untraced(
                 message,
                 thread_id=thread_id,

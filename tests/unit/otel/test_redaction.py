@@ -273,11 +273,12 @@ def test_the_rule_for_the_header_only_hides_more(monkeypatch):
         text = "Authorization: " + "".join(chosen.choices(pieces, k=chosen.randint(1, 12)))
         for i in range(text.count("@")):
             text = text.replace("@", f"SECRET{i:02}", 1)
-        after = clean(text)
+        if not (shown := set(re.findall(r"SECRET\d\d", clean(text)))):
+            continue  # nothing can be more hidden
         with monkeypatch.context() as patch:
             patch.setattr(redaction, "_AUTHORIZATION_REST", re.compile("()(?!)"))  # without the rule
             before = clean(text)
-        assert set(re.findall(r"SECRET\d\d", after)) <= set(re.findall(r"SECRET\d\d", before)), text
+        assert shown <= set(re.findall(r"SECRET\d\d", before)), text
 
 
 @pytest.mark.parametrize("write", [json.dumps, repr, _in_json])
@@ -304,16 +305,24 @@ def test_a_credential_in_the_field_after_a_cookie(write, header):
         'prefs="{\\"a\\":\\"b\\",\\"c\\":1}"; sid=SECRET',
     ],
 )
-def test_a_cookie_that_holds_json(name, cookie):
+def test_a_cookie_that_holds_json(monkeypatch, name, cookie):
     assert clean(f"GET /\n{name}: {cookie}\nHost: h") == f"GET /\n{name}: ***\nHost: h"
     key = "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n"
+    long_key = key.replace("SECRET", "SECRET" + "a" * 40)
     for write in (json.dumps, repr, _in_json):
         for end in ("", "\r\nHost: h"):
-            for more in ({"after": 1}, {"private_key": key}, {"credentials": {"pin": key}}):
+            for more in (
+                {"after": 1},
+                {"private_key": key},
+                {"credentials": {"pin": key}},
+                {"text": long_key},
+            ):
                 hidden = clean(write({"request": f"{name}: {cookie}{end}", **more}))
                 assert "SECRET" not in hidden and "***" in hidden, hidden
                 assert clean(str(hidden)) == hidden
-    assert "SECRET" not in clean(f"{name}: {cookie}" + " x" * redaction.MAX_WORK)  # a text that is cut
+    monkeypatch.setattr(redaction, "MAX_WORK", 2_000)
+    cut = clean(f"{name}: {cookie}" + " x" * redaction.MAX_WORK)
+    assert cut.endswith(TOO_LARGE) and "SECRET" not in cut
 
 
 @pytest.mark.parametrize(
@@ -428,6 +437,205 @@ def test_cleaning_large_values_twice_changes_nothing():
     assert clean_again(clean(schema, schemas=True), schemas=True) == schema
 
 
+# Invented, and put together here: a scanner for secrets must not report this file.
+_KEY = "SECRETab12" * 9
+KNOWN_KEYS = {
+    "Anthropic": "sk-" + "ant-api03-" + _KEY,
+    "OpenAI": "sk-" + "proj-" + _KEY,
+    "OpenAI, older": "sk-" + _KEY[:48],
+    "OpenRouter": "sk-" + "or-v1-" + _KEY[:64],
+    "Langfuse": "sk-" + "lf-" + "SECRETab-1234-1234-1234-SECRETab1234",
+    "Groq": "gs" + "k_" + _KEY[:52],
+    "GitHub": "gh" + "p_" + _KEY[:36],
+    "GitHub with a JWT": "gh" + "s_123456_" + "ey" + "J" + ".".join([_KEY[:40]] * 3),
+    "GitHub, fine-grained": "github" + "_pat_" + _KEY[:22] + "_" + _KEY[:59],
+    "GitLab": "glp" + "at-" + _KEY[:20],
+    "GitLab, no digit": "glp" + "at-abSECRETcdefghijklmn",
+    "AWS": "AK" + "IA" + "SECRET2345SECRET",
+    "AWS, temporary": "AS" + "IA" + "SECRET2345SECRET",
+    "Google": "AI" + "za" + _KEY[:35],
+    "Slack": "xo" + "xb-1234567890-" + _KEY[:24],
+    "Slack, application": "xa" + "pp-1-" + _KEY[:40],
+    "Stripe": "sk" + "_live_" + _KEY[:24],
+    "Stripe, restricted": "rk" + "_live_" + _KEY[:24],
+    "Hugging Face": "h" + "f_" + _KEY[:34],
+    "JWT": "ey" + "J" + ".".join([_KEY[:20], _KEY[:40], _KEY[:43]]),
+}
+PRIVATE_KEYS = {
+    kind: f"-----BEGIN {kind}PRIVATE"
+    + f" KEY-----\n{(_KEY[:64] + chr(10)) * 3}SECRETab1=\n-----END {kind}PRIVATE"
+    + " KEY-----"
+    for kind in ("", "RSA ", "OPENSSH ", "ENCRYPTED ")
+}
+
+
+@pytest.mark.parametrize(
+    "key", [*KNOWN_KEYS.values(), *PRIVATE_KEYS.values()], ids=[*KNOWN_KEYS, *PRIVATE_KEYS]
+)
+def test_a_key_with_a_known_format_needs_no_name(key):
+    for text in (
+        "{}",
+        'login("{}", "Bob")',
+        "The key is {}.",
+        "{}, and {}",
+        "https://host/a?k={}&page=2",
+        '("api_key", "{}")',
+        "line\n{}\nnext",
+        "`{}`",
+        "export X={}\nls",
+    ):
+        for write in (str, json.dumps, repr, _in_json):
+            assert clean(write(text.format(key, key))) == write(text.format("***", "***")), text
+    assert "SECRET" not in clean(f"private_key: {key}\nuser: bob")  # its first word is hidden before
+    assert clean({"items": [key]}) == {"items": ["***"]}
+
+
+@pytest.mark.parametrize(
+    "key", [*KNOWN_KEYS.values(), *PRIVATE_KEYS.values()], ids=[*KNOWN_KEYS, *PRIVATE_KEYS]
+)
+def test_the_limit_does_not_show_the_start_of_a_known_key(monkeypatch, key):
+    monkeypatch.setattr(redaction, "MAX_WORK", 600)
+    start = min(key.index("SECRET"), 40) + 6
+    for shown in range(start, len(key) + 3):
+        cleaned = clean("x " * ((589 - shown) // 2) + key + "tail" * 200)
+        assert cleaned.endswith(TOO_LARGE) and "SECRET" not in cleaned, (shown, cleaned[-150:])
+
+
+def test_a_known_key_that_the_limit_cuts_in_a_header(monkeypatch):
+    # The rule for the header sees the text before the cut key goes. Else "SECRET1|***" is no word that it knows.
+    text = "Authorization: Key SECRET1|" + KNOWN_KEYS["GitHub"]
+    monkeypatch.setattr(redaction, "MAX_WORK", redaction._VALUE_WORK + len(text) - 20)
+    assert clean(text) == "Authorization: ***" + TOO_LARGE
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the task-force, a disk-usage and sk-learn",
+        "<div class='sk-toggleable__content sk-parallel-item'>",
+        "sk-...",
+        "Set it to " + "gh" + "p_your_token",
+        "xoxb-your-slack-bot-token-here",
+        "hf_hub_download and hf_transfer_is_enabled_by_default_here",
+        "AKIA is a prefix, AKIAB12 too",
+        "eyJhbGciOiJIUzI1NiJ9 without the other parts",
+        "commit 3f786850e387550fdab836ed7e6dc881de23001b",
+        "task-3f786850e387550fdab836ed7e6dc881",
+        "id 550e8400-e29b-41d4-a716-446655440000",
+        "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----",
+        "sk-" + "admin-dashboard-user-management-panel-settings",
+        "sk-" + "or-czech-translation-of-the-whole-document",
+        "glp" + "at-your-personal-access-token-here",
+    ],
+)
+def test_text_that_only_looks_like_a_known_key_stays(text):
+    assert clean(text) == text
+
+
+BEGIN, END = "-----BEGIN PRIVATE" + " KEY-----", "-----END PRIVATE" + " KEY-----"
+
+
+@pytest.mark.parametrize("write", [str, json.dumps, repr, _in_json])
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'if text.startswith("{BEGIN}"):\n    parse(text)\nassert text.endswith("{END}")\n',
+        f"Put {BEGIN} first, then go on. The last line is {END}.",
+        f"| {BEGIN} | start |\n| x | y |\n{END}",
+        f"{BEGIN}\nThe key goes here\n{END}",
+    ],
+)
+def test_text_between_the_marks_of_a_private_key_stays(write, text):
+    assert clean(write(text)) == write(text)
+
+
+def test_the_marks_of_a_private_key_in_two_fields():
+    value = {"start": BEGIN, "rows": [{"id": 1, "text": "useful"}], "check": {"end": END}}
+    assert json.loads(clean(json.dumps(value))) == value
+
+
+def test_the_limit_after_the_first_mark_of_a_private_key(monkeypatch):
+    monkeypatch.setattr(redaction, "MAX_WORK", 600)
+    text = f'START = "{BEGIN}"\n' + "def f(): pass\n" * 100
+    assert clean(text) == text[: 600 - redaction._VALUE_WORK] + TOO_LARGE
+
+
+def test_the_parts_of_a_private_key():
+    line, headers = _KEY[:64], "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0A1B\n\n"
+    for key in (
+        f"{BEGIN}\n{line}\n{line}\n{END}",
+        f"{BEGIN}\r\n{headers}{line}\r\nSECRETab1==\r\n{END}",
+        f"{BEGIN}\n  {line}\n  SECRETab1\n  {END}",
+        f"{BEGIN} {line} {END}",
+        f"{BEGIN.replace(' KEY', ' KEY BLOCK')}\nVersion: GnuPG v2\n\n{line}\nSECRETab1\n=aB3d\n"
+        + END.replace(" KEY", " KEY BLOCK"),
+        f"{BEGIN}\nVersion: GnuPG v2.0.22 (GNU/Linux)\nComment: GPGTools - https://gpgtools.org\n\n{line}\n{END}",
+        f"{BEGIN}\n{line}\n{line}",  # without its end
+    ):
+        for write in (str, json.dumps, repr, _in_json):
+            assert clean(write(f"a {key}, b")) == write("a ***, b"), key
+            assert clean(write(f"{key}\n[cut] next")) == write("***\n[cut] next"), key
+
+
+@pytest.mark.parametrize("count", [1, 10, 11, 1000])
+def test_a_private_key_with_many_header_lines(count):
+    end = f"\n\n{_KEY[:64]}\nSECRETab1==\n{END}"
+    for line in ("Comment: x\n", "Proc-Type: 4,ENCRYPTED\n", f"Comment: {BEGIN}\n", f"Comment: {BEGIN} x\n"):
+        for write in (str, json.dumps, repr):
+            text = write(f"{BEGIN}\n{line * count}{end}, b")
+            for cleaned in (clean(text), redaction._hide_last(text, cut=True)):
+                assert "SECRET" not in cleaned and _KEY[:64] not in cleaned, (line, cleaned[-200:])
+    text = f"{BEGIN}\n{'Comment: x' + chr(10)}" * count + "SECRETab1"  # cut in its first line
+    assert "SECRET" not in redaction._hide_last(text, cut=True)
+
+
+def test_the_known_formats_only_hide_more(monkeypatch):
+    import random
+
+    pieces = [
+        "Authorization: ",
+        "ApiKey ",
+        'Digest a="@"',
+        "password=",
+        "token: ",
+        "credentials={",
+        "secret=[",
+    ]
+    pieces += [
+        "}",
+        "]",
+        '"',
+        "'",
+        '\\"',
+        ", ",
+        "\n",
+        "\\n",
+        " ",
+        "@",
+        "@",
+        "@",
+        "Bearer @",
+        "https://u:@@h",
+        "Cookie: ",
+    ]
+    keys = [key.replace("SECRET", "@", 1) for key in (*KNOWN_KEYS.values(), PRIVATE_KEYS[""])]
+    keys = [key.replace("SECRET", "abcdef") for key in keys]
+    chosen = random.Random(4711)
+    for _ in range(10_000):
+        text = "".join(chosen.choices(pieces + keys, k=chosen.randint(1, 10)))
+        for i in range(text.count("@")):
+            text = text.replace("@", f"SECRET{i:02}", 1)
+        limit = chosen.choice([redaction.MAX_WORK, redaction._VALUE_WORK + chosen.randint(1, len(text))])
+        with monkeypatch.context() as patch:
+            patch.setattr(redaction, "MAX_WORK", limit)
+            if not (shown := set(re.findall(r"SECRET\d\d", clean(text)))):
+                continue  # nothing can be more hidden
+            for rule in ("_KNOWN_KEY", "_CUT_KEY"):
+                patch.setattr(redaction, rule, re.compile("(?!)"))
+            before = clean(text)
+        assert shown <= set(re.findall(r"SECRET\d\d", before)), (text, limit)
+
+
 def test_what_follows_a_hidden_value_stays():
     text = json.dumps(
         {"credentials": {"a": {"b": "SECRET"}}, "log": "Cookie: a=SECRET; b=SECRET\nHost: h", "q": 1}
@@ -439,12 +647,15 @@ def test_long_text_is_redacted_in_linear_time():
     from time import process_time
 
     def seconds(text: str) -> float:
-        found = []
-        for _ in range(3):
-            started = process_time()
-            redaction._clean_text(text)
-            found.append(process_time() - started)
-        return min(found)
+        started = process_time()
+        redaction._clean_text(text)
+        redaction._hide_last(text, cut=True)
+        return process_time() - started
+
+    def is_linear(start: str, part: str, tries: list[list[float]]) -> bool:
+        tries.append([seconds(start + part * count) for count in (1_000, 4_000)])
+        short, long = map(min, zip(*tries))
+        return long < 9 * short + 0.02
 
     parts = (
         "a",
@@ -486,6 +697,21 @@ def test_long_text_is_redacted_in_linear_time():
         'a=\\"b\\", ',
         " ",
     )
+    parts += (
+        "sk-",
+        "eyJ",
+        "eyJaaaaaaaa.",
+        "eyJaaaaaaaa-",
+        "-----BEGIN PRIVATE" + " KEY-----\n",
+        "*** PRIVATE KEY-----a",
+        "Version:-----BEGIN PRIVATE" + " KEY-----\n",
+        "Version:-----BEGIN PRIVATE" + " KEY-----\\n",
+        "Version:-----BEGIN PRIVATE" + " KEY-----",
+        "Proc-Type: 4-----BEGIN PRIVATE" + " KEY-----\n",
+        "Version: 1\n",
+        "-----BEGIN PRIVATE" + " KEY-----\n" + "a" * 32 + "\n",
+        "-",
+    )
     parts += ('credentials:{', 'credentials:{"a":', "secret:[", "secret:{'")
     # Four times the text takes about 4 times as long, 16 times when the work is quadratic.
     for part in parts:
@@ -497,8 +723,9 @@ def test_long_text_is_redacted_in_linear_time():
             "Authorization: Digest ",
             'Authorization: Digest a=\\"',
         ):
-            short, long = (seconds(start + part * count) for count in (1_000, 4_000))
-            assert long < 9 * short + 0.02, (start, part, short, long)
+            # Once is enough when it is fast. A slow one is measured again: the machine can be busy.
+            tries = []
+            assert any(is_linear(start, part, tries) for _ in range(3)), (start, part)
 
 
 def test_values_become_plain_data():
@@ -588,11 +815,14 @@ def _tree(children: int) -> dict:
     ids=["links to the parent", "rows", "keys", "text", "one word", "texts"],
 )
 def test_the_work_for_one_value_has_a_limit(value):
-    import time
+    from time import process_time
 
-    started = time.perf_counter()
-    cleaned = str(clean(value))
-    assert time.perf_counter() - started < 1  # about 0.1 s; CI machines are slower
+    for _ in range(3):  # again only when it was slow: the machine can be busy
+        started = process_time()
+        cleaned = str(clean(value))
+        if (seconds := process_time() - started) < 1:
+            break
+    assert seconds < 1  # about 0.1 s; CI machines are slower
     assert TOO_LARGE in cleaned or "..." in cleaned
     assert len(cleaned) < 3 * MAX_WORK
 

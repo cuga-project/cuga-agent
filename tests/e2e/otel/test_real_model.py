@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 import os
 import tomllib
+import warnings
 from collections import Counter
 from types import SimpleNamespace
 
 import pytest
 
-from .conftest import REPO_ROOT
+from . import conftest
+from .conftest import REPO_ROOT, StillRuns
 from .trace_rules import TOOL, Turn, check_content, check_tools, check_turns, is_agent, read_spans
 
 pytestmark = [pytest.mark.e2e, pytest.mark.otel_collector]
@@ -46,9 +48,18 @@ def run_turns(collector, run_cuga, model_env, service_name, tmp_path):
     return _runner(collector, run_cuga, model_env, service_name, tmp_path)
 
 
+def _told(stdout: str) -> dict | None:
+    """What the application printed last: see scripts/real_model.py."""
+    try:
+        told = json.loads(stdout.splitlines()[-1])
+    except (IndexError, ValueError):
+        return None
+    return told if isinstance(told, dict) and "turns" in told else None
+
+
 def _runner(collector, run_cuga, model_env, service_name, tmp_path):
     def _run(kind: str) -> tuple[list[Turn], list[dict]]:
-        """Run the application; once more when the model gave no answer or did not use the tool."""
+        """Run the application; once more when the model failed, gave no good answer or did not use the tool."""
         problems = []
         for attempt in ("first", "second"):
             name = f"{service_name}-{attempt}"
@@ -61,8 +72,18 @@ def _runner(collector, run_cuga, model_env, service_name, tmp_path):
                 "DYNACONF_OBSERVABILITY__OTEL__SERVICE_NAME": name,
                 "DYNACONF_POLICY__ENABLED": "false",
             }
-            output = run_cuga("real_model.py", kind, env=env).stdout
-            told = json.loads(output.splitlines()[-1])
+            try:
+                output = run_cuga("real_model.py", kind, env=env).stdout
+            except StillRuns as e:  # the killed process did not send the rest, so its trace cannot be checked
+                if _told(e.stdout):
+                    pytest.fail(f"CUGA did not exit after its answer: {e}", pytrace=False)
+                cause = f"{attempt} run: the MODEL or its provider is slow, or CUGA hangs"
+                if attempt == "first":  # the next run can be good, and then nobody would know
+                    warnings.warn(cause, stacklevel=2)
+                problems.append(f"{cause}: {e}")
+                continue
+            told = _told(output)
+            assert told, f"no result in the output: {output[-4000:]}"
             ran = Counter((tmp_path / "tools.log").read_text().split())
             # The process has ended, so it has sent everything.
             collector.settle()
@@ -77,6 +98,7 @@ def _runner(collector, run_cuga, model_env, service_name, tmp_path):
                     answered=bool(turn["answer"]),
                     trace_id=turn["trace_id"],
                     agent=told["agent"],
+                    step_limit=turn["step_limit"],
                 )
                 for turn in told["turns"]
             ]
@@ -92,14 +114,15 @@ def _runner(collector, run_cuga, model_env, service_name, tmp_path):
                 *check_content([t for turn in turns for t in turn.private], requests),
             ]
             assert not broken, "\n".join(broken)
-            if report.model or ran.total() < len(turns):
-                problems.append(f"{attempt} run: tools {dict(ran)}, {report.model}, {errors}")
+            no_answer = report.model_failed or any(turn.step_limit for turn in turns)
+            if no_answer or ran.total() < len(turns):
+                cause = f"{attempt} run: the MODEL or its provider, not tracing"
+                problems.append(f"{cause}: tools {dict(ran)}, {report.model}, {errors}")
                 continue
+            for fact in report.model:  # the run is good, and nobody would see them
+                warnings.warn(fact, stacklevel=2)
             return turns, spans
-        pytest.fail(
-            "The MODEL or its provider, not tracing: no good answer in two runs.\n" + "\n".join(problems),
-            pytrace=False,
-        )
+        pytest.fail("No good answer in two runs.\n" + "\n".join(problems), pytrace=False)
 
     return _run
 
@@ -142,9 +165,42 @@ def _attempt(model_failed: bool, **root) -> tuple[dict, list[dict]]:
         {"name": TOOL + "get_order_status", "spanId": "tool", "parentSpanId": "agent", "attributes": {}},
     ]
     answer, error = ("", "RateLimitError: x") if model_failed else ("It waits.", None)
-    turn = {"name": "invoke", "answer": answer, "error": error, "trace_id": "t"}
+    turn = {"name": "invoke", "answer": answer, "error": error, "trace_id": "t", "step_limit": False}
     told = {"agent": "CugaAgent", "question": QUESTION, "tool_data": STATUS, "turns": [turn]}
     return told, spans
+
+
+def _collector(sent: list[dict]) -> SimpleNamespace:
+    """Has received the spans that are in ``sent`` when it is asked."""
+
+    def requests(signal, name):
+        if signal != "traces":
+            return []
+        spans = [
+            {
+                **span,
+                "traceId": "t",
+                "attributes": [
+                    {"key": k, "value": {"stringValue": v}} for k, v in span["attributes"].items()
+                ],
+            }
+            for span in sent
+        ]
+        return [json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]})]
+
+    return SimpleNamespace(env=dict, settle=lambda: None, requests=requests)
+
+
+def _run_attempts(tmp_path, attempts: list[tuple[dict, list[dict]]]) -> None:
+    """Run the application with these attempts, and remove each one that was used."""
+    sent = []
+
+    def run_cuga(*args, **kwargs):
+        told, sent[:] = attempts.pop(0)
+        (tmp_path / "tools.log").write_text("get_order_status\n")
+        return SimpleNamespace(stdout=json.dumps(told))
+
+    _runner(_collector(sent), run_cuga, {}, "test", tmp_path)("sdk")
 
 
 @pytest.mark.parametrize(
@@ -160,27 +216,95 @@ def test_an_attempt_that_is_repeated_is_checked_too(tmp_path, root, tool_span, e
     attempts = [_attempt(True, **root), _attempt(False)]
     if not tool_span:
         attempts[0][1].pop()
-    sent = []
-
-    def run_cuga(*args, **kwargs):
-        told, spans = attempts.pop(0)
-        for span in spans:
-            pairs = span["attributes"].items()
-            span |= {
-                "traceId": "t",
-                "attributes": [{"key": k, "value": {"stringValue": v}} for k, v in pairs],
-            }
-        sent[:] = [json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]})]
-        (tmp_path / "tools.log").write_text("get_order_status\n")
-        return SimpleNamespace(stdout=json.dumps(told))
-
-    collector = SimpleNamespace(
-        env=dict, settle=lambda: None, requests=lambda signal, name: sent if signal == "traces" else []
-    )
-    run = _runner(collector, run_cuga, {}, "test", tmp_path)
     if expected:
         with pytest.raises(AssertionError, match=expected):
-            run("sdk")
+            _run_attempts(tmp_path, attempts)
     else:
-        run("sdk")
+        _run_attempts(tmp_path, attempts)
         assert not attempts
+
+
+EMPTY = {"gen_ai.request.model": "m", "gen_ai.usage.input_tokens": "3", "gen_ai.usage.output_tokens": "0"}
+
+
+@pytest.mark.parametrize(
+    ("chat", "turn", "told"),
+    [
+        ({"attributes": EMPTY}, {}, "invoke: an empty answer of the model"),
+        (
+            {"attributes": {"gen_ai.request.model": "m", "cuga.outcome": "cancelled"}},
+            {},
+            "invoke: a call of the model was cancelled",
+        ),
+        ({"attributes": EMPTY}, {"answer": ""}, None),
+        ({"attributes": {"error.type": "RateLimitError"}, "status": {"code": 2}}, {}, None),
+        ({"attributes": EMPTY}, {"step_limit": True}, None),  # the notice is no good answer
+    ],
+    ids=["empty", "cancelled", "no answer", "failed", "step limit"],
+)
+def test_only_a_failure_or_no_good_answer_repeats_an_attempt(tmp_path, chat, turn, told):
+    """``told``: the warning of a good run. None: the attempt is repeated."""
+
+    def attempt():
+        result, spans = _attempt(False)
+        result["turns"][0] |= turn
+        return result, [*spans, {"name": "chat m", "spanId": "other", "parentSpanId": "agent", **chat}]
+
+    attempts = [attempt(), attempt()]
+    if told is None:
+        with pytest.raises(pytest.fail.Exception, match="second run: the MODEL or its provider, not tracing"):
+            _run_attempts(tmp_path, attempts)
+    else:
+        with pytest.warns(UserWarning) as warned:
+            _run_attempts(tmp_path, attempts)
+        assert [str(warning.message) for warning in warned] == [told]
+    assert len(attempts) == (0 if told is None else 1)
+
+
+HANGS = "import sys, time\nprint('LAST WORDS', file=sys.stderr, flush=True)\n{}\ntime.sleep(60)"
+
+
+@pytest.fixture
+def run_hanging(tmp_path, monkeypatch, run_cuga):
+    """Attempts with the real run_cuga(): a process that prints ``result`` and hangs, then ``later``, then it hangs again."""
+    monkeypatch.setattr(conftest, "SCRIPTS_DIR", tmp_path)
+
+    def _run(result: str, *later: tuple[dict, list[dict]]) -> None:
+        (tmp_path / "real_model.py").write_text(HANGS.format(f"print({result!r}, flush=True)"))
+        attempts, sent = [None, *later], []
+
+        def run(*args, env):
+            if not (attempt := attempts.pop(0) if attempts else None):
+                return run_cuga(*args, env=env, timeout=2)
+            told, sent[:] = attempt
+            (tmp_path / "tools.log").write_text("get_order_status\n")
+            return SimpleNamespace(stdout=json.dumps(told))
+
+        _runner(_collector(sent), run, {}, "test", tmp_path)("sdk")
+
+    return _run
+
+
+SLOW = "first run: the MODEL or its provider is slow, or CUGA hangs"
+
+
+def test_a_run_that_does_not_end_in_time_is_repeated_with_a_warning(run_hanging):
+    with pytest.warns(UserWarning, match=SLOW):
+        run_hanging("some output", _attempt(False))
+
+
+def test_each_run_without_a_good_answer_has_its_own_cause(run_hanging):
+    with pytest.warns(UserWarning, match=SLOW), pytest.raises(pytest.fail.Exception) as error:
+        run_hanging("")
+    assert str(error.value).count("is slow, or CUGA hangs") == str(error.value).count("LAST WORDS") == 2
+    with pytest.warns(UserWarning, match=SLOW), pytest.raises(pytest.fail.Exception) as error:
+        run_hanging("", _attempt(True))
+    assert SLOW in str(error.value) and "second run: the MODEL or its provider, not tracing" in str(
+        error.value
+    )
+
+
+def test_a_process_that_hangs_after_its_answer_is_not_repeated(run_hanging):
+    told, _ = _attempt(False)
+    with pytest.raises(pytest.fail.Exception, match="(?s)CUGA did not exit after its answer.*LAST WORDS"):
+        run_hanging(json.dumps(told), _attempt(False))

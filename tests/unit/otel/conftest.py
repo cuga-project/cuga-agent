@@ -1,12 +1,15 @@
 """Helpers for native OTel tests.
 
 The tracing value is recorded when ``cuga.config`` is imported, and a global OTel provider can be
-set only once per process, so most tests run their code in a process of its own. To import the large libraries
-only once, that process is a fork of ``warm_python``, which has them loaded.
+set only once per process, so most tests run their code in a process of its own. That process is a fork of
+``warm_python``, which has the large libraries loaded, and in most cases also the settings and the agent: each of
+these layers is loaded once, and no test sees what another one did.
 """
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import os
 import subprocess
@@ -14,6 +17,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+import certifi
 import pytest
 
 # Nothing listens here, so an exporter that a test creates never reaches a collector.
@@ -89,19 +93,75 @@ def points(name):
     all_metrics = [m for r in data.resource_metrics for s in r.scope_metrics for m in s.metrics] if data else []
     return [p for m in all_metrics if m.name == name for p in m.data.data_points]
 """
-_THE_AGENT = ("cuga.sdk", "cuga.backend.cuga_graph.graph")
+# The modules of an agent run: those of the SDK, and those that CUGA loads during the first turn.
+_THE_AGENT = (
+    "cuga.sdk",
+    "cuga.backend.cuga_graph.graph",
+    "cuga.backend.server.main",
+    "cuga.backend.agent_spawn.runtime",
+    "cuga.backend.cuga_graph.nodes.cuga_lite.shortlister",
+    "cuga.backend.cuga_graph.nodes.cuga_supervisor.a2a_protocol",
+    "cuga.backend.cuga_graph.policy.filesystem_sync",
+    "cuga.backend.cuga_graph.policy.output_formatter_utils",
+    "cuga.backend.cuga_graph.policy.tool_guard.tool_guard_runtime",
+    "cuga.backend.cuga_graph.utils.langfuse_tracing",
+    "cuga.backend.evolve.memory",
+    "cuga.backend.hooks",
+    "cuga.backend.observability.otel.langchain_handler",
+    "cuga.backend.observability.otel.spans",
+    "cuga.backend.storage.policy",
+)
+# The policies compute an embedding of each text. The real model takes 0.1 s to load in each process, and comes from the
+# internet the first time. No test here depends on which texts are similar.
+_NO_EMBEDDING_MODEL = """
+from cuga.backend.storage.embedding import embedding_service
+
+class Embedding:
+    def embed(self, texts):
+        import hashlib, numpy
+        for text in texts:
+            seed = int.from_bytes(hashlib.sha256(text.encode()).digest()[:4], "big")
+            vector = numpy.random.default_rng(seed).normal(size=384)
+            yield vector / numpy.linalg.norm(vector)
+
+embedding_service.get_shared_text_embedding = lambda name: Embedding()
+"""
 CAPTURE = {"DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": "true"}
 
 
+# CUGA reads these settings when it uses them, not at an import (the two old switches also there, to refuse them next
+# to native OTel: a test of that needs ``fresh``). So tests with other values can share the processes
+# below: the value is set in the process of the test, read from the text as dynaconf does it for a variable.
+_SET_LATER = (
+    "DYNACONF_ADVANCED_FEATURES__LANGFUSE_TRACING",
+    "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_NL_AUTO_CONTINUE",
+    "DYNACONF_ADVANCED_FEATURES__PRE_EXECUTE_VERIFY_ENABLED",
+    "DYNACONF_ADVANCED_FEATURES__REFLECTION_ENABLED",
+    "DYNACONF_ADVANCED_FEATURES__SANDBOX_EXECUTION_TIMEOUT",
+    "DYNACONF_EVOLVE__ENABLED",
+    "DYNACONF_OBSERVABILITY__OPENLIT",
+    "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT",
+    "DYNACONF_OBSERVABILITY__OTEL__MAX_CONTENT_LENGTH",
+    "DYNACONF_OBSERVABILITY__OTEL__METRICS",
+    "DYNACONF_OBSERVABILITY__OTEL__SERVICE_NAME",
+    "DYNACONF_POLICY__ENABLED",
+    "DYNACONF_SERVICE__INSTANCE_ID",
+    "DYNACONF_SERVICE__TENANT_ID",
+)
+
 # Reads one request per line and forks for each. The child leaves the loop, so its code runs, fails and exits as that
-# of ``python -c``. It is a fork of a second process, which has cuga.config loaded (0.6 s) with the same environment;
-# only HOME, the (empty) working directory and the OTEL_ variables can differ. cuga.config does not read the latter.
-# ``imports``: what else that process loads.
+# of ``python -c``. ``layers`` are modules to load before: each layer is a process with the same loop, a fork of the
+# one before it, and stays for the next request with the same key. The first process has only the libraries.
+# Requests and replies have pipes of their own: what a module prints at its import goes to the log.
 _WARM_PYTHON = """
-import gc, importlib, inspect, json, os, signal, sys, threading
-import asyncpg, dynaconf.vendor.dotenv.cli, fastapi, fastmcp.server.auth, ibm_watsonx_ai, langchain_ibm, langchain_openai
-import langfuse, langgraph.graph, litellm, nltk, openai, pandas, playwright.async_api, transformers
-import opentelemetry.exporter.otlp.proto.http.trace_exporter, opentelemetry.sdk.metrics
+import atexit, gc, importlib, inspect, json, os, signal, sys, threading, traceback
+import a2a.client, asyncpg, browsergym.core, docker, dynaconf.vendor.dotenv.cli, fastapi, fastmcp.client
+import fastmcp.server.auth, ibm_watsonx_ai, key_value.aio, langchain.agents, langchain_groq, langchain_ibm
+import langchain_litellm, langchain_openai, langfuse.langchain, langgraph.checkpoint.memory, langgraph.graph
+import langgraph.prebuilt, litellm, loguru, nltk, openai.lib.streaming.chat, openai.resources, pandas
+import playwright.async_api, psycopg, smolagents, sqlite_vec, toolguard.buildtime, transformers
+import opentelemetry.exporter.otlp.proto.http.metric_exporter, opentelemetry.exporter.otlp.proto.http.trace_exporter
+import opentelemetry.sdk.metrics
 from opentelemetry.proto.collector.trace.v1 import trace_service_pb2
 
 def ready_to_fork():
@@ -109,48 +169,93 @@ def ready_to_fork():
     assert threading.active_count() == 1, threading.enumerate()
     gc.collect()
     gc.freeze()
+    sys.stdout.flush()  # else each fork has this text too, and prints it
+    sys.stderr.flush()
 
 def set_env(env):
     os.environ.clear()
     os.environ.update(env)
 
+def reply(**content):
+    print(json.dumps(content), file=replies, flush=True)
+
+def ask(key, request):
+    # The reply of a layer, as it is. A layer that failed gives its error to every request for it, and to no other one.
+    if isinstance(loaded[key], str):
+        return json.dumps({"id": request["id"], "error": loaded[key]})
+    pid, to_child, from_child = loaded[key]
+    try:
+        if request["id"] is not None:
+            print(json.dumps(request), file=to_child, flush=True)
+        line = from_child.readline()
+    except BrokenPipeError:
+        line = ""
+    if not line or json.loads(line).get("layer") == "failed":
+        exit_code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        loaded[key] = json.loads(line)["error"] if line else f"The process of {key} ended: {exit_code}"
+        return ask(key, request)
+    return line.strip()
+
 inspect.stack()  # dynaconf calls it. The first call looks up the files of all these modules, in 0.3 s.
 
 assert not [name for name in sys.modules if name.split(".")[0] == "cuga"]
 ready_to_fork()
-requests, replies, configured = sys.stdin, sys.stdout, {}
-print("ready", file=replies, flush=True)
+requests, replies, loaded = os.fdopen(int(sys.argv[1])), os.fdopen(int(sys.argv[2]), "w"), {}
+for file in (requests, replies):
+    os.set_inheritable(file.fileno(), False)
+del sys.argv[1:]
+reply(id=None)
 while line := requests.readline():
     request = json.loads(line)
-    if (key := request.get("key")) is not None:
-        if key not in configured:
+    if request["layers"]:
+        key, imports = request["layers"].pop(0)
+        if key not in loaded:
             down, up = os.pipe(), os.pipe()
-            if not os.fork():
-                requests, replies, configured = os.fdopen(down[0]), os.fdopen(up[1], "w"), {}
+            if not (pid := os.fork()):
+                requests, replies, loaded = os.fdopen(down[0]), os.fdopen(up[1], "w"), {}
                 os.close(down[1])
-                set_env(request["env"])
-                for name in request["imports"]:
-                    importlib.import_module(name)
-                ready_to_fork()
+                os.close(up[0])
+                signal.alarm(180)
+                try:
+                    set_env({name: value for name, value in request["env"].items() if name not in request["later"]})
+                    for name in imports:
+                        importlib.import_module(name)
+                    ready_to_fork()
+                except BaseException:
+                    reply(layer="failed", error=traceback.format_exc())
+                    os._exit(1)
+                signal.alarm(0)
+                reply(layer="ready")
                 continue
             os.close(down[0])
             os.close(up[1])
-            configured[key] = os.fdopen(down[1], "w"), os.fdopen(up[0])
-        to_child, from_child = configured[key]
-        print(json.dumps({**request, "key": None}), file=to_child, flush=True)
-        print(from_child.readline().strip(), file=replies, flush=True)
+            loaded[key] = pid, os.fdopen(down[1], "w"), os.fdopen(up[0])
+            ask(key, {"id": None})  # wait until it is ready
+        print(ask(key, request), file=replies, flush=True)
     elif pid := os.fork():
-        print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), file=replies, flush=True)
+        reply(id=request["id"], exit_code=os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
     else:
+        # The code of the test cannot reach the pipes.
+        for file in (requests, replies, *(f for layer in loaded.values() if type(layer) is tuple for f in layer[1:])):
+            file.close()
         for fd, path in enumerate((os.devnull, request["stdout"], request["stderr"])):
             os.dup2(os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600), fd)
         os.chdir(request["cwd"])
         set_env(request["env"])
+        for name in request["later"]:
+            path = name.removeprefix("DYNACONF_").replace("__", ".")
+            sys.modules["cuga.config"].settings.set(path, os.environ[name], tomlfy=True)
         signal.alarm(180)
         # A new __main__, as that of ``python -c``: a name that only this loop has must be missing in the code.
         sys.modules["__main__"] = main = type(sys)("__main__")
         exec(request["code"], main.__dict__)
-        break
+        # The end of a Python process: the threads, then atexit. Not the last step, which takes 0.06 s: to take each
+        # module apart. After an exception, the process ends as any other.
+        threading._shutdown()
+        atexit._run_exitfuncs()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
 """
 
 
@@ -163,6 +268,13 @@ def _child_env(home: Path) -> dict[str, str]:
     home.mkdir(exist_ok=True)
     child.update(HOME=str(home), ENV_FILE_PATH=os.devnull, OPENAI_API_KEY="sk-test-dummy")
     child["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"  # else litellm loads its price list from the internet
+    child["PYTHONIOENCODING"] = "utf-8"  # CUGA prints an emoji
+    child["CUGA_DBS_DIR"] = "."  # the empty working directory of the test
+    # One certificate, not all: each client of a model reads this file, also when it never connects.
+    authorities = Path(certifi.where()).read_text(encoding="utf-8")
+    end = "-----END CERTIFICATE-----\n"
+    (home / "authority.pem").write_text(authorities.partition(end)[0] + end, encoding="utf-8")
+    child["SSL_CERT_FILE"] = "home/authority.pem"  # in the working directory
     return child
 
 
@@ -172,44 +284,84 @@ def warm_python(tmp_path_factory):
     if sys.platform == "win32":
         yield None
         return
-    folder = tmp_path_factory.mktemp("warm")
+    with start_warm_python(tmp_path_factory.mktemp("warm"), _WARM_PYTHON) as run:
+        yield run
+
+
+@contextlib.contextmanager
+def start_warm_python(folder: Path, program: str):
     env = {**_child_env(folder / "home"), "ENV_FILE": os.devnull, "PYTHON_DOTENV_DISABLED": "1"}
-    parent = subprocess.Popen(
-        [sys.executable, "-c", _WARM_PYTHON],
-        env=env,
-        cwd=folder,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=(folder / "log").open("w"),
-        text=True,
-    )
-    assert parent.stdout.readline() == "ready\n", (folder / "log").read_text()
+    log = folder / "log"
+    (requests_in, requests_out), (replies_in, replies_out) = os.pipe(), os.pipe()
+    with log.open("w") as output:
+        parent = subprocess.Popen(
+            [sys.executable, "-c", program, str(requests_in), str(replies_out)],
+            env=env,
+            cwd=folder,
+            pass_fds=(requests_in, replies_out),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+        )
+    os.close(requests_in)
+    os.close(replies_out)
+    requests, replies = os.fdopen(requests_out, "w"), os.fdopen(replies_in)
+    ids, broken = itertools.count(), []
+
+    def read_reply(expected: int | None) -> dict:
+        """After a wrong reply the next ones could belong to other requests, so all of them fail."""
+        if not broken:
+            line = replies.readline()
+            try:
+                reply = json.loads(line)
+                if reply["id"] == expected:
+                    return reply
+            except (ValueError, TypeError, KeyError):
+                pass
+            broken.append(f"The warm process gave {line!r} as the reply to request {expected}. Its log:")
+        pytest.fail(f"{broken[0]}\n{_end_of(log)}", pytrace=False)
+
+    read_reply(None)
 
     def run(
-        code: str, env: dict[str, str], cwd: Path, imports: tuple[str, ...]
+        code: str, env: dict[str, str], cwd: Path, layers: list[tuple[str, ...]], later: tuple[str, ...]
     ) -> subprocess.CompletedProcess:
         out, err = folder / "stdout", folder / "stderr"
         env = {"no_proxy": "*", **env}  # macOS: asking the system for a proxy crashes a fork
-        settings = {k: v for k, v in sorted(env.items()) if k != "HOME" and not k.startswith("OTEL_")}
-        key = json.dumps([imports, settings])
+        later = [name for name in later if name in env]
+        # The home, the (empty) working directory and the OTEL_ variables can differ: no import reads the latter.
+        fixed = {
+            k: v for k, v in sorted(env.items()) if k not in ("HOME", *later) and not k.startswith("OTEL_")
+        }
         request = {
-            "key": key,
-            "imports": imports,
+            "id": next(ids),
+            "layers": [(json.dumps([imports, fixed]), imports) for imports in layers],
+            "later": later,
             "code": code,
             "env": env,
             "cwd": str(cwd),
             "stdout": str(out),
             "stderr": str(err),
         }
-        parent.stdin.write(json.dumps(request) + "\n")
-        parent.stdin.flush()
-        exit_code = parent.stdout.readline().strip()
-        assert exit_code, (folder / "log").read_text()  # no answer: the warm process itself failed
-        return subprocess.CompletedProcess([], int(exit_code), out.read_text(), err.read_text())
+        try:
+            print(json.dumps(request), file=requests, flush=True)
+        except BrokenPipeError:
+            pass  # read_reply() says it
+        reply = read_reply(request["id"])
+        if "error" in reply:
+            pytest.fail(f"{layers} cannot be loaded:\n{reply['error']}\n{_end_of(log)}", pytrace=False)
+        texts = (path.read_text(encoding="utf-8") for path in (out, err))
+        return subprocess.CompletedProcess([], reply["exit_code"], *texts)
 
     yield run
-    parent.stdin.close()
-    parent.wait(timeout=10)
+    with contextlib.suppress(BrokenPipeError):
+        requests.close()
+    parent.wait(timeout=30)
+    replies.close()
+
+
+def _end_of(log: Path) -> str:
+    return log.read_text(encoding="utf-8", errors="replace")[-10_000:]
 
 
 @pytest.fixture
@@ -218,15 +370,24 @@ def otel_on() -> dict[str, str]:
 
 
 @pytest.fixture
-def run_python(tmp_path, warm_python):
+def run_python(tmp_path, python_in):
     """Run code in a process of its own, in ``tmp_path``, without the developer's settings and .env.
 
     ``env_file``: a file to load as ENV_FILE. ``search_dotenv``: let CUGA search for ``.env``; the
     test must create ``tmp_path/.env``, where the search stops. ``fresh``: with no library loaded before, for a test
-    of imports or of a variable that a library reads at its import. ``imports``: slow modules of CUGA that several
-    tests with the same ``env`` need.
+    of imports. ``env_at_import``: CUGA reads all of ``env`` itself, see ``_SET_LATER``. ``imports``: slow modules of
+    CUGA that several tests need.
     """
+    return python_in(tmp_path)
 
+
+@pytest.fixture(scope="session")
+def python_in(warm_python):
+    """``python_in(folder)`` is ``run_python`` for that folder: for a fixture that several tests share."""
+    return lambda folder: _python_in(folder, warm_python)
+
+
+def _python_in(folder: Path, warm_python):
     def _run(
         code: str,
         env: dict[str, str] | None = None,
@@ -234,12 +395,13 @@ def run_python(tmp_path, warm_python):
         env_file: Path | None = None,
         search_dotenv: bool = False,
         fresh: bool = False,
+        env_at_import: bool = False,
         imports: tuple[str, ...] = (),
         exit_code: int = 0,
     ) -> subprocess.CompletedProcess:
-        child = _child_env(tmp_path / "home")
+        child = _child_env(folder / "home")
         if search_dotenv:
-            assert (tmp_path / ".env").is_file()
+            assert (folder / ".env").is_file()
         else:
             child["ENV_FILE"] = str(env_file or os.devnull)
         if not (search_dotenv or env_file):
@@ -252,13 +414,14 @@ def run_python(tmp_path, warm_python):
             result = subprocess.run(
                 [sys.executable, "-c", code],
                 env=child,
-                cwd=tmp_path,
+                cwd=folder,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=180,
             )
         else:
-            result = warm_python(code, child, tmp_path, ("cuga.config", *imports))
+            layers = [("cuga.config",), *([imports] if imports else [])]
+            result = warm_python(code, child, folder, layers, () if env_at_import else _SET_LATER)
         assert result.returncode == exit_code, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         return result
 
@@ -277,6 +440,7 @@ def run_traced(run_python, otel_on):
 
     def _run(code: str, *, capture: bool = False, env: dict[str, str] | None = None, **options) -> str:
         extra = {**(CAPTURE if capture else {}), **(env or {})}
-        return run_python(RECORDER + textwrap.dedent(code), {**otel_on, **extra}, **options).stdout
+        code = (_NO_EMBEDDING_MODEL if options.get("imports") else "") + textwrap.dedent(code)
+        return run_python(RECORDER + code, {**otel_on, **extra}, **options).stdout
 
     return _run

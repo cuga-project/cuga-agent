@@ -24,6 +24,7 @@ from toolguard.runtime.runtime import load_toolguards_from_memory
 from cuga.backend.cuga_graph.policy.models import PolicyType, ToolGuide
 from cuga.backend.cuga_graph.policy.storage import PolicyStorage
 from cuga.backend.cuga_graph.policy.tool_guard.tool_invoker import ToolGuardInvoker
+from cuga.backend.observability.otel.hooks import checks_policies, policy_failed, tool_has_guard
 
 
 class ToolGuardRuntime:
@@ -758,6 +759,7 @@ class ToolGuardRuntime:
             )
             return arguments
 
+    @checks_policies("tool", "tool_guide", blocked_by_result=True)
     async def guard_tool_call(
         self, app_name: str, function_name: str, arguments: Dict[str, Any]
     ) -> Optional[str]:
@@ -785,6 +787,7 @@ class ToolGuardRuntime:
             if guard.target_apps is None or not guard.target_apps or app_name in guard.target_apps
         ]
         if invalid_guards:
+            policy_failed("guard_unavailable")
             policy_names = ", ".join(guard.name for guard in invalid_guards)
             logger.warning(
                 f"Tool guard policy_code is invalid for tool '{function_name}' in app '{app_name}'. "
@@ -817,9 +820,11 @@ class ToolGuardRuntime:
             )
             return None
 
+        tool_has_guard()
         # Get or create app-specific runtime
         runtime = await self._get_or_create_runtime_for_app(app_name)
         if runtime is None:
+            policy_failed("guard_unavailable")
             logger.warning(
                 f"ToolGuard runtime unavailable for app '{app_name}' and tool '{function_name}', "
                 "blocking validation because applicable guard policies exist"
@@ -839,6 +844,7 @@ class ToolGuardRuntime:
             typed_arguments = await self._type_cast_arguments(arguments, app_name, function_name)
 
             if "args" in typed_arguments:
+                policy_failed("guard_unavailable")
                 logger.error(
                     f"Tool '{function_name}' in app '{app_name}' has a parameter named 'args', "
                     "which conflicts with ToolGuard's injected guard argument namespace. "
@@ -860,6 +866,7 @@ class ToolGuardRuntime:
             logger.warning(f"Tool guard blocked call to '{function_name}' for app '{app_name}': {error}")
             return error
         except Exception as e:
+            policy_failed(e)
             logger.error(
                 f"Error executing umbrella guard for tool '{function_name}' in app '{app_name}': {e}",
                 exc_info=True,

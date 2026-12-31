@@ -67,7 +67,7 @@ def receiver():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM handling")
 @pytest.mark.parametrize("answers", [True, False], ids=["collector answers", "collector does not answer"])
-def test_sigterm_sends_the_waiting_data(run_python, otel_on, tmp_path, receiver, answers):
+def test_sigterm_sends_the_waiting_data(run_python, otel_on, receiver, answers):
     if answers:
         receiver.answer.set()
     result = run_python(
@@ -79,12 +79,12 @@ def test_sigterm_sends_the_waiting_data(run_python, otel_on, tmp_path, receiver,
             # Nothing is sent before the stop.
             "OTEL_BSP_SCHEDULE_DELAY": "600000",
             "OTEL_METRIC_EXPORT_INTERVAL": "600000",
-            "CUGA_DBS_DIR": str(tmp_path),
-            "CUGA_LOGGING_DIR": str(tmp_path),
+            "CUGA_LOGGING_DIR": ".",
             "CUGA_TEST_ENV": "true",  # opens no browser
             "DYNACONF_POLICY__ENABLED": "false",  # it would download an embedding model
             "DYNACONF_SERVER_PORTS__REGISTRY": "9",  # closed: do not read a registry that runs on this machine
         },
+        imports=("cuga.backend.server.main",),
         exit_code=-15,
     )
     seconds = time.time() - float(result.stdout.split("STOP")[1].split()[0])

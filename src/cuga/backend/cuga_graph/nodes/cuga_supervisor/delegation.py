@@ -327,4 +327,5 @@ def create_agent_delegation_func(
         _record_delegation(adapter, agent_name, answer=error_answer)
         return error_answer
 
+    delegate_to_agent.agent_key = agent_name  # for tracing: the name of the tool is an encoded form of it
     return delegate_to_agent

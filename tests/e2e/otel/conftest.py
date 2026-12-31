@@ -23,6 +23,14 @@ INHERITED = (
 )  # fmt: skip
 
 
+class StillRuns(AssertionError):
+    """A CUGA process did not end in time. ``stdout``: what it had printed."""
+
+    def __init__(self, message: str, stdout: str) -> None:
+        super().__init__(message)
+        self.stdout = stdout
+
+
 def child_env(directory: Path) -> dict[str, str]:
     env = {name: os.environ[name] for name in INHERITED if name in os.environ}
     for name, folder in {"HOME": "home", "CUGA_DBS_DIR": "dbs", "CUGA_LOGGING_DIR": "logging"}.items():
@@ -86,7 +94,9 @@ def run_cuga(tmp_path):
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired as e:
-            pytest.fail(f"{args} still runs after {timeout} s:\n{(e.stderr or b'').decode()[-8000:]}")
+            text = (e.stderr or b"").decode(errors="replace")[-8000:]
+            stdout = (e.stdout or b"").decode(errors="replace")
+            raise StillRuns(f"{args} still runs after {timeout} s:\n{text}", stdout) from None
         output = f"stdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-8000:]}"
         assert result.returncode == exit_code, f"exit code {result.returncode}\n{output}"
         assert _repo_state() == before, "the process wrote to .cuga/ of the repository"

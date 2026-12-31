@@ -201,7 +201,14 @@ MODEL_URL = f"http://127.0.0.1:{model_server.server_port}/v1"
 MESSAGES = [{"role": "user", "content": "SECRET-PROMPT"}]
 HEADERS = {"Authorization": "Bearer SECRET-TOKEN"}
 """
-LITELLM = """
+# litellm reads the name of its tracer (OTEL_TRACER_NAME) at its import, and it is loaded already.
+READ_TRACER_NAME = """
+import importlib, litellm.integrations.opentelemetry
+importlib.reload(litellm.integrations.opentelemetry)
+"""
+LITELLM = (
+    READ_TRACER_NAME
+    + """
 import litellm
 from litellm.integrations.opentelemetry import OpenTelemetry, OpenTelemetryConfig
 
@@ -215,6 +222,7 @@ for url in (MODEL_URL, MODEL_URL + "/fail"):
     except litellm.BadRequestError:
         assert "fail" in url
 """
+)
 LANGSMITH = """
 import openai
 from langsmith import Client, traceable
@@ -360,7 +368,6 @@ sent = [
 assert any(expected.items() <= attributes.items() for attributes in sent), sent
 """,
         {**otel_on, **env, "DYNACONF_OBSERVABILITY__OTEL__CAPTURE_MESSAGE_CONTENT": str(capture).lower()},
-        fresh=bool(env),  # litellm reads the name at its import
     )
 
 
@@ -468,6 +475,8 @@ def test_content_that_litellm_writes_on_the_active_span_is_removed(
 last_written = {{"success": {last_written!r}, "failure": "error.stack_trace"}}
 secrets, kept = {["SECRET-PROMPT", "SECRET-USER", *secrets]!r}, {kept!r}
 """
+        + READ_TRACER_NAME
+        + f"assert litellm.integrations.opentelemetry.LITELLM_TRACER_NAME == {tracer_name!r}"
         + """
 import asyncio, time
 import litellm
@@ -542,6 +551,8 @@ for mode in ("sync", "async"):
 
 
 CONTENT = [
+    "cuga.hook.input",
+    "cuga.hook.output",
     "gen_ai.input.messages",
     "gen_ai.output.messages",
     "gen_ai.system_instructions",
@@ -624,6 +635,15 @@ NAMES_AND_COUNTS = [
     "gen_ai.response.finish_reasons",
     "gen_ai.conversation.id",
     "cuga.thread.id",
+    "cuga.outcome",
+    "cuga.policy.name",
+    "cuga.policy.id",
+    "cuga.policy.type",
+    "cuga.policy.stage",
+    "cuga.hook.name",
+    "cuga.hook.class",
+    "gen_ai.evaluation.name",
+    "gen_ai.evaluation.score.label",
     "gen_ai.tool.name",
     "gen_ai.tool.type",
     "gen_ai.tool.call.id",
@@ -908,6 +928,7 @@ provider.force_flush()
 assert [len(a.value.string_value) for a in span.attributes] == {[300] if sent else []}
 """,
         {**otel_on, **env},
+        env_at_import=sent,  # as CUGA itself reads it from the variables
     )
 
 
@@ -1089,6 +1110,7 @@ assert [level for level, _ in reports()] == ["ERROR", "INFO"], reports()
 """,
         {
             **otel_on,
+            "OTEL_EXPORTER_OTLP_TIMEOUT": "0.7",  # too short for a second attempt, which comes after 0.8 s or more
             "DYNACONF_POLICY__ENABLED": "false",
             "DYNACONF_EVOLVE__ENABLED": "false",
             "DYNACONF_OBSERVABILITY__OTEL__METRICS": "false",
