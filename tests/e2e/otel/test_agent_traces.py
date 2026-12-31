@@ -328,6 +328,11 @@ def test_policies_reviews_and_hooks(collector, run_cuga, service_name, capture):
         ("prepare_context", None, None, "input", None, "ConnectionError", True),
         (loop, "tool_approval", "Tool approval check failed", "tool", "approval_required", "ConnectionError", True),
     ]  # fmt: skip
+    checked = [s["attributes"] for s in spans if s["name"] == "policy_check"]
+    assert all(("cuga.policy.id" in c) == ("cuga.policy.name" in c) for c in checked), checked
+    ids = {c["cuga.policy.name"]: c["cuga.policy.id"] for c in checked if "cuga.policy.id" in c}
+    assert ids.pop("Tool approval check failed") == "tool_approval_check_failed"  # of CUGA, not of a policy
+    assert ids["Steps"].startswith("playbook_") and ids["Nice"].startswith("output_formatter_"), ids
     assert found("one", "review", "gen_ai.evaluation.name", "gen_ai.evaluation.score.label") == [
         (loop, "pre_execute_verify", "revise", False),
         (loop, "pre_execute_verify", "ok", False),

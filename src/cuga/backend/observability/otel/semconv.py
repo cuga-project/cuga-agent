@@ -73,6 +73,7 @@ CUGA_NODE_NAME = "cuga.node.name"
 CUGA_TOOLS_BOUND_COUNT = "cuga.tools.bound_count"  # tools offered to the model in this call
 CUGA_POLICY_TYPE = "cuga.policy.type"
 CUGA_POLICY_NAME = "cuga.policy.name"
+CUGA_POLICY_ID = "cuga.policy.id"  # names can change, and two policies can have the same one
 CUGA_POLICY_STAGE = "cuga.policy.stage"  # input, tool or output
 CUGA_POLICY_DECISION = "cuga.policy.decision"  # an event: one more decision of the same check
 CUGA_HOOK_NAME = "cuga.hook.name"

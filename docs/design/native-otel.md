@@ -179,7 +179,9 @@ Each LangChain model call of a CUGA run is one `chat {model}` span of the kind C
 the question, one for each block of code, and one for the answer. A tool that has a guard has one below its call. No span
 means that nothing was checked, for example because policies are off.
 
-- Attributes: `cuga.policy.name`, `cuga.policy.type`, `cuga.policy.stage` (`input`, `tool` or `output`).
+- Attributes: `cuga.policy.name`, `cuga.policy.id`, `cuga.policy.type`, `cuga.policy.stage` (`input`, `tool` or
+  `output`). The ID tells policies with the same name apart, and stays when the name changes. A check in which no policy
+  applied has neither.
 - `cuga.outcome`: `matched`, `applied`, `blocked`, `approval_required`, `approved`, `denied`, or `no_match`.
 - More decisions of the same check are events with the name `cuga.policy.decision`. The user's answer to an approval
   request is a short check of its own.

@@ -50,12 +50,13 @@ The model calls of a check, a review or a hook are below its span. The agent's o
 
 ### Policies, reviews and hooks
 
-**Policies.** A `policy_check` has the `cuga.policy.name`, `cuga.policy.type` and `cuga.policy.stage` (`input`, `tool` or `output`) of the policy that decided, and what happened in `cuga.outcome`: `matched`, `applied`, `blocked`, `approval_required`, `approved`, `denied`, or `no_match` when no policy applied.
+**Policies.** A `policy_check` has the `cuga.policy.name`, `cuga.policy.id`, `cuga.policy.type` and `cuga.policy.stage` (`input`, `tool` or `output`) of the policy that decided, and what happened in `cuga.outcome`: `matched`, `applied`, `blocked`, `approval_required`, `approved`, `denied`, or `no_match` when no policy applied.
 
+- Use `cuga.policy.id` to find or count a policy: its name can change, and two policies can have the same name. Whoever writes a policy chooses both, and both are recorded without content too, so put nothing private in them.
 - More decisions of the same check are events with the name `cuga.policy.decision` on the span.
 - When the user answers an approval request, that is a short `policy_check` of its own, in the trace of that turn.
 - **Each check that runs in a turn gives a span.** A normal turn has one for the question, one for each block of code, and one for the answer. On the server, a supervisor has one for its own answer only where it runs as in the SDK (`/run` and A2A); its sub-agents have one for theirs. No span means that nothing was checked: policies are off, the step has no check (for example, code that the user just approved is not checked again), or no guard exists for the tool.
-- `no_match` is not an error, and changes nothing for the agent or the tool. It has no policy name. `cuga.policy.type` is there only when the check is for one type of policy: the check of the question is for several.
+- `no_match` is not an error, and changes nothing for the agent or the tool. It has no policy name or ID. `cuga.policy.type` is there only when the check is for one type of policy: the check of the question is for several.
 - A check that failed is an error and never `no_match`. `error.type` is `model_unavailable` when a policy needs a model or embeddings that CUGA does not have.
 - A check that is an error can still have another `cuga.outcome`: CUGA decided without the part that failed. When the model that chooses between policies fails, CUGA takes the first one.
 - A tool guard is a `policy_check` below the tool. When it stops the call, both are `blocked`, not errors, also when your application wraps its tools in a `ToolGuardingToolProvider` itself. The check has no policy name. When the guard fails or cannot run, the call is blocked too, and the check is an error. `error.type` is `guard_unavailable` when its code is not valid, its files are missing, or a parameter of the tool is named `args`.

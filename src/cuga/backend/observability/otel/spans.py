@@ -992,6 +992,7 @@ def policy_decided(outcome: str, stage: str | None, policy: dict[str, Any] | Non
         policy_type = PolicyType.CUSTOM.value
     decision = {
         semconv.CUGA_POLICY_NAME: str(policy["policy_name"]),
+        semconv.CUGA_POLICY_ID: str(policy["policy_id"]),
         semconv.CUGA_POLICY_TYPE: policy_type,
         semconv.CUGA_POLICY_STAGE: stage,
         semconv.CUGA_OUTCOME: outcome,

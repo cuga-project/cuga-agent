@@ -637,6 +637,7 @@ NAMES_AND_COUNTS = [
     "cuga.thread.id",
     "cuga.outcome",
     "cuga.policy.name",
+    "cuga.policy.id",
     "cuga.policy.type",
     "cuga.policy.stage",
     "cuga.hook.name",

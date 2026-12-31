@@ -19,6 +19,8 @@ from cuga.backend.cuga_graph.policy.storage import PolicyStorage
 NAMES = ("cuga.policy.type", "cuga.policy.name", "cuga.policy.stage", "cuga.outcome")
 
 def facts(attributes):
+    # Each policy that is named has its ID too, and nothing else has one.
+    assert ("cuga.policy.id" in attributes) == ("cuga.policy.name" in attributes), dict(attributes)
     return tuple(attributes.get(name) for name in NAMES)
 
 def checks():
@@ -170,6 +172,25 @@ async def main():
         ("cuga.policy.decision", ("tool_guide", name, "input", "applied")) for name in ("High", "Low")
     ], events
     assert "TEXT" not in text()
+"""
+    )
+
+
+def test_the_id_tells_policies_with_the_same_name_apart(run_checks):
+    run_checks(
+        """
+async def main():
+    guided = agent("x")
+    await guided.policies.add_playbook(name="Same", content="x", keywords=["help"], policy_id="id-playbook")
+    for policy_id, priority in (("id-low", 1), ("id-high", 9)):
+        await guided.policies.add_tool_guide(
+            name="Same", content="x", target_tools=["lookup"], priority=priority, policy_id=policy_id
+        )
+    await guided.invoke("help", thread_id="t")
+    found = [decided().attributes, *(event.attributes for event in decided().events)]
+    assert [(a["cuga.policy.id"], a["cuga.policy.name"]) for a in found] == [
+        ("id-playbook", "Same"), ("id-high", "Same"), ("id-low", "Same")
+    ], found
 """
     )
 
@@ -584,6 +605,7 @@ async def main():
             answer("two")
             hooks.policy_decided("denied")  # the plan of a supervisor: no policy asked
     assert [found[1] for found in checks()] == ["one", "two"] * 2, checks()
+    assert [s.attributes["cuga.policy.id"] for s in recorded() if s.name == "policy_check"] == ["one", "two"] * 2
     assert {found[0] for found in outcomes().values()} == {"blocked"}
 """
     )
