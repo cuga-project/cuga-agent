@@ -19,6 +19,7 @@ IMAGE = os.environ.get(
     "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.159.0"
     "@sha256:1f2c54a30e713fac6b3ae77a1ec84010c2007e29ced8ec666214fc2f6739c1cc",
 )
+PULLS = 3
 SIGNALS = ("traces", "metrics", "logs")
 
 
@@ -36,9 +37,13 @@ def _ensure_image() -> None:
     if _docker("info").returncode:
         raise CollectorUnavailable("the Docker daemon does not answer")
     if _docker("image", "inspect", IMAGE).returncode:
-        pull = _docker("pull", IMAGE, timeout=300)
-        if pull.returncode:
-            raise CollectorUnavailable(f"docker pull {IMAGE} failed: {pull.stderr}")
+        for attempt in range(PULLS):
+            pull = _docker("pull", IMAGE, timeout=300)
+            if not pull.returncode:
+                return
+            if attempt < PULLS - 1:
+                time.sleep(5)  # the registry can fail for a moment
+        raise CollectorUnavailable(f"docker pull {IMAGE} failed: {pull.stderr}")
 
 
 class OtelCollector:

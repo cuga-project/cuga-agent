@@ -348,6 +348,212 @@ async def main():
     )
 
 
+@pytest.mark.parametrize("capture", [False, True])
+def test_an_approval_message_that_names_the_call(run_checks, capture):
+    # In function calling, the message has the arguments of the call: they are content, and so is the message.
+    run_checks(
+        f"capture = {capture}"
+        + """
+class Calls(Model):
+    def bind_tools(self, tools, **kwargs):
+        return self.bind(tools=tools)
+    def _generate(self, *args, **kwargs):
+        result = super()._generate(*args, **kwargs)
+        if (reply := result.generations[0].message).content == "CALL":
+            arguments = {"to": "TEXT-TO", "api_key": "hunter22"}
+            reply.content, reply.tool_calls = "", [{"name": "send", "args": arguments, "id": "c", "type": "tool_call"}]
+        return result
+
+@tool
+async def send(to: str, api_key: str) -> str:
+    'Send.'
+    return "TEXT-SENT"
+
+async def main():
+    options = {"tools": [send], "execution_mode": "function_calling"}
+    asks = CugaAgent(model=Calls(answers=["CALL", "TEXT-DONE"]), **options)
+    message = "Send to {to} with api_key={api_key}?"
+    await asks.policies.add_tool_approval(name="Ask", required_tools=["send"], approval_message=message)
+    for confirmed in (True, False):
+        thread = f"ask-{confirmed}"
+        asks._model.turn = None
+        answer = (await asks.invoke("x", thread_id=thread)).answer
+        assert "Send to TEXT-TO with api_key=hunter22?" in answer, answer
+        assert checks() == [INPUT, ("tool_approval", "Ask", "tool", "approval_required")], checks()
+        assert "execute_tool send" not in tree() and "hunter22" not in text(), text()
+        if capture:
+            assert "Send to TEXT-TO with api_key=***" in one("invoke_agent CugaAgent").to_json()
+            assert not [s.name for s in recorded() if s.name == "policy_check" and "TEXT" in s.to_json()]
+        else:
+            assert "TEXT" not in text(), text()
+        assert {found[:2] for found in outcomes().values()} == {("paused", "UNSET")}
+        await asks.invoke(None, thread_id=thread, action_response=user_says(confirmed))
+        expected = ("tool_approval", "Ask", "tool", "approved" if confirmed else "denied")
+        assert facts(decided().attributes) == expected, (confirmed, checks())
+        assert ("execute_tool send" in tree()) == confirmed, tree()
+        assert "hunter22" not in text() and (capture or "TEXT" not in text()), text()
+        assert {found[0] for found in outcomes().values()} == {"answered" if confirmed else "blocked"}
+""",
+        capture=capture,
+    )
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_signs_of_markdown_in_an_approval_message(run_checks, capture):
+    # The user sees a backslash before such a sign. The trace has the values as the call has them, so they are hidden.
+    run_checks(
+        f"capture = {capture}"
+        + r"""
+from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy import tool_approval_handler as approval
+
+KEY, PASSWORD, PATH = "ghp_" + "Ab1" * 12, "hun_QQ*22zz", "C:\\_dir\\*TEXT"
+SEEN = "Send ghp\\_" + "Ab1" * 12 + " from C:\\\\\\_dir\\\\\\*TEXT with password=hun\\_QQ\\*22zz?"
+RECORDED = "Send *** from C:\\_dir\\*TEXT with password=***"
+
+class Calls(Model):
+    def bind_tools(self, tools, **kwargs):
+        return self.bind(tools=tools)
+    def _generate(self, *args, **kwargs):
+        result = super()._generate(*args, **kwargs)
+        if (reply := result.generations[0].message).content == "CALL":
+            arguments = {"key": KEY, "path": PATH, "password": PASSWORD}
+            reply.content, reply.tool_calls = "", [{"name": "send", "args": arguments, "id": "c", "type": "tool_call"}]
+        return result
+
+@tool
+async def send(key: str, path: str, password: str) -> str:
+    'Send.'
+    return "TEXT-SENT"
+
+async def asking():
+    asks = CugaAgent(model=Calls(answers=["CALL", "TEXT-DONE"]), tools=[send], execution_mode="function_calling")
+    message = "Send {key} from {path} with password={password}?"
+    await asks.policies.add_tool_approval(name="Ask", required_tools=["send"], approval_message=message)
+    return asks
+
+def places(as_text=str):
+    # Span and attribute of each content that has the message. No part of a credential is anywhere.
+    assert not [part for part in ("Ab1Ab1", "QQ", "22zz") if part in text()], text()
+    if not capture:
+        assert "TEXT" not in text() and "ghp" not in text(), text()
+    found = set()
+    for span in recorded():
+        for name, value in json.loads(span.to_json())["attributes"].items():
+            if as_text(RECORDED) in "".join(strings(value)):
+                found.add((span.name.split(" ")[-1], name))
+    memory.clear()
+    return found
+
+def strings(value):
+    if isinstance(value, (dict, list)):
+        return [s for item in (value.values() if isinstance(value, dict) else value) for s in strings(item)]
+    return [str(value)]
+
+async def main():
+    output, called, result = "gen_ai.output.messages", "gen_ai.input.messages", "gen_ai.tool.call.result"
+    asks = await asking()
+    for confirmed in (True, False):
+        asks._model.turn = None
+        assert SEEN in (await asks.invoke("x", thread_id=str(confirmed))).answer
+        assert (found := places()) == ({("CugaAgent", output)} if capture else set()), found
+        await asks.invoke(None, thread_id=str(confirmed), action_response=user_says(confirmed))
+        assert not (found := places()), found
+    async for _ in (await asking()).stream("x", thread_id="stream"):
+        pass
+    assert not (found := places()), found  # a paused stream has no answer
+
+    # The server sends it as JSON.
+    from cuga.backend.cuga_graph.utils.agent_loop import StreamEvent
+    @hooks.traced_stream
+    async def turn(query):
+        found = approval.approval_text("Send {key} from {path} with password={password}?", [("send", ARGUMENTS)], ["send"])
+        found = approval.ToolApprovalHandler._generate_approval_message("Ask", found, ["send"], [], ["x"])
+        assert SEEN in found
+        yield StreamEvent(name="Answer", data=json.dumps({"data": found})).format()
+    ARGUMENTS = {"key": KEY, "path": PATH, "password": PASSWORD}
+    async for _ in turn("x"):
+        pass
+    assert (found := places()) == ({("CugaAgent", output)} if capture else set()), found
+
+    # A sub-agent that asks: its message is a result, which the supervisor prints or keeps in a variable.
+    delegated = "await delegate_to_crm(task='x')"
+    for code, as_text in (
+        (f"print({delegated})", str),
+        (f"found = {delegated}", lambda text: repr(text)[1:-1]),
+        (f"print([{delegated}])", lambda text: repr(text)[1:-1]),
+    ):
+        model = Model(answers=[f"```python\n{code}\n```", "TEXT-DONE"])
+        await CugaSupervisor(agents={"crm": await asking()}, model=model, name="desk").invoke("x", thread_id=code)
+        found = places(as_text) if as_text is not str else places() - {("crm", output), ("delegate_to_crm", result)}
+        assert found == ({("execute_code", result), ("m", called)} if capture else set()), (code, found)
+""",
+        capture=capture,
+    )
+
+
+def test_only_the_values_in_an_approval_message_lose_their_backslashes(run_checks):
+    run_checks(
+        r"""
+from cuga.backend.cuga_graph.nodes.cuga_agent_core.policy import tool_approval_handler as approval
+from cuga.backend.cuga_graph.utils import agent_loop
+from cuga.backend.observability.otel.redaction import clean, clean_again
+from pathlib import Path
+
+def request(message, code=(r"re.sub('\_', r'\*', x)",), tools=("send",), **values):
+    message = approval.approval_text(message, [("send", values)], ["send"])
+    return approval.ToolApprovalHandler._generate_approval_message("Ask", message, list(tools), [], list(code))
+
+async def main():
+    # Every value comes back as it was, also in JSON and repr text, and the code after it stays.
+    for value in ("a_b *c* #1 <d> [e] `f` ~g| &amp;", r"C:\_x\*y\\z", r"\\_", "- a", "1. a", "---", "===", "+ x", r"\- \1."):
+        asked, expected = request("Do {v} now?", v=value), request("Do VALUE now?").replace("VALUE", value)
+        for write in (str, repr, json.dumps, lambda text: json.dumps(text, ensure_ascii=False)):
+            assert clean(f"a\\_b {write(asked)}\n\\_") == f"a\\_b {write(expected)}\n\\_", (value, write)
+        without_tools = request("Do {v} now?", tools=(), v=value)
+        assert clean(without_tools) == request("Do VALUE now?", tools=()).replace("VALUE", value), value
+
+    # No other text changes.
+    for text in (r"\_a \*b\* \\_", r"re.compile('\[\_\*]')", r"C:\_x\-y", json.dumps({"a": r"\_"}), "## Ask\n\n\\\\_"):
+        assert clean(text) == text, text
+
+    # A backslash of the policy itself, before such a sign, goes too. Any other one stays.
+    found = clean(request(r"\*Now\* in D:\temp, password={v}?", v="hun_QQ*22zz"))
+    assert r"*Now* in D:\temp, password=***" in found, found
+
+    # A long value is cut before the backslashes are written. A text that is cut has no end of the message.
+    long = request("password={v}?", v="a_" * approval.VALUE_LIMIT)
+    assert "password=***" in clean(long) and "a_a" not in clean(long), clean(long)
+    assert "a_" not in clean(long[:300]) and "a\\" not in clean(long[:301])
+
+    # Another text with such a heading: what the rules hide in it stays hidden.
+    login = json.dumps({"password": 'ab\\"SECRETPART'})
+    for text in (
+        json.dumps({"title": "## ✋ Stop sign", "login": json.loads(login), "path": "C:\\_x\\"}),
+        json.dumps({"title": "## ✋ Stop sign", "login": json.loads(login), "path": "C:\\_x\\"}, ensure_ascii=False),
+        f"# ## ✋ note\npattern = r'\\_'\n{login}",
+        f"### ✋ Ask\n\nr'\\_' {login}",
+        f"## ✋ Stop\n\n{login}",
+        json.dumps({"text": "## ✋ Stop\n\nx", "login": json.loads(login)}),
+    ):
+        found = clean(text)
+        assert "SECRETPART" not in found and "***" in found, found
+        if "Stop\n\n" not in text and "Stop\\n\\n" not in text:  # it cannot be CUGA's message
+            assert found == text.replace(json.dumps('ab\\"SECRETPART'), '"***"'), found
+
+    # The two places that write CUGA's message have the heading and the ends that the rule needs.
+    for module in (approval, agent_loop):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        for part in ('"## ✋ {policy_name}", "",', '"**Tools requiring approval:', '"**Apps requiring approval:', '"### Code Preview"'):
+            assert part in source, (module, part)
+
+    # What was recorded once, and cut, is not changed again.
+    once = clean(request(r"Do {v} now?", v=r"C:\_x\*y"), 40)
+    assert r"C:\_x\*y" in once and clean_again(once, 40) == once, once
+""",
+        capture=True,
+    )
+
+
 def test_an_answer_that_two_steps_report_is_one_span(run_checks):
     run_checks(
         """
@@ -712,48 +918,42 @@ async def main():
     )
 
 
+PASSES_THROUGH = """
+import asyncio
+from cuga.backend.observability.otel import bootstrap, hooks
+
+@hooks.checks_policies()
+async def check(value, policy_types=None):
+    hooks.policy_decided("applied", "input", {"policy_id": "a", "policy_name": "a"})
+    hooks.policy_failed(ValueError("x"))
+    if isinstance(value, BaseException):
+        raise value
+    return value
+
+async def main():
+    value = object()
+    assert await check(value) is value
+    for error in (ValueError("x"), asyncio.CancelledError()):
+        try:
+            await check(error)
+        except BaseException as e:
+            assert e is error
+        else:
+            raise AssertionError
+"""
+
+
 def test_a_check_passes_everything_through(run_python, otel_on):
-    code = """
-    import asyncio
-    from cuga.backend.observability.otel import bootstrap, hooks
-
-    @hooks.checks_policies()
-    async def check(value, policy_types=None):
-        hooks.policy_decided("applied", "input", {"policy_id": "a", "policy_name": "a"})
-        hooks.policy_failed(ValueError("x"))
-        if isinstance(value, BaseException):
-            raise value
-        return value
-
-    async def main():
-        value = object()
-        assert await check(value) is value
-        for error in (ValueError("x"), asyncio.CancelledError()):
-            try:
-                await check(error)
-            except BaseException as e:
-                assert e is error
-            else:
-                raise AssertionError
-    """
+    # test_import_check.py has the same with tracing off.
     run_python(
-        code
+        PASSES_THROUGH
         + """
-    import sys
-    asyncio.run(main())
-    assert not [m for m in sys.modules if m.startswith("opentelemetry")]
-    """,
-        fresh=True,
-    )
-    run_python(
-        code
-        + """
-    assert bootstrap.init_otel() is True
-    asyncio.run(main())
-    async def in_agent():
-        with hooks.agent_run("cuga.invoke", "x", "t"):
-            await main()
-    asyncio.run(in_agent())
-    """,
+assert bootstrap.init_otel() is True
+asyncio.run(main())
+async def in_agent():
+    with hooks.agent_run("cuga.invoke", "x", "t"):
+        await main()
+asyncio.run(in_agent())
+""",
         otel_on,
     )

@@ -273,11 +273,12 @@ def test_the_rule_for_the_header_only_hides_more(monkeypatch):
         text = "Authorization: " + "".join(chosen.choices(pieces, k=chosen.randint(1, 12)))
         for i in range(text.count("@")):
             text = text.replace("@", f"SECRET{i:02}", 1)
-        after = clean(text)
+        if not (shown := set(re.findall(r"SECRET\d\d", clean(text)))):
+            continue  # nothing can be more hidden
         with monkeypatch.context() as patch:
             patch.setattr(redaction, "_AUTHORIZATION_REST", re.compile("()(?!)"))  # without the rule
             before = clean(text)
-        assert set(re.findall(r"SECRET\d\d", after)) <= set(re.findall(r"SECRET\d\d", before)), text
+        assert shown <= set(re.findall(r"SECRET\d\d", before)), text
 
 
 @pytest.mark.parametrize("write", [json.dumps, repr, _in_json])
@@ -304,7 +305,7 @@ def test_a_credential_in_the_field_after_a_cookie(write, header):
         'prefs="{\\"a\\":\\"b\\",\\"c\\":1}"; sid=SECRET',
     ],
 )
-def test_a_cookie_that_holds_json(name, cookie):
+def test_a_cookie_that_holds_json(monkeypatch, name, cookie):
     assert clean(f"GET /\n{name}: {cookie}\nHost: h") == f"GET /\n{name}: ***\nHost: h"
     key = "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n"
     long_key = key.replace("SECRET", "SECRET" + "a" * 40)
@@ -319,7 +320,9 @@ def test_a_cookie_that_holds_json(name, cookie):
                 hidden = clean(write({"request": f"{name}: {cookie}{end}", **more}))
                 assert "SECRET" not in hidden and "***" in hidden, hidden
                 assert clean(str(hidden)) == hidden
-    assert "SECRET" not in clean(f"{name}: {cookie}" + " x" * redaction.MAX_WORK)  # a text that is cut
+    monkeypatch.setattr(redaction, "MAX_WORK", 2_000)
+    cut = clean(f"{name}: {cookie}" + " x" * redaction.MAX_WORK)
+    assert cut.endswith(TOO_LARGE) and "SECRET" not in cut
 
 
 @pytest.mark.parametrize(
@@ -613,11 +616,12 @@ def test_the_known_formats_only_hide_more(monkeypatch):
         limit = chosen.choice([redaction.MAX_WORK, redaction._VALUE_WORK + chosen.randint(1, len(text))])
         with monkeypatch.context() as patch:
             patch.setattr(redaction, "MAX_WORK", limit)
-            after = clean(text)
+            if not (shown := set(re.findall(r"SECRET\d\d", clean(text)))):
+                continue  # nothing can be more hidden
             for rule in ("_KNOWN_KEY", "_CUT_KEY"):
                 patch.setattr(redaction, rule, re.compile("(?!)"))
             before = clean(text)
-        assert set(re.findall(r"SECRET\d\d", after)) <= set(re.findall(r"SECRET\d\d", before)), (text, limit)
+        assert shown <= set(re.findall(r"SECRET\d\d", before)), (text, limit)
 
 
 def test_what_follows_a_hidden_value_stays():
@@ -631,12 +635,14 @@ def test_long_text_is_redacted_in_linear_time():
     from time import process_time
 
     def seconds(text: str) -> float:
-        found = []
-        for _ in range(3):
-            started = process_time()
-            redaction._clean_text(text)
-            found.append(process_time() - started)
-        return min(found)
+        started = process_time()
+        redaction._clean_text(text)
+        return process_time() - started
+
+    def is_linear(start: str, part: str, tries: list[list[float]]) -> bool:
+        tries.append([seconds(start + part * count) for count in (1_000, 4_000)])
+        short, long = map(min, zip(*tries))
+        return long < 9 * short + 0.02
 
     parts = (
         "a",
@@ -699,8 +705,9 @@ def test_long_text_is_redacted_in_linear_time():
             "Authorization: Digest ",
             'Authorization: Digest a=\\"',
         ):
-            short, long = (seconds(start + part * count) for count in (1_000, 4_000))
-            assert long < 9 * short + 0.02, (start, part, short, long)
+            # Once is enough when it is fast. A slow one is measured again: the machine can be busy.
+            tries = []
+            assert any(is_linear(start, part, tries) for _ in range(3)), (start, part)
 
 
 def test_values_become_plain_data():
@@ -790,11 +797,14 @@ def _tree(children: int) -> dict:
     ids=["links to the parent", "rows", "keys", "text", "one word", "texts"],
 )
 def test_the_work_for_one_value_has_a_limit(value):
-    import time
+    from time import process_time
 
-    started = time.perf_counter()
-    cleaned = str(clean(value))
-    assert time.perf_counter() - started < 1  # about 0.1 s; CI machines are slower
+    for _ in range(3):  # again only when it was slow: the machine can be busy
+        started = process_time()
+        cleaned = str(clean(value))
+        if (seconds := process_time() - started) < 1:
+            break
+    assert seconds < 1  # about 0.1 s; CI machines are slower
     assert TOO_LARGE in cleaned or "..." in cleaned
     assert len(cleaned) < 3 * MAX_WORK
 

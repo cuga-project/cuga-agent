@@ -56,7 +56,7 @@ The model calls of a check, a review or a hook are below its span. The agent's o
 - When the user answers an approval request, that is a short `policy_check` of its own, in the trace of that turn.
 - **Each check that runs in a turn gives a span.** A normal turn has one for the question, one for each block of code, and one for the answer. On the server, a supervisor has one for its own answer only where it runs as in the SDK (`/run` and A2A); its sub-agents have one for theirs. No span means that nothing was checked: policies are off, the step has no check (for example, code that the user just approved is not checked again), or no guard exists for the tool.
 - `no_match` is not an error, and changes nothing for the agent or the tool. It has no policy name. `cuga.policy.type` is there only when the check is for one type of policy: the check of the question is for several.
-- A check that failed is an error and never `no_match`, also when CUGA goes on without policies. `error.type` is `model_unavailable` when a policy needs a model or embeddings that CUGA does not have.
+- A check that failed is an error and never `no_match`. `error.type` is `model_unavailable` when a policy needs a model or embeddings that CUGA does not have.
 - A check that is an error can still have another `cuga.outcome`: CUGA decided without the part that failed. When the model that chooses between policies fails, CUGA takes the first one.
 - A tool guard is a `policy_check` below the tool. When it stops the call, both are `blocked`, not errors, also when your application wraps its tools in a `ToolGuardingToolProvider` itself. The check has no policy name. When the guard fails or cannot run, the call is blocked too, and the check is an error. `error.type` is `guard_unavailable` when its code is not valid, its files are missing, or a parameter of the tool is named `args`.
 
@@ -89,7 +89,7 @@ When a turn is stopped during a check, a review or a hook, that step has the `cu
 | `cancelled` | The run was stopped, or the client left before the answer | No |
 | `step_limit` | It used all its steps | Yes |
 | `failed` | An error ended it | Yes |
-| `unknown` | It ended without an answer, an error or a pause. An empty answer is none, also when the server sends its client a text in place of it | No |
+| `unknown` | It ended without an answer, an error or a pause. An empty answer is none, also when the server sends its client a text in place of it. But when code or a tool ran earlier in the conversation, CUGA takes its last output as the answer, so the outcome is `answered` | No |
 
 Policy checks and hooks have [values of their own](#policies-reviews-and-hooks). A tool call or a code run has `cuga.outcome` only when it was `paused`, `cancelled` or `blocked`. None of these is an error. On any call, `unknown` means that nobody reported its end, often a model call that timed out or was cancelled. Its duration is not that of the call, and the metrics do not count it.
 
@@ -103,7 +103,7 @@ Known limit: in the SDK, the user can answer an approval request with a new mess
   - On the server, it is the ID of the user who is logged in (`sub` in the token of the login). CUGA never takes it from a header, the baggage or the body of a request, also when your application instruments the server. The name and the email address are not recorded.
   - In the SDK, it is `user.id` in the baggage of the active OpenTelemetry context, as with `session.id`: `context.attach(baggage.set_baggage("user.id", "..."))`. A `user_id` that you give to `CugaSupervisor.invoke()` wins. If your application takes over the baggage of its own callers, they choose the value. The same applies when CUGA runs as an ACP agent in the process of your application. The program `cuga-acp` records neither `user.id` nor `session.id`.
   - MCP servers that your process calls directly receive this baggage too: see [What other services receive](#what-other-services-receive).
-  - CUGA records no `user.id` when login is switched off, for requests over A2A, and when a service calls `/run` with its token (also when the body has a `user_id`). So the users of channels such as Slack and Telegram are not recorded: their requests come with that token, and whoever holds it chooses the user ID in the body.
+  - CUGA records no `user.id` when login is switched off, for requests over A2A, and when a service calls `/run` with its token (also when the body has a `user_id`). So the users of channels such as Slack and Telegram are not recorded: their requests come with that token, not with the user's own login.
   - An ID with more than 256 characters is not recorded.
 - When a LiteLLM, Langfuse or LangSmith callback also writes on a span of CUGA, CUGA's exporter removes `user.id` and `session.id` from that span.
 
@@ -130,6 +130,8 @@ They are sent only with `capture_message_content = true`, and can hold personal 
   - a default in a tool schema that is reached only through a `$ref`
   - a credential that is split over two messages
   - a credential in code or text whose name is not next to it: as a positional argument (`login("...")`), under another argument name, in a pair (`("api_key", "...")`), or in the approval message of a policy that prints an argument (`Send {api_key}?`)
+  - a value with a sign that Markdown reads as formatting, such as `_` or `*`, in a copy of an approval message without its heading (`## ✋ ...`) and the empty line after it, or in a JSON text that is itself in a JSON text: CUGA writes a backslash before the sign, and removes it from the record only after such a heading, up to the list of tools or the code
+  - the start of a key of a known format, when CUGA cut the text in the middle of the key before it recorded it, such as a value of more than 1,000 characters in an approval message
   - a credential that an expression puts together, such as `password = prefix + "..."`
   - a YAML block value: `api_key: |` with the value on the next line
   - a write argument (`login(api_key=) -> "..."`) inside a text that is JSON or `repr` output

@@ -12,6 +12,7 @@ from contextlib import aclosing
 from langchain_core.tools import tool
 
 from cuga import CugaAgent, CugaSupervisor
+from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import STEP_LIMIT_MESSAGE_PREFIX
 
 QUESTION = "Look up the delivery status of order 4711 with your tool and tell me the status."
 STATUS = "waiting at the harbour of Rotterdam since Tuesday"
@@ -28,10 +29,13 @@ def get_order_status(order_id: str) -> str:
 async def turn(name, answer, span=None) -> dict:
     """What the caller knows. ``answer``: a coroutine; it raises when the provider does not answer."""
     trace_id = span and f"{span.get_span_context().trace_id:032x}"
+    text, error = "", None
     try:
-        return {"name": name, "answer": await answer or "", "error": None, "trace_id": trace_id}
+        text = await answer or ""
     except Exception as e:
-        return {"name": name, "answer": "", "error": f"{type(e).__name__}: {e}"[:300], "trace_id": trace_id}
+        error = f"{type(e).__name__}: {e}"[:300]
+    step_limit = text.startswith(STEP_LIMIT_MESSAGE_PREFIX)
+    return {"name": name, "answer": text, "error": error, "trace_id": trace_id, "step_limit": step_limit}
 
 
 async def invoke(agent, thread_id) -> str:
@@ -86,4 +90,5 @@ async def supervisor() -> list[dict]:
 if __name__ == "__main__":
     turns = asyncio.run({"sdk": sdk, "supervisor": supervisor}[sys.argv[1]]())
     agent = "desk" if sys.argv[1] == "supervisor" else "CugaAgent"  # only a supervisor has a name of its own
-    print(json.dumps({"agent": agent, "question": QUESTION, "tool_data": STATUS, "turns": turns}))
+    # flush: the caller must see it also when the process then hangs at its exit.
+    print(json.dumps({"agent": agent, "question": QUESTION, "tool_data": STATUS, "turns": turns}), flush=True)

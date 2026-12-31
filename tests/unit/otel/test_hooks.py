@@ -1,4 +1,4 @@
-"""The rules for hooks: all tracing logic is in the ``otel`` package, and with tracing off nothing happens."""
+"""The rules for hooks: all tracing logic is in the ``otel`` package. test_import_check.py has them with tracing off."""
 
 from __future__ import annotations
 
@@ -61,30 +61,4 @@ def test_the_address_of_a_model_that_exists_before_the_setup(run_python, otel_on
         assert bool(hooks.model_address("x")) == ({tracing!r} == "otel")
         """,
         env={**otel_on, "DYNACONF_OBSERVABILITY__TRACING": tracing},
-    )
-
-
-def test_hooks_do_nothing_with_tracing_off(run_python):
-    run_python(
-        """
-        import asyncio, sys
-        from cuga.backend.observability.otel import hooks
-        assert not [m for m in sys.modules if m.startswith(("opentelemetry", "cuga.config"))]
-
-        async def tool(a, b=2):
-            return a + b
-
-        @hooks.traced_code
-        async def run(code, _locals):
-            hooks.code_runs_in("local")
-            hooks.code_failed("timeout")
-            hooks.code_outcome({"status": "error"})
-            return code, _locals
-
-        assert asyncio.run(hooks.call_tool("t", tool, (1,), {"b": 3})) == 4
-        assert asyncio.run(run("x", {})) == ("x", {})
-        assert hooks.keep_trace(tool) is tool
-        assert not [m for m in sys.modules if m.startswith("opentelemetry")]
-        """,
-        fresh=True,
     )

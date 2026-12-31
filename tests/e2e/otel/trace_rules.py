@@ -15,6 +15,7 @@ from typing import Any
 
 from cuga.backend.observability.otel import semconv
 from cuga.backend.observability.otel.hooks import REGISTRY_ROUTES, SERVER_ROUTES
+from cuga.backend.observability.otel.spans import STEP_LIMIT
 
 CHAT, TOOL = "chat ", "execute_tool "
 DELEGATE, SPAWN = "execute_tool delegate_to_", "execute_tool spawn_agent"
@@ -47,13 +48,15 @@ class Turn:
     agent: str = DEFAULT_NAME  # the name of the agent that was asked
     trace_id: str | None = None  # of the caller; None: the only trace that arrived
     parent: str = ""  # the span of the caller, when that is not exported
-    failed_code: int | None = None  # code runs that reported an error; None: not known
+    failed_code: int | None = None  # code runs that may have failed, an upper bound; None: not known
+    step_limit: bool = False  # the answer is the notice of the step limit: see is_step_limit_notice()
 
 
 @dataclass
 class Report:
     broken: list[str] = field(default_factory=list)  # tracing is wrong
-    model: list[str] = field(default_factory=list)  # the model provider failed: says nothing about tracing
+    model: list[str] = field(default_factory=list)  # facts of the model or the agent: no broken trace
+    model_failed: bool = False  # no answer, or a call that failed or whose end is unknown
 
 
 def read_spans(requests: Iterable[str]) -> list[dict[str, Any]]:
@@ -68,6 +71,14 @@ def read_spans(requests: Iterable[str]) -> list[dict[str, Any]]:
                     }
                     found.append({**span, "attributes": attributes})
     return found
+
+
+def is_step_limit_notice(answer: str) -> bool:
+    """The server and the SDK give it as a normal answer, but the agent is an error in the trace."""
+    # It loads the settings: not when pytest collects the tests.
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import STEP_LIMIT_MESSAGE_PREFIX
+
+    return answer.startswith(STEP_LIMIT_MESSAGE_PREFIX)
 
 
 def is_agent(span: dict) -> bool:
@@ -88,6 +99,11 @@ def counts(spans: Iterable[dict]) -> dict[str, int]:
 
 def _failed(span: dict) -> bool:
     return span.get("status", {}).get("code") == 2
+
+
+def _has_end(chat: dict) -> bool:
+    """The model ended it without a failure, so its tokens are known."""
+    return not _failed(chat) and chat["attributes"].get("cuga.outcome") not in ("unknown", "cancelled")
 
 
 def _did_not_run(tool: dict) -> bool:
@@ -163,24 +179,28 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
     _check_agents(turn, spans, broken)
 
     chats, ended = _of(spans, CHAT), 0
+    report.model_failed = not turn.answered  # and that can fail everything above the call
     for chat in chats:
         if _failed(chat):
             if error := chat["attributes"].get("error.type"):
                 report.model.append(f"{turn.name}: a call of the model failed: {error}")
+                report.model_failed = True
             else:
                 broken("a model call is an error without error.type")
             continue
         if not chat["attributes"].get("gen_ai.request.model"):
             broken("a model call has no model name")
-        if (
-            chat["attributes"].get("cuga.outcome") == "unknown"
-        ):  # cancelled or timed out: nobody knows its tokens
-            report.model.append(f"{turn.name}: a call of the model has no end")
+        if not _has_end(chat):
+            cancelled = chat["attributes"]["cuga.outcome"] == "cancelled"
+            report.model.append(
+                f"{turn.name}: a call of the model {'was cancelled' if cancelled else 'has no end'}"
+            )
+            report.model_failed |= not cancelled
             continue
         ended += 1
         for kind in ("input", "output"):
             count = chat["attributes"].get(f"gen_ai.usage.{kind}_tokens")
-            if kind == "output" and count is not None and int(count) == 0 and not turn.answered:
+            if kind == "output" and count is not None and int(count) == 0:  # CUGA asks once more
                 report.model.append(f"{turn.name}: an empty answer of the model")
             elif not int(count or 0) > 0:
                 broken(f"a model call has no {kind} tokens")
@@ -209,9 +229,25 @@ def check_turn(turn: Turn, spans: list[dict]) -> Report:
     code = sum(span["name"] == CODE for span in failures)
     if turn.failed_code is not None and code > turn.failed_code:
         broken(f"{code} code runs are errors, but {turn.failed_code} failed")
-    # The tools themselves: see check_tools(). A failed model call can fail everything above it.
-    wrong = [span for span in failures if not span["name"].startswith((CHAT, TOOL, REGISTRY, *CHECKS))]
-    if wrong and not report.model:
+
+    # An agent that stopped at its step limit is an error, but its turn or its caller goes on.
+    stopped = [s for s in failures if is_agent(s) and s["attributes"].get("error.type") == STEP_LIMIT]
+    accepted = [s for s in stopped if (parent(s) or s)["name"].startswith((DELEGATE, SPAWN))]
+    report.model += [f"{turn.name}: a sub-agent stopped at its step limit"] * len(accepted)
+    if turn.step_limit:
+        accepted += (stopped_top := [span for span in stopped if span in top])
+        if not stopped_top:  # maybe the answer of a sub-agent, word for word
+            report.model.append(
+                f"{turn.name}: the answer is the notice of a step limit, but the agent is no error"
+            )
+
+    # The tools themselves: see check_tools().
+    wrong = [
+        span
+        for span in failures
+        if not span["name"].startswith((CHAT, TOOL, REGISTRY, *CHECKS)) and span not in accepted
+    ]
+    if wrong and not report.model_failed:
         broken(f"the turn succeeded, but these are errors: {counts(wrong)}")
     return report
 
@@ -227,10 +263,21 @@ def check_turns(turns: list[Turn], spans: list[dict]) -> Report:
     for extra in sorted(traces - known):
         names = counts(s for s in spans if s["traceId"] == extra)
         total.broken.append(f"a trace that belongs to no turn, one turn must be one trace: {names}")
+    answered, written = False, 0
     for turn in turns:
-        report = check_turn(turn, [s for s in spans if s["traceId"] == turn.trace_id])
+        of_turn = [s for s in spans if s["traceId"] == turn.trace_id]
+        report = check_turn(turn, of_turn)
+        ended = [chat for chat in _of(of_turn, CHAT) if _has_end(chat)]
+        written += sum(int(chat["attributes"].get("gen_ai.usage.output_tokens") or 0) for chat in ended)
+        # The notice of the step limit is no answer of the model, and a cancelled call does not tell its tokens.
+        cancelled = any(c["attributes"].get("cuga.outcome") == "cancelled" for c in _of(of_turn, CHAT))
+        answered |= turn.answered and not (report.model_failed or turn.step_limit or cancelled)
         total.broken += report.broken
         total.model += report.model
+        total.model_failed |= report.model_failed
+    # Not for each turn: CUGA can answer a later one with an old output, after empty calls only.
+    if answered and not written:
+        total.broken.append("answered, but no model call of the whole run has output tokens")
     return total
 
 

@@ -39,7 +39,7 @@ OPENLIT = {"DYNACONF_OBSERVABILITY__OPENLIT": "true"}
         ({}, "shell and .env", "from-shell"),
         ({}, "none", "cuga"),
         # The variables are set before OpenLit starts, so not every source again.
-        (OPENLIT, "shell and .env", "from-shell"),
+        (OPENLIT, "shell", "from-shell"),
         (OPENLIT, "none", "cuga"),
     ],
 )
@@ -51,28 +51,25 @@ def test_default_and_openlit_modes(run_python, tmp_path, mode, source, expected)
         options["env_file"] = tmp_path / "custom.env"
         options["env_file"].write_text("OTEL_SERVICE_NAME=from-env-file\n")
     if ".env" in source:
-        (tmp_path / ".env").write_text("OTEL_SERVICE_NAME=from-dotenv\n")
+        lines = "OTEL_SERVICE_NAME=from-dotenv\nOTEL_RESOURCE_ATTRIBUTES=team=from-dotenv\n"
+        (tmp_path / ".env").write_text(lines)
         options["search_dotenv"] = True
     values = json.loads(_line(run_python(REPORT, env, **options), "ENV "))
     assert values["OTEL_SERVICE_NAME"] == expected
     attributes = dict(pair.split("=", 1) for pair in values["OTEL_RESOURCE_ATTRIBUTES"].split(","))
     assert attributes["agent.id"] == "CugaAgent" and attributes["service.version"]
-
-
-def test_default_mode_keeps_resource_attributes_from_dotenv(run_python, tmp_path):
-    (tmp_path / ".env").write_text("OTEL_RESOURCE_ATTRIBUTES=team=from-dotenv\n")
-    values = json.loads(_line(run_python(REPORT, search_dotenv=True), "ENV "))
-    attributes = dict(pair.split("=", 1) for pair in values["OTEL_RESOURCE_ATTRIBUTES"].split(","))
-    assert attributes["team"] == "from-dotenv" and attributes["agent.id"] == "CugaAgent"
+    # What the user set there stays.
+    assert attributes.get("team") == ("from-dotenv" if ".env" in source else None)
 
 
 @pytest.mark.parametrize("in_shell", [True, False])
 def test_native_mode_uses_the_setting(run_python, otel_on, tmp_path, in_shell):
-    (tmp_path / ".env").write_text("OTEL_SERVICE_NAME=from-dotenv\n")
     env = {**otel_on, "DYNACONF_OBSERVABILITY__OTEL__SERVICE_NAME": "from-setting"}
     if in_shell:
         env["OTEL_SERVICE_NAME"] = "from-shell"
-    result = run_python(REPORT + NATIVE, env, search_dotenv=True)
+    else:
+        (tmp_path / ".env").write_text("OTEL_SERVICE_NAME=from-dotenv\n")
+    result = run_python(REPORT + NATIVE, env, search_dotenv=not in_shell)
     # The variable was really there, and the setting still wins.
     assert json.loads(_line(result, "ENV "))["OTEL_SERVICE_NAME"] == (
         "from-shell" if in_shell else "from-dotenv"

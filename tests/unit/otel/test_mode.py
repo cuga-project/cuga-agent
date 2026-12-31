@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
+
+from cuga.backend.observability.otel import mode
 
 pytestmark = pytest.mark.unit
 
@@ -61,40 +65,54 @@ def test_settings_file_without_the_new_keys_gets_the_defaults(run_python, tmp_pa
     )
 
 
+def _settings(tracing, *switches) -> SimpleNamespace:
+    observability = SimpleNamespace(tracing=tracing, openlit="openlit" in switches)
+    features = SimpleNamespace(langfuse_tracing="langfuse" in switches)
+    return SimpleNamespace(observability=observability, advanced_features=features)
+
+
 @pytest.mark.parametrize(
-    ("env", "expected"),
+    ("settings", "expected"),
     [
-        ({TRACING: "jaeger"}, ["'jaeger'", "'off' or 'otel'"]),
-        ({TRACING: "false"}, ["False", "'off' or 'otel'"]),
-        ({TRACING: "openlit"}, ["observability.openlit = true", f"{OPENLIT}=true"]),
-        ({TRACING: "langfuse"}, ["advanced_features.langfuse_tracing = true", f"{LANGFUSE}=true"]),
-        ({TRACING: "otel", OPENLIT: "true"}, [f"Turn off observability.openlit ({OPENLIT}=false),"]),
-        (
-            {TRACING: "otel", LANGFUSE: "true"},
-            [f"Turn off advanced_features.langfuse_tracing ({LANGFUSE}=false),"],
-        ),
-        ({TRACING: "otel", OPENLIT: "true", LANGFUSE: "true"}, [f"{OPENLIT}=false", f"{LANGFUSE}=false"]),
+        (("jaeger",), ["'jaeger'", "'off' or 'otel'"]),
+        ((False,), ["False", "'off' or 'otel'"]),  # as dynaconf reads "false" from a variable
+        (("openlit",), ["observability.openlit = true", f"{OPENLIT}=true"]),
+        (("langfuse",), ["advanced_features.langfuse_tracing = true", f"{LANGFUSE}=true"]),
+        (("otel", "openlit"), [f"Turn off observability.openlit ({OPENLIT}=false),"]),
+        (("otel", "langfuse"), [f"Turn off advanced_features.langfuse_tracing ({LANGFUSE}=false),"]),
+        (("otel", "openlit", "langfuse"), [f"{OPENLIT}=false", f"{LANGFUSE}=false"]),
     ],
 )
-def test_invalid_settings_stop_the_import(run_python, env, expected):
-    _import_fails(run_python, "from cuga import CugaAgent", env, expected)
+def test_invalid_settings(monkeypatch, settings, expected):
+    monkeypatch.setattr(mode, "_startup_tracing", "off")
+    with pytest.raises(mode.ObservabilityConfigError) as error:
+        mode.record_startup_tracing(_settings(*settings))
+    for text in expected:
+        assert text in str(error.value)
+    assert mode.startup_tracing() == "off"
+
+
+@pytest.mark.parametrize("switches", [(), ("openlit",), ("langfuse",), ("openlit", "langfuse")])
+def test_the_old_switches_are_valid_without_native_otel(monkeypatch, switches):
+    monkeypatch.setattr(mode, "_startup_tracing", "otel")
+    mode.record_startup_tracing(_settings("off", *switches))
+    assert mode.startup_tracing() == "off"
 
 
 @pytest.mark.parametrize(
-    ("env", "expected"),
-    [({TRACING: "jaeger"}, "'jaeger'"), ({TRACING: "otel", OPENLIT: "true"}, f"{OPENLIT}=false")],
+    ("entry", "env", "expected"),
+    [
+        ("from cuga import CugaAgent", {TRACING: "false"}, "= False: use 'off' or 'otel'"),
+        ("from cuga import CugaAgent", {TRACING: "otel", LANGFUSE: "true"}, f"{LANGFUSE}=false"),
+        ("import cuga.backend.server.main", {TRACING: "otel", OPENLIT: "true"}, f"{OPENLIT}=false"),
+    ],
+    ids=["SDK, value", "SDK, two backends", "server, two backends"],
 )
-def test_invalid_settings_stop_the_import_of_the_server(run_python, env, expected):
-    # The same check in cuga.config as above, so not every value again.
-    _import_fails(run_python, "import cuga.backend.server.main", env, [expected])
-
-
-def _import_fails(run_python, entry, env, expected):
+def test_invalid_settings_stop_the_import(run_python, entry, env, expected):
+    # The values are above. This is the check in cuga.config, with the variables that a user sets.
     result = run_python(f"import cuga\n{entry}", env, exit_code=1, fresh=True)
     error = result.stderr.strip().splitlines()[-1]
-    assert "ObservabilityConfigError" in error
-    for text in expected:
-        assert text in error
+    assert "ObservabilityConfigError" in error and expected in error
 
 
 @pytest.mark.parametrize(

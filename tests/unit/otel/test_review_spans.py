@@ -252,49 +252,40 @@ assert [found[2] for found in reviews()] == ["answer-0"] * 2, reviews()
     )
 
 
+PASSES_THROUGH = """
+import asyncio
+from cuga.backend.observability.otel import bootstrap, hooks
+
+async def judge(value):
+    if isinstance(value, BaseException):
+        raise value
+    return value
+
+async def main():
+    for name in ("reflection", "pre_execute_verify", "auto_continue", "unknown"):
+        value = object()
+        assert await hooks.review(name, judge(value)) is value
+        for error in (ValueError("x"), asyncio.CancelledError()):
+            try:
+                await hooks.review(name, judge(error))
+            except BaseException as e:
+                assert e is error
+            else:
+                raise AssertionError
+"""
+
+
 def test_a_review_passes_everything_through(run_python, otel_on):
-    code = """
-    import asyncio
-    from cuga.backend.observability.otel import bootstrap, hooks
-
-    async def judge(value):
-        if isinstance(value, BaseException):
-            raise value
-        return value
-
-    async def main():
-        for name in ("reflection", "pre_execute_verify", "auto_continue", "unknown"):
-            value = object()
-            assert await hooks.review(name, judge(value)) is value
-            for error in (ValueError("x"), asyncio.CancelledError()):
-                try:
-                    await hooks.review(name, judge(error))
-                except BaseException as e:
-                    assert e is error
-                else:
-                    raise AssertionError
-    """
+    # test_import_check.py has the same with tracing off.
     run_python(
-        code
+        PASSES_THROUGH
         + """
-    import sys
-    waiting = judge(1)
-    assert hooks.review("reflection", waiting) is waiting
-    waiting.close()
-    asyncio.run(main())
-    assert not [m for m in sys.modules if m.startswith("opentelemetry")]
-    """,
-        fresh=True,
-    )
-    run_python(
-        code
-        + """
-    assert bootstrap.init_otel() is True
-    asyncio.run(main())
-    async def in_agent():
-        with hooks.agent_run("cuga.invoke", "x", "t"):
-            await main()
-    asyncio.run(in_agent())
-    """,
+assert bootstrap.init_otel() is True
+asyncio.run(main())
+async def in_agent():
+    with hooks.agent_run("cuga.invoke", "x", "t"):
+        await main()
+asyncio.run(in_agent())
+""",
         otel_on,
     )

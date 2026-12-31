@@ -77,7 +77,7 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
         verbose: bool = True,
         thread_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        all_events = []
+        all_events, complete = [], False
         trace_id, span_id = uuid.uuid4().hex, uuid.uuid4().hex[:16]
 
         if verbose:
@@ -152,6 +152,7 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
                                 if stop_on_answer and event_data.get("event") == "Answer":
                                     if verbose:
                                         print("--- 'Answer' event received, stopping stream. ---")
+            complete = True
 
         except httpx.RequestError as exc:
             print(f"Request URL: {exc.request.url!r}")
@@ -168,7 +169,7 @@ class BaseTestServerStream(unittest.IsolatedAsyncioTestCase):
             print("Full Traceback:")
             raise Exception(f"An unexpected error occurred during stream processing: {e}")
 
-        self._record_turn(trace_id, events=all_events)
+        self._record_turn(trace_id, events=all_events, complete=complete)
         if verbose:
             print(f"\n--- Task completed. Total events received: {len(all_events)} ---")
 

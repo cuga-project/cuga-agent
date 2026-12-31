@@ -609,6 +609,13 @@ async def main():
         await CugaSupervisor(agents={"crm": agent("x")}, model=Model(answers=[blank])).invoke("x")
         assert (found := outcomes()) == {"invoke_agent CugaSupervisor": ("unknown", "UNSET", None)}, (blank, found)
 
+    # After a code run, CUGA answers with the last output in place of an empty answer, also in a later turn.
+    ran = agent(CODE, "", "")
+    for _ in range(2):
+        assert "found" in (await ran.invoke("x", thread_id="ran")).answer
+        assert (found := outcomes()) == {"invoke_agent CugaAgent": answered}, found
+        ran._model.answers = [""]
+
     guard = agent("x")
     await guard.policies.add_intent_guard(name="No", keywords=["forbidden"], response="No.")
     await guard.invoke("this is forbidden", thread_id="g")
@@ -758,7 +765,9 @@ async def close(until):
 
 async def later(until):  # after a plain break, the event loop closes the generator
     await read(until)
-    await asyncio.sleep(0.5)
+    async with asyncio.timeout(20):
+        while "invoke_agent CugaAgent" not in tree():
+            await asyncio.sleep(0.01)
 
 for how in (read, close, later):  # ``read``: the whole program ends
     for until, expected in (("CugaLiteSubgraph", "cancelled"), ("FinalAnswerAgent", "answered"), ("the end", "answered")):
@@ -1484,7 +1493,7 @@ assert everything.count("word word") and everything.count("***") and "SECRET" no
     )
 
 
-def test_a_turn_of_the_server_without_an_answer(run_traced):
+def test_a_turn_of_the_server_without_an_answer(run_traced, the_agent):
     # The real event stream, with a loop that ends without an answer. The client gets "Done.".
     run_traced(
         """
@@ -1514,4 +1523,5 @@ for answer, sent, expected in ((None, "Done.", "unknown"), ("", "Done.", "unknow
     assert (run.attributes["cuga.outcome"], run.status.status_code.name) == (expected, "UNSET"), (answer, events)
 """,
         env={"CUGA_DBS_DIR": ".", "DYNACONF_POLICY__ENABLED": "false", "DYNACONF_EVOLVE__ENABLED": "false"},
+        imports=the_agent,
     )

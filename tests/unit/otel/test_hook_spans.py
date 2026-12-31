@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import textwrap
-
 import pytest
 
 from .test_agent_spans import SDK
@@ -97,6 +95,47 @@ if capture:
 else:
     assert "TEXT" not in text() and "hunter22" not in text()
     assert not [k for v in values.values() for k in v if k in ("cuga.hook.input", "cuga.hook.output")]
+""",
+        capture=capture,
+    )
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_the_text_of_a_hook_for_after_the_history(run_hooks, capture):
+    # It is content like the text for the system prompt, and each hook still has one span for a model call.
+    run_hooks(
+        f"capture = {capture}"
+        + """
+class After(AgentHooks):
+    def before_llm_call(self, thread_id):
+        return HookResult(ephemeral_user_message="TEXT-AFTER password=hunter22")
+
+class Both(AgentHooks):
+    def before_llm_call(self, thread_id):
+        return HookResult(message="TEXT-SYSTEM", ephemeral_user_message="TEXT-LAST")
+
+class Elsewhere(AgentHooks):
+    def after_plan(self, code):
+        return HookResult(ephemeral_user_message="TEXT-LOST")  # only before_llm_call can send it
+
+ask(hooks=[After(), Both(), Elsewhere()])
+loop = "cuga.node CugaLite"
+before = [("before_llm_call", "After", "inject", loop), ("before_llm_call", "Both", "inject", loop)]
+assert calls() == [*before, ("after_plan", "Elsewhere", "observe", loop), *before], calls()
+if not capture:
+    assert "TEXT" not in text() and "hunter22" not in text()
+else:
+    assert "hunter22" not in text() and "TEXT-LOST" not in text()
+    after, both = [
+        json.loads(s.to_json())["attributes"]["cuga.hook.output"]
+        for s in sorted(recorded(), key=lambda s: s.start_time) if s.name == "run_hook before_llm_call"
+    ][:2]
+    assert after == {"ephemeral_user_message": "TEXT-AFTER password=***"}, after
+    assert both == {"message": "TEXT-SYSTEM", "ephemeral_user_message": "TEXT-LAST"}, both
+    for chat in [json.loads(s.to_json())["attributes"] for s in recorded() if s.name == "chat m"]:
+        last = chat["gen_ai.input.messages"][-1]
+        assert last["role"] == "user", last
+        assert last["parts"][0]["content"] == "TEXT-AFTER password=***\\n\\nTEXT-LAST", last
 """,
         capture=capture,
     )
@@ -240,37 +279,30 @@ assert parents == ["cuga.node CugaLite", "review auto_continue"], (parents, tree
     )
 
 
-def test_hooks_outside_of_an_agent_run_and_with_tracing_off(run_python, otel_on, run_hooks):
-    code = """
-    from cuga.backend.hooks import AgentHooks, HookBlocked, HookRegistry
-    from cuga.backend.observability.otel import bootstrap, hooks
+HOST = """
+from cuga.backend.hooks import AgentHooks, HookBlocked, HookRegistry
+from cuga.backend.observability.otel import bootstrap, hooks
 
-    class Host(AgentHooks):
-        def before_tool_call(self, tool, args):
-            raise HookBlocked("no")
-        def after_plan(self, code):
-            raise ValueError("x")
-        def before_reply(self, answer):
-            return "again"
+class Host(AgentHooks):
+    def before_tool_call(self, tool, args):
+        raise HookBlocked("no")
+    def after_plan(self, code):
+        raise ValueError("x")
+    def before_reply(self, answer):
+        return "again"
 
-    def calls():
-        registry = HookRegistry([Host()])
-        assert registry.after_plan("x") is None and registry.before_reply("x").message == "again"
-        try:
-            registry.before_tool_call("t", {})
-        except HookBlocked as e:
-            assert str(e) == "no"
-        else:
-            raise AssertionError
-    """
-    run_python(
-        code
-        + """
-    import sys
-    calls()
-    assert hooks.run_hook("after_plan", "Host", {}) is None
-    assert "cuga.backend.observability.otel.spans" not in sys.modules
-    """,
-        fresh=True,
-    )
-    run_hooks(textwrap.dedent(code) + "\ncalls()\nassert not recorded()\n")
+def calls():
+    registry = HookRegistry([Host()])
+    assert registry.after_plan("x") is None and registry.before_reply("x").message == "again"
+    try:
+        registry.before_tool_call("t", {})
+    except HookBlocked as e:
+        assert str(e) == "no"
+    else:
+        raise AssertionError
+"""
+
+
+def test_hooks_outside_of_an_agent_run(run_hooks):
+    # test_import_check.py has the same with tracing off.
+    run_hooks(HOST + "\ncalls()\nassert not recorded()\n")

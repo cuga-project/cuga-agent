@@ -16,8 +16,9 @@ from cuga.backend.observability.otel.content import TRUNCATION_MARKER, truncate
 
 REDACTED = "***"
 MAX_DEPTH = 20
-# The most text, in characters, that is cleaned for one value: it happens on the event loop, and this much takes up to
-# about 250 ms. Each entry of a list or a dict counts as ``_VALUE_WORK`` characters more.
+# The most text, in characters, that is cleaned for one value: it happens on the event loop, and this much usually
+# takes up to about 250 ms, about 500 ms in the worst case. Each entry of a list or a dict counts as ``_VALUE_WORK``
+# characters more.
 MAX_WORK = 500_000
 TOO_LARGE = "...[too large to record]"
 _VALUE_WORK = 10
@@ -174,6 +175,39 @@ def _hide_value(match: re.Match[str]) -> str:
     return match["name"] + (f"{quote[0]}{REDACTED}{quote[0]}" if closed else REDACTED)
 
 
+# CUGA's request for an approval (tool_approval_handler.py, agent_loop.py): a heading, an empty line and the message
+# of the policy, where each value of an argument has a backslash before a sign that Markdown reads as formatting. It
+# ends at the list of tools or apps, or at the code. Without such an ``end`` it was cut, or it is another text.
+_HEADING = r"(?<!#)## (?:✋|\\u270b) "
+_APPROVAL = re.compile(
+    rf"{_HEADING}(?:(?!\\n|{_HEADING})[^\n])*+(?:\n\n|\\n\\n)[\s\S]*?"
+    r"(?=(?P<end>(?:\n\n|\\n\\n)(?:\*\*(?:Tools|Apps) requiring approval:|### Code Preview))"
+    rf"|{_HEADING}|\Z)"
+)
+_SIGNS = r"`*_\[\]<>#|~&\-+=.)"
+_ESCAPED = re.compile(rf"\\([\\{_SIGNS}])")
+_ESCAPED_IN_JSON = re.compile(rf"\\\\(\\\\|[{_SIGNS}])")
+
+
+def _as_called(approval: re.Match[str]) -> str:
+    # In JSON or repr text, the message is in one line, and each of its backslashes is written twice.
+    line = approval[0].split("\n", 1)[0]
+    if "\\n\\n" in line:
+        return _ESCAPED_IN_JSON.sub(r"\1", line) + approval[0][len(line) :]
+    return _ESCAPED.sub(r"\1", approval[0])
+
+
+def _without_markdown_escapes(text: str) -> str:
+    """The same text, with the values in an approval message as the call has them.
+
+    A backslash that the author of the policy wrote before such a sign goes too: nothing tells it apart.
+    """
+    if any(not approval["end"] for approval in _APPROVAL.finditer(text)):
+        # Maybe another text, where a backslash can keep a quote inside a value: hide what the rules find with it.
+        text = redact_text(text)
+    return _APPROVAL.sub(_as_called, text)
+
+
 def redact_text(text: str) -> str:
     # Named values last: they also cover a value that the others changed.
     text = _URL_LOGIN.sub(REDACTED, text)
@@ -257,6 +291,8 @@ class _Cleaner:
         left, self.left = max(self.left, 0), self.left - len(text)
         # A character that UTF-8 cannot encode (a lone surrogate) would make the exporter drop the whole batch.
         start = text[:left].encode("utf-8", "replace").decode("utf-8")
+        if not marker:  # with it, the text was cleaned before: a backslash that is left is part of a value
+            start = _without_markdown_escapes(start)
         if not marker and len(text) <= left:
             return truncate(self.cache.clean(start), self.max_length)
         start = redact_text(start)

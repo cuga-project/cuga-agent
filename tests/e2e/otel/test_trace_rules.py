@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 
+import httpx
 import pytest
 
 from .trace_rules import Turn, check_content, check_tools, check_turns, read_spans
@@ -143,13 +146,95 @@ def test_a_failure_of_the_model_is_not_a_broken_trace():
 
 def test_an_empty_answer_of_the_model_is_not_a_broken_trace():
     spans = _good()
-    usage = spans["chat"]["attributes"]
-    usage["gen_ai.usage.output_tokens"] = "0"
+    usage = {**spans["chat"]["attributes"], "gen_ai.usage.output_tokens": "0"}
+    spans["empty"] = _span("empty", "chat m", "inner", attributes=usage)
     report = _check(spans, answered=False)
     assert not report.broken and "empty answer" in report.model[0]
-    assert "no output tokens" in str(_check(spans).broken)  # the turn has an answer, so this is wrong
+    report = _check(spans)  # CUGA asked once more, or answered with the last output
+    assert not report.broken and "empty answer" in report.model[0]
+    # It is no excuse for an error, and the tokens must be reported.
+    assert "but these are errors" in str(_check({**spans, "node": {**spans["node"], **FAILED}}).broken)
     del usage["gen_ai.usage.output_tokens"]
-    assert "no output tokens" in str(_check(spans, answered=False).broken)
+    for answered in (True, False):
+        assert "no output tokens" in str(_check(spans, answered=answered).broken)
+
+
+def test_one_call_of_the_run_must_have_output_tokens():
+    good, nothing = _good(), "no model call of the whole run"
+    empty = {**good["chat"], "attributes": {**good["chat"]["attributes"], "gen_ai.usage.output_tokens": "0"}}
+    spans = {**good, "chat": empty}
+    assert nothing in str(_check(spans).broken)
+    assert not _check(spans, answered=False).broken  # the model can say nothing at all
+    # After the only good call failed, the answer can be the text of the error.
+    failed = _span("failed", "chat m", "inner", **FAILED, attributes={"error.type": "RateLimitError"})
+    assert not _check({**spans, "failed": failed}).broken
+
+    # The notice of the step limit is no answer of the model, and a cancelled call does not tell its tokens.
+    assert nothing not in str(_check({**spans, "agent": _stopped(good["agent"])}, step_limit=True).broken)
+    stopped = {"gen_ai.request.model": "m", "cuga.outcome": "cancelled"}
+    cancelled = _span("cancelled", "chat m", "inner", attributes=stopped)
+    assert not _check({**spans, "cancelled": cancelled}).broken
+
+    # A later turn is answered with the output of an earlier one.
+    turns = [Turn(name, [], trace_id=name, parent="caller") for name in ("t", "later")]
+    later = [{**span, "traceId": "later"} for span in spans.values()]
+    assert not check_turns(turns, [*good.values(), *later]).broken
+    assert nothing in str(check_turns(turns, [*spans.values(), *later]).broken)
+
+    # A cancelled call excuses only its own turn.
+    both = [*spans.values(), cancelled, *later]
+    assert nothing in str(check_turns(turns, both).broken)
+    turns[1].answered = False
+    assert not check_turns(turns, both).broken
+
+
+def _stopped(span: dict, error: str = "step_limit") -> dict:
+    return {**span, **FAILED, "attributes": {**span["attributes"], "error.type": error}}
+
+
+def test_an_agent_at_its_step_limit_is_not_a_broken_trace():
+    good, wrong = _good(), "but these are errors"
+    spans = {**good, "agent": _stopped(good["agent"])}
+    report, no_error = _check(spans, step_limit=True), "but the agent is no error"
+    assert not report.broken and not report.model
+    assert wrong in str(_check(spans).broken)  # the answer is not the notice
+    # The answer can be that of a sub-agent, so this is only a line in the report.
+    report = _check(good, step_limit=True)
+    assert not report.broken and no_error in report.model[0] and not report.model_failed
+    for span in (_stopped(good["agent"], "RuntimeError"), {**good["agent"], **FAILED}):
+        assert wrong in str(_check({**good, "agent": span}, step_limit=True).broken)
+    for name in ("root", "node"):  # only an agent has a step limit
+        assert wrong in str(_check({**spans, name: _stopped(good[name])}, step_limit=True).broken)
+
+
+def test_a_sub_agent_at_its_step_limit_is_not_a_broken_trace():
+    good, wrong = _good(), "but these are errors"
+    spans = {**good, "inner": _stopped(good["inner"])}
+    report = _check(spans)  # its supervisor goes on
+    assert not report.broken and not report.model_failed
+    assert report.model == ["turn: a sub-agent stopped at its step limit"]
+    spawned = {**spans["inner"], "name": "invoke_agent CugaAgent"}
+    spawned["attributes"] = {**spawned["attributes"], "gen_ai.agent.name": "CugaAgent"}
+    spawn = {**good["delegate"], "name": "execute_tool spawn_agent"}
+    assert not _check({**good, "delegate": spawn, "inner": spawned}).broken
+    assert wrong in str(_check({**good, "inner": _stopped(good["inner"], "RuntimeError")}).broken)
+    assert wrong in str(_check({**spans, "inner": {**spans["inner"], "parentSpanId": "node"}}).broken)
+    assert wrong in str(_check({**spans, "agent": _stopped(good["agent"])}).broken)
+
+
+def test_the_notice_of_the_step_limit(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    import stability_traces
+    from cuga.backend.cuga_graph.nodes.cuga_agent_core.graph.graph_nodes import STEP_LIMIT_MESSAGE_PREFIX
+
+    monkeypatch.setattr(stability_traces, "TURNS", tmp_path / "turns.jsonl")
+    notice = f"{STEP_LIMIT_MESSAGE_PREFIX}70) reached. "
+    for answer, expected in ((notice, True), (ANSWER, False), (f"It said: {notice}", False)):
+        turn = {"trace_id": "t", "span_id": "caller", "test": "test_it", "class": "Tests", "stack": "crm"}
+        events = [{"event": "Answer", "data": answer}]
+        stability_traces.TURNS.write_text(json.dumps({**turn, "question": QUESTION, "events": events}) + "\n")
+        ((found,),) = stability_traces._turns().values()
+        assert found.step_limit == expected, answer
 
 
 def test_private_text_is_found_anywhere():
@@ -209,14 +294,20 @@ def test_mistakes_of_the_model_are_not_broken_traces():
     assert not _check(spans).broken
 
 
-def test_a_model_call_without_an_end_is_not_a_broken_trace():
+@pytest.mark.parametrize(("outcome", "says"), [("unknown", "has no end"), ("cancelled", "was cancelled")])
+def test_a_model_call_without_an_end_is_not_a_broken_trace(outcome, says):
     spans = _good()
-    attributes = {"gen_ai.request.model": "m", "cuga.outcome": "unknown"}
+    attributes = {"gen_ai.request.model": "m", "cuga.outcome": outcome}
     spans["late"] = _span("late", "chat m", "node", attributes=attributes)
     report = _check(spans)
-    assert not report.broken and "no end" in report.model[0]
+    assert not report.broken and says in report.model[0]
+    del attributes["cuga.outcome"]  # it ended
+    assert "no output tokens" in str(_check(spans).broken)
+    attributes["cuga.outcome"] = outcome
+    if outcome == "cancelled":  # no failure, so no excuse for an error
+        assert "but these are errors" in str(_check({**spans, "node": {**spans["node"], **FAILED}}).broken)
     # But an answer needs one that ended.
-    spans["chat"]["attributes"]["cuga.outcome"] = "unknown"
+    spans["chat"]["attributes"]["cuga.outcome"] = outcome
     assert "no model call that ended" in str(_check(spans).broken)
     assert not _check(spans, answered=False).broken
     # When the model failed, the application can answer with the text of the error.
@@ -227,6 +318,82 @@ def test_a_model_call_without_an_end_is_not_a_broken_trace():
     del spans["inner"], spans["chat"], spans["code"], spans["tool"], spans["registry"]
     spans["delegate"]["attributes"] = {"cuga.outcome": "cancelled"}
     assert "ran no agent" not in str(_check(spans, answered=False).broken)
+
+
+CODE = {"code": "print(await lookup())", "execution_output": ""}
+GOOD, BAD = (
+    {"code": "", "execution_output": text} for text in ("[4711]", "Error during execution: invalid syntax")
+)
+
+
+@pytest.mark.parametrize(
+    ("events", "at_most"),
+    [
+        ([CODE, BAD, CODE, CODE, GOOD], 2),  # the second run ended with an exception: no event has its output
+        ([CODE, GOOD, CODE, GOOD], 0),
+        ([CODE, GOOD, CODE], 1),  # the last run paused, or ended with an exception
+        ([CODE, CODE, CODE, GOOD], 2),
+        ([GOOD, CODE], 1),  # an output without its code before it hides no other run
+        ([], 0),
+    ],
+)
+def test_a_code_run_without_an_output_may_have_failed(events, at_most, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    import stability_traces
+
+    monkeypatch.setattr(stability_traces, "TURNS", tmp_path / "turns.jsonl")
+    # The question and the answer are CodeAgent events too, with a text as data.
+    sent = [{"event": "CodeAgent", "data": data} for data in (QUESTION, *events, ANSWER)]
+    turn = {"trace_id": "t", "span_id": "caller", "test": "test_it", "class": "Tests", "stack": "crm"}
+    entry = {
+        **turn,
+        "question": QUESTION,
+        "events": [*sent, {"event": "Answer", "data": ANSWER}],
+        "complete": True,
+    }
+    stability_traces.TURNS.write_text(json.dumps(entry) + "\n")
+    ((turn,),) = stability_traces._turns().values()
+
+    spans = _good()
+    del spans["code"]
+    spans["tool"]["parentSpanId"] = "inner"
+    for failed in range(at_most + 2):
+        broken = _check(spans, failed_code=turn.failed_code).broken
+        expected = [f"turn: {failed} code runs are errors, but {at_most} failed"] if failed > at_most else []
+        assert broken == expected
+        spans[f"code{failed}"] = _span(f"code{failed}", "execute_tool execute_code", "inner", **FAILED)
+
+
+@pytest.mark.parametrize(
+    ("error", "failed_code"), [(None, 0), (httpx.ReadError("broken"), None), (ValueError("broken"), None)]
+)
+async def test_a_turn_whose_stream_broke_does_not_count_code_runs(error, failed_code, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    import stability_traces
+    from system_tests.e2e import base_test
+
+    async def stream():
+        for data in (CODE, GOOD):
+            yield f"event: CodeAgent\ndata: {json.dumps(data)}\n\n".encode()
+        if error:
+            raise error
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=stream()))
+    monkeypatch.setattr(base_test.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+    monkeypatch.setattr(stability_traces, "TURNS", tmp_path / "turns.jsonl")
+    monkeypatch.setenv("CUGA_STABILITY_TURNS_FILE", str(stability_traces.TURNS))
+    # Only a RequestError lets the test go on, with a line for the end of the turn.
+    with pytest.raises(Exception, match="broken") if isinstance(error, ValueError) else nullcontext():
+        await base_test.BaseTestServerStream().run_task(QUESTION)
+    ((turn,),) = stability_traces._turns().values()
+    assert turn.failed_code == failed_code
+
+    # The other rules still run.
+    spans = _good()
+    spans["code"] |= FAILED
+    spans["agent"]["name"] = "invoke_agent"
+    broken = str(_check(spans, failed_code=turn.failed_code).broken)
+    assert "not the configured name" in broken and ("code runs" in broken) == (error is None)
 
 
 def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys):
@@ -270,7 +437,9 @@ def test_the_report_that_ci_uploads_has_no_values(tmp_path, monkeypatch, capsys)
     (folder / "traces.jsonl").write_text(json.dumps(request) + "\n")
     turn = {"trace_id": "t", "span_id": "caller", "test": "test_it", "class": "Tests", "stack": "crm"}
     events = [{"event": "Answer", "data": ANSWER}]
-    (folder / "turns.jsonl").write_text(json.dumps({**turn, "question": QUESTION, "events": events}) + "\n")
+    (folder / "turns.jsonl").write_text(
+        json.dumps({**turn, "question": QUESTION, "events": events, "complete": True}) + "\n"
+    )
 
     assert stability_traces.check() == 1
     (report,) = logs.iterdir()  # the job uploads this folder, and nothing else of the traces
