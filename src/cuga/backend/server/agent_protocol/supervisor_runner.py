@@ -72,8 +72,10 @@ class SupervisorAgentRunner:
                 return existing
             # Imported lazily so test harnesses that don't go through this
             # path don't pay the import cost of the SDK supervisor.
+            from cuga.backend.hooks.server import refuse_tools_without_hooks
             from cuga.sdk import CugaSupervisor
 
+            refuse_tools_without_hooks(supervisor=True)
             supervisor = await CugaSupervisor.from_yaml(self._yaml_path)
             setattr(self._app_state, self._cache_attr, supervisor)
             return supervisor

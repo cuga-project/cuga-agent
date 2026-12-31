@@ -324,7 +324,7 @@ def create_sandbox_node(adapter: Any, base_thread_id: Any, base_apps_list: Any) 
             # it runs and may block it; the block is then not executed and the hook's message goes
             # back to the model. No-op when the run has no hooks.
             hooks = configurable.get("cuga_hooks")
-            gate_message = hooks.after_plan(state.script) if hooks and state.script else None
+            gate_message = await hooks.aafter_plan(state.script) if hooks and state.script else None
             if gate_message:
                 ToolCallTracker.stop_tracking()
                 new_messages = (

@@ -944,6 +944,9 @@ async def lifespan(app: FastAPI):
 async def _app_lifespan(app: FastAPI):
     """Asynchronous context manager for application startup and shutdown."""
     logger.info("Application is starting up...")
+    from cuga.backend.hooks.server import server_hooks
+
+    server_hooks()  # raises when a configured hook cannot be loaded: the server must not run without it
     app_state.set_subsystem_status("policy", "starting", "Initializing policy subsystem")
     app_state.set_subsystem_status("knowledge", "starting", "Initializing knowledge subsystem")
 
@@ -5671,6 +5674,9 @@ async def proxy_function_call(
     Proxy endpoint that forwards function call requests to the registry server.
     Exposes the registry's /functions/call endpoint through the main HuggingFace Space URL.
     """
+    from cuga.backend.hooks.server import refuse_direct_calls
+
+    refuse_direct_calls()
     try:
         from cuga.backend.tools_env.registry.utils.api_utils import get_registry_base_url
 

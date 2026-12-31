@@ -631,11 +631,23 @@ class AgentLoop:
         if self.upload_context:
             config["configurable"]["upload_context"] = self.upload_context
 
-        return self.graph.astream(
+        from cuga.backend.hooks import HooksCallback
+        from cuga.backend.hooks.server import server_hooks
+
+        hooks = server_hooks()
+        if hooks:
+            config["configurable"]["cuga_hooks"] = hooks
+            callbacks.append(HooksCallback(hooks))
+        updates = self.graph.astream(
             state if state else Command(resume=resume.model_dump()) if not both_none else None,
             config=config,
             stream_mode="updates",
             subgraphs=True,
+        )
+        if not hooks:
+            return updates
+        return hooks.run_stream(
+            updates, self.thread_id, user_id=self.knowledge_user_id, agent_id=self.agent_id
         )
 
     def get_langfuse_trace_id(self) -> Optional[str]:
