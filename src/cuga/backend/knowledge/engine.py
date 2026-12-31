@@ -42,6 +42,7 @@ from cuga.backend.knowledge.config import (
 from cuga.backend.knowledge.interprocess_lock import acquire_exclusive_nonblocking, release_exclusive
 from cuga.backend.knowledge.metadata import create_knowledge_metadata
 from cuga.backend.storage.facade import get_storage_connection_params
+from cuga.backend.storage.loop_lock import PerLoopLock
 from cuga.backend.knowledge.vector_store_base import VectorStoreAdapter
 
 logger = loguru_logger
@@ -66,6 +67,14 @@ _KEYWORD_LEG_BUDGET_S = 5.0
 _KEYWORD_LEG_THREADS = 4
 _KEYWORD_POOL = ThreadPoolExecutor(max_workers=_KEYWORD_LEG_THREADS, thread_name_prefix="cuga-keyword")
 _KEYWORD_SLOTS = threading.BoundedSemaphore(_KEYWORD_LEG_THREADS)
+
+# On Postgres each engine keeps one pool for its dense searches (``_search_pool``). The server
+# runs one engine; an SDK process runs one per agent, so min_size is 0: an idle engine's
+# connections close after asyncpg's idle lifetime (5 minutes).
+_SEARCH_POOL_MAX_SIZE = 8
+_SEARCH_POOL_APPLICATION_NAME = "cuga-knowledge-search"  # visible in pg_stat_activity
+_SEARCH_DRAIN_SECONDS = 30.0  # aclose() waits this long for dense searches still running
+_SEARCH_CLOSE_GRACE_SECONDS = 1.0  # after the drain, closing the pool gets this long, then it is cut
 
 # Strong-ref set for fire-and-forget reindex worker tasks — the event loop keeps
 # only WEAK refs to create_task() results, so a GC mid-run would drop the finally
@@ -1990,6 +1999,16 @@ class KnowledgeEngine:
         self._docling_converters: dict[str, Any] = {}
 
         self._vector_store_lock = threading.Lock()
+        # Postgres: dense searches on the loop of the engine's first search (``_search_loop``)
+        # share ``_search_pool``, opened there on first use and closed by aclose() on that loop,
+        # as the metadata pool is. Searches on another loop open a pool for the call, as before.
+        self._search_loop: asyncio.AbstractEventLoop | None = None
+        self._search_pool: Any = None
+        self._search_pool_url = ""  # the database ``_search_pool`` was opened for
+        self._search_pool_lock = PerLoopLock()
+        self._search_inflight = 0  # dense searches using ``_search_pool``, on ``_search_loop``
+        self._search_closers = 0  # aclose() calls draining or closing it: new searches stay off it
+        self._missing_tables_reported: set[str] = set()  # collections already warned about
 
         # Per-collection async ingest locks
         self._collection_locks: dict[str, asyncio.Lock] = {}
@@ -2195,6 +2214,15 @@ class KnowledgeEngine:
         and short-lived script harnesses MUST call aclose() before the
         loop exits.
         """
+        # The dense-search pool works only on the loop that opened it, so it is closed there. It goes
+        # first: a search that finds its table missing reads the metadata (``_note_missing_table``),
+        # and that must not reopen a metadata pool that is already closed.
+        if self._search_loop is asyncio.get_running_loop():
+            await self._close_search_pool()
+        elif self._search_pool is not None:
+            logger.debug(
+                "Knowledge search pool left open: aclose() ran on another loop than the one that opened it"
+            )
         try:
             await self._metadata.close()
         except Exception as e:
@@ -2213,6 +2241,109 @@ class KnowledgeEngine:
             except Exception as e:
                 logger.debug(f"close_pool failed for {collection}: {e}")
         self._vector_stores.clear()
+
+    async def _get_search_pool(self, postgres_url: str) -> Any:
+        """The pool of dense searches on ``_search_loop``, opened on first use for ``postgres_url``.
+        None when it was opened for another database: the knowledge Postgres URL can change while
+        the engine runs, and a search must not read the old database."""
+        if self._search_pool is None:
+            async with self._search_pool_lock.get():  # concurrent first searches open one pool
+                if self._search_pool is None:
+                    from cuga.backend.storage.embedding.prod import create_vector_pool
+
+                    self._search_pool = await create_vector_pool(
+                        postgres_url,
+                        min_size=0,
+                        max_size=_SEARCH_POOL_MAX_SIZE,
+                        application_name=_SEARCH_POOL_APPLICATION_NAME,
+                    )
+                    self._search_pool_url = postgres_url
+        return self._search_pool if self._search_pool_url == postgres_url else None
+
+    async def _close_search_pool(self) -> None:
+        """Close the dense-search pool, on the loop that opened it. A search that starts from now
+        on uses a pool of its own for the call; the searches already using the engine's pool finish
+        first (``_SEARCH_DRAIN_SECONDS`` at most, then the pool is terminated), and a pool still being
+        opened is closed too."""
+        self._search_closers += 1
+        try:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + _SEARCH_DRAIN_SECONDS
+            while self._search_inflight and loop.time() < deadline:
+                await asyncio.sleep(0.01)
+            if self._search_inflight:
+                logger.warning(
+                    "Closing the knowledge search pool with {} dense search(es) still running after {}s",
+                    self._search_inflight,
+                    _SEARCH_DRAIN_SECONDS,
+                )
+            async with self._search_pool_lock.get():
+                pool, self._search_pool, self._search_pool_url, self._search_loop = (
+                    self._search_pool,
+                    None,
+                    "",
+                    None,
+                )
+            if pool is not None:
+                # Pool.close() waits for every connection in use, so it is bounded by what is left of
+                # the drain; a search still running after that loses its connection.
+                budget = max(deadline - loop.time(), _SEARCH_CLOSE_GRACE_SECONDS)
+                try:
+                    await asyncio.wait_for(pool.close(), budget)
+                except asyncio.TimeoutError:
+                    logger.warning("Knowledge search pool did not close within {}s: terminated", budget)
+                    pool.terminate()
+                except Exception as e:
+                    logger.debug(f"Knowledge search pool close: {e}")
+        finally:
+            self._search_closers -= 1
+
+    async def _search_on_pool(self, collection: str, adapter: Any, q: str, k: int) -> list | None:
+        """A dense search through the engine's pool. None when the pool is for another database."""
+        from cuga.backend.storage.embedding.prod import SearchTableMissing
+
+        self._search_inflight += 1
+        try:
+            pool = await self._get_search_pool(adapter.postgres_url)
+            if pool is None:
+                return None
+            try:
+                return await adapter.asearch(q, k=k, pool=pool)
+            except SearchTableMissing as missing:
+                await self._note_missing_table(collection, missing.table)
+                return []
+        finally:
+            self._search_inflight -= 1
+
+    async def _note_missing_table(self, collection: str, table: str) -> None:
+        """A dense search found no table, so there was nothing to find. That is normal before a
+        collection's first upload (a new session collection has none): debug only. A collection
+        with documents on record whose table is gone lost it outside CUGA, or in a failed
+        migration: warn once per collection, so it is visible without flooding the log."""
+        if collection in self._missing_tables_reported:
+            return
+        try:
+            has_uploads = bool(await self._metadata.list_documents(collection))
+        except Exception as e:
+            logger.debug(f"Knowledge documents of {collection} not read for a missing table: {e}")
+            has_uploads = False
+        if not has_uploads:
+            logger.debug(
+                "Knowledge table {} does not exist: {} has had no upload yet, so its searches find nothing",
+                table,
+                collection,
+            )
+            return
+        if collection in self._missing_tables_reported:  # another search reported it during the lookup
+            return
+        self._missing_tables_reported.add(collection)
+        logger.warning(
+            "Knowledge table {} does not exist although {} has documents on record, so its searches "
+            "find nothing: the table was dropped outside CUGA or by a failed migration. Reported once "
+            "per collection and process.",
+            table,
+            collection,
+        )
 
     def shutdown(self) -> None:
         """Release resources."""
@@ -3532,16 +3663,44 @@ class KnowledgeEngine:
 
         # ``q`` defaults to the (glossary-expanded) query; the query-transform
         # fan-out and the empty-guard retry pass an explicit query string.
-        def _do_dense_search(k: int, q: str = query):
+        async def _dense_search(k: int, q: str = query):
             # Hold the lock only long enough to fetch the adapter reference.
             # Adapters are safe to call concurrently for reads (sqlite-vec
             # uses per-call connections; pgvector wraps an asyncpg pool).
-            # Holding the global lock across ``adapter.search`` would
+            # Holding the global lock across the search would
             # serialize the parallel fan-out in ``search_multi`` and double
-            # p50 latency on multi-scope queries.
-            with self._vector_store_lock:
-                adapter = self._vector_stores[collection]
-            return adapter.search(q, k=k)
+            # p50 latency on multi-scope queries. The lock is taken in a
+            # worker thread: an upload holds it for its whole insert, and
+            # the event loop must not wait for that.
+            def _adapter():
+                with self._vector_store_lock:
+                    return self._vector_stores[collection]
+
+            adapter = await asyncio.to_thread(_adapter)
+            postgres_url = getattr(adapter, "postgres_url", "")
+            if not postgres_url:  # SQLite opens no pool
+                return await asyncio.to_thread(adapter.search, q, k=k)
+            loop = asyncio.get_running_loop()
+            if self._search_loop is None and not self._search_closers:
+                self._search_loop = loop
+            if self._search_closers or loop is not self._search_loop:
+                # A caller that runs each call on a new loop (asyncio.run per call) would leave an
+                # open pool on every loop that ended, and a pool that aclose() is closing must not
+                # be opened again: search as before, on a pool for this call.
+                logger.debug(
+                    "Knowledge dense search without the engine's pool (another event loop than its "
+                    "first search, or the pool is closing): it opens and closes a Postgres pool for "
+                    "this call"
+                )
+                return await asyncio.to_thread(adapter.search, q, k=k)
+            results = await self._search_on_pool(collection, adapter, q, k)
+            if results is not None:
+                return results
+            logger.debug(
+                "Knowledge dense search on another Postgres database than the engine's search pool: "
+                "it opens and closes a pool for this call"
+            )
+            return await asyncio.to_thread(adapter.search, q, k=k)
 
         def _do_lexical_search(k: int, q: str = query):
             with self._vector_store_lock:
@@ -3642,10 +3801,10 @@ class KnowledgeEngine:
         # usually faster than dense (no embedding round-trip), so the
         # added latency is bounded by the dense call.
         if _hybrid_on:
-            dense_task = asyncio.to_thread(_do_dense_search, first_k)
+            dense_task = _dense_search(first_k)
             dense_scored, lexical_scored = await asyncio.gather(dense_task, _lexical_within_budget(first_k))
         else:
-            dense_scored = await asyncio.to_thread(_do_dense_search, first_k)
+            dense_scored = await _dense_search(first_k)
             lexical_scored = []
 
         # Empty-guard retry: if glossary expansion drove the dense embedding
@@ -3663,7 +3822,7 @@ class KnowledgeEngine:
                 },
             )
 
-            dense_scored = await asyncio.to_thread(_do_dense_search, first_k, original_query)
+            dense_scored = await _dense_search(first_k, original_query)
 
         if dense_scored:
             logger.debug(
@@ -3709,7 +3868,7 @@ class KnowledgeEngine:
             except Exception:
                 _variants = None
             if _variants is not None and _variants.active:
-                _legs = [asyncio.to_thread(_do_dense_search, first_k, qv) for qv in _variants.dense_extra]
+                _legs = [_dense_search(first_k, qv) for qv in _variants.dense_extra]
                 if _hybrid_on:
                     _legs += [_lexical_within_budget(first_k, qv) for qv in _variants.lexical_extra]
                 _scored_legs = await asyncio.gather(*_legs, return_exceptions=True)
@@ -3750,7 +3909,7 @@ class KnowledgeEngine:
         # is only needed for pure-dense pathological pages.
         if _filter_mode == "enforce" and len(results) < limit and len(dense_scored) >= first_k:
             second_k = min(200, max(limit * 2, first_k + limit))
-            scored2 = await asyncio.to_thread(_do_dense_search, second_k)
+            scored2 = await _dense_search(second_k)
             seen_drain = set(r.text for r in results)
             # Snapshot the threshold counter so we can split drain-pass
             # rejects from the original pass for the wire ``drain_drops``
