@@ -1,4 +1,4 @@
-<!-- l10n-source: README.md · written: 2026-10-22 · method: AI-assisted summary, reviewed for technical accuracy -->
+<!-- l10n-source: README.md · written: 2026-12-31 · method: AI-assisted summary, reviewed for technical accuracy -->
 
 # CUGA
 
@@ -10,7 +10,7 @@
 
 CUGA 可根据业务请求，在应用、API 和文档之间执行操作。你可以将它部署在私有云或离线环境中，通过细粒度的执行策略（policy）约束其行为，并在自有基础设施上使用开源模型。你还可以接入自己的工具、配置工作流，并针对不同工作负载优化推理配置。
 
-**[快速开始](#快速开始)** · **[在中国大陆使用](#在中国大陆使用)** · **[文档（英文）](https://docs.cuga.dev)** · **[Discord](https://discord.gg/PN3Zdq4dEd)**
+**[快速开始](#快速开始)** · **[使用 AI 编程助手](#使用-ai-编程助手)** · **[在中国大陆使用](#在中国大陆使用)** · **[文档（英文）](https://docs.cuga.dev)** · **[Discord](https://discord.gg/PN3Zdq4dEd)**
 
 [Apache 2.0](../../LICENSE) · Configurable Generalist Agent（可配置通用智能体）
 
@@ -32,16 +32,26 @@ CUGA 可根据业务请求，在应用、API 和文档之间执行操作。你�
 
 在中国大陆？请先按[在中国大陆使用](#在中国大陆使用)设置镜像环境变量，再在同一终端中执行以下步骤。
 
-需要 **Python 3.12** 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。CUGA 支持 Python 3.11.5 至 3.14，推荐使用 3.12。
+如果你使用 Claude Code、Cursor、Codex 或 Bob，也可以[让 AI 编程助手完成安装和配置](#使用-ai-编程助手)。手动安装请按以下步骤操作。
+
+从 [PyPI](https://pypi.org/project/cuga/) 安装 CUGA，无需克隆本仓库。需要 Python 3.11.5 至 3.14（推荐 3.12）和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。
 
 ```bash
-git clone https://github.com/cuga-project/cuga-agent.git
-cd cuga-agent
-uv sync --python 3.12
-test -f .env || cp .env.example .env
+uv init my-cuga-app --python 3.12
+cd my-cuga-app
+uv add cuga
+echo ".env" >> .gitignore   # 避免将 API Key 提交到 git
 ```
 
-在 `.env` 中设置模型提供商、模型名称和 API Key（参见英文文档：[模型配置](configuration-guide.md#supported-platforms)），然后启动：
+在项目目录中创建 `.env` 文件，设置模型提供商、模型名称和 API Key。以 OpenAI 为例：
+
+```dotenv
+AGENT_SETTING_CONFIG=settings.openai.toml
+OPENAI_API_KEY=your-api-key
+MODEL_NAME=your-model-name
+```
+
+使用千问（Qwen）等国内模型服务，请参见[在中国大陆使用](#在中国大陆使用)第 3 步；其他提供商参见英文文档：[模型配置](configuration-guide.md#supported-platforms)。然后启动：
 
 ```bash
 uv run cuga start manager --crm
@@ -49,10 +59,9 @@ uv run cuga start manager --crm
 
 在浏览器中打开终端中显示的本地地址，进入 `/manage` 页面，即可试用 CRM 工具、配置策略，并在发布前测试草稿配置。
 
-也可以作为 Python 库使用（运行前请先按上文配置模型）：
+也可以作为 Python 库使用。请先按上文配置模型，然后将以下代码保存为项目目录中的 `main.py`，并运行 `uv run python main.py`：
 
 ```python
-# pip install cuga
 import asyncio
 from cuga import CugaAgent
 from langchain_core.tools import tool
@@ -71,6 +80,24 @@ async def main():
 asyncio.run(main())
 ```
 
+如需修改 CUGA 本身的代码，请参见[从源码开发](#从源码开发)。
+
+## 使用 AI 编程助手
+
+在项目目录中打开 Claude Code、Cursor、Codex 或 IBM Bob，粘贴以下提示词：
+
+```text
+Run `uv tool install --upgrade cuga-harness-kit`, then `cuga-harness-kit init` in this folder. Read and follow the full `using-cuga` skill.
+```
+
+[cuga-harness-kit](https://github.com/cuga-project/cuga-harness-kit) 会在项目中添加技能（Skills），指导 AI 编程助手使用 CUGA 进行开发。随后，助手会：
+
+1. 配置模型提供商，检查模型能否正常响应，并在项目需要时安装 CUGA。
+2. 询问你想构建什么，并帮助你选择使用 Python SDK 还是 CUGA 服务器。
+3. 帮助你添加工具、策略、知识库和多智能体协作。
+
+AI 智能体也可以直接阅读 Markdown 格式的英文文档，入口为 [docs.cuga.dev/llms.txt](https://docs.cuga.dev/llms.txt)。
+
 ## 在中国大陆使用
 
 CUGA 无需依赖 OpenAI 官方托管服务，可接入兼容 OpenAI API 的模型服务，例如阿里云百炼（千问 Qwen）。
@@ -79,13 +106,12 @@ CUGA 无需依赖 OpenAI 官方托管服务，可接入兼容 OpenAI API 的模�
 
 ```bash
 # uv：通过环境变量指定默认索引
-# （不要在项目根目录新建 uv.toml，否则 pyproject.toml 中的 [tool.uv] 配置会被忽略）
 export UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
-更换索引后 uv 会重新解析依赖并改写 `uv.lock`，请勿提交该改动。注意：torch 和 torchvision 仍从 pyproject.toml 中指定的 PyTorch CPU 索引（download.pytorch.org）下载，不经过该镜像。如果本机没有 Python 3.12，uv 会从 GitHub 下载，可能较慢；可先自行安装 Python 3.12，或用 `UV_PYTHON_INSTALL_MIRROR` 指定镜像。
+如果本机没有 Python 3.12，uv 会从 GitHub 下载，可能较慢；可先自行安装 Python 3.12，或用 `UV_PYTHON_INSTALL_MIRROR` 指定镜像。在 Linux 上，安装 torch 时会一并下载 CUDA 相关的包，体积较大。
 
-只安装 Python 库、不克隆仓库时，可以直接用 pip：
+如果使用 pip 而不是 uv：
 
 ```bash
 pip install cuga -i https://pypi.tuna.tsinghua.edu.cn/simple
@@ -99,16 +125,16 @@ export HF_ENDPOINT=https://hf-mirror.com
 
 设置好以上环境变量后，回到[快速开始](#快速开始)，在同一终端中继续。
 
-（可选）完成快速开始中的 `uv sync` 后，可以在仓库目录中预先下载所需模型（同样需要设置 `HF_ENDPOINT`）：
+（可选）完成快速开始中的 `uv add cuga` 后，可以在项目目录中预先下载所需模型（同样需要设置 `HF_ENDPOINT`）：
 
 ```bash
 export FASTEMBED_CACHE_PATH="$HOME/.cache/cuga/fastembed"
-uv run python src/scripts/preload_models.py
+uv run python -m scripts.preload_models
 ```
 
 设置 `FASTEMBED_CACHE_PATH` 是为了让脚本把模型存入 CUGA 读取的缓存目录；不设置时，模型会下载到临时目录，CUGA 首次使用时还会重新下载。下载失败的模型会被跳过而不报错，请确认输出中没有 fastembed 相关的 `preload skipped` 提示。
 
-**3. 使用千问（Qwen）**：在阿里云百炼控制台获取 API Key（参见 [OpenAI 兼容说明](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)），然后把 `.env` 中默认的 Groq 配置替换为：
+**3. 使用千问（Qwen）**：在阿里云百炼控制台获取 API Key（参见 [OpenAI 兼容说明](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)），然后在项目目录的 `.env` 文件中写入：
 
 ```dotenv
 AGENT_SETTING_CONFIG=settings.openai.toml
@@ -123,6 +149,27 @@ API Key 按地域绑定，需与 `OPENAI_BASE_URL` 的地域一致（上例为�
 DeepSeek 等其他兼容 OpenAI API 的服务配置方式相同：将 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL_NAME` 替换为对应服务的地址、API Key 和模型名称即可。
 
 **4. 提问与社区**：Discord 在中国大陆可能无法访问，可以使用 [GitHub Discussions](https://github.com/cuga-project/cuga-agent/discussions)。
+
+## 从源码开发
+
+只有在需要修改 CUGA 本身、运行测试或试用仓库自带示例时，才需要克隆仓库：
+
+```bash
+git clone https://github.com/cuga-project/cuga-agent.git
+cd cuga-agent
+uv sync --python 3.12
+test -f .env || cp .env.example .env
+```
+
+编辑 `.env`，设置模型提供商和 API Key。如使用千问，请用上文第 3 步中的配置替换其中默认的 Groq 配置。
+
+如果在源码目录中使用 PyPI 镜像，请注意：
+
+- 使用 `UV_DEFAULT_INDEX` 环境变量，不要在项目根目录新建 `uv.toml`，否则 `pyproject.toml` 中的 `[tool.uv]` 配置会被忽略。
+- 更换索引后，uv 会重新解析依赖并改写 `uv.lock`，请勿提交该改动。
+- torch 和 torchvision 仍从 `pyproject.toml` 中指定的 PyTorch CPU 索引（download.pytorch.org）下载，不经过该镜像。
+
+更多命令和开发说明见[英文 README](../../README.md#develop-from-source) 和[贡献指南](../../CONTRIBUTING.md)。
 
 ## 基准测试
 
