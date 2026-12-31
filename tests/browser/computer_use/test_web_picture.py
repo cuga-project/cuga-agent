@@ -11,6 +11,7 @@ The application is the web order desk, with its pages of frames, of questions an
 
 from __future__ import annotations
 
+import asyncio
 import io
 import time
 from typing import Any
@@ -229,6 +230,37 @@ async def test_an_element_in_a_frame_has_its_place_in_the_picture_of_the_page(we
         taken.places[element(page, "field", "Customer")].y
         > taken.places[element(page, "link", "Start again")].y
     )
+
+
+async def test_a_picture_is_taken_of_a_page_whose_frames_have_all_answered(web: Web):
+    """A picture is the page read anew, and all the frames of a page share one short wait. A frame that
+    took longer was left out of that reading: the picture was of a page without its form, and a model
+    that reads pictures found nothing there to act on. On a machine that is busy for a moment that
+    happened to any picture of a page with frames. The reading that an action is held against waits
+    for such a frame, and a picture is read the same way."""
+    from playwright.async_api import Frame
+
+    from cuga.backend.computer_use import web as driver
+
+    _, environment = frames(web)
+    page = await environment.open()
+    evaluate, slow = Frame.evaluate, []
+
+    async def late_once(frame, expression, arg=None):
+        if expression is driver._READ and frame.url.endswith("/frames/form") and not slow:  # noqa: SLF001
+            slow.append(arg["reading"])
+            await asyncio.sleep(0.35)
+        return await evaluate(frame, expression, arg)
+
+    Frame.evaluate = late_once
+    try:
+        taken = await environment.picture()
+    finally:
+        Frame.evaluate = evaluate
+
+    assert slow, "the frame was read, and took its time"
+    assert taken.observation == page, "the screen of the picture holds what the frame holds"
+    assert taken.withheld == "" and set(taken.places) == {one.id for one in page.elements}
 
 
 # ── An image never shows more than the reading says ──────────────────────────

@@ -1836,7 +1836,8 @@ class WebEnvironment:
 
     async def picture(self) -> Picture:
         """The page as it is now, read anew, and an image of what the browser shows of it, for a model that
-        reads pictures: with the place of every element of the reading that the window shows.
+        reads pictures: with the place of every element of the reading that the window shows. The page
+        is read as it is for an action, with every frame that answers in the time that an action is given.
 
         Taking it changes nothing on the page: nothing is put into the document, and nothing is sent.
         The image shows nothing that the reading keeps back. None is given while the page may show a
@@ -1849,8 +1850,12 @@ class WebEnvironment:
         self._require_open()
         self._in_pictures = True
         why = _NOT_DRAWN
-        for _ in range(_PICTURE_TRIES):
-            read = await self._read()
+        for again in range(_PICTURE_TRIES):
+            # The page is read as it is for an action: a frame that answers a moment late is waited for,
+            # as long as an action is given. A picture of a page without its frame is of another screen
+            # than the one that an action on it is held against, and it shows nothing in the frame to act
+            # on. A page that moved while it was drawn was read a moment ago: it is not waited for again.
+            read = await (self._read() if again else self._read_with_its_frames())
             if self._asking is not None:
                 asking = self._asking
                 return Picture(
