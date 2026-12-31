@@ -52,7 +52,12 @@ The model calls of a check, a review or a hook are below its span. The agent's o
 
 **Policies.** A `policy_check` has the `cuga.policy.name`, `cuga.policy.id`, `cuga.policy.type` and `cuga.policy.stage` (`input`, `tool` or `output`) of the policy that decided, and what happened in `cuga.outcome`: `matched`, `applied`, `blocked`, `approval_required`, `approved`, `denied`, or `no_match` when no policy applied.
 
-- Use `cuga.policy.id` to find or count a policy: its name can change, and two policies can have the same name. Whoever writes a policy chooses both, and both are recorded without content too, so put nothing private in them.
+- `cuga.policy.id` tells policies with the same name apart. Where the ID comes from decides how long it stays the same:
+  - A policy that your code adds has the `policy_id` that you pass. Without it, the SDK makes a random ID each time the policy is added, so set `policy_id` if the ID must stay the same after a restart.
+  - A policy from a file has the `id` at the top of the file. Without it, the ID is made of the type and the file name, such as `playbook_refunds`, and changes when you rename the file.
+  - A policy made in the UI gets its ID when it is created, and keeps it when you change its name.
+- When the check for tool approvals itself fails, the policy ID is `tool_approval_check_failed`, which is CUGA's own and not one of your policies.
+- The name and the ID are recorded without content too, so put nothing private in them or in the file name.
 - More decisions of the same check are events with the name `cuga.policy.decision` on the span.
 - When the user answers an approval request, that is a short `policy_check` of its own, in the trace of that turn.
 - **Each check that runs in a turn gives a span.** A normal turn has one for the question, one for each block of code, and one for the answer. On the server, a supervisor has one for its own answer only where it runs as in the SDK (`/run` and A2A); its sub-agents have one for theirs. No span means that nothing was checked: policies are off, the step has no check (for example, code that the user just approved is not checked again), or no guard exists for the tool.
